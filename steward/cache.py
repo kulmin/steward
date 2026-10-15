@@ -178,6 +178,10 @@ def _row(line: bytes) -> tuple | None:
         return None
     data = event.get("data")
     text = data.get("text") if isinstance(data, dict) else None
+    try:
+        stored = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    except RecursionError:  # dumps nests less deeply than loads
+        return None
     row = (
         event["id"],
         event.get("v"),
@@ -189,7 +193,7 @@ def _row(line: bytes) -> tuple | None:
         event["kind"],
         event.get("subject"),
         text if isinstance(text, str) else None,
-        json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+        stored,
         line.decode(errors="replace"),
     )
     return row if all(map(_bindable, row)) else None

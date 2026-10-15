@@ -234,8 +234,12 @@ def test_a_bad_since_is_a_usage_error(project, since):
         b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","epoch":18446744073709551616}',
         b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","subject":"\\ud800"}',
         b"[" * 100_000,
+        b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","data":'
+        + b'{"a":' * 40_000
+        + b"0"
+        + b"}" * 40_001,
     ],
-    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting"],
+    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting", "deep-data"],
 )
 def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, bad):
     good = foreign_line("01A", "1792097240990-0000", data={"text": "theirs"})

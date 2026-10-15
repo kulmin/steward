@@ -20,6 +20,9 @@ wake for the PRs it owns, never a per-PR polling loop, so there is still one Git
 - Tests never touch the real home directory, network, Orca or GitHub. Fixtures point `HOME`, `XDG_*` and
   `STEWARD_*` at temporary directories and put fakes (`orca-ide`, `claude`, `codex`) first on `PATH`.
 - Time is injectable (`STEWARD_CLOCK` in tests), so stall and overdue logic is tested without sleeping.
+- Tests meet the test-worth rule (DESIGN §8): each listed test protects behaviour a user, an integration or
+  an owner rule depends on. A lane adds no test that fails the six criteria, and a gate asks for a new test
+  only when a surviving mutant changes such behaviour.
 - Every change to a command updates its `--help` text and, when behaviour differs from DESIGN.md, the design.
 
 | Slice | Delivers | Depends on | Issue |
@@ -199,7 +202,8 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   lane heartbeats, commits, pushes and reports done with the default arguments.
 
 **Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates); the
-fake agent script; the tmux path is skipped only when tmux is missing; refusal cases for snippets, setup,
+fake agent script; a `touch-it-move-it` snippet (the DESIGN §1 example) as the rule fixture; the tmux path
+is skipped only when tmux is missing; refusal cases for snippets, setup,
 gate heads and retirement.
 
 ## S5. Lanes on the Orca backend
@@ -281,11 +285,13 @@ intervals, kill and re-arm.
   wake → drain → process → ACK → end turn, `doctor` on every wake, `steward now` after compaction, retire
   in the same turn, one `gh` read per wake until the GitHub watcher lands), `steward-dispatch` (briefing:
   issue first, check for a live lane, brief the property, an outcome check per instruction, model choice,
-  production elevation per decision 19, rule snippets, the brief template), `steward-lane` (the
-  worker contract, which replaces S4's interim text), `steward-gate` (a fresh independent worker,
-  `/code-review high <PR> --comment` on the exact head, Codex `$code-review`, REAL vs THEORETICAL, reply and
-  resolve every thread, the circuit breaker) and `steward-merge` (the merge-readiness list, squash with
-  `--match-head-commit`, no stacks, cancel red runs).
+  production elevation per decision 19, rule snippets with "touch it, move it" as the example, the brief
+  template), `steward-lane` (the worker contract, which replaces S4's interim text, including the six
+  test-worth criteria for every test an author adds or touches), `steward-gate` (a fresh independent worker,
+  `/code-review high <PR> --comment` on the exact head, Codex `$code-review`, mutation that asks for a new
+  test only when a surviving mutant changes behaviour that matters and notes detail-level or equivalent
+  survivors in one line, REAL vs THEORETICAL, reply and resolve every thread, the circuit breaker) and
+  `steward-merge` (the merge-readiness list, squash with `--match-head-commit`, no stacks, cancel red runs).
 - The generic rule text of DESIGN §8 for these skills, each rule with its reason and the owner's quote.
 - Codex differences only in paragraphs labelled "Codex:"; Orca specifics only in paragraphs labelled
   "Orca:".
@@ -300,7 +306,8 @@ intervals, kill and re-arm.
 - No skill names `orca` or `orca-ide` outside an "Orca:" paragraph, and no skill contains a FreightClaims
   term, so the skills are identical in both modes and across projects.
 - `install` links the skills idempotently into both directories.
-- The PR lists every §8 rule for these skills and where it landed, for the owner to check.
+- The PR lists every §8 rule for these skills and where it landed, for the owner to check. No skill
+  carries the superseded rule that every surviving mutant needs a pinning test.
 
 **Tests:** a skills lint (frontmatter, size, command existence, forbidden terms) and an install test with
 a temporary `HOME`.

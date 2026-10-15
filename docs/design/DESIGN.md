@@ -69,8 +69,8 @@ orchestration and orca-cli are today.
 | `steward` | Entry point and owner-rules digest: who is root, what authority it has, what to load next, and how to read project rules (`steward rules`). | Session start as root or lane in a steward project; after compaction. |
 | `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
-| `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
-| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR> --comment` (Codex: `$code-review`). Gates verify rather than redo and mutate rather than read; REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub returns 422. | Dispatching or running a gate; reading a verdict. |
+| `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
+| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR> --comment` (Codex: `$code-review`). Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub returns 422. | Dispatching or running a gate; reading a verdict. |
 | `steward-merge` | Merge readiness, `steward pregate`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
@@ -79,7 +79,7 @@ orchestration and orca-cli are today.
 | `steward-portability` | Handoff and resume, the lease, Syncthing rules, secrets (§6), and MCP sets per role and elevation (§7). | Moving between machines; a lease refusal; secret setup. |
 | `steward-cleanup` | Retire every worker_done in the same turn (`steward lane retire`); worktree, process and container safety; RAM budget; sweeps. | worker_done, merge, sweep, shutdown. |
 | `steward-memory` | Memory hygiene. A generic rule goes into a skill PR, a project fact into project memory, an owner ruling into `steward decide`. One fact per note, hubs, index size limits, supersession. | Saving or reorganising memory. |
-| `steward-engineering` | Engineering lessons (probes, mutation hygiene, guards, profiling) and per-tool trap references (git, GitHub API, Actions, zsh, TypeScript, Vitest, Postgres, Orca browser). | Lanes debugging, testing or reviewing. |
+| `steward-engineering` | Engineering lessons (probes, mutation hygiene with survivors judged by the test-worth rule in §8, guards, profiling) and per-tool trap references (git, GitHub API, Actions, zsh, TypeScript, Vitest, Postgres, Orca browser). | Lanes debugging, testing or reviewing. |
 
 **How project rules plug in, without forking the skills:**
 1. One small `project.toml` per project names its repos, CI job names, staging and production commands,
@@ -768,6 +768,25 @@ Generic rules become skill text: one line, its reason, and the owner's quote whe
 also seeded as `decision` events with scope `generic`, so the viewer shows them with their dates. The
 full classification of all 166 notes is in the memory inventory.
 
+**Superseded rules do not carry over.** The old gate rule that every surviving mutant must be killed by a
+pinning test (every arm, bound and specificity level, with a silent arm read as compensation) is replaced
+by the test-worth rule below (owner, 2026-10-15). Any memory note or script text that still says it is
+imported as a superseded `decision`, never as skill text.
+
+**Test worth (authors and gates).** A test is needed only when all six hold:
+1. it protects behaviour that a user, an integration or an owner or security rule depends on, not an
+   implementation detail (private structure, call order, free wording); guard tests for owner and security
+   rules count;
+2. it fails when that behaviour breaks, verified by mutation;
+3. no cheaper layer (types, lint, a faster unit test) already catches it: one end-to-end path per user
+   journey, with edge cases tested lower down;
+4. its catch value outweighs its CPU, flake and upkeep cost;
+5. it tests our code, not a mock or the framework;
+6. it is deterministic.
+
+"i wouldnt be surprised if so many of our tests are garbage"; "what are the correct rules to judge a test
+by if a specific test is even needed?"
+
 **steward / steward-coordinator**
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"
@@ -802,6 +821,7 @@ full classification of all 166 notes is in the memory inventory.
 - Check the inbox at every checkpoint. Send one truthful worker_done. Stop every process you start. Bank
   evidence as you go.
 - Revalidate every finding; never report an outcome more definite than what is known.
+- Add only tests that meet all six test-worth criteria, and delete tests that fail them in code you touch.
 - Every PR links an issue; `Closes` only when fully resolved, otherwise `Refs`. "btw every PR needs to have a linked Issue"
 - No local paths on GitHub; attach files with `gh --attach`. "never mention files on local disk, if the file doesn't exist, attach the file"
 - No AI attribution anywhere, whatever a harness reminder says. "that is a big no no. Never have this! No AI attribution anywhere ever."
@@ -810,7 +830,9 @@ full classification of all 166 notes is in the memory inventory.
 **steward-gate**
 - A gate is a fresh independent worker running `/code-review high <PR> --comment` on the exact head.
 - Gates verify, not redo. "Why is pr1847-gate lane retesting the same shit the other idiot passed before"
-- Gates mutate, not read: delete each fix and name the test that fails.
+- Gates mutate, not read: delete each fix and name the test that fails. A surviving mutant needs a new
+  test only when it changes behaviour under test-worth criterion 1. A detail-level or equivalent survivor
+  gets a one-line note in the gate summary, never a pinning test and never a REAL finding.
 - Fix every REAL finding at any severity. A THEORETICAL finding gets a reply and is resolved. Only the owner defers. "every valid finding from now on, we have no time pressure anymore"
 - Reply, then resolve, every thread; recount with pagination before merging. "comment on ALL review threads and always keep them resolved"
 - Read a verdict's evidence and the diff, not its severity. "gate it up to the point where you can merge it theoretically. but don't merge even if ready."

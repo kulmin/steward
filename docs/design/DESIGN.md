@@ -1,9 +1,19 @@
 # Portable workflow: skills, one CLI, and work state that syncs per project
 
-This is a design only, written 2026-10-15. Nothing has been moved, installed or changed. The working name for the tool and the
-skill family is **`steward`** (open question 1). The inventories behind this design are in this folder:
-`INVENTORY-tooling.md` (every bin/ script), `INVENTORY-memory.md` (all 166 memory notes, classified) and
-`INVENTORY-orca-codex-layout.md` (Orca, Codex, the codex-monitors plugin, and ~/Projects today).
+**Accepted design**, 2026-10-15. The owner accepted it with *"kulmin/steward are right and you decide the rest
+with start now"*: every question in §10 took its recommended default, and the owner's later feedback is folded
+in (environment detection and two dispatch backends in §2, rule snippets in §1, the project-root model in §5).
+The tool and the skill family are named **`steward`**. The phase 1 build order is in
+[`docs/plan/PHASE-1.md`](../plan/PHASE-1.md).
+
+*"Let's use this workflow to develop the workflow (steward)"*: steward is built with the workflow it describes.
+Every change starts with an issue, one PR per issue, an independent gate (`/code-review high` on the exact head)
+passes before any merge, and the coordinator merges. As each slice lands, the steward project itself becomes
+its first user.
+
+The inventories behind this design (every FreightClaims `bin/` script, all 166 memory notes classified, and
+the Orca, Codex and `~/Projects` layout as it was) were written during the FreightClaims workflow redesign and
+are not part of this repo.
 
 ## What changes for the owner
 
@@ -29,10 +39,20 @@ skill family is **`steward`** (open question 1). The inventories behind this des
 - **The tooling records state, not root's memory.** Dispatch, worker_done, retirement, pushes, CI,
   gates, merges, expectations and monitor alerts are recorded automatically. Root records only
   judgement: notes, decisions and questions.
+- **It works with or without Orca.** `steward doctor` detects Orca, the agent (Claude or Codex) and the
+  role (coordinator or lane). Lanes dispatch through Orca when it is reachable, and otherwise through
+  steward-made git worktrees running headless `claude -p` or `codex exec`. The skills and commands are
+  the same in both modes (§2).
+- **Project rules reach every brief.** A project's rule snippets, such as FreightClaims' "touch it, move it"
+  authorization rule, are appended to every author and gate brief automatically (§1).
+- **The project root is the coordinator's home.** The Orca project is the synced, non-git project folder
+  where the coordinator runs. Each code repo under `src/` is registered in Orca only as a source of lane
+  worktrees (§5).
 - **Every FreightClaims rule carries over.** Generic rules become skill text with your verbatim quotes;
   FreightClaims facts stay project-scoped.
-- **Nothing changes during the v1.1.5 release.** The plan is to build and shadow first, switch the
-  coordinator between releases, and move folders only when you say go (the folder change is on hold).
+- **FreightClaims keeps today's workflow until the switch.** The plan is to build and shadow first, switch
+  the coordinator between releases, and move folders only when you say go (the FreightClaims folder change
+  is on hold). Steward's own project uses the new layout from the start.
 
 ---
 
@@ -66,11 +86,20 @@ orchestration and orca-cli are today.
 2. Project owner rulings are `decision` events with scope `project`. `steward rules` prints the active ones
    with quotes and dates, and the `steward` skill has root and lanes run it at start.
 3. Project facts stay in the agent's project memory, which moves into the project tree so it syncs
-   (§6.4). `steward memory export` renders the facts for Codex (open question 5).
+   (§6.4). `steward memory export` renders the facts for Codex (decision 5).
 4. A repo's `AGENTS.md` stays that repo's own contract for commits and PRs, and both agents load it natively.
 5. Project-specific procedures (FreightClaims production, ZITADEL, the legacy levers) become a **project
    skill** in the project's ops repo (`.agents/skills/freightclaims-ops/`), which both agents discover
    per repo. The generic skills never mention FreightClaims.
+6. **Rule snippets are appended to every author and gate brief.** A project keeps short, self-contained rule
+   texts in `<project>/rules/<name>.md`, and `project.toml` lists which apply to which lane kinds
+   (`[rules] author = ["touch-it-move-it"]`, `gate = ["touch-it-move-it"]`). `steward lane start` appends
+   them, in order and verbatim, after the brief and the lane contract. It records their hashes on the
+   `lane.started` event, so the viewer shows which rules a lane was given. A missing snippet refuses the
+   dispatch. Example: FreightClaims' "touch it, move it" rule says that a lane changing a controller method
+   moves that method's authorization checks into the service and lowers the ratchet count in the same
+   PR, and that gates verify the count fell for each touched method. The rule belongs in the snippet; the
+   generic skills only say "follow the project rules appended to your brief".
 
 **Claude first, Codex parity.** Both agents use the same SKILL.md files. The differences are confined to
 labelled "Codex:" paragraphs: the review command is `$code-review`; model choice goes through
@@ -87,12 +116,13 @@ Node was rejected because `node:sqlite` is newer and less settled than Python's 
 creep. Go and Rust were rejected because they need a build per platform and slow iteration; they are
 worth revisiting only if startup time matters. External tools it calls: `git`, `gh` (only for its auth
 token), `orca-ide` or `$ORCA_CLI_COMMAND` (never bare `orca` on Linux), `docker` (cleanup checks),
-`secret-tool` or `keepassxc-cli` (§6.5), and Syncthing's local REST API (handoff).
+`claude` or `codex` and optionally `tmux` (the plain dispatch backend), `secret-tool` or `keepassxc-cli` (§6.5), and Syncthing's local REST API (handoff).
 
-**Fresh machine install, one command** (the repo is git-hosted, private):
+**Fresh machine install, one command.** The repo is `kulmin/steward` (private). Steward is itself a steward
+project, so its checkout sits under its project root like any other code repo (§5):
 
 ```sh
-git clone git@github.com:<owner>/steward ~/Projects/<owner>/steward && ~/Projects/<owner>/steward/install
+git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Projects/steward/src/steward/install
 ```
 
 `install` is idempotent and does six things:
@@ -105,15 +135,16 @@ git clone git@github.com:<owner>/steward ~/Projects/<owner>/steward && ~/Project
 
 Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
 
-**Project resolution.** Lanes run in Orca worktrees far from the project, so the tool looks for the
-project in this order:
+**Project resolution.** The coordinator runs in the project root. Lanes run in worktrees far from it, so
+the tool looks for the project in this order:
 1. `--project`.
 2. `$STEWARD_PROJECT`.
-3. The git remote of the cwd, matched against `~/.config/steward/projects.toml` (slug → project root).
-4. Walking up from the cwd to a `project.toml`.
+3. Walking up from the cwd to a `project.toml` (the coordinator's case).
+4. The git remote of the cwd, matched against `~/.config/steward/projects.toml` (slug → project root).
 
 **Configuration.** `project.toml` holds the static project config:
-- repos: GitHub slug, role, remote, Orca repo id, default branch, setup command;
+- repos: GitHub slug, role, remote, Orca repo name (`orca_repo`), default branch, setup command;
+- the dispatch backend (`auto`, `orca` or `plain`) and the rule snippets per lane kind (§1);
 - CI job names, and Codex and gate bot names;
 - RAM alert thresholds;
 - watcher commands;
@@ -123,16 +154,47 @@ project in this order:
 Host-wide items (heavy slots, dev-stack locks) live under `~/.local/state/steward/` because RAM belongs
 to a host, not a project. Everything that changes over time is an event (§3).
 
+**Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
+- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
+  whether it is reachable (a read-only `worker-list` call that answers), and whether this process runs in an
+  Orca terminal (`ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set).
+- **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (its thread variables are set), else none.
+- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd or the Orca terminal handle matches a live
+  lane's recorded worktree or terminal; the coordinator when the cwd is the project root; otherwise
+  unknown. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
+  that Codex workers inherit them).
+- **Backend:** the dispatch backend chosen below, and why.
+
+**Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
+They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` and
+`ack` (coordinator side), `report` and `ask` (lane side), `reply`, `alive` and `stop`.
+
+| | Orca backend | Plain backend |
+| --- | --- | --- |
+| Worktree | `worker-start --repo name:<orca repo>` creates it in Orca's managed directory | steward runs `git worktree add` under `~/.local/share/steward/worktrees/<project>/<lane>` (machine-local) |
+| Agent | the Orca worker terminal | headless `claude -p` or `codex exec`, given the brief on stdin, in a tmux session `steward-<lane>`, or as a background process with a log file when tmux is absent |
+| Lane → coordinator (`done`, `ask`, `heartbeat`, `escalate`) | Orca orchestration messages | events in steward's own log; `steward lane ask` waits for the matching `lane.reply` event |
+| Coordinator → lane (`send`) | Orca terminal send or durable message | a `lane.message` event the lane reads at its next checkpoint (`steward lane check`); a headless agent cannot be interrupted |
+| Liveness | Orca worker list | the tmux session or PID, plus the last heartbeat |
+
+- **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
+  the coordinator runs in an Orca terminal and Orca is reachable, and plain otherwise. A lane keeps the
+  backend recorded on its `lane.started` event for its whole life.
+- **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
+  modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
+  module, which is also the only place the Orca CLI's version drift can break.
+- Lane ids are Orca dispatch ids under Orca, and steward-made ULIDs (`lane_<ulid>`) under the plain backend.
+
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble, calls `orca-ide orchestration worker-start`, and records ctx, task, terminal, worktree and model. |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1), starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records ctx, task, terminal, worktree, model and backend. |
 | re-dispatching after a reboot or move | `steward lane redispatch <old ctx>`: the stored brief + resume preamble, on the lane's pushed branch |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <ctx>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
-| `orca_inbox_monitor.py` | `steward watch inbox` |
+| `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
 | `drain.py`, `show_msgs.py` | `steward inbox drain [--ack <delivery>]` |
 | `lane_stall_monitor.py` (+ the unpushed-commit check from `lane_watch.py`) | `steward watch lanes` |
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
@@ -152,6 +214,7 @@ scripts move to the project skill and plugins.
 | `prod_watch/pwlib.py` runner (ALERT/CLEAR/EVENT with state) | `steward watch checks <group>`: a generic check runner. The FreightClaims checks (health, api, signin, inbound, outbound, jobs, forms, takein, plus a new containers check) become project plugins declared in `project.toml`. |
 | `prod-legacy.sh`, `zitadel-mail.sh`, `prod_ro.sh`, `launch-oneshot-*` | Stay FreightClaims-only, in the project skill. The finished one-offs (`identity_watch`, `smtp_flush_watch`, `watch-runs`, `report_window_check`, `pr_watch`, `lane_watch`) are archived, not ported. |
 | `~/.codex/config.toml` `[mcp_servers]`, `~/.claude.json` `mcpServers` (global, inherited by every lane) | `steward mcp list\|render\|elevate`, `steward launch --role <r> -- <agent …>`, `steward root`, `steward secret header <entry>` (§7) |
+| worker_done, ask and heartbeat through `orca orchestration` | `steward lane done\|ask\|heartbeat\|escalate\|check` (either backend) |
 | — | `steward init`, `doctor`, `backup`, `search <text>` (FTS5), `view`, `import freightclaims`, `lease`, `handoff`, `resume` |
 
 **Monitor protocol.** It is compatible with both the Claude Monitor and Codex `$monitors`. Each
@@ -223,8 +286,9 @@ merged. **So the database is never synced.**
 repos(id PK, slug, role /*primary|submodule|ops|reference*/, path, remote, orca_repo_id, default_branch, watch)
 runs(run_id PK, host, coordinator_handle, agent, started_at, ended_at)
 lanes(dispatch_id PK, task_id, run_id, host, name, kind /*author|gate|accept|investigate|design|ops*/,
-      repo_id, pr, issue, release, spec_blob, base_ref, branch, worktree_path, terminal_handle, agent, model,
-      effort, status /*starting|running|asked|done|failed|parked|retired*/, outcome, summary, report_id,
+      repo_id, pr, issue, release, spec_blob, rules JSON, base_ref, branch, worktree_path, terminal_handle,
+      backend /*orca|plain*/, agent, model, effort,
+      status /*starting|running|asked|done|failed|parked|retired*/, outcome, summary, report_id,
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
@@ -313,18 +377,34 @@ The viewer is started by hand (`steward view` prints the URL) or as an optional 
 user unit. Each machine runs its own viewer on its own cache, so the viewer works on any synced machine,
 including one that does not hold the lease. `--all` serves a project index from
 `~/.config/steward/projects.toml`. A later, opt-in write mode could let the owner answer questions from
-the page (open question 7); its answers would be events written by the viewer's host.
+the page (decision 7: v2); its answers would be events written by the viewer's host.
 
-## 5. Project layout under ~/Projects (designed; ON HOLD)
+## 5. Project layout under ~/Projects
+
+**The project root is the Orca project and the coordinator's home.** The owner: *"The main entry point of a
+project in orca is for the coordinator under our workflow. The coordinator doesn't need to be in a git repo
+as working dir"*. So:
+- The **Orca project** is the synced, non-git project root (`~/Projects/<project>`). The coordinator session
+  runs there, reads `project.toml` and writes the state.
+- Each code repo under `src/<repo>` is registered as **its own Orca repo** (e.g. `steward-src` for
+  `~/Projects/steward/src/steward`), purely as the source of lane worktrees: `worker-start --repo
+  name:<repo>`. `project.toml` records the name as each repo's `orca_repo`.
+- The coordinator never needs a git working directory, and the project root holds no code.
+
+Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder
+change is ON HOLD):
 
 ```
 ~/Projects/                                  # Syncthing folder (its own .stignore, §6.3)
   .stignore
   .vault/agents.kdbx                         # agent-readable secrets, encrypted (§6.5)
-  <owner>/steward/                           # the tool + skills repo   (git; NOT synced)
+  steward/                                   # the steward project (Orca project; not git)
+    project.toml, state/, memory/            #   synced, as below
+    src/steward/                             #   the tool + skills repo, Orca repo "steward-src" (git; NOT synced)
   CargoClaimSolutions/                       # org
-    freightclaims/                           # one steward project
+    freightclaims/                           # one steward project = the Orca project; the coordinator runs here
       project.toml                           # static project config     (synced; edited only by the lease holder)
+      rules/                                 # rule snippets for briefs  (synced, §1)
       state/log/<host-id>/*.jsonl            # event logs                (synced)
       state/blobs/                           # content-addressed blobs   (synced)
       memory/                                # Claude project memory     (synced; symlinked, §6.4)
@@ -343,14 +423,14 @@ the page (open question 7); its answers would be events written by the viewer's 
 - **Worktrees.** Orca's `workspaceDir` is global (`~/orca/workspaces`, nested by repo name) and has no
   per-repo setting today. Worktrees therefore stay in Orca's managed directory, which is outside
   `~/Projects` and machine-local, and the cache records their paths. Nesting them under a project needs a
-  per-project Orca setting (open question 9); if that ever lands, the project's `workspaces/` is
+  per-project Orca setting (decision 9: not now); if that ever lands, the project's `workspaces/` is
   Syncthing-ignored.
 - **Multi-repo projects.** Each repo has a `repos` entry in `project.toml`. The GitHub watcher polls every
   `watch=true` repo in one GraphQL batch, and PR keys are `(repo, number)`. Receipts may span repos: an
   auth fix ships in a platform release through the submodule bump. Each repo's `setup` command (for
   example `git submodule update --init && pnpm install`) runs on lane start and on resume.
 - **Customer data stays machine-local.** The legacy production dump's MANIFEST says the data must never
-  leave the machine, so it goes under `local/`, which is never synced (open question 13).
+  leave the machine, so it goes under `local/`, which is never synced (decision 13).
 - **Migration plan for FreightClaims, for when the owner says go:**
   1. Run `steward handoff` to reach a clean point: no live lanes, inbox empty, monitors stopped.
   2. Move the folders:
@@ -359,7 +439,8 @@ the page (open question 7); its answers would be events written by the viewer's 
      - the legacy repos → `references/legacy/`;
      - `knowledgebase` → `references/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
-  3. Re-point the Orca repo registrations (`path`) and the Codex project trust entries. Then **move the
+  3. Make `freightclaims/` the Orca project, re-register each `src/` checkout as its own Orca repo, and
+     re-point the Codex project trust entries. Then **move the
      Claude memory directory** into `freightclaims/memory/` and symlink it from the new path-derived
      slug in `~/.claude/projects/` (§6.4). Verify recall.
   4. Change Syncthing: create the `~/Projects` folder with its `.stignore`, and keep `/Projects` excluded
@@ -433,25 +514,29 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 (?d)**/target
 (?d)**/.venv
 (?d)**/__pycache__
-*/*/src
-*/*/ops
-*/*/local
-*/*/workspaces
-*/steward
 **/*.db-wal
 **/*.db-shm
+// one block per registered project, generated from ~/.config/steward/projects.toml
+/steward/src
+/steward/local
+/CargoClaimSolutions/freightclaims/src
+/CargoClaimSolutions/freightclaims/ops
+/CargoClaimSolutions/freightclaims/local
 // 2. nested includes LAST
 ```
 
-The `src`, `ops` and tool checkouts are not synced, because code moves by git; syncing a live `.git`
-directory risks a torn index. `doctor` checks that the ignore file matches the template, warns on any
-`.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's
-memory limit (the 2 GB cap already set on this host).
+The `src` and `ops` checkouts (the tool's own checkout included) are not synced, because code moves by git;
+syncing a live `.git` directory risks a torn index. Projects sit at different depths, so the exclusions are
+anchored per project rather than written as depth wildcards: a bare `**/src` would also drop the `src`
+folders of the synced legacy references. `steward init` adds a new project's block.
+`doctor` checks that the ignore file matches the template, warns on any `.sync-conflict-` file in
+`state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory limit (the 2 GB cap
+already set on this host).
 
 ### 6.4 Memory and agent state
 
 - **Claude project memory moves into the project tree** (`<project>/memory/`), so it syncs.
-  `~/.claude/projects/<path-slug>/memory` becomes a symlink that `install` and `resume` create. Phase 1
+  `~/.claude/projects/<path-slug>/memory` becomes a symlink that `install` and `resume` create. Phase 1b
   must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind mount).
   Only the lease holder's root writes memory. Lanes on other machines never run, because handoff requires
   them to be finished.
@@ -477,7 +562,7 @@ its CLI is installed on this host today. The current Secret Service provider is 
   only the `agents` group. gnome-keyring's secrets component must stop owning `org.freedesktop.secrets`,
   because only one provider can own it. Entries carry the same attributes as today, for example
   `service=freightclaims-e2e environment=staging purpose=legacy-canonical-comparison`. Existing
-  `secret-tool lookup …` calls then keep working unchanged; phase 1 verifies this on that exact entry,
+  `secret-tool lookup …` calls then keep working unchanged; phase 1b verifies this on that exact entry,
   including the known ambiguity where two items match.
 - **Headless fallback: `keepassxc-cli`.**
   - Reading is `keepassxc-cli show -s -a password -k <keyfile> <vault> <entry>`, with the vault password
@@ -618,7 +703,7 @@ How to handle it flexible?"*
      pre-launched agent: it writes `.claude/settings.local.json` (`disableClaudeAiConnectors`,
      `allowedMcpServers`, `enabledMcpjsonServers`) plus a generated `.mcp.json` into the worktree, and
      writes `.codex/config.toml` (a trusted project layer), before `worker-start --worktree path:<p>`. A
-     phase 1 spike decides between the two.
+     phase 1b spike decides between the two.
 5. **Tokens are never in config files.**
    - A stdio server is wrapped: `command = "steward"`,
      `args = ["secret","run","--env","DOKPLOY_API_KEY=agents/freightclaims/dokploy-staging","--","npx","@dokploy/mcp"]`.
@@ -661,7 +746,7 @@ How to handle it flexible?"*
 
 Generic rules become skill text: one line, its reason, and the owner's quote where one exists. They are
 also seeded as `decision` events with scope `generic`, so the viewer shows them with their dates. The
-full classification of all 166 notes is in `INVENTORY-memory.md`.
+full classification of all 166 notes is in the memory inventory.
 
 **steward / steward-coordinator**
 - Root decides end to end and stops only for production, legacy source data, shared identity or
@@ -684,6 +769,8 @@ full classification of all 166 notes is in `INVENTORY-memory.md`.
 - Simplify rather than file: fix or delete, and never file against code with no future. "move towards simplification always."
 - A new task is a new dispatch; terminal send only steers a live dispatch. "after worker_done you start new ones, never reuse lanes / workers"
 - Before dispatching, check for a LIVE lane on the PR.
+- Every author and gate brief carries the project's rule snippets; `steward lane start` appends them and
+  gates verify them. "yes adopt this rule now" (the owner, adopting "touch it, move it")
 - Brief the property, not the mechanism. Verify a relayed finding before amplifying it.
 - Every instruction gets an outcome check with a deadline. "not read and acknowledged, but they actually do what you expect them to do in a reasonable time."
 - Judgement work runs on the latest Opus at high effort. Fable is hard-blocked unless the owner names it. "Fable gets a hard block, remove it everywhere"
@@ -751,7 +838,7 @@ The tool-specific notes (git, GitHub API and Actions, Orca, zsh, TypeScript, Vit
 sanitize-html, ClamAV, S3/R2, Dokploy, ZITADEL) become `steward-engineering/references/<tool>.md`.
 **The FreightClaims facts** (45 notes) stay in the project memory and the `freightclaims-ops` skill. Those
 include rulings such as "we never switch back to aws, that is not an option" and "only one mechanism.
-ever.". The 19 mixed notes split as listed in `INVENTORY-memory.md` §D.
+ever.". The 19 mixed notes split as the memory inventory lists.
 
 Memory defects found (to fix during the switch, not now):
 - `state-audit-after-compaction` is unreachable from the index and every hub.
@@ -763,15 +850,16 @@ Memory defects found (to fix during the switch, not now):
 
 | Phase | What | Exit condition |
 | --- | --- | --- |
-| 0 | This design; the owner answers §10. | Owner OK. |
-| 1. Build | The tool repo: CLI, event log, cache, viewer, lease, handoff and resume, the `secret` group, skills (generic text from §8), and tests against fixtures (a fake `gh`, a fake `orca-ide`, a fake Syncthing API). Lanes build it in their own worktrees; it is light on RAM. Spikes:<br>• Claude memory through a symlink<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events<br>• `--strict-mcp-config` vs claude.ai connectors<br>• a Codex profile file with `mcp_servers`<br>• Orca dispatch into a pre-launched agent terminal (§7) Logs live at an interim path, `~/.local/share/steward/freightclaims/state/`, because the folder change is on hold. | Tests green; `doctor` passes on an empty project; the three spikes have answers. |
+| 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
+| 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
+| 1b. Portability and safety | The lease, `handoff` and `resume`, the `secret` group, MCP rendering and `steward launch`, the GitHub watcher, `pregate` and `gate record`, the generic check runner with the FreightClaims plugins. Spikes:<br>• Claude memory through a symlink<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events<br>• `--strict-mcp-config` vs claude.ai connectors<br>• a Codex profile file with `mcp_servers`<br>• Orca dispatch into a pre-launched agent terminal (§7)<br>FreightClaims logs live at an interim path, `~/.local/share/steward/freightclaims/state/`, because its folder change is on hold. | Tests green; the spikes have answers. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
 | 4b. Second machine | Install on a second machine. The KeePassXC vault and key file go there, and the Syncthing `~/Projects` folder is set up with its `.stignore` (a scratch project only until phase 6). Rehearse `handoff` → `resume` → dispatch → `handoff` back. | Round trip with no lost lane, receipt or secret. |
 | 5. Codex parity | A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers under `$monitors`, re-armed at most every 30 minutes. Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• `$code-review` gates | Dispatch → gate → merge → receipt on Codex. |
 | 6. Folder change | Owner go only; the §5 plan; then the FreightClaims project joins the `~/Projects` sync. | `doctor` is clean in the new tree; memory recall verified on both machines. |
-| 7. Second project | Adopt one other project (e.g. ensombl-auth). | No FreightClaims strings needed. |
+| 7. Second project | Adopt ensombl-auth (decision 12). | No FreightClaims strings needed. |
 
 **Must keep working during the v1.1.5 and v1.1.6 releases:**
 - every file and script under `~/freightclaims`;
@@ -809,33 +897,56 @@ Memory defects found (to fix during the switch, not now):
 - *Replacing gnome-keyring* breaks other apps' stored secrets → migrate their items into KeePassXC (into
   personal or agent groups) before switching the provider. Phase 4b, on the owner's go.
 
-## 10. Open questions for the owner (each with a recommended default)
+## 10. Decisions
 
-1. **Name** for the tool and skills? Default: `steward` (`steward lane start`, `steward-gate`).
-2. **Where the tool lives:** a private GitHub repo under your account, cloned to `~/Projects/<owner>/steward`? Default: yes, private.
-3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo (CAS by `git push --force-with-lease`)? Default: yes. The alternative is a single repo for all leases.
-4. **Attachments:** content-addressed blobs (synced), not inside any database? Default: yes.
-5. **Project facts:** keep Claude's auto-memory (moved into the project tree and symlinked), with an export for Codex? Default: yes. Owner rulings are also `decision` events.
-6. **Switch timing:** shadow during v1.1.6 and switch at the start of v1.1.7? Default: yes; never mid-release.
-7. **Viewer writes:** read-only only, or answering owner questions from the page? Default: read-only in v1; an answer form in v2.
-8. **Import depth:** import all text from `~/freightclaims` and keep its binaries, runtime and archive (8+ GB) as a read-only archive? Default: yes.
-9. **Worktree location:** keep Orca's global `~/orca/workspaces` (machine-local), or ask for a per-project Orca workspace setting? Default: keep it.
-10. **Codex monitors:** the installed `codex-monitors` plugin now, or the native-monitors fork later? Default: the plugin now.
-11. **FreightClaims production watchers:** port `prod_watch` into the generic check runner as project plugins in phase 1? Default: yes.
-12. **Second project** to prove portability? Default: ensombl-auth.
-13. **Customer data dumps:** keep them machine-local (`local/`, never synced), as the dump's MANIFEST says? Default: yes. Each machine that needs one fetches it again under the same rules.
-14. **Vault unlock:** key file or YubiKey as the second factor? Default: a key file per machine (works headless), with a YubiKey optional on desktops.
-15. **Replacing gnome-keyring** with KeePassXC as the Secret Service provider on this host? Default: yes, in phase 4b after migrating its items. Until then, steward's backend reads gnome-keyring through the same `secret-tool` interface.
-16. **Which secrets agents may read:** start the agent vault with the e2e staging login, the Resend admin key and the BWS access token only? Default: yes; anything else is added by you with `secret set`.
+The owner, 2026-10-15: *"kulmin/steward are right and you decide the rest with start now"*. Questions 1 to 19
+each took the recommended default. Decisions 20 to 22 come from the owner's feedback the same day.
 
-17. **The MCP catalog's first contents:** carry over `cloudflare`, `resend` and `dokploy` (split into staging and production entries, with production as `prod-write`), and drop `aws-mcp` (AWS has been retired) and `bluehost` unless you still use it? Default: yes.
-18. **claude.ai connectors** (Google Drive, Claude Docs) in lanes: off for every role, and on for the coordinator only when you list them? Default: off everywhere except a coordinator opt-in.
-19. **Production elevation:** does every `prod-*` MCP elevation need your explicit OK, or may root grant a read-only production elevation for at most one hour during an incident, in the spirit of the delegated production authority? Default: read-only for at most 1 h may be granted by root and is logged; anything that writes needs your OK.
+1. **Name:** `steward` (`steward lane start`, `steward-gate`).
+2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`
+   under its own project root (decision 22).
+3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, taken by CAS with
+   `git push --force-with-lease`. Steward's own project keeps its lease ref in `kulmin/steward`.
+4. **Attachments:** content-addressed blobs, synced, never inside a database.
+5. **Project facts:** Claude's auto-memory stays the store, moved into the project tree and symlinked, with
+   an export for Codex. Owner rulings are also `decision` events.
+6. **Switch timing:** shadow during v1.1.6 and switch at the start of v1.1.7; never mid-release.
+7. **Viewer writes:** read-only in v1; an answer form for owner questions in v2.
+8. **Import depth:** all text from `~/freightclaims` is imported; its binaries, runtime and archive (8+ GB)
+   stay as a read-only archive.
+9. **Worktree location:** Orca's global `~/orca/workspaces` (machine-local); no per-project Orca setting is
+   requested. The plain backend uses `~/.local/share/steward/worktrees/`.
+10. **Codex monitors:** the installed `codex-monitors` plugin now; the native-monitors fork later.
+11. **FreightClaims production watchers:** `prod_watch` is ported into the generic check runner as project
+    plugins, in phase 1b, so that they are ready before the shadow phase.
+12. **Second project:** ensombl-auth. Steward's own project is the first user, from phase 1.
+13. **Customer data dumps:** machine-local (`local/`, never synced), as the dump's MANIFEST says. Each machine
+    that needs one fetches it again under the same rules.
+14. **Vault unlock:** a key file per machine (works headless); a YubiKey is optional on desktops.
+15. **Replacing gnome-keyring** with KeePassXC as the Secret Service provider on this host: yes, in phase 4b
+    after migrating its items. Until then steward reads gnome-keyring through the same `secret-tool` interface.
+16. **Secrets agents may read:** the agent vault starts with the e2e staging login, the Resend admin key and
+    the BWS access token only. The owner adds anything else with `secret set`.
+17. **MCP catalog's first contents:** `cloudflare`, `resend` and `dokploy` (split into staging and production
+    entries, production as `prod-write`). `aws-mcp` is dropped because AWS has been retired, and `bluehost` is
+    dropped unless the owner says it is still used.
+18. **claude.ai connectors in lanes:** off for every role; on for the coordinator only when the owner lists
+    them.
+19. **Production elevation:** root may grant a read-only production elevation for at most one hour during an
+    incident, and it is logged. Anything that writes needs the owner's explicit OK.
+20. **Orca or not:** steward detects its environment (`steward doctor`: Orca present and reachable, Claude or
+    Codex, coordinator or lane) and dispatches through one `DispatchBackend` interface with two
+    implementations, Orca and plain. Skills and commands are identical in both modes (§2).
+21. **Project rules in briefs:** project rule snippets are appended to every author and gate brief, with
+    FreightClaims' "touch it, move it" authorization rule as the first one (§1).
+22. **Project root model:** the Orca project is the synced, non-git project root where the coordinator runs.
+    Each code repo under `src/<repo>` is registered as its own Orca repo (e.g. `steward-src`), only as the
+    source of lane worktrees. The same model applies to FreightClaims when its folder hold lifts (§5).
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that
-  server, gate lanes included. The value was not copied into any
-  report, and it is a candidate for the agent vault.
+  server, gate lanes included. The value was not copied into any report, and it is a candidate for the
+  agent vault.
 - The tooling has six worker-list parsers that disagree and three or four gate/CI classifiers that
   diverge, which explains past disagreements over whether a gate was present.
 - `pr-check-watch` polls GitHub every 15 s per PR, outside the single-poller budget.

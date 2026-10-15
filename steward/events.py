@@ -117,7 +117,12 @@ def append(
     lock = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
         hlc = latest_hlc(root)
+        # Both clocks (a repaired fragment's and the event's) first, so a clock that cannot advance refuses
+        # before the repair or any write changes anything.
+        first = hlc.tick(physical) if hlc else Hlc(physical, 0)
+        clocks = [first, first.tick(physical)]
         pending = []
         own = _newest(directory)
         if own is not None and (fragment := _repair(root, own)) is not None:
@@ -131,10 +136,8 @@ def append(
                 }
             )
         pending.append(event)
-        physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
         lines = []
-        for entry in pending:  # every clock first, so a clock that cannot advance refuses before any write
-            hlc = hlc.tick(physical) if hlc else Hlc(physical, 0)
+        for entry, hlc in zip(pending, clocks, strict=False):
             entry["hlc"] = str(hlc)
             lines.append((directory / f"{hlc.date()}.jsonl", _encode(entry)))
         for file, line in lines:

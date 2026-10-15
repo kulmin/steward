@@ -130,14 +130,22 @@ def test_a_clock_the_event_clock_cannot_encode_is_refused_before_writing(project
     assert events.log_files(project) == []
 
 
-def test_a_clock_at_its_largest_value_refuses_to_advance_before_writing(project):
-    # A synced log can end at the largest clock; one past it would be 14 digits and sort before it.
+def test_a_clock_at_its_largest_value_refuses_to_advance_before_changing_anything(project):
+    # A synced log can end at the largest clock; one past it would be 14 digits and sort before it. A dead
+    # writer's fragment stays where it is, since its log.fragment event could not be written either.
+    assert steward("note", "first", "--project", str(project)).returncode == 0
+    (own,) = events.log_files(project)
+    with own.open("ab") as file:
+        file.write(b'{"v":1,"id":"01DEAD"')
+    before = own.read_bytes()
     other = events.log_dir(project) / "other-0000"
     other.mkdir()
     (other / "2286-11-20.jsonl").write_bytes(b'{"id":"01A","hlc":"9999999999999-9999"}\n')
     with pytest.raises(ValueError, match="cannot advance"):
         events.append(project, "note", actor="root", environ=os.environ)
-    assert events.log_files(project) == [other / "2286-11-20.jsonl"]
+    assert own.read_bytes() == before
+    assert sorted(events.log_files(project)) == sorted([own, other / "2286-11-20.jsonl"])
+    assert not list((project / "state" / "blobs").rglob("*"))
 
 
 @pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=["nan", "infinity"])

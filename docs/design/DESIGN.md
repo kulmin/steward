@@ -136,10 +136,15 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 3. Registers the Codex plugin marketplace, from the phase that first ships a Codex plugin in this repo
    (phase 5, Codex parity); until then `install` skips this step and says so.
 4. Writes `~/Projects/.stignore` (§6.3) from every `project.toml` found under `~/Projects`, plus steward's
-   own block. This step comes before `init` and does not depend on it succeeding.
+   own block. This step comes before `init` and does not depend on it succeeding. It lands in phase 4b,
+   when `~/Projects` first syncs; until then `install` skips it and says so.
 5. Registers projects: `steward init ~/Projects/steward`, plus every other `project.toml` found under
    `~/Projects`. `init` registers an existing `project.toml` and writes a skeleton only when there is none
-   **and** the folder is not inside a Syncthing folder (no `.stfolder` marker in it or an ancestor). Inside
+   **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
+   directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
+   excludes it: a literal `/a/b` line naming the directory or an ancestor, or a literal single-name line
+   matching one of its path components, with no `!` include that could reach back in and no `#include`.
+   (This host's home folder excludes `/Projects` that way, so `~/Projects/steward` is not synced.) Inside
    a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
    machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
@@ -170,13 +175,18 @@ to a host, not a project. Everything that changes over time is an event (§3).
 - **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
   whether it is reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal (`ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set).
-- **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (its thread variables are set), else none.
+- **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
+  else none.
 - **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd or the Orca terminal handle matches a live
   lane's recorded worktree or terminal; the coordinator when the cwd is at or below the project root
   (for example `src/<repo>`) and the process is not a lane; otherwise unknown. Lane worktrees never sit under
   the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
   that Codex workers inherit them).
 - **Backend:** the dispatch backend chosen below, and why.
+
+Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
+Orca fails only when the chosen backend is Orca; an unknown role and a `project.toml` key this version does
+not know (a newer steward may have written it) warn.
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
 They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` and

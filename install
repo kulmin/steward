@@ -2,6 +2,7 @@
 """Install steward from this checkout. Idempotent: run it again after every `git pull`."""
 
 import os
+import subprocess
 import sys
 
 if sys.version_info < (3, 11):  # noqa: UP036 - the guard is for an older python3 on PATH
@@ -31,13 +32,19 @@ def link(source: str, target: str) -> bool:
 
 
 def main() -> int:
-    bin_dir = os.path.join(os.path.expanduser("~"), ".local", "bin")
+    home = os.path.expanduser("~")
+    bin_dir = os.path.join(home, ".local", "bin")
     if not link(os.path.join(CHECKOUT, "bin", "steward"), os.path.join(bin_dir, "steward")):
         return 1
     if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {bin_dir} is not on PATH; add it to run steward by name")
     print("skipped: Codex plugin marketplace (no Codex plugin until phase 5)")
-    return 0
+    print("skipped: ~/Projects/.stignore (written from phase 4b, when ~/Projects first syncs)", flush=True)
+    steward = os.path.join(CHECKOUT, "bin", "steward")
+    project = os.path.join(home, "Projects", "steward")
+    # A refused init (for example inside a Syncthing folder that has not synced yet) is reported, not fatal.
+    subprocess.run([steward, "init", project])
+    return subprocess.run([steward, "doctor", "--project", project]).returncode
 
 
 if __name__ == "__main__":

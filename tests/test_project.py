@@ -1,0 +1,64 @@
+import os
+import subprocess
+
+import pytest
+from helpers import steward
+
+from steward.project import ProjectError, resolve
+
+SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
+
+
+def make_project(path, slug=None):
+    path.mkdir(parents=True)
+    repo = f'[[repos]]\nname = "app"\nslug = "{slug}"\n' if slug else ""
+    (path / "project.toml").write_text(repo)
+    assert steward("init", str(path)).returncode == 0
+    return path
+
+
+def clone(path, url):
+    """A lane worktree far from any project root, recognisable only by its origin remote."""
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True)
+    return path
+
+
+@pytest.mark.parametrize("winner", SOURCES)
+def test_the_first_present_source_wins(tmp_path, winner):
+    """`winner` and every source below it point at different projects; `winner` decides."""
+    present = SOURCES[SOURCES.index(winner) :]
+    roots = {source: tmp_path / f"by-{source.strip('-').replace(' ', '-')}" for source in SOURCES}
+    make_project(roots["git remote"], slug="o/app")
+    cwd = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    if "cwd" in present:
+        make_project(roots["cwd"])
+        cwd = clone(roots["cwd"] / "src" / "app", "git@github.com:o/app.git")
+    flag = str(make_project(roots["--project"])) if "--project" in present else None
+    environ = dict(os.environ)
+    if "STEWARD_PROJECT" in present:
+        environ["STEWARD_PROJECT"] = str(make_project(roots["STEWARD_PROJECT"]))
+
+    resolution = resolve(flag, environ, cwd)
+    assert (resolution.root, resolution.source) == (roots[winner], winner)
+
+
+@pytest.mark.parametrize(
+    "url", ["git@github.com:O/App.git", "https://github.com/o/app", "ssh://git@github.com/o/app.git"]
+)
+def test_a_lane_worktree_resolves_by_its_github_remote(tmp_path, url):
+    root = make_project(tmp_path / "project", slug="o/app")
+    assert resolve(None, os.environ, clone(tmp_path / "worktree", url)).root == root
+
+
+def test_a_moved_project_resolves_at_its_new_root(tmp_path):
+    old = make_project(tmp_path / "old", slug="o/app")
+    new = old.rename(tmp_path / "new")
+    assert steward("init", str(new)).returncode == 0
+    assert resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git")).root == new
+
+
+def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_path):
+    root = make_project(tmp_path / "project")
+    with pytest.raises(ProjectError, match="STEWARD_PROJECT names"):
+        resolve(None, {**os.environ, "STEWARD_PROJECT": str(tmp_path / "typo")}, root)

@@ -6,12 +6,15 @@ import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from steward import __version__
+from steward import __version__, doctor, init
 
 
 @dataclass(frozen=True)
 class Command:
-    """One subcommand: `configure` adds its arguments, `run` executes it and returns the exit code."""
+    """One subcommand: `configure` adds its arguments, `run` executes it and returns the exit code.
+
+    `configure` must not add a global option such as `--project`: every subparser already has them.
+    """
 
     name: str
     help: str
@@ -20,11 +23,14 @@ class Command:
 
 
 # Every subcommand registers here; later slices append theirs.
-COMMANDS: list[Command] = []
+COMMANDS: list[Command] = [
+    Command("init", init.HELP, init.configure, init.run),
+    Command("doctor", doctor.HELP, doctor.configure, doctor.run),
+]
 
 
-def add_global_options(parser: argparse.ArgumentParser, default: object) -> None:
-    parser.add_argument("--project", metavar="<dir>", default=default, help="the project root to act on")
+def add_global_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--project", metavar="<dir>", help="the project root to act on")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,10 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run software projects with AI agents: lanes, watchers and per-project work state.",
     )
     parser.add_argument("--version", action="version", version=f"steward {__version__}")
-    add_global_options(parser, default=None)
-    # Global options parse after the subcommand too; SUPPRESS stops an absent one clobbering an earlier one.
-    global_options = argparse.ArgumentParser(add_help=False)
-    add_global_options(global_options, default=argparse.SUPPRESS)
+    add_global_options(parser)
+    # Global options parse after the subcommand too, where the last one given wins; SUPPRESS stops an
+    # absent one clobbering an earlier one.
+    global_options = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    add_global_options(global_options)
     subparsers = parser.add_subparsers(title="commands", dest="command", metavar="<command>", required=True)
     for command in COMMANDS:
         subparser = subparsers.add_parser(

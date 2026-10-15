@@ -1,15 +1,7 @@
-import subprocess
-from pathlib import Path
-
 import pytest
+from helpers import steward
 
 from steward import __version__, cli
-
-CHECKOUT = Path(__file__).resolve().parent.parent
-
-
-def steward(*args):
-    return subprocess.run([CHECKOUT / "bin" / "steward", *args], capture_output=True, text=True)
 
 
 def test_version():
@@ -53,8 +45,12 @@ def test_help_lists_registered_subcommands(frobnicate, capsys):
 
 @pytest.mark.parametrize(
     "argv",
-    [["--project", "/p", "frobnicate"], ["frobnicate", "--project", "/p"]],
-    ids=["before", "after"],
+    [
+        ["--project", "/p", "frobnicate"],
+        ["frobnicate", "--project", "/p"],
+        ["--project", "/before", "frobnicate", "--project", "/p"],
+    ],
+    ids=["before", "after", "both-last-wins"],
 )
 def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
     assert cli.main(argv) == 7

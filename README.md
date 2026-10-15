@@ -13,7 +13,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 ```
 
 `install` is idempotent: it links `~/.local/bin/steward` to `bin/steward` in this checkout and refuses, changing
-nothing, when that path exists and is not a symlink. Update with `git pull` followed by `install`.
+nothing, when that path exists and is not a symlink. It then runs `steward init ~/Projects/steward`, which
+creates or registers the project root, and ends with `steward doctor --project ~/Projects/steward`, whose
+exit code it returns. Update with `git pull` followed by `install`.
 
 ## Development
 

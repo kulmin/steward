@@ -2,6 +2,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -317,11 +318,12 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == head
 
 
-def test_a_gate_whose_setup_changes_a_tracked_file_refuses(lab):
-    lab.configure(setup="echo changed > README")
+@pytest.mark.parametrize("setup", ["echo changed > README", "git checkout --quiet --detach HEAD^"])
+def test_a_gate_whose_setup_changes_its_checkout_refuses(lab, setup):
+    lab.configure(setup=setup)
     head = git("rev-parse", "feature", cwd=lab.seed)
     result = lab.start("--kind", "gate", "--pr", "7", "--head", head)
-    assert result.returncode == 1 and "setup changed tracked files" in result.stderr
+    assert result.returncode == 1 and "setup changed the checkout" in result.stderr
     assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
 
 
@@ -353,6 +355,7 @@ def test_an_author_never_resets_an_existing_branch(lab):
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
     before = git("rev-parse", "feature", cwd=lab.seed)
+    git("config", "remote.pushDefault", "elsewhere", cwd=lab.source)  # a bare `git push` still goes to origin
     lab.set_behaviour(
         """
         git commit --quiet --allow-empty -m "fix round" && git push --quiet
@@ -469,6 +472,25 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
     if plant == "pointer":
         assert result.returncode == 1 and "inspect it by hand" in result.stderr
         assert os.path.isdir(worktree)
+
+
+def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    lab.wait(lambda: lab.call(1), what="the agent")
+    (supervisor,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
+    os.kill(supervisor["pid"], signal.SIGKILL)  # the agent lives on, orphaned, in the supervisor's group
+    lab.wait(lambda: not process.alive(supervisor["pid"], supervisor["pid_start"]), what="the supervisor")
+    assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 0
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 1
+
+
+def test_a_message_to_a_lane_that_never_had_a_session_is_refused(lab):
+    lane = lab.started("--kind", "author", "--agent", "codex")  # exits before any thread.started
+    lab.wait_kind(lane, "lane.exited")
+    sent = steward("lane", "send", lane, "--body", "lost?", cwd=lab.root)
+    assert sent.returncode == 1 and "session" in sent.stderr and "lane.message" not in lab.kinds(lane)
 
 
 def test_a_recorded_pid_whose_start_time_differs_is_never_signalled(lab):

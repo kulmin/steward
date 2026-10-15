@@ -32,6 +32,20 @@ ERRORS = (
     OSError,
     sqlite3.Error,
 )
+# Fields of lane.started that readers use as they are, so they never move to a blob.
+STARTED_INLINE = (
+    "lane",
+    "kind",
+    "repo",
+    "slug",
+    "head",
+    "base",
+    "branch",
+    "worktree",
+    "backend",
+    "agent",
+    "session",
+)
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 
 
@@ -201,9 +215,12 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise refuse(
             "lane.setup_failed", f"setup exited {code}", code=code, output=dispatch.output_ref(root, output)
         )
-    if args.kind == "gate" and dispatch.git("status", "--porcelain", "--untracked-files=no", cwd=worktree):
+    if args.kind == "gate" and (
+        dispatch.git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
+        or dispatch.git("rev-parse", "HEAD", cwd=worktree) != target.sha
+    ):
         dispatch.remove_worktree(source, worktree, None)
-        raise refuse("lane.refused", f"setup changed tracked files, so the tree is no longer {target.sha}")
+        raise refuse("lane.refused", f"setup changed the checkout, so the tree is no longer {target.sha}")
 
     mcp = dispatch.write_mcp_config(worktree)
     session = str(uuid.uuid4()) if agent == "claude" else None
@@ -224,32 +241,37 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     )
     brief = dispatch.compose(preamble, dispatch.CONTRACT, spec, *(text for _, text in rules))
     due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
-    lanes.append(
-        root,
-        lane,
-        "lane.started",
-        {
-            "lane": lane,
-            **refs,
-            "slug": repo.slug,
-            "head": target.sha,
-            "base": target.base,
-            "branch": target.branch,
-            "worktree": str(worktree),
-            "backend": chosen,
-            "agent": agent,
-            "model": args.model,
-            "effort": args.effort,
-            "session": session,
-            "argv": argv,
-            "spec": blobs.put(root, spec.encode()),
-            "brief": blobs.put(root, brief.encode()),
-            "rules": [{"name": name, "blob": blobs.put(root, text.encode())} for name, text in rules],
-            "due_at": due_at,
-        },
-        environ,
-        by="root",
-    )
+    try:
+        lanes.append(
+            root,
+            lane,
+            "lane.started",
+            {
+                "lane": lane,
+                **refs,
+                "slug": repo.slug,
+                "head": target.sha,
+                "base": target.base,
+                "branch": target.branch,
+                "worktree": str(worktree),
+                "backend": chosen,
+                "agent": agent,
+                "model": args.model,
+                "effort": args.effort,
+                "session": session,
+                "argv": blobs.put(root, json.dumps(argv).encode()),
+                "spec": blobs.put(root, spec.encode()),
+                "brief": blobs.put(root, brief.encode()),
+                "rules": [{"name": name, "blob": blobs.put(root, text.encode())} for name, text in rules],
+                "due_at": due_at,
+            },
+            environ,
+            by="root",
+            inline=STARTED_INLINE,
+        )
+    except EventError as error:  # too long even with its text in blobs: nothing may run without its record
+        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        raise refuse("lane.refused", str(error)) from None
     try:
         _backend(root, environ).start(lane)
     except Refused as error:

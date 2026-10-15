@@ -122,6 +122,7 @@ class Target:
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
     mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
+    local: str | None = None  # a fix round's local branch as checked, which the fast-forward must still find
 
 
 def resolve_target(
@@ -157,15 +158,14 @@ def resolve_target(
         holder = _worktree_holding(source, name)
         if holder:
             raise Refused(f"branch {name} of PR #{pr} is checked out in the worktree {holder}")
-        remote = f"refs/remotes/origin/{name}"
-        if has_ref(source, f"refs/heads/{name}") and (
-            subprocess.run(
-                ["git", "merge-base", "--is-ancestor", f"refs/heads/{name}", remote], cwd=source
-            ).returncode
-            != 0
+        remote = git("rev-parse", f"refs/remotes/origin/{name}", cwd=source)
+        local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
+        if (
+            local
+            and subprocess.run(["git", "merge-base", "--is-ancestor", local, remote], cwd=source).returncode
         ):
             raise Refused(f"the local branch {name} has commits that origin/{name} lacks; it is left as is")
-        return Target(git("rev-parse", remote, cwd=source), name, None, "pr-branch")
+        return Target(remote, name, None, "pr-branch", local)
     base = base or repo.default_branch
     git("check-ref-format", "--branch", base, cwd=source)
     git("check-ref-format", "--branch", branch, cwd=source)
@@ -194,20 +194,24 @@ def _worktree_holding(source: Path, branch: str) -> str | None:
 def add_worktree(source: Path, path: Path, target: Target) -> bool:
     """The plain backend's checkout: `git worktree add` at `path`. True when it created `target.branch`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    created = target.mode == "new-branch" or (
-        target.mode == "pr-branch" and not has_ref(source, f"refs/heads/{target.branch}")
-    )
+    created = target.mode == "new-branch" or (target.mode == "pr-branch" and target.local is None)
     if target.mode == "detached":
         git("worktree", "add", "--quiet", "--detach", str(path), target.sha, cwd=source)
     elif target.mode == "pr-branch":
-        # The local branch is absent or an ancestor of origin's (checked), so -B only fast-forwards it.
-        git("worktree", "add", "--quiet", "-B", target.branch, str(path), target.sha, cwd=source)
+        # A compare-and-swap from the local tip that was checked (or from none), so a commit that lands on
+        # the branch in between makes the start refuse instead of being reset away.
+        git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local or "0" * 40, cwd=source)
+        git("worktree", "add", "--quiet", str(path), target.branch, cwd=source)
     else:
         git("worktree", "add", "--quiet", "-b", target.branch, str(path), target.sha, cwd=source)
     if target.branch:
-        # `git push` from the lane then updates origin's branch of the same name.
-        git("config", f"branch.{target.branch}.remote", "origin", cwd=path)
-        git("config", f"branch.{target.branch}.merge", f"refs/heads/{target.branch}", cwd=path)
+        # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says.
+        for key, value in (
+            ("remote", "origin"),
+            ("pushRemote", "origin"),
+            ("merge", f"refs/heads/{target.branch}"),
+        ):
+            git("config", f"branch.{target.branch}.{key}", value, cwd=path)
     return created
 
 

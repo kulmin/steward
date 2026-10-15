@@ -45,10 +45,14 @@ def stop_group(pid: int | None, started: str | None, grace: float = 5.0) -> bool
     """End the process group the recorded process leads: SIGTERM, then, once the leader has ended or
     `grace` seconds passed, SIGKILL for whatever is left of the group.
 
-    Never signals a PID whose start time differs from the recorded one. True when it signalled anything.
+    Never signals a PID whose start time differs from the recorded one. A leader that is gone while its group
+    still has members (an agent orphaned by a killed supervisor) is still stopped: a PID is never reused while
+    a process group of that number exists, so the group can only be the recorded one's.
     """
-    if not alive(pid, started):
+    if not pid or not started:
         return False
+    if not alive(pid, started) and (start_time(pid) is not None or not _group_exists(pid)):
+        return False  # the PID is another process's now, or nothing of the group is left
     try:
         os.killpg(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -58,4 +62,14 @@ def stop_group(pid: int | None, started: str | None, grace: float = 5.0) -> bool
         time.sleep(0.05)
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL)
+    return True
+
+
+def _group_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     return True

@@ -219,8 +219,8 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   so the lane never stays on Orca's own branch and base. Both refuse when `<branch>` already exists (it
   may hold a retired lane's or the owner's local commits), so neither backend ever resets a branch. Then
   the repo's `setup` runs in the worktree, and a failure refuses the start and removes the worktree (and
-  the branch the start created). A gate whose `setup` changed a tracked file refuses the same way, since
-  its tree would no longer be `<sha>`. Under Orca the worktree is made with `orca-ide worktree create …
+  the branch the start created). A gate whose `setup` changed a tracked file or moved `HEAD` refuses the same
+  way, since its tree would no longer be `<sha>`. Under Orca the worktree is made with `orca-ide worktree create …
   --setup skip` and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked
   tree.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
@@ -287,7 +287,9 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   its process group never reaches the coordinator.
 - **Process identity.** Steward records the supervisor's PID together with its start time
   (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
-  signal, so a reused PID is treated as gone and never signalled; stopping signals the supervisor's
+  signal, so a reused PID is treated as gone and never signalled. A supervisor that died while its group
+  lives on (an orphaned agent) is still stopped through the group, since a PID is never reused while a
+  process group of that number exists; stopping signals the supervisor's
   process group.
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper

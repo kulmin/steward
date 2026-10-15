@@ -139,6 +139,8 @@ class PlainBackend(DispatchBackend):
                 )
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
+            if state.exited and not state.session:
+                raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
             if state.exited:
                 spawn(self.root, lane, self.environ, relaunch=True)
@@ -189,8 +191,8 @@ class PlainBackend(DispatchBackend):
     def mark_read(self, lane: str, ids: list[str], via: str) -> None:
         state = self._lane(lane)
         unread = [key for key in ids if key not in state.read]
-        if unread:
-            data = {"ids": unread, "via": via}
+        for start in range(0, len(unread), lanes.BATCH):  # bounded, so each event stays under 4 KB
+            data = {"ids": unread[start : start + lanes.BATCH], "via": via}
             lanes.append(self.root, lane, "lane.read", data, self.environ, by=lanes.actor(lane))
 
     def alive(self, lane: str) -> bool:
@@ -266,7 +268,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
     by = lanes.actor(lane)
     state = lanes.read(root, lane, environ)
     started = state.started
-    agent, argv = started["agent"], list(started["argv"])
+    agent, argv = started["agent"], json.loads(blobs.get(root, started["argv"]))
     if relaunch:
         with lanes.locked(root, lane, environ):
             state = lanes.read(root, lane, environ)
@@ -285,7 +287,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
             stdin = _resume(root, state, environ, code=code)
         if stdin is None:
             return 0
-        argv = relaunch_args(agent, list(started["argv"]), state.session)
+        argv = relaunch_args(agent, json.loads(blobs.get(root, started["argv"])), state.session)
 
 
 def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None) -> bytes | None:
@@ -308,7 +310,7 @@ def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | 
     if reason:
         lanes.append(root, state.id, "lane.exited", {"code": code, "reason": reason}, environ, by=by)
         return None
-    unread = deliverable
+    unread = deliverable[: lanes.BATCH]  # the rest follow on the next relaunch
     delivered = [message["id"] for message in unread]
     lanes.append(
         root, state.id, "lane.resumed", {"session": state.session, "delivered": delivered}, environ, by=by

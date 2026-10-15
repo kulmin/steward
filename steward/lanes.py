@@ -23,6 +23,7 @@ AGENT_KINDS = ("lane.heartbeat", "lane.ask", "lane.read", "lane.done", "lane.esc
 MESSAGE_KINDS = ("lane.reply", "lane.message")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
+BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
 
 
 def new_id(environ: Mapping[str, str]) -> str:
@@ -37,9 +38,13 @@ def actor(lane: str) -> str:
     return f"lane:{lane}"
 
 
-def append(root: Path, lane: str, kind: str, data: dict, environ: Mapping[str, str], *, by: str) -> dict:
+def append(
+    root: Path, lane: str, kind: str, data: dict, environ: Mapping[str, str], *, by: str, inline: tuple = ()
+) -> dict:
     """Write one event of `lane`. `by` is the actor: `root`, or `lane:<id>` (the lane and its supervisor)."""
-    return events.append(root, kind, actor=by, subject=subject(lane), data=data, environ=environ)
+    return events.append(
+        root, kind, actor=by, subject=subject(lane), data=data, environ=environ, inline=inline
+    )
 
 
 @dataclass

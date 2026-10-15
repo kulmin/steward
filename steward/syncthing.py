@@ -23,8 +23,8 @@ def synced(path: Path) -> bool:
 
 def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     try:
-        lines = (folder / ".stignore").read_text().splitlines()
-    except OSError:
+        lines = (folder / ".stignore").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
         return False
     excluded = False
     for line in lines:
@@ -33,8 +33,7 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
             continue
         if line.startswith("#include"):
             return False
-        include = line.startswith("!")
-        pattern, fold = _strip_prefixes(line.removeprefix("!"))
+        pattern, include, fold = _strip_prefixes(line)
         if include:
             if _may_reach(pattern, parts):
                 return False
@@ -43,12 +42,13 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     return excluded
 
 
-def _strip_prefixes(pattern: str) -> tuple[str, bool]:
-    fold = False
-    while pattern.startswith(("(?d)", "(?i)")):
-        fold = fold or pattern.startswith("(?i)")
-        pattern = pattern[4:]
-    return pattern, fold
+def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
+    """The pattern bare of its `!`, `(?i)` and `(?d)` prefixes, which Syncthing takes once each, any order."""
+    seen: set[str] = set()
+    while prefix := next((p for p in ("!", "(?i)", "(?d)") if p not in seen and pattern.startswith(p)), ""):
+        seen.add(prefix)
+        pattern = pattern.removeprefix(prefix)
+    return pattern, "!" in seen, "(?i)" in seen
 
 
 def _excludes(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:

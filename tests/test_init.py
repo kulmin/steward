@@ -82,6 +82,8 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
         ("/Proj*\n", True),
         ("/Projects\n!/Projects/steward/memory\n", True),
         ("/Projects\n!*.md\n", True),
+        ("/Projects\n(?i)!/projects/steward/project.toml\n", True),
+        ("/Projects\n# caf\xe9\n", True),
         ("#include more\n/Projects\n", True),
     ],
     ids=[
@@ -93,11 +95,14 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
         "wildcard-unproven",
         "include-reaches-back",
         "unanchored-include",
+        "include-after-a-prefix",
+        "undecodable",
         "include-file-unread",
     ],
 )
 def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignore, synced):
     (tmp_path / ".stfolder").mkdir()
     if stignore is not None:
-        (tmp_path / ".stignore").write_text(stignore)
+        # Latin-1 leaves ASCII as is and makes the `undecodable` case invalid UTF-8.
+        (tmp_path / ".stignore").write_text(stignore, encoding="latin-1")
     assert syncthing.synced(tmp_path / "Projects" / "steward") is synced

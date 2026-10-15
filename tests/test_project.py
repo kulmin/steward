@@ -62,3 +62,10 @@ def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_pat
     root = make_project(tmp_path / "project")
     with pytest.raises(ProjectError, match="STEWARD_PROJECT names"):
         resolve(None, {**os.environ, "STEWARD_PROJECT": str(tmp_path / "typo")}, root)
+
+
+def test_a_remote_registered_by_two_projects_is_ambiguous(tmp_path):
+    make_project(tmp_path / "one", slug="o/app")
+    make_project(tmp_path / "two", slug="o/app")
+    with pytest.raises(ProjectError, match="pass --project"):
+        resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git"))

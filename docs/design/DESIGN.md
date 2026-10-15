@@ -200,10 +200,12 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
   an author with `--pr N` (a fix round) checks out that PR's head branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
-  worktree); any other author fetches the remote's default branch (or `--base`) and gets a new branch from
-  the fetched SHA with `git worktree add -b <branch>`, never from the local checkout's branch, which may be
-  stale or on another branch. Then the repo's `setup` runs in the worktree, and a failure refuses the start
-  and removes the worktree. Under Orca the worktree is made with `orca-ide worktree create … --setup skip`
+  worktree); any other author fetches the remote's default branch (or `--base`) and puts the worktree on a
+  new `<branch>` at the fetched SHA, never at the local checkout's branch, which may be stale or on another
+  branch. Only the mechanism differs: plain creates the worktree there with `git worktree add -b <branch>
+  <path> <sha>`, and Orca, whose worktree already exists, runs `git checkout -B <branch> <sha>` inside it,
+  so the lane never stays on Orca's own branch and base. Then the repo's `setup` runs in the worktree, and
+  a failure refuses the start and removes the worktree. Under Orca the worktree is made with `orca-ide worktree create … --setup skip`
   and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts
   an agent on an unchecked tree.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
@@ -236,10 +238,12 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   - tees the agent's stdout to `<lane>.log` next to the worktree and records the session id in a
     `lane.session` event: Claude's is the `--session-id` steward passes, and Codex's is the `thread.started`
     id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path;
-  - when the agent exits, takes the lane's lock and either relaunches it resumed in that session
-    (`claude -p --resume <id>` or `codex exec resume <id> -`, with the same flags), with every unread
-    `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing is
-    unread, writes `lane.exited` and ends.
+  - when the agent exits, takes the lane's lock and either relaunches it resumed in that session, with every
+    unread `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing
+    is unread, writes `lane.exited` and ends. The relaunch is `claude -p --resume <id>` with the launch flags
+    minus `--session-id` (claude 2.1.296 refuses `--session-id` with `--resume` unless `--fork-session` is
+    given), or `codex exec <launch flags> resume <id> -` with the launch flags before `resume` (`codex exec
+    resume` has no `-s` or `--add-dir`; 0.162.1 rejects them after the subcommand). Both verified 2026-10-15.
   `lane reply` and `lane send` take the same lock: while the supervisor lives they only append, and the
   supervisor sees the event when the agent exits; once `lane.exited` is written they start a new
   supervisor that relaunches the lane the same way. A reply landing while the agent is still ending its
@@ -612,7 +616,7 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 (?d)**/__pycache__
 **/*.db-wal
 **/*.db-shm
-// one block per registered project, generated from ~/.config/steward/projects.toml (steward's block always)
+// one block per project.toml found under ~/Projects, the same scan that registers them (steward's block always)
 /steward/src
 /steward/local
 /CargoClaimSolutions/freightclaims/src
@@ -630,8 +634,9 @@ blocks before anything is cloned; steward's own block is always written, even be
 On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before `install`, so
 `/steward/src` is added to `.stignore` by hand (or the folder is paused) before that one clone. A git
 checkout directly under `~/Projects` that is not a registered project (another repo the owner keeps there)
-gets its own exclusion too: the generator excludes every top-level directory that holds a `.git` and no
-`project.toml`, so no live `.git` syncs.
+gets its own exclusion too: the generator excludes every directory, at any depth, that holds a `.git` and
+no `project.toml`, without descending into registered projects (their blocks already cover them), so no live
+`.git` syncs, including the nested ones such as those under `CargoClaimSolutions/`.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).

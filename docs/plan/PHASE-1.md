@@ -170,8 +170,9 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     that SHA; an author with `--pr N` (a fix round after a gate) checks out that PR's head branch, so its
     signed pushes update the same PR without forcing (when a kept worktree still holds that branch, the
     start refuses and names that worktree); any other author fetches the remote's default branch
-    (or `--base <ref>`) and gets a new branch from the fetched SHA with `git worktree add -b <branch> <path>
-    <sha>`, never from the local checkout's branch;
+    (or `--base <ref>`) and puts the worktree on a new `<branch>` at the fetched SHA, never at the local
+    checkout's branch: plain with `git worktree add -b <branch> <path> <sha>`, Orca (S5) with
+    `git checkout -B <branch> <sha>` inside the worktree it already created;
   - setup, also backend-independent: the repo's `setup` command runs in the new worktree before the agent
     starts, with the agent's scrubbed environment (no `ORCA_*`). A failure refuses the start, writes
     `lane.setup_failed` with the output as a blob, and removes the worktree;
@@ -201,8 +202,10 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   - the session: the supervisor writes `lane.session` with Claude's `--session-id` at launch, or with the
     `thread.started` id it reads from Codex's `--json` output on the tee, which `lane.started` cannot carry;
   - late replies and messages (DESIGN §2): when the agent exits, the supervisor takes the lane's lock and
-    either relaunches it resumed in its session (`claude -p --resume <id>` or `codex exec resume <id> -`, same
-    flags) with every unread `lane.reply` and `lane.message` on stdin, writing `lane.resumed`, or writes
+    either relaunches it resumed in its session (`claude -p --resume <id>` with the launch flags minus
+    `--session-id`, which claude refuses with `--resume`, or `codex exec <launch flags> resume <id> -`, with
+    the flags before `resume`, which accepts no `-s` or `--add-dir`; DESIGN §2) with every unread
+    `lane.reply` and `lane.message` on stdin, writing `lane.resumed`, or writes
     `lane.exited`. `lane reply` and `lane send` take the same lock and, after `lane.exited`, start a new
     supervisor that relaunches the lane the same way. A message is read once `lane ask`, `lane check` or a
     relaunch delivered it.
@@ -238,7 +241,9 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   `lane.resumed`. The same holds for both orders at the boundary: a `lane reply` written while the fake
   agent is still exiting is delivered by the supervisor's relaunch, and `lane send` to an exited lane
   relaunches it with the message on stdin. A fake `codex` that prints `thread.started` on the tmux path is
-  resumed with that thread id.
+  resumed with that thread id. The fakes' recorded relaunch arguments match the real CLIs' rules: the
+  `claude` relaunch has `--resume <id>` and no `--session-id`, and the `codex` relaunch has every launch
+  flag (`-s`, `--add-dir`, `--ignore-user-config`) before `resume <id> -` and none after it.
 - A failing `setup` refuses the start and leaves no worktree or process, and its `lane.setup_failed` names
   the lane id; a gate whose PR head is not `--head` refuses, and so does a gate without `--head`; an author
   without `--pr` branches from the remote's default branch even when the source checkout is stale and on
@@ -280,8 +285,9 @@ gate heads and retirement.
 - The Orca `DispatchBackend`: task creation; the worktree made first with `orca-ide worktree create --repo
   name:<orca_repo> --setup skip` (no agent), then S4's backend-independent checkout and setup run in it
   (the exact-head gate checkout of `refs/pull/N/head` with its refusal, the PR head branch for an author
-  `--pr N` fix round, and the repo's `setup` with `lane.setup_failed` and removal on failure), and only then
-  `worker-start --task <id> --worktree path:<p>` dispatches the agent into it; send, check and ACK;
+  `--pr N` fix round, a new author branch put on the fetched base with `git checkout -B <branch> <sha>`
+  inside the created worktree, and the repo's `setup` with `lane.setup_failed` and removal on failure), and
+  only then `worker-start --task <id> --worktree path:<p>` dispatches the agent into it; send, check and ACK;
   `worker_done`, `ask`, `heartbeat` and `escalation` messages carrying both task id and dispatch id; reply;
   liveness from the worker list. The lane keeps the steward lane id made before the worktree (S4); the task
   id and dispatch id that `worker-start` returns are recorded on `lane.dispatched`, and incoming messages map
@@ -299,16 +305,18 @@ gate heads and retirement.
   recorded as fixtures that the fake `orca-ide` replays.
 
 **Acceptance criteria:**
-- The S4 round-trip scenario passes against the fake `orca-ide`, and steward's event sequence matches S4's
-  except for backend fields.
+- The S4 round-trip scenario passes against the fake `orca-ide`, and steward's event sequence matches S4's,
+  plus `lane.dispatched` after the setup.
 - The fake records every invocation: none uses bare `orca`, and every lane message carries both ids.
 - An Orca gate refused before `worker-start` (head mismatch or failed setup) still has its refusal event
   under its lane id; a dispatched lane's `lane.dispatched` carries the task id and dispatch id, and
   `lane show` and `lane retire` accept either the lane id or the dispatch id.
 - An Orca gate started with `--pr N --head <sha>` refuses, before any `worker-start`, when the fixture's
   `refs/pull/N/head` is not `<sha>`, and otherwise dispatches into a worktree whose HEAD is exactly `<sha>`;
-  an author `--pr N` lane is on the PR's head branch; a failing `setup` refuses before any `worker-start`
-  and the worktree is removed. The fake `orca-ide` records the order: `worktree create`, then
+  an author `--pr N` lane is on the PR's head branch; an author without `--pr` is on its new branch at the
+  remote default branch's fetched SHA, not on Orca's branch, even when the source checkout is stale and on
+  another branch; a failing `setup` refuses before any `worker-start` and the worktree is removed. The
+  fake `orca-ide` records the order: `worktree create`, then
   `worker-start --worktree path:<p>`.
 - `doctor` explains the backend choice in each case of the matrix (Orca terminal or not, Orca reachable or
   not, `dispatch.backend` forced), and `lane start` refuses when the chosen backend is unreachable.
@@ -431,3 +439,15 @@ a temporary `HOME`.
 
 **Tests:** the server on an ephemeral port in a thread, requests through `urllib`, the escaping and
 read-only cases, rendering against fixtures.
+
+## Later
+
+Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
+- `steward init` refuses under any `.stfolder` ancestor, which blocks `~/Projects/steward` on this host (`~/.stfolder` exists, `~/.stignore` excludes `/Projects`); check whether the path is actually synced. Needed before S2's live install.
+- No phase 1 slice generates `.stignore`; defer it explicitly to phase 4b or add it to S2.
+- A fix-round author checks out the local PR branch, which may be stale after an earlier lane's push; use `git worktree add -B <b> <path> origin/<b>` after the fetch.
+- The environment scrub covers only `ORCA_*`; also unset `CLAUDECODE` and the Codex thread variables.
+- Codex writable roots lack `~/.local/state/steward` (heavy slots, possibly the lane lock); add it when `heavy` lands, and say where the lane lock lives.
+- The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
+- A gate refused before dispatch can leave its Orca task and worktree behind; the worktree is removed only on a setup failure, so define the order of task creation and refusal cleanup.
+- DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.

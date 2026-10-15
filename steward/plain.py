@@ -1,0 +1,382 @@
+"""The plain dispatch backend (DESIGN §2): git worktrees and headless `claude -p` or `codex exec`, each run by
+a steward supervisor in a tmux session `steward-<lane>`, or as a background process when tmux is absent.
+
+Lane messages are events. The supervisor tees the agent's output to `<lane>.log` next to the worktree,
+records the agent's session, and when the agent exits it relaunches the agent resumed in that session with
+every unread reply and message on stdin, or writes `lane.exited`. `lane reply` and `lane send` take the same
+lane lock, so a reply is never lost between the two; after `lane.exited` they start a new supervisor.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from collections.abc import Mapping
+from pathlib import Path
+
+from steward import blobs, cache, events, lanes, process
+from steward.config import Config
+from steward.dispatch import CHECKOUT, DispatchBackend, Refused, scrubbed, worktrees_dir
+from steward.lanes import Lane
+
+INBOX_KINDS = ("lane.done", "lane.ask", "lane.escalation")
+SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
+
+
+def launch_args(
+    agent: str,
+    *,
+    executable: str,
+    config: Config,
+    kind: str,
+    session: str,
+    mcp: Path,
+    model: str | None,
+    effort: str | None,
+    environ: Mapping[str, str],
+    git_dirs: list[Path],
+) -> list[str]:
+    """The agent's launch arguments: the narrowest permissions that still run headless (DESIGN §2)."""
+    if agent == "claude":
+        argv = [
+            executable,
+            "-p",
+            "--permission-mode",
+            "dontAsk",
+            "--allowedTools",
+            ",".join(config.allowed_tools[kind]),
+            "--session-id",
+            session,
+            "--mcp-config",
+            str(mcp),
+            "--strict-mcp-config",
+            "--settings",
+            '{"disableClaudeAiConnectors":true}',
+        ]
+        argv += ["--model", model] if model else []
+        argv += ["--effort", effort] if effort else []
+        return argv + list(config.claude_args)
+    model = model or config.codex_model
+    argv = [executable, "exec", "--json", "--ignore-user-config"]
+    argv += ["-m", model] if model else []
+    argv += [
+        "-c",
+        f"model_reasoning_effort={effort or config.codex_effort}",
+        "-s",
+        "workspace-write",
+        "--add-dir",
+        str(config.root / "state"),
+        "--add-dir",
+        str(cache.path(config.root, environ).parent),
+        *(part for directory in git_dirs for part in ("--add-dir", str(directory))),
+        "-c",
+        "sandbox_workspace_write.network_access=true",
+    ]
+    return argv + list(config.codex_args)
+
+
+def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
+    """The launch arguments resumed in `session`: claude refuses `--session-id` with `--resume`, and
+    `codex exec resume` takes no `-s` or `--add-dir`, so its flags stay before `resume`."""
+    if agent == "claude":
+        index = argv.index("--session-id")
+        return [*argv[:index], *argv[index + 2 :], "--resume", session]
+    return [*argv, "resume", session, "-"]
+
+
+def log_path(root: Path, lane: str, environ: Mapping[str, str]) -> Path:
+    return worktrees_dir(root, environ) / f"{lane}.log"
+
+
+def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, str]:
+    """The agent's environment: scrubbed, naming its project and lane, with this steward first on PATH."""
+    path = os.pathsep.join(filter(None, [str(CHECKOUT / "bin"), environ.get("PATH")]))
+    return {**scrubbed(environ), "STEWARD_PROJECT": str(root), "STEWARD_LANE": lane, "PATH": path}
+
+
+def tmux(environ: Mapping[str, str]) -> str | None:
+    """tmux's path, or None to run lanes in the background. `STEWARD_TMUX` names another command (tests)."""
+    return shutil.which(environ.get("STEWARD_TMUX") or "tmux", path=environ.get("PATH"))
+
+
+def text_of(root: Path, value: object) -> str:
+    """A message's text; long text was moved to a blob when its event was written."""
+    text = value if isinstance(value, str) else ""
+    if text.startswith(blobs.PREFIX) and blobs.SHA256.fullmatch(text.removeprefix(blobs.PREFIX)):
+        return blobs.get(root, text).decode(errors="replace")
+    return text
+
+
+class PlainBackend(DispatchBackend):
+    name = "plain"
+
+    def __init__(self, root: Path, environ: Mapping[str, str]):
+        self.root, self.environ = root, environ
+
+    def _lane(self, lane: str) -> Lane:
+        found = lanes.read(self.root, lane, self.environ)
+        if found is None:
+            raise Refused(f"no lane {lane} in {self.root}")
+        return found
+
+    def start(self, lane: str) -> None:
+        with lanes.locked(self.root, lane, self.environ):
+            spawn(self.root, lane, self.environ, relaunch=False)
+
+    def _deliver(self, lane: str, kind: str, data: dict) -> str:
+        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited."""
+        with lanes.locked(self.root, lane, self.environ):
+            state = self._lane(lane)
+            if state.status in lanes.TERMINAL:
+                raise Refused(
+                    f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now"
+                )
+            event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
+            if state.exited:
+                spawn(self.root, lane, self.environ, relaunch=True)
+        return event["id"]
+
+    def send(self, lane: str, text: str) -> str:
+        return self._deliver(lane, "lane.message", {"text": text})
+
+    def reply(self, lane: str, ask: str, text: str) -> str:
+        return self._deliver(lane, "lane.reply", {"ask": ask, "text": text})
+
+    def inbox(self) -> list[dict]:
+        connection = cache.refresh(self.root, self.environ)
+        try:
+            acked = {
+                key
+                for row in cache.query(connection, kind="inbox.acked")
+                for key in json.loads(row["data"]).get("ids", [])
+            }
+            return [
+                dict(row)
+                for row in cache.query(connection)
+                if row["kind"] in INBOX_KINDS and row["id"] not in acked
+            ]
+        finally:
+            connection.close()
+
+    def ack(self, ids: list[str]) -> None:
+        events.append(self.root, "inbox.acked", actor="root", data={"ids": ids}, environ=self.environ)
+
+    def report(self, lane: str, kind: str, data: dict) -> str:
+        self._lane(lane)
+        return lanes.append(self.root, lane, kind, data, self.environ, by=lanes.actor(lane))["id"]
+
+    def ask(self, lane: str, question: str, options: list[str]) -> str:
+        return self.report(lane, "lane.ask", {"question": question, "options": options})
+
+    def answer(self, lane: str, ask: str) -> str | None:
+        state = self._lane(lane)
+        reply = state.reply_to(ask)
+        if reply is None:
+            return None
+        if reply["id"] not in state.read:
+            lanes.append(
+                self.root,
+                lane,
+                "lane.read",
+                {"ids": [reply["id"]], "via": "ask"},
+                self.environ,
+                by=lanes.actor(lane),
+            )
+        return text_of(self.root, reply["data"].get("text"))
+
+    def check(self, lane: str) -> list[dict]:
+        unread = self._lane(lane).unread()
+        if unread:
+            ids = [message["id"] for message in unread]
+            lanes.append(
+                self.root, lane, "lane.read", {"ids": ids, "via": "check"}, self.environ, by=lanes.actor(lane)
+            )
+        return [{**message, "text": text_of(self.root, message["data"].get("text"))} for message in unread]
+
+    def alive(self, lane: str) -> bool:
+        state = self._lane(lane)
+        return not state.exited and process.alive(state.pid, state.pid_start)
+
+    def stop(self, lane: str) -> None:
+        state = self._lane(lane)
+        process.stop_group(state.pid, state.pid_start)
+        command = tmux(self.environ)
+        if state.tmux and command:
+            subprocess.run([command, "kill-session", "-t", f"={state.tmux}"], capture_output=True)
+
+
+def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
+    """Start `steward lane supervise` for the lane, in tmux or in the background, and record its PID with
+    its start time. The caller holds the lane lock."""
+    supervise = [
+        sys.executable,
+        str(CHECKOUT / "bin" / "steward"),
+        "--project",
+        str(root),
+        "lane",
+        "supervise",
+    ]
+    supervise += [lane, "--relaunch"] if relaunch else [lane]
+    worktree = Path(lanes.read(root, lane, environ).started["worktree"])
+    log = log_path(root, lane, environ)
+    command = tmux(environ)
+    if command:
+        session = f"steward-{lane}"
+        # The session inherits the tmux server's global environment, which may hold ORCA_* from the terminal
+        # that started the server; the supervisor scrubs the agent's environment itself, so none reaches it.
+        argv = [command, "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", session, "-c", str(worktree)]
+        argv += ["-e", f"STEWARD_PROJECT={root}", "-e", f"STEWARD_LANE={lane}", "--", *supervise]
+        deadline = time.monotonic() + SESSION_RETRY
+        while True:
+            result = subprocess.run(argv, capture_output=True, text=True, env=dict(environ))
+            if result.returncode == 0 or time.monotonic() > deadline:
+                break
+            time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
+        if result.returncode != 0:
+            raise Refused(f"tmux new-session failed: {result.stderr.strip()}")
+        pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
+    else:
+        with log.open("ab") as stderr:
+            child = subprocess.Popen(
+                supervise,
+                cwd=worktree,
+                env=agent_env(root, lane, environ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+                start_new_session=True,  # its own process group, so stopping it never reaches the coordinator
+            )
+        pid, via = child.pid, {"via": "background"}
+    data = {"pid": pid, "pid_start": process.start_time(pid), **via}
+    lanes.append(root, lane, "lane.supervisor", data, environ, by="root")
+
+
+def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:
+    """Run the lane's agent until nothing unread is left for it (DESIGN §2): `steward lane supervise`."""
+    log = log_path(root, lane, environ)
+    with log.open("ab") as output:
+        try:
+            return _supervise(root, lane, environ, relaunch, output)
+        except BaseException:
+            output.write(traceback.format_exc().encode())
+            raise
+
+
+def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool, output) -> int:
+    by = lanes.actor(lane)
+    state = lanes.read(root, lane, environ)
+    started = state.started
+    agent, argv = started["agent"], list(started["argv"])
+    if relaunch:
+        with lanes.locked(root, lane, environ):
+            state = lanes.read(root, lane, environ)
+            stdin = _resume(root, state, environ, code=None)
+        if stdin is None:
+            return 0
+        argv = relaunch_args(agent, argv, state.session)
+    else:
+        stdin = blobs.get(root, started["brief"])
+        if agent == "claude":
+            lanes.append(root, lane, "lane.session", {"session": started["session"]}, environ, by=by)
+    while True:
+        code = _run(root, lane, agent, argv, stdin, environ, output)
+        with lanes.locked(root, lane, environ):
+            state = lanes.read(root, lane, environ)
+            stdin = _resume(root, state, environ, code=code)
+        if stdin is None:
+            return 0
+        argv = relaunch_args(agent, list(started["argv"]), state.session)
+
+
+def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None) -> bytes | None:
+    """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch, or write
+    `lane.exited` and return None when there is nothing to deliver (or the lane is settled)."""
+    by = lanes.actor(state.id)
+    unread = state.unread()
+    deliverable = [
+        message for message in unread if state.deliveries.get(message["id"], 0) < lanes.MAX_DELIVERIES
+    ]
+    reason = None
+    if state.status in lanes.TERMINAL:
+        reason = f"the lane is {state.status}"
+    elif not unread:
+        reason = "nothing unread"
+    elif not deliverable:
+        reason = f"the agent did not act on its unread messages after {lanes.MAX_DELIVERIES} relaunches"
+    elif not state.session:
+        reason = "no session to resume"
+    if reason:
+        lanes.append(root, state.id, "lane.exited", {"code": code, "reason": reason}, environ, by=by)
+        return None
+    unread = deliverable
+    delivered = [message["id"] for message in unread]
+    lanes.append(
+        root, state.id, "lane.resumed", {"session": state.session, "delivered": delivered}, environ, by=by
+    )
+    parts = []
+    for message in unread:
+        text = text_of(root, message["data"].get("text"))
+        if message["kind"] == "lane.reply":
+            parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
+        else:
+            parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
+    return ("\n\n".join(parts) + "\n").encode()
+
+
+def _run(root, lane, agent, argv, stdin: bytes, environ, output) -> int:
+    """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
+    a Codex session from its `thread.started` line."""
+    child = subprocess.Popen(
+        argv,
+        cwd=lanes.read(root, lane, environ).started["worktree"],
+        env=agent_env(root, lane, environ),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+    def feed() -> None:
+        try:
+            child.stdin.write(stdin)
+        except BrokenPipeError:
+            pass
+        finally:
+            child.stdin.close()
+
+    writer = threading.Thread(target=feed, daemon=True)
+    writer.start()
+    pane = sys.stdout.buffer if sys.stdout.isatty() else None
+    session = None
+    for line in child.stdout:
+        output.write(line)
+        output.flush()
+        if pane:
+            pane.write(line)
+            pane.flush()
+        if agent == "codex" and session is None:
+            session = _thread_started(line)
+            if session:
+                known = lanes.read(root, lane, environ).session
+                if session != known:
+                    lanes.append(
+                        root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane)
+                    )
+    writer.join()
+    return child.wait()
+
+
+def _thread_started(line: bytes) -> str | None:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(event, dict) and event.get("type") == "thread.started":
+        thread = event.get("thread_id")
+        return thread if isinstance(thread, str) and thread else None
+    return None

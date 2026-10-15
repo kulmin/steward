@@ -1,0 +1,331 @@
+"""Dispatch: the `DispatchBackend` interface and the backend-independent half of `lane start` (DESIGN §2).
+
+Both backends share the order: the lane id first, then the checkout (a gate's exact PR head, a fix round's PR
+branch, or a new branch at the fetched base), then the repo's `setup`, and only then the agent. Every refusal
+after the lane id exists is an event of the lane.
+"""
+
+from __future__ import annotations
+
+import abc
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from steward import blobs, cache
+from steward.config import Config, Repo
+from steward.scrub import SecretError
+
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# Environment the agent and `setup` never inherit: Orca's (so a lane never acts as the Orca terminal it was
+# started from) and the agent markers `doctor` reads (so the lane detects its own agent, not the
+# coordinator's).
+SCRUBBED_PREFIXES = ("ORCA_",)
+SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
+CHECKOUT = Path(__file__).resolve().parent.parent
+
+
+class Refused(Exception):
+    """`lane start` (or another lane command) refuses; the message says why."""
+
+
+class DispatchBackend(abc.ABC):
+    """How lanes run and talk (DESIGN §2). The coordinator side: `start`, `send`, `inbox`, `ack`, `reply`,
+    `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the reply to an ask, once it landed)
+    and `check` (unread replies and messages, marked read)."""
+
+    name: str
+
+    @abc.abstractmethod
+    def start(self, lane: str) -> None:
+        """Launch the agent of a lane whose `lane.started` is written."""
+
+    @abc.abstractmethod
+    def send(self, lane: str, text: str) -> str:
+        """Steer a lane; returns the message id."""
+
+    @abc.abstractmethod
+    def reply(self, lane: str, ask: str, text: str) -> str:
+        """Answer a lane's ask; returns the reply id."""
+
+    @abc.abstractmethod
+    def inbox(self) -> list[dict]:
+        """Lane reports the coordinator has not acknowledged, oldest first."""
+
+    @abc.abstractmethod
+    def ack(self, ids: list[str]) -> None:
+        """Acknowledge inbox entries by id."""
+
+    @abc.abstractmethod
+    def report(self, lane: str, kind: str, data: dict) -> str:
+        """A lane's `done`, `heartbeat` or `escalation`; returns its id."""
+
+    @abc.abstractmethod
+    def ask(self, lane: str, question: str, options: list[str]) -> str:
+        """Ask the coordinator; returns the ask id at once, before any wait."""
+
+    @abc.abstractmethod
+    def answer(self, lane: str, ask: str) -> str | None:
+        """The reply to `ask` once it landed (marking it read), else None."""
+
+    @abc.abstractmethod
+    def check(self, lane: str) -> list[dict]:
+        """The lane's unread replies and messages, marked read."""
+
+    @abc.abstractmethod
+    def alive(self, lane: str) -> bool:
+        """Whether the lane's process (or worker) runs."""
+
+    @abc.abstractmethod
+    def stop(self, lane: str) -> None:
+        """Stop the lane's agent, so nothing writes to its worktree after this returns."""
+
+
+def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in environ.items()
+        if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES
+    }
+
+
+def worktrees_dir(root: Path, environ: Mapping[str, str]) -> Path:
+    """Machine-local: `~/.local/share/steward/worktrees/<project-id>/`, never under the project root."""
+    data_home = environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return Path(data_home) / "steward" / "worktrees" / cache.project_id(root)
+
+
+def git(*args: str, cwd: Path, check: bool = True) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout.strip()
+
+
+def has_ref(source: Path, ref: str) -> bool:
+    return git("rev-parse", "--verify", "--quiet", ref, cwd=source, check=False) != ""
+
+
+@dataclass(frozen=True)
+class Target:
+    """What a lane's worktree checks out: `sha`, on `branch` unless detached (a gate)."""
+
+    sha: str
+    branch: str | None
+    base: str | None  # the remote branch a new branch starts from
+    mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
+
+
+def resolve_target(
+    source: Path,
+    repo: Repo,
+    *,
+    kind: str,
+    pr: int | None,
+    head: str | None,
+    base: str | None,
+    branch: str,
+) -> Target:
+    """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
+    a gate's PR head that is not `head`, a PR branch held by another worktree or holding local-only commits,
+    and a new branch whose name exists. Nothing in the source checkout's branches changes here."""
+    if kind == "gate":
+        sha = _fetch_pull(source, pr)
+        if sha != head:
+            raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
+        return Target(sha, None, None, "detached")
+    if pr is not None:
+        sha = _fetch_pull(source, pr)
+        heads = [
+            line.split("\t", 1)[1].removeprefix("refs/heads/")
+            for line in git("ls-remote", "origin", "refs/heads/*", cwd=source).splitlines()
+            if line.startswith(sha + "\t")
+        ]
+        if len(heads) != 1:
+            where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
+            raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
+        (name,) = heads
+        git("fetch", "--quiet", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", cwd=source)
+        holder = _worktree_holding(source, name)
+        if holder:
+            raise Refused(f"branch {name} of PR #{pr} is checked out in the worktree {holder}")
+        remote = f"refs/remotes/origin/{name}"
+        if has_ref(source, f"refs/heads/{name}") and (
+            subprocess.run(
+                ["git", "merge-base", "--is-ancestor", f"refs/heads/{name}", remote], cwd=source
+            ).returncode
+            != 0
+        ):
+            raise Refused(f"the local branch {name} has commits that origin/{name} lacks; it is left as is")
+        return Target(git("rev-parse", remote, cwd=source), name, None, "pr-branch")
+    base = base or repo.default_branch
+    git("check-ref-format", "--branch", base, cwd=source)
+    git("check-ref-format", "--branch", branch, cwd=source)
+    git("fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=source)
+    if has_ref(source, f"refs/heads/{branch}"):
+        raise Refused(f"branch {branch} already exists; it is left as is (pass another --branch)")
+    return Target(git("rev-parse", f"refs/remotes/origin/{base}", cwd=source), branch, base, "new-branch")
+
+
+def _fetch_pull(source: Path, pr: int | None) -> str:
+    ref = f"refs/remotes/origin/pr/{pr}"
+    git("fetch", "--quiet", "origin", f"+refs/pull/{pr}/head:{ref}", cwd=source)
+    return git("rev-parse", f"{ref}^{{commit}}", cwd=source)
+
+
+def _worktree_holding(source: Path, branch: str) -> str | None:
+    path = None
+    for line in git("worktree", "list", "--porcelain", cwd=source).splitlines():
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ")
+        elif line == f"branch refs/heads/{branch}":
+            return path
+    return None
+
+
+def add_worktree(source: Path, path: Path, target: Target) -> bool:
+    """The plain backend's checkout: `git worktree add` at `path`. True when it created `target.branch`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    created = target.mode == "new-branch" or (
+        target.mode == "pr-branch" and not has_ref(source, f"refs/heads/{target.branch}")
+    )
+    if target.mode == "detached":
+        git("worktree", "add", "--quiet", "--detach", str(path), target.sha, cwd=source)
+    elif target.mode == "pr-branch":
+        # The local branch is absent or an ancestor of origin's (checked), so -B only fast-forwards it.
+        git("worktree", "add", "--quiet", "-B", target.branch, str(path), target.sha, cwd=source)
+    else:
+        git("worktree", "add", "--quiet", "-b", target.branch, str(path), target.sha, cwd=source)
+    if target.branch:
+        # `git push` from the lane then updates origin's branch of the same name.
+        git("config", f"branch.{target.branch}.remote", "origin", cwd=path)
+        git("config", f"branch.{target.branch}.merge", f"refs/heads/{target.branch}", cwd=path)
+    return created
+
+
+def remove_worktree(source: Path, path: Path, branch: str | None) -> None:
+    """Remove a lane's worktree, and `branch` when given (one the lane start created, holding nothing new)."""
+    git("worktree", "remove", "--force", str(path), cwd=source, check=False)
+    shutil.rmtree(path, ignore_errors=True)
+    git("worktree", "prune", cwd=source, check=False)
+    if branch:
+        git("branch", "-D", branch, cwd=source, check=False)
+
+
+def git_common_dir(path: Path) -> Path:
+    return (path / git("rev-parse", "--git-common-dir", cwd=path)).resolve()
+
+
+def git_dirs(worktree: Path) -> list[Path]:
+    """The git directories a commit in `worktree` writes: the repo's, and the worktree's own, which Codex's
+    sandbox keeps read-only as the target of the cwd's `.git` pointer unless it is a writable root itself."""
+    return [git_common_dir(worktree), Path(git("rev-parse", "--absolute-git-dir", cwd=worktree))]
+
+
+def write_mcp_config(worktree: Path) -> Path:
+    """The lane's generated per-role MCP config: empty for every role in phase 1 (§7 fills it in 1b).
+    `.steward/` is excluded in the repo's `info/exclude`, so it never shows as a change."""
+    exclude = git_common_dir(worktree) / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    if "/.steward/" not in lines:
+        with exclude.open("a") as file:
+            file.write("/.steward/\n")
+    config = worktree / ".steward" / "mcp.json"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text('{"mcpServers": {}}\n')
+    return config
+
+
+def run_setup(repo: Repo, worktree: Path, environ: Mapping[str, str]) -> tuple[int, bytes]:
+    """Run the repo's `setup` in the new worktree, with the agent's scrubbed environment."""
+    if not repo.setup:
+        return 0, b""
+    result = subprocess.run(
+        ["sh", "-c", repo.setup],
+        cwd=worktree,
+        env=scrubbed(environ),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    return result.returncode, result.stdout
+
+
+def output_ref(root: Path, output: bytes) -> str:
+    """Setup output as a blob; output the scrubber refuses is replaced by the refusal, never stored."""
+    try:
+        return blobs.put(root, output)
+    except SecretError as error:
+        return str(error)
+
+
+def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
+    """The rule snippets for a lane kind, in `project.toml` order; a missing one refuses the start."""
+    found = []
+    for name in config.rules[kind]:
+        path = config.root / "rules" / f"{name}.md"
+        try:
+            found.append((name, path.read_text()))
+        except (OSError, UnicodeDecodeError) as error:
+            raise Refused(f"the {kind} rule snippet {name} cannot be read: {path}: {error}") from None
+    return found
+
+
+CONTRACT = """\
+## Lane contract (interim)
+
+You are a steward lane: an agent working alone, without a terminal anyone watches. Talk to the coordinator
+only through `steward lane …`; the project and the lane come from the environment, so these take no other
+flags.
+
+- At each checkpoint, run `steward lane heartbeat --phase <word>` (for example investigating, implementing,
+  testing) and then `steward lane check`, which prints the coordinator's replies and messages; act on them.
+- When a decision is not yours to make, run `steward lane ask --question "<question>" [--options a,b]`. It
+  prints the ask id first, then waits briefly: exit 0 means the reply follows the id; exit 3 means no reply
+  yet. Then go on with other work and run `steward lane ask --resume <id>` later, or end your turn: you are
+  resumed with the reply on stdin.
+- When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
+- Commit and push as you go, and never force-push.
+- Finish with exactly one `steward lane done --outcome succeeded|failed --body "<what you did, what you found,
+  what is left>"`."""
+
+
+def preamble(
+    config: Config,
+    lane: str,
+    kind: str,
+    repo: Repo,
+    worktree: Path,
+    target: Target,
+    *,
+    issue: int | None,
+    pr: int | None,
+) -> str:
+    """The project preamble: who and where the lane is."""
+    if target.mode == "detached":
+        checkout = f"{target.sha} (detached: the exact head under review)"
+    elif target.mode == "pr-branch":
+        checkout = f"branch {target.branch} at {target.sha}; `git push` updates the PR"
+    else:
+        checkout = f"new branch {target.branch} at origin/{target.base} ({target.sha})"
+    lines = [
+        f"# Steward lane {lane}",
+        "",
+        f"- Project: {config.root.name} ({config.root})",
+        f"- Lane: {lane}, kind {kind}",
+        f"- Repo: {repo.slug}, worktree {worktree}",
+        f"- Checkout: {checkout}",
+    ]
+    lines += [f"- Issue: #{issue}"] if issue else []
+    lines += [f"- PR: #{pr}"] if pr else []
+    return "\n".join(lines)
+
+
+def compose(*parts: str) -> str:
+    """The one brief order (DESIGN §1, §2): preamble, contract, brief, then each rule snippet verbatim."""
+    return "\n\n".join(parts)

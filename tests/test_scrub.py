@@ -1,16 +1,20 @@
+import json
+import os
+
 import pytest
 from helpers import steward
 
 from steward import events, scrub
 
-# Built at run time, so no secret-shaped literal sits in the repo for a scanner to flag.
+# Built at run time, so no secret-shaped literal sits in the repo for a scanner to flag. Each starts with the
+# secret itself, so a test can put any character right before it.
 SECRETS = {
     "private key header": "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA",
     "pgp private key": "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----",
-    "GitHub token": "token ghp_" + "A1b2" * 9,
+    "GitHub token": "ghp_" + "A1b2" * 9,
     "GitHub fine-grained token": "github_pat_" + "11ABCDEFG" * 4,
     "Anthropic API key": "sk-ant-" + "api03-" + "x9" * 20,
-    "OpenAI API key": "OPENAI_API_KEY=sk-proj-" + "Ab3" * 10,
+    "OpenAI API key": "sk-proj-" + "Ab3" * 10,
     "Stripe secret key": "sk_live_" + "4eC39Hq" * 4,
     "Slack token": "xoxb-" + "1234567890-abcdef",
     "AWS access key id": "AKIA" + "IOSFODNN7EXAMPLE",
@@ -46,7 +50,7 @@ def test_ordinary_text_passes(text):
 
 
 def test_a_refused_note_names_the_pattern_never_the_value_and_writes_nothing(project):
-    token = SECRETS["GitHub token"].split()[1]
+    token = SECRETS["GitHub token"]
     result = steward("note", f"deploy with {token}", "--project", str(project))
     assert result.returncode == 1
     assert "GitHub token" in result.stderr
@@ -59,3 +63,24 @@ def test_a_refused_blob_is_never_stored(project):
     assert result.returncode == 1
     assert "private key header" in result.stderr
     assert not any((project / "state" / "blobs").rglob("*"))
+
+
+# Every character JSON writes as an escape (`\n`, `\t`, `\u001b`, ...): a letter or digit then sits right
+# before the secret in the log line, so scrubbing the line instead of the raw text would let the secret by.
+ESCAPED = [chr(code) for code in range(0x20)]
+assert all(json.dumps(char) != f'"{char}"' for char in ESCAPED)
+
+
+@pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
+def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(project, secret):
+    leaked = []
+    for char in ESCAPED:
+        try:
+            events.append(
+                project, "note", actor="root", data={"text": f"here:{char}{secret}"}, environ=os.environ
+            )
+        except scrub.SecretError:
+            continue
+        leaked.append(f"U+{ord(char):04X}")
+    assert leaked == []
+    assert events.log_files(project) == []

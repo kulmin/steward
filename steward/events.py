@@ -106,7 +106,7 @@ def append(
         "subject": subject,
         "data": dict(data or {}),
     }
-    scrub.check(_encode(event))
+    scrub.check("\n".join(_strings(event)))
     _fit(root, event)
 
     directory = log_dir(root) / host
@@ -136,6 +136,21 @@ def append(
     finally:
         os.close(lock)
     return event
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every key and string in `value`, raw, for the scrubber. The JSON text would hide a token: a newline
+    there is `\\n`, and its letter right before the token defeats the patterns' left guard. Joining the
+    strings with newlines is safe, since no pattern matches across a newline or is guarded against one."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from _strings(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings(item)
 
 
 def _encode(event: dict) -> bytes:

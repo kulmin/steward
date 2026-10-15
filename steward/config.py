@@ -86,7 +86,7 @@ class _Table:
     def get(self, key: str, kind: type, default: object) -> object:
         self.seen.add(key)
         value = self.data.get(key, default)
-        if not isinstance(value, kind):
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
             raise self.error(key, f"must be a {kind.__name__}, not {type(value).__name__}")
         return value
 

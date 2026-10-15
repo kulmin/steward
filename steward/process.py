@@ -26,7 +26,12 @@ def start_time(pid: int) -> str | None:
             return None
         # The command name in field 2 may hold spaces and parentheses; the fields after its last `)` do not.
         fields = stat[stat.rfind(b")") + 2 :].split()
+        if fields[0] == b"Z":  # field 3, state: a zombie has ended, only its parent has not reaped it
+            return None
         return fields[19].decode()  # field 22, starttime: clock ticks after boot
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    if not state.strip() or state.strip().startswith("Z"):
+        return None
     result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
     return result.stdout.strip() or None
 
@@ -37,7 +42,8 @@ def alive(pid: int | None, started: str | None) -> bool:
 
 
 def stop_group(pid: int | None, started: str | None, grace: float = 5.0) -> bool:
-    """End the process group the recorded process leads: SIGTERM, then SIGKILL after `grace` seconds.
+    """End the process group the recorded process leads: SIGTERM, then, once the leader has ended or
+    `grace` seconds passed, SIGKILL for whatever is left of the group.
 
     Never signals a PID whose start time differs from the recorded one. True when it signalled anything.
     """
@@ -48,20 +54,8 @@ def stop_group(pid: int | None, started: str | None, grace: float = 5.0) -> bool
     except ProcessLookupError:
         return False
     deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        if not _group_exists(pid):
-            return True
+    while alive(pid, started) and time.monotonic() < deadline:
         time.sleep(0.05)
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL)
-    return True
-
-
-def _group_exists(pgid: int) -> bool:
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
     return True

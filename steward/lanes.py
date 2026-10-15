@@ -103,7 +103,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         if lane is None:
             continue
         lane.status = next_status(lane.status, kind, data)
-        if kind == "lane.done":
+        if kind == "lane.done" and lane.outcome is None:
             lane.outcome = data.get("outcome")
         elif kind == "lane.supervisor":
             lane.pid, lane.pid_start, lane.tmux = data.get("pid"), data.get("pid_start"), data.get("tmux")
@@ -222,6 +222,8 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     row = connection.execute("SELECT status FROM lanes WHERE id = ?", (lane,)).fetchone()
     if row is None:
         return
+    if kind == "lane.done" and row["status"] in TERMINAL:
+        return  # a settled lane keeps its first outcome
     status = next_status(row["status"], kind, data)
     connection.execute("UPDATE lanes SET status = ? WHERE id = ?", (status, lane))
     if kind == "lane.supervisor":

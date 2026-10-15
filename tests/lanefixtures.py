@@ -134,7 +134,9 @@ def build(root, tmp_path, fake_bin, monkeypatch):
     git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.origin), cwd=tmp_path)
     git("clone", "--quiet", str(lab.origin), str(seed), cwd=tmp_path)
     (seed / "README").write_text("app\n")
-    git("add", "README", cwd=seed)
+    (seed / ".steward").mkdir()  # a repo may track this name; a lane's generated config never touches it
+    (seed / ".steward" / "mcp.json").write_text('{"mcpServers": {"the-repos-own": {}}}\n')
+    git("add", "README", ".steward", cwd=seed)
     git("commit", "--quiet", "-m", "base", cwd=seed)
     git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
     git("checkout", "--quiet", "-b", "feature", cwd=seed)

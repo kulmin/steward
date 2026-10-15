@@ -180,7 +180,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     starts, with the agent's scrubbed environment (no `ORCA_*`). A failure refuses the start, writes
     `lane.setup_failed` with the output as a blob, and removes the worktree;
   - the agent, with the narrowest permissions that still run headless: `claude -p --permission-mode dontAsk
-    --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>/.steward/mcp.json
+    --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>.mcp.json
     --strict-mcp-config --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
     --ignore-user-config -m <model> -c model_reasoning_effort=<effort> -s workspace-write --add-dir
     <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir> --add-dir <worktree git dir>
@@ -189,7 +189,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     comes from `CODEX_HOME`), with the brief on stdin, so the lane can run steward, git, the tests
     and `git push` unattended. `dontAsk` denies any tool outside the list instead of prompting; the default
     list (`Bash Read Edit Write Glob Grep`) lives in `project.toml` per lane kind. `lane start` generates the
-    per-role MCP config (`.steward/` goes into `.git/info/exclude`); in phase 1 it is empty for every role,
+    per-role MCP config next to the worktree, never in the checkout; in phase 1 it is empty for every role,
     and §7's renderer fills it in phase 1b without changing the flags (for Codex as `-c mcp_servers.…`
     overrides). The arguments are defaults that `project.toml` may override. `--agent` defaults to
     `dispatch.agent` in `project.toml` (default `claude`), never to the agent the coordinator runs in;

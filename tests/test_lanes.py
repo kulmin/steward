@@ -89,9 +89,8 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep"
     assert argv[argv.index("--session-id") + 1] == started["session"]
     mcp = argv[argv.index("--mcp-config") + 1]
-    assert "--strict-mcp-config" in argv and mcp == f"{worktree}/.steward/mcp.json"
-    assert json.loads(Path(mcp).read_text()) == {"mcpServers": {}}
-    assert git("status", "--porcelain", cwd=worktree) == ""
+    assert "--strict-mcp-config" in argv and json.loads(Path(mcp).read_text()) == {"mcpServers": {}}
+    assert git("status", "--porcelain", cwd=worktree) == ""  # the repo's own .steward/mcp.json untouched
 
     # The brief: the preamble, the contract, the brief and the author's snippets, verbatim and in order.
     stdin = call["stdin"]
@@ -136,6 +135,8 @@ def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(la
     resumed = steward("lane", "ask", "--resume", ask_id, env=lab.lane_env(lane))
     assert (resumed.returncode, resumed.stdout) == (0, "yes\n")
     assert lab.kinds(lane).count("lane.ask") == 1
+    again = steward("lane", "reply", lane, "--ask", ask_id, "--body", "no", cwd=lab.root)
+    assert again.returncode == 1 and lab.kinds(lane).count("lane.reply") == 1
 
 
 def test_the_default_wait_is_per_agent(lab):
@@ -240,6 +241,8 @@ def test_a_message_to_an_exited_lane_relaunches_it_and_a_settled_lane_refuses_on
     assert late.returncode == 1 and "done" in late.stderr
     assert lab.kinds(lane).count("lane.message") == 1
     assert lab.call(3) is None
+    retried = steward("lane", "done", "--outcome", "failed", "--body", "retry", env=lab.lane_env(lane))
+    assert retried.returncode == 1 and lab.kinds(lane).count("lane.done") == 1
 
 
 def test_a_lane_that_reported_done_is_not_relaunched_for_a_message_it_left_unread(lab):

@@ -226,7 +226,8 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
-  Claude launches with a generated per-role `--mcp-config <worktree>/.steward/mcp.json --strict-mcp-config`
+  Claude launches with a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
+  the worktree, never in it, so it cannot change a tracked file or be committed)
   and connectors off, and Codex with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
   (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`; it also skips
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
@@ -835,8 +836,8 @@ How to handle it flexible?"*
 4. **Agent configs are generated per launch** from catalog × project × role by
    `steward mcp render --agent claude|codex --role <r> --worktree <path>`. Lanes never inherit user-global
    servers:
-   - **Claude Code**: it writes `<worktree>/.steward/mcp.json` (listed in `.git/info/exclude`) and launches
-     with `--mcp-config <worktree>/.steward/mcp.json --strict-mcp-config`. It adds `--settings` carrying
+   - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
+     launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
      `allowedMcpServers` list equal to the role set, so nothing else can load.
    - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`

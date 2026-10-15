@@ -35,8 +35,8 @@ class Refused(Exception):
 
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `start`, `send`, `inbox`, `ack`, `reply`,
-    `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the reply to an ask, once it landed)
-    and `check` (unread replies and messages, marked read)."""
+    `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the reply to an ask, once it landed),
+    `check` (unread replies and messages) and `mark_read` (after printing them)."""
 
     name: str
 
@@ -69,12 +69,16 @@ class DispatchBackend(abc.ABC):
         """Ask the coordinator; returns the ask id at once, before any wait."""
 
     @abc.abstractmethod
-    def answer(self, lane: str, ask: str) -> str | None:
-        """The reply to `ask` once it landed (marking it read), else None."""
+    def answer(self, lane: str, ask: str) -> dict | None:
+        """The reply to `ask` once it landed (its `text` resolved), else None."""
 
     @abc.abstractmethod
     def check(self, lane: str) -> list[dict]:
-        """The lane's unread replies and messages, marked read."""
+        """The lane's unread replies and messages, oldest first."""
+
+    @abc.abstractmethod
+    def mark_read(self, lane: str, ids: list[str], via: str) -> None:
+        """Record that the lane printed these replies or messages; called only after printing them."""
 
     @abc.abstractmethod
     def alive(self, lane: str) -> bool:
@@ -227,16 +231,9 @@ def git_dirs(worktree: Path) -> list[Path]:
 
 
 def write_mcp_config(worktree: Path) -> Path:
-    """The lane's generated per-role MCP config: empty for every role in phase 1 (§7 fills it in 1b).
-    `.steward/` is excluded in the repo's `info/exclude`, so it never shows as a change."""
-    exclude = git_common_dir(worktree) / "info" / "exclude"
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    lines = exclude.read_text().splitlines() if exclude.exists() else []
-    if "/.steward/" not in lines:
-        with exclude.open("a") as file:
-            file.write("/.steward/\n")
-    config = worktree / ".steward" / "mcp.json"
-    config.parent.mkdir(exist_ok=True)
+    """The lane's generated per-role MCP config, empty for every role in phase 1 (§7 fills it in 1b). It lives
+    next to the worktree, never in it, so it can neither change a tracked file nor be committed."""
+    config = worktree.with_name(f"{worktree.name}.mcp.json")
     config.write_text('{"mcpServers": {}}\n')
     return config
 

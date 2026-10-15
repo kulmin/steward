@@ -420,9 +420,10 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     wait = args.wait if args.wait is not None else config.load(root).ask_wait[state.started["agent"]]
     deadline = time.monotonic() + wait
     while True:
-        text = backend.answer(lane, ask_id)
-        if text is not None:
-            print(text, flush=True)
+        reply = backend.answer(lane, ask_id)
+        if reply is not None:
+            print(reply["text"], flush=True)
+            backend.mark_read(lane, [reply["id"]], "ask")  # only once printed: a kill before keeps it unread
             return 0
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -437,11 +438,15 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    for message in _backend(root, environ).check(lane):
+    backend = _backend(root, environ)
+    unread = backend.check(lane)
+    for message in unread:
         if message["kind"] == "lane.reply":
             print(f"reply to {message['data'].get('ask')}: {message['text']}")
         else:
             print(f"message {message['id']}: {message['text']}")
+    sys.stdout.flush()
+    backend.mark_read(lane, [message["id"] for message in unread], "check")  # only once printed
     return 0
 
 

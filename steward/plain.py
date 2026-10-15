@@ -137,6 +137,8 @@ class PlainBackend(DispatchBackend):
                 raise Refused(
                     f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now"
                 )
+            if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
+                raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
             if state.exited:
                 spawn(self.root, lane, self.environ, relaunch=True)
@@ -168,36 +170,28 @@ class PlainBackend(DispatchBackend):
         events.append(self.root, "inbox.acked", actor="root", data={"ids": ids}, environ=self.environ)
 
     def report(self, lane: str, kind: str, data: dict) -> str:
-        self._lane(lane)
+        state = self._lane(lane)
+        if state.status in lanes.TERMINAL:
+            raise Refused(f"lane {lane} is already {state.status}")
         return lanes.append(self.root, lane, kind, data, self.environ, by=lanes.actor(lane))["id"]
 
     def ask(self, lane: str, question: str, options: list[str]) -> str:
         return self.report(lane, "lane.ask", {"question": question, "options": options})
 
-    def answer(self, lane: str, ask: str) -> str | None:
-        state = self._lane(lane)
-        reply = state.reply_to(ask)
-        if reply is None:
-            return None
-        if reply["id"] not in state.read:
-            lanes.append(
-                self.root,
-                lane,
-                "lane.read",
-                {"ids": [reply["id"]], "via": "ask"},
-                self.environ,
-                by=lanes.actor(lane),
-            )
-        return text_of(self.root, reply["data"].get("text"))
+    def answer(self, lane: str, ask: str) -> dict | None:
+        reply = self._lane(lane).reply_to(ask)
+        return None if reply is None else {**reply, "text": text_of(self.root, reply["data"].get("text"))}
 
     def check(self, lane: str) -> list[dict]:
         unread = self._lane(lane).unread()
-        if unread:
-            ids = [message["id"] for message in unread]
-            lanes.append(
-                self.root, lane, "lane.read", {"ids": ids, "via": "check"}, self.environ, by=lanes.actor(lane)
-            )
         return [{**message, "text": text_of(self.root, message["data"].get("text"))} for message in unread]
+
+    def mark_read(self, lane: str, ids: list[str], via: str) -> None:
+        state = self._lane(lane)
+        unread = [key for key in ids if key not in state.read]
+        if unread:
+            data = {"ids": unread, "via": via}
+            lanes.append(self.root, lane, "lane.read", data, self.environ, by=lanes.actor(lane))
 
     def alive(self, lane: str) -> bool:
         state = self._lane(lane)

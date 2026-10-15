@@ -119,8 +119,8 @@ def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
         offset, recorded = known.get(name, (0, -1))
         if size < recorded:
             return False
-        if size == recorded:
-            continue
+        if size == recorded == offset:
+            continue  # nothing unread; an unread tail is read again, since a repair may rewrite it in place
         lines, end = events.complete_lines(file, offset)
         rows = []
         for position, line in enumerate(lines):
@@ -144,11 +144,26 @@ def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
         new.extend(rows)
     if known.keys() - seen:
         return False
-    for row in sorted(new, key=lambda row: (row[3], row[4], row[0])):
-        project = PROJECTIONS.get(row[7])
-        if project is not None:
-            project(connection, json.loads(row[11]))
+    projected = sorted(
+        (row for row in new if row[7] in PROJECTIONS), key=lambda row: (row[3], row[4], row[0])
+    )
+    first = (projected[0][3], projected[0][4], projected[0][0]) if projected else None
+    if first and first < _last_projected(connection, {row[0] for row in new}):
+        return False  # a late event (another host's, just synced) lands before projected ones: replay all
+    for row in projected:
+        PROJECTIONS[row[7]](connection, json.loads(row[11]))
     return True
+
+
+def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
+    """The (hlc, host, id) of the last event a projection already saw, or () when there is none."""
+    kinds = list(PROJECTIONS)
+    rows = connection.execute(
+        f"SELECT hlc, host, id FROM events WHERE kind IN ({','.join('?' * len(kinds))})"
+        " ORDER BY hlc DESC, host DESC, id DESC",
+        kinds,
+    )
+    return next((tuple(row) for row in rows if row[2] not in new), ())
 
 
 def _row(line: bytes) -> tuple | None:

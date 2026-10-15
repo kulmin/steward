@@ -51,6 +51,45 @@ def test_a_line_still_being_written_is_skipped_until_it_is_complete(project):
     assert ids(project) == ["01A"]
 
 
+def test_a_fragment_replaced_by_lines_of_the_same_length_is_read(project):
+    file = other_host_file(project)
+    first, second = foreign_line("01A", "1792097240990-0000"), foreign_line("01B", "1792097240991-0000")
+    fragment = b'{"v":1,"id":"01DEAD"' + b"x" * (len(second) - 20)
+    file.write_bytes(first + fragment)
+    assert ids(project) == ["01A"]
+    # A repair cut the fragment and appended a complete line that happens to fill exactly its length.
+    assert len(second) == len(fragment)
+    file.write_bytes(first + second)
+    assert ids(project) == ["01A", "01B"]
+
+
+def test_an_event_that_arrives_late_but_sorts_earlier_replays_the_projections(project, monkeypatch):
+    def latest_note_per_subject(connection, event):
+        connection.execute(
+            "INSERT OR REPLACE INTO pins(id, text) VALUES (?, ?)", (event["subject"], event["id"])
+        )
+
+    monkeypatch.setitem(cache.PROJECTIONS, "note", latest_note_per_subject)
+
+    def pins():
+        connection = cache.refresh(project, os.environ)
+        try:
+            return [tuple(row) for row in connection.execute("SELECT id, text FROM pins")]
+        finally:
+            connection.close()
+
+    file = other_host_file(project)
+    file.write_bytes(foreign_line("01B", "1792097240991-0000", subject="pr:1"))
+    assert pins() == [("pr:1", "01B")]
+    # Syncthing delivers a third host's earlier event only now.
+    late = events.log_dir(project) / "late-0000"
+    late.mkdir()
+    (late / "2026-10-16.jsonl").write_bytes(foreign_line("01A", "1792097240990-0000", subject="pr:1"))
+    assert pins() == [("pr:1", "01B")]
+    cache.refresh(project, os.environ, rebuild=True).close()
+    assert pins() == [("pr:1", "01B")]
+
+
 def test_a_refresh_reads_only_the_bytes_added_since_the_last(project):
     file = other_host_file(project)
     file.write_bytes(foreign_line("01A", "1792097240990-0000"))

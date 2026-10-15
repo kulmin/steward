@@ -66,6 +66,8 @@ def run(args: argparse.Namespace) -> int:
 def _since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:
     try:
         return clock.iso(now - datetime.timedelta(seconds=config.parse_duration(text)))
+    except OverflowError:
+        raise ValueError(f"--since {text} reaches back before year 1") from None
     except ValueError:
         pass
     try:

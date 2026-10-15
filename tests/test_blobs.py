@@ -47,15 +47,21 @@ def test_put_replaces_an_entry_under_its_hash_that_does_not_hold_its_bytes(proje
     assert blobs.get(project, sha) == b"the brief"
 
 
-def test_a_symlinked_store_is_refused_for_reads_and_writes(project, tmp_path):
+@pytest.mark.parametrize("link", ["store", "fan-out"])
+def test_a_symlinked_store_is_refused_for_reads_and_writes(project, tmp_path, link):
     outside = tmp_path / "outside"
     blobs.put(outside, b"the brief")
-    store = project / "state" / "blobs"
-    store.rmdir()
-    store.symlink_to(outside / "state" / "blobs")
+    if link == "store":
+        store = project / "state" / "blobs"
+        store.rmdir()
+        store.symlink_to(outside / "state" / "blobs")
+    else:
+        fan_out = blobs.path(project, hashlib.sha256(b"the plan").hexdigest()).parent
+        fan_out.symlink_to(blobs.path(outside, hashlib.sha256(b"the brief").hexdigest()).parent)
     sha = hashlib.sha256(b"the brief").hexdigest()
-    with pytest.raises(blobs.BlobError, match="refused"):
-        blobs.get(project, sha)
+    if link == "store":
+        with pytest.raises(blobs.BlobError, match="refused"):
+            blobs.get(project, sha)
     with pytest.raises(blobs.BlobError, match="refused"):
         blobs.put(project, b"the plan")
     assert len(stored(outside)) == 1

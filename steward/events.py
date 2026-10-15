@@ -119,12 +119,13 @@ def append(
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
         hlc = latest_hlc(root)
-        # Both clocks (a repaired fragment's and the event's) first, so a clock that cannot advance refuses
-        # before the repair or any write changes anything.
-        first = hlc.tick(physical) if hlc else Hlc(physical, 0)
-        clocks = [first, first.tick(physical)]
-        pending = []
         own = _newest(directory)
+        # Every clock first (a repaired fragment's too), so a clock that cannot advance refuses before the
+        # repair or any write changes anything.
+        clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
+        if own is not None and _unterminated(own):
+            clocks.append(clocks[0].tick(physical))
+        pending = []
         if own is not None and (fragment := _repair(root, own)) is not None:
             pending.append(
                 {
@@ -216,6 +217,15 @@ def _repair(root: Path, path: Path) -> dict | None:
         data["refused"] = str(error)
     os.truncate(path, end)
     return data
+
+
+def _unterminated(path: Path) -> bool:
+    with path.open("rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        if size == 0:
+            return False
+        file.seek(size - 1)
+        return file.read(1) != b"\n"
 
 
 def _unescape(text: str) -> str:

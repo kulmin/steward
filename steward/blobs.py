@@ -34,13 +34,18 @@ def put(root: Path, content: bytes) -> str:
 
     The file is written to a temporary name and renamed into place, so a reader (or Syncthing) never sees a
     partial blob; content another host already stored is left as it is, since its bytes are the same. The
-    blob tree is synced, so foreign input: a symlinked store or fan-out directory is refused, and an entry
-    under the hash that `get` refuses or that holds other bytes is replaced.
+    blob tree is synced, so foreign input: a symlinked store or fan-out directory is refused, and so is a
+    directory under the hash or a non-directory under the fan-out name; a file under the hash that is a
+    symlink or holds other bytes is replaced.
     """
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
     store, target = root / "state" / "blobs", path(root, sha)
     if store.is_symlink() or target.parent.is_symlink():
+        raise _refused(store, sha)
+    if (target.parent.exists() and not target.parent.is_dir()) or (
+        target.is_dir() and not target.is_symlink()
+    ):
         raise _refused(store, sha)
     try:
         stored = get(root, sha) == content

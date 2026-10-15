@@ -64,11 +64,16 @@ class Hlc:
         return cls(int(match.group(1)), int(match.group(2))) if match else None
 
     def tick(self, wall: int) -> Hlc:
-        """The next value after this one at physical time `wall`: never below this one, whatever `wall` is."""
+        """The next value after this one at physical time `wall`: never below this one, whatever `wall` is.
+
+        Refuses (ValueError) to pass the largest value its text form holds, which a synced log can reach.
+        """
         if wall > self.wall:
             return Hlc(wall, 0)
         if self.counter < MAX_COUNTER:
             return Hlc(self.wall, self.counter + 1)
+        if self.wall >= MAX_WALL:
+            raise ValueError(f"the event clock is at {self}, the largest it can encode, so it cannot advance")
         return Hlc(self.wall + 1, 0)
 
     def date(self) -> str:

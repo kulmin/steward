@@ -32,6 +32,35 @@ def test_the_same_blob_from_two_hosts_is_one_file_with_identical_bytes(tmp_path)
     assert len(stored(first)) == 1
 
 
+@pytest.mark.parametrize("entry", ["symlink", "tampered"])
+def test_put_replaces_an_entry_under_its_hash_that_does_not_hold_its_bytes(project, tmp_path, entry):
+    # A synced entry under the hash must not make `put` report a blob that `cat` then refuses or misreads.
+    sha = hashlib.sha256(b"the brief").hexdigest()
+    target = blobs.path(project, sha)
+    target.parent.mkdir()
+    if entry == "symlink":
+        (tmp_path / "outside").write_bytes(b"the brief")
+        target.symlink_to(tmp_path / "outside")
+    else:
+        target.write_bytes(b"not the brief")
+    assert blobs.put(project, b"the brief") == "blob:" + sha
+    assert blobs.get(project, sha) == b"the brief"
+
+
+def test_a_symlinked_store_is_refused_for_reads_and_writes(project, tmp_path):
+    outside = tmp_path / "outside"
+    blobs.put(outside, b"the brief")
+    store = project / "state" / "blobs"
+    store.rmdir()
+    store.symlink_to(outside / "state" / "blobs")
+    sha = hashlib.sha256(b"the brief").hexdigest()
+    with pytest.raises(blobs.BlobError, match="refused"):
+        blobs.get(project, sha)
+    with pytest.raises(blobs.BlobError, match="refused"):
+        blobs.put(project, b"the plan")
+    assert len(stored(outside)) == 1
+
+
 def test_cat_of_an_unknown_or_malformed_ref_fails(project):
     # `../project.toml` would resolve to the project's own project.toml if refs were not checked.
     for ref in ["blob:" + "0" * 64, "blob:../project.toml"]:

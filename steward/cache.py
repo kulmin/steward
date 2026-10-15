@@ -44,6 +44,7 @@ CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at 
 CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
 """
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
+INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
 
 # Event kind → the function that projects it into the tables above. Later slices register their kinds; every
 # other kind, including one a newer steward wrote, stays in `events` only.
@@ -133,8 +134,9 @@ def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
                     file=sys.stderr,
                 )
                 continue
-            rows.append(row)
-        connection.executemany("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
+            if connection.execute(INSERT, row).rowcount:
+                rows.append(row)
         if search:
             connection.executemany(
                 "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",

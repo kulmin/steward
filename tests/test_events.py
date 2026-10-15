@@ -128,3 +128,23 @@ def test_a_clock_the_event_clock_cannot_encode_is_refused_before_writing(project
     with pytest.raises(ValueError, match="outside the event clock"):
         events.append(project, "note", actor="root", environ={**os.environ, "STEWARD_CLOCK": moment})
     assert events.log_files(project) == []
+
+
+def test_a_clock_at_its_largest_value_refuses_to_advance_before_writing(project):
+    # A synced log can end at the largest clock; one past it would be 14 digits and sort before it.
+    other = events.log_dir(project) / "other-0000"
+    other.mkdir()
+    (other / "2286-11-20.jsonl").write_bytes(b'{"id":"01A","hlc":"9999999999999-9999"}\n')
+    with pytest.raises(ValueError, match="cannot advance"):
+        events.append(project, "note", actor="root", environ=os.environ)
+    assert events.log_files(project) == [other / "2286-11-20.jsonl"]
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=["nan", "infinity"])
+def test_a_number_json_cannot_hold_is_refused_before_writing(project, number):
+    # Bare NaN or Infinity is not JSON; a long text alongside shows nothing reaches the blob store either.
+    data = {"n": number, "text": "x" * 5000}
+    with pytest.raises(events.EventError, match="cannot be written as JSON"):
+        events.append(project, "note", actor="root", data=data, environ=os.environ)
+    assert events.log_files(project) == []
+    assert not list((project / "state" / "blobs").rglob("*"))

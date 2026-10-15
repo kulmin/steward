@@ -90,6 +90,23 @@ def test_an_event_that_arrives_late_but_sorts_earlier_replays_the_projections(pr
     assert pins() == [("pr:1", "01B")]
 
 
+def test_a_repeated_event_id_is_indexed_and_projected_only_as_stored(project, monkeypatch):
+    projected = []
+    monkeypatch.setitem(cache.PROJECTIONS, "note", lambda connection, event: projected.append(event["id"]))
+    other_host_file(project).write_bytes(
+        foreign_line("01A", "1792097240990-0000", data={"text": "first"})
+        + foreign_line("01A", "1792097240991-0000", data={"text": "second"})
+    )
+    connection = cache.refresh(project, os.environ)
+    try:
+        assert [row["text"] for row in cache.query(connection)] == ["first"]
+        search = connection.execute("SELECT ref, text FROM search").fetchall()
+        assert [tuple(row) for row in search] == [("01A", "first")]
+    finally:
+        connection.close()
+    assert projected == ["01A"]
+
+
 def test_a_refresh_reads_only_the_bytes_added_since_the_last(project):
     file = other_host_file(project)
     file.write_bytes(foreign_line("01A", "1792097240990-0000"))

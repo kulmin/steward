@@ -89,8 +89,9 @@ def append(
 ) -> dict:
     """Append one event to this host's log and return it as written.
 
-    Refuses (SecretError) when any field holds a secret-shaped string, before anything is written. String
-    fields of `data` that would take the line past MAX_LINE move to blobs, largest first, as `blob:<sha>`.
+    Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
+    an infinity, before anything is written. String fields of `data` that would take the line past MAX_LINE
+    move to blobs, largest first, as `blob:<sha>`.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")
@@ -116,9 +117,15 @@ def append(
     lock = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
         hlc = latest_hlc(root)
-        pending = []
         own = _newest(directory)
+        # Every clock first (a repaired fragment's too), so a clock that cannot advance refuses before the
+        # repair or any write changes anything.
+        clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
+        if own is not None and _unterminated(own):
+            clocks.append(clocks[0].tick(physical))
+        pending = []
         if own is not None and (fragment := _repair(root, own)) is not None:
             pending.append(
                 {
@@ -130,11 +137,12 @@ def append(
                 }
             )
         pending.append(event)
-        physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
-        for entry in pending:
-            hlc = hlc.tick(physical) if hlc else Hlc(physical, 0)
+        lines = []
+        for entry, hlc in zip(pending, clocks, strict=False):
             entry["hlc"] = str(hlc)
-            _write(directory / f"{hlc.date()}.jsonl", _encode(entry))
+            lines.append((directory / f"{hlc.date()}.jsonl", _encode(entry)))
+        for file, line in lines:
+            _write(file, line)
     finally:
         os.close(lock)
     return event
@@ -156,7 +164,11 @@ def _strings(value: object) -> Iterator[str]:
 
 
 def _encode(event: dict) -> bytes:
-    return json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    try:
+        text = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError as error:  # NaN or an infinity, which JSON has no form for
+        raise EventError(f"the {event['kind']} event cannot be written as JSON: {error}") from None
+    return text.encode() + b"\n"
 
 
 def _fit(root: Path, event: dict) -> None:
@@ -205,6 +217,15 @@ def _repair(root: Path, path: Path) -> dict | None:
         data["refused"] = str(error)
     os.truncate(path, end)
     return data
+
+
+def _unterminated(path: Path) -> bool:
+    with path.open("rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        if size == 0:
+            return False
+        file.seek(size - 1)
+        return file.read(1) != b"\n"
 
 
 def _unescape(text: str) -> str:

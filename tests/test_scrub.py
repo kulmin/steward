@@ -1,0 +1,86 @@
+import json
+import os
+
+import pytest
+from helpers import steward
+
+from steward import events, scrub
+
+# Built at run time, so no secret-shaped literal sits in the repo for a scanner to flag. Each starts with the
+# secret itself, so a test can put any character right before it.
+SECRETS = {
+    "private key header": "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA",
+    "pgp private key": "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----",
+    "GitHub token": "ghp_" + "A1b2" * 9,
+    "GitHub fine-grained token": "github_pat_" + "11ABCDEFG" * 4,
+    "Anthropic API key": "sk-ant-" + "api03-" + "x9" * 20,
+    "OpenAI API key": "sk-proj-" + "Ab3" * 10,
+    "Stripe secret key": "sk_live_" + "4eC39Hq" * 4,
+    "Slack token": "xoxb-" + "1234567890-abcdef",
+    "AWS access key id": "AKIA" + "IOSFODNN7EXAMPLE",
+    "Google API key": "AIza" + "SyD" * 11 + "xy",
+    "GitLab token": "glpat-" + "x" * 20,
+    "npm token": "npm_" + "a1" * 18,
+    "Bitwarden access token": "0."
+    + "48c78342-1635-48a6-accd-afbe01336365"
+    + ".C0tMmQqHnAp1h0gL8bngprlPOYutt0:B3h5D==",
+}
+HARMLESS = [
+    "the private key lives in the vault, never in the log",
+    "-----BEGIN PUBLIC KEY-----",
+    "-----BEGIN CERTIFICATE-----",
+    "task-runner-for-the-new-release-pipeline",
+    "risk-assessment-for-the-merge-window",
+    "ghp_short",
+    "sk-12",
+    "AKIA lowercase akiaiosfodnn7example",
+    "release 0.1.0 and uuid 48c78342-1635-48a6-accd-afbe01336365",
+]
+
+
+@pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
+def test_secret_shaped_strings_are_refused(secret):
+    with pytest.raises(scrub.SecretError):
+        scrub.check(secret)
+
+
+@pytest.mark.parametrize("text", HARMLESS)
+def test_ordinary_text_passes(text):
+    scrub.check(text)
+
+
+def test_a_refused_note_names_the_pattern_never_the_value_and_writes_nothing(project):
+    token = SECRETS["GitHub token"]
+    result = steward("note", f"deploy with {token}", "--project", str(project))
+    assert result.returncode == 1
+    assert "GitHub token" in result.stderr
+    assert token not in result.stderr + result.stdout
+    assert events.log_files(project) == []
+
+
+def test_a_refused_blob_is_never_stored(project):
+    result = steward("blob", "put", "--project", str(project), stdin=SECRETS["private key header"])
+    assert result.returncode == 1
+    assert "private key header" in result.stderr
+    assert not any((project / "state" / "blobs").rglob("*"))
+
+
+# Every character JSON writes as an escape (`\n`, `\t`, `\u001b`, ...): a letter or digit then sits right
+# before the secret in the log line, so scrubbing the line instead of the raw text would let the secret by.
+ESCAPED = [chr(code) for code in range(0x20)]
+assert all(json.dumps(char) != f'"{char}"' for char in ESCAPED)
+
+
+@pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
+def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(project, secret):
+    leaked = []
+    for char in ESCAPED:
+        try:
+            events.append(
+                project, "note", actor="root", data={"text": f"here:{char}{secret}"}, environ=os.environ
+            )
+        except scrub.SecretError:
+            continue
+        leaked.append(f"U+{ord(char):04X}")
+    assert leaked == []
+    assert events.log_files(project) == []

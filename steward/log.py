@@ -1,0 +1,119 @@
+"""`steward log` (read the events, through the cache) and `steward note` (log a judgement worth keeping)."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import sqlite3
+import sys
+import zoneinfo
+from pathlib import Path
+
+from steward import cache, clock, config, events
+from steward.config import ConfigError
+from steward.events import EventError
+from steward.project import ProjectError, resolve
+from steward.scrub import SecretError
+
+HELP = "show the project's events in log order, optionally filtered"
+NOTE_HELP = "log a note: a judgement or an owner statement worth keeping"
+
+
+class UsageError(ValueError):
+    """An argument is malformed: exit 2, as argparse does for one."""
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--kind", help="only this kind, or kinds under it (lane matches lane.started)")
+    parser.add_argument("--subject", help="only this subject, for example pr:12")
+    parser.add_argument("--host", help="only events this host id wrote")
+    parser.add_argument("--actor", help="only this actor: root, owner, lane:<id>, monitor:<name> or import")
+    parser.add_argument(
+        "--since",
+        metavar="<when>",
+        help="only events from then on: a duration back (90m, 2h, 1d) or an ISO "
+        "date or time, read in the project's time zone when it has none",
+    )
+    parser.add_argument("--json", action="store_true", help="print each event's log line verbatim (JSONL)")
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        root = resolve(args.project, os.environ, Path.cwd()).root
+        zone = zoneinfo.ZoneInfo(config.load(root).timezone)
+        since = _since(args.since, clock.now(os.environ), zone) if args.since else None
+        connection = cache.refresh(root, os.environ)
+    except UsageError as error:
+        print(f"steward log: {error}", file=sys.stderr)
+        return 2
+    except (ProjectError, ConfigError, ValueError, OSError, sqlite3.Error) as error:
+        print(f"steward log: {error}", file=sys.stderr)
+        return 1
+    rows = cache.query(
+        connection, kind=args.kind, subject=args.subject, host=args.host, actor=args.actor, since=since
+    )
+    for row in rows:
+        if args.json:
+            print(row["line"])
+        else:
+            summary = row["text"] or ("" if row["data"] == "{}" else row["data"])
+            fields = (
+                _local(row["ts"], zone),
+                row["host"],
+                row["actor"],
+                row["kind"],
+                row["subject"] or "-",
+                summary,
+            )
+            print("  ".join(str(field) for field in fields).rstrip())
+    return 0
+
+
+def _since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:
+    try:
+        return clock.iso(now - datetime.timedelta(seconds=config.parse_duration(text)))
+    except OverflowError:
+        raise UsageError(f"--since {text} reaches back before year 1") from None
+    except ValueError:
+        pass
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        raise UsageError(
+            f"--since takes a duration (90m, 2h, 1d) or an ISO date or time, not {text!r}"
+        ) from None
+    try:
+        return clock.iso(moment if moment.tzinfo else moment.replace(tzinfo=zone))
+    except OverflowError:
+        raise UsageError(f"--since {text} falls outside the years 1 to 9999 in UTC") from None
+
+
+def _local(ts: object, zone: zoneinfo.ZoneInfo) -> str:
+    try:
+        return datetime.datetime.fromisoformat(str(ts)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError):  # a synced line's ts is foreign input
+        return str(ts)
+
+
+def configure_note(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("text", nargs="+", help="the note; several words are joined with spaces")
+    parser.add_argument("--subject", default="", help="what the note is about, for example pr:12 or issue:3")
+
+
+def run_note(args: argparse.Namespace) -> int:
+    try:
+        root = resolve(args.project, os.environ, Path.cwd()).root
+        event = events.append(
+            root,
+            "note",
+            actor=events.default_actor(os.environ),
+            subject=args.subject,
+            data={"text": " ".join(args.text)},
+            environ=os.environ,
+        )
+    except (ProjectError, EventError, SecretError, ValueError, OSError) as error:
+        print(f"steward note: {error}", file=sys.stderr)
+        return 1
+    print(event["id"])
+    return 0

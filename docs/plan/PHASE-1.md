@@ -19,7 +19,8 @@ wake for the PRs it owns, never a per-PR polling loop, so there is still one Git
   and `install` at the repo root.
 - Tests never touch the real home directory, network, Orca or GitHub. Fixtures point `HOME`, `XDG_*` and
   `STEWARD_*` at temporary directories and put fakes (`orca-ide`, `claude`, `codex`) first on `PATH`.
-- Time is injectable (`STEWARD_CLOCK` in tests), so stall and overdue logic is tested without sleeping.
+- Time is injectable (`STEWARD_CLOCK`, an ISO 8601 time, in tests), so stall and overdue logic is tested
+  without sleeping.
 - Tests meet the test-worth rule (DESIGN §8): each listed test protects behaviour a user, an integration or
   an owner rule depends on. A lane adds no test that fails the six criteria, and a gate asks for a new test
   only when a surviving mutant changes such behaviour and a test at the cheapest layer meets all six.

@@ -1,0 +1,130 @@
+import json
+import multiprocessing
+import os
+from pathlib import Path
+
+import pytest
+from helpers import steward
+
+from steward import blobs, events
+
+
+def host_env(home, name, **extra):
+    """The environment of another machine: its own config directory, so its own host id."""
+    return {**os.environ, "XDG_CONFIG_HOME": str(home / f"{name}-config"), **extra}
+
+
+def log_lines(root):
+    return [json.loads(line) for line in steward("log", "--json", "--project", str(root)).stdout.splitlines()]
+
+
+def _append_many(root, count):
+    for number in range(count):
+        events.append(Path(root), "test.tick", actor="root", data={"n": number}, environ=os.environ)
+
+
+def test_concurrent_appenders_never_interleave_and_their_clock_only_rises(project):
+    context = multiprocessing.get_context("spawn")
+    workers = [context.Process(target=_append_many, args=(str(project), 200)) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert [worker.exitcode for worker in workers] == [0] * 8
+
+    files = events.log_files(project)
+    lines = [line for file in files for line in file.read_bytes().split(b"\n")[:-1]]
+    parsed = [json.loads(line) for line in lines]
+    assert len(parsed) == 1600
+    assert len({event["id"] for event in parsed}) == 1600
+    assert all(file.read_bytes().endswith(b"\n") for file in files)
+    clocks = [event["hlc"] for event in parsed]
+    assert clocks == sorted(clocks) and len(set(clocks)) == 1600
+
+
+def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):
+    ahead = host_env(isolated_env, "a", STEWARD_CLOCK="2026-10-16T00:30:00Z")
+    behind = host_env(isolated_env, "b", STEWARD_CLOCK="2026-10-15T23:30:00Z")
+    stepped_back = {**ahead, "STEWARD_CLOCK": "2026-10-15T23:00:00Z"}
+    order = [
+        (ahead, "a1"),
+        (ahead, "a2"),
+        (behind, "b1"),
+        (behind, "b2"),
+        (stepped_back, "a3"),
+        (stepped_back, "a4"),
+    ]
+    for env, text in order:
+        assert steward("note", text, "--project", str(project), env=env).returncode == 0
+
+    logged = log_lines(project)
+    assert [event["data"]["text"] for event in logged] == [text for _, text in order]
+    assert len({event["hlc"] for event in logged}) == len(order)
+    hosts = [event["host"] for event in logged]
+    assert hosts[0] == hosts[1] == hosts[4] == hosts[5] != hosts[2] == hosts[3]
+    assert {path.name for path in events.log_dir(project).iterdir()} == set(hosts)
+
+
+def test_an_appender_moves_a_dead_writers_fragment_to_a_blob(project):
+    assert steward("note", "first", "--project", str(project)).returncode == 0
+    (day,) = events.log_files(project)
+    fragment = (
+        b'{"v":1,"id":"01DEAD","kind":"note","data":{"text":"cut \\ud83d\\ude00'  # as an ASCII writer escapes
+    )
+    with day.open("ab") as file:
+        file.write(fragment)
+    assert [event["data"]["text"] for event in log_lines(project)] == ["first"]
+
+    assert steward("note", "second", "--project", str(project)).returncode == 0
+    logged = log_lines(project)
+    assert [event["kind"] for event in logged] == ["note", "log.fragment", "note"]
+    repair = logged[1]["data"]
+    assert (repair["file"], repair["bytes"]) == (f"{day.parent.name}/{day.name}", len(fragment))
+    assert blobs.get(project, repair["blob"]) == fragment
+    assert all(json.loads(line) for line in day.read_bytes().splitlines())
+
+    assert steward("cache", "rebuild", "--project", str(project)).returncode == 0
+    assert log_lines(project) == logged
+
+
+def test_long_text_moves_to_a_blob_so_the_line_stays_short(project):
+    text = "the brief " * 1000
+    assert steward("note", text, "--project", str(project)).returncode == 0
+    (day,) = events.log_files(project)
+    line = day.read_bytes()
+    assert len(line) <= events.MAX_LINE
+    ref = json.loads(line)["data"]["text"]
+    assert steward("blob", "cat", ref, "--project", str(project)).stdout == text
+
+
+def test_a_lane_notes_as_itself(project):
+    assert (
+        steward("note", "lane says", "--project", str(project), env={"STEWARD_LANE": "lane_01X"}).returncode
+        == 0
+    )
+    assert steward("note", "root says", cwd=project).returncode == 0
+    assert [event["actor"] for event in log_lines(project)] == ["lane:lane_01X", "root"]
+
+
+@pytest.mark.parametrize("escaped", ["a\\nghp_", "\\u0067hp_"], ids=["newline", "unicode"])
+def test_a_fragment_hiding_a_token_behind_a_json_escape_is_refused(project, escaped):
+    # Decoded, `\n` puts a newline before the token, and `\u0067` is its first letter; the raw text shows
+    # neither token, so only scrubbing the decoded strings sees them.
+    assert steward("note", "first", "--project", str(project)).returncode == 0
+    (day,) = events.log_files(project)
+    fragment = ('{"v":1,"id":"01DEAD","kind":"note","data":{"text":"' + escaped + "A" * 36).encode()
+    with day.open("ab") as file:
+        file.write(fragment)
+
+    assert steward("note", "second", "--project", str(project)).returncode == 0
+    repair = log_lines(project)[1]["data"]
+    assert "blob" not in repair
+    assert repair["refused"].endswith("(GitHub token)")
+    assert not list((project / "state" / "blobs").rglob("*"))
+
+
+@pytest.mark.parametrize("moment", ["1969-12-31T23:59:59Z", "2286-11-21T00:00:00Z"], ids=["pre-epoch", "far"])
+def test_a_clock_the_event_clock_cannot_encode_is_refused_before_writing(project, moment):
+    with pytest.raises(ValueError, match="outside the event clock"):
+        events.append(project, "note", actor="root", environ={**os.environ, "STEWARD_CLOCK": moment})
+    assert events.log_files(project) == []

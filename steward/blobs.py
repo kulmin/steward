@@ -49,7 +49,7 @@ def put(root: Path, content: bytes) -> str:
         raise _refused(store, sha)
     try:
         stored = get(root, sha) == content
-    except BlobError:
+    except (BlobError, OSError):  # missing, refused or unreadable: write the right bytes over it
         stored = False
     if not stored:
         target.parent.mkdir(parents=True, exist_ok=True)

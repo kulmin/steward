@@ -33,12 +33,25 @@ def put(root: Path, content: bytes) -> str:
     """Store `content` and return its `blob:<sha256>` reference. Equal content always lands in one file.
 
     The file is written to a temporary name and renamed into place, so a reader (or Syncthing) never sees a
-    partial blob; content another host already stored is left as it is, since its bytes are the same.
+    partial blob; content another host already stored is left as it is, since its bytes are the same. The
+    blob tree is synced, so foreign input: a symlinked store or fan-out directory is refused, and so is a
+    directory under the hash or a non-directory under the fan-out name; a file under the hash that is a
+    symlink or holds other bytes is replaced.
     """
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
-    target = path(root, sha)
-    if not target.exists():
+    store, target = root / "state" / "blobs", path(root, sha)
+    if store.is_symlink() or target.parent.is_symlink():
+        raise _refused(store, sha)
+    if (target.parent.exists() and not target.parent.is_dir()) or (
+        target.is_dir() and not target.is_symlink()
+    ):
+        raise _refused(store, sha)
+    try:
+        stored = get(root, sha) == content
+    except BlobError:
+        stored = False
+    if not stored:
         target.parent.mkdir(parents=True, exist_ok=True)
         descriptor, staging = tempfile.mkstemp(dir=target.parent, prefix=f".{sha[:12]}.", suffix=".tmp")
         try:
@@ -57,18 +70,19 @@ def put(root: Path, content: bytes) -> str:
 def get(root: Path, ref: str) -> bytes:
     """The content of a stored blob, by `blob:<sha256>` or the bare hash.
 
-    The blob tree is synced, so foreign input: a symlink in it (its fan-out directory or the blob itself) is
-    refused rather than followed, and so is anything but a regular file, so a read never leaves the store.
+    The blob tree is synced, so foreign input: a symlink in it (the store, its fan-out directory or the blob
+    itself) is refused rather than followed, and so is anything but a regular file, so a read never leaves
+    the store.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
         raise BlobError(f"not a blob reference: {ref!r} (expected blob:<sha256> or a sha256)")
     store = root / "state" / "blobs"
-    refused = BlobError(f"blob {sha} in {store} is a symlink or not a regular file, so it is refused")
+    refused = _refused(store, sha)
     nofollow = os.O_RDONLY | os.O_NOFOLLOW
     descriptors = []
     try:
-        descriptors.append(os.open(store, os.O_RDONLY | os.O_DIRECTORY))
+        descriptors.append(os.open(store, nofollow | os.O_DIRECTORY))
         descriptors.append(os.open(sha[:2], nofollow | os.O_DIRECTORY, dir_fd=descriptors[-1]))
         descriptors.append(os.open(sha, nofollow | os.O_NONBLOCK, dir_fd=descriptors[-1]))
         if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
@@ -84,6 +98,10 @@ def get(root: Path, ref: str) -> bytes:
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
+
+
+def _refused(store: Path, sha: str) -> BlobError:
+    return BlobError(f"blob {sha} in {store} is a symlink or not a regular file, so it is refused")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:

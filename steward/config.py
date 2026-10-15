@@ -1,0 +1,231 @@
+"""`project.toml`: the static project config (DESIGN §2), loaded with `tomllib` and validated."""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+import zoneinfo
+from dataclasses import dataclass
+from pathlib import Path
+
+LANE_KINDS = ("author", "gate", "accept", "investigate")
+BACKENDS = ("auto", "orca", "plain")
+AGENTS = ("claude", "codex")
+REPO_ROLES = ("primary", "submodule", "ops", "reference")
+DEFAULT_ALLOWED_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep")
+DEFAULT_DUE = {"author": "4h", "gate": "1h", "accept": "2h", "investigate": "2h"}
+
+# A repo or rule name becomes a path component (`src/<name>`, `rules/<name>.md`), so it can never climb out.
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+SLUG = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+
+
+class ConfigError(Exception):
+    """`project.toml` cannot be read or holds an invalid value; the message names the file and the key."""
+
+
+@dataclass(frozen=True)
+class Repo:
+    name: str
+    slug: str
+    role: str
+    orca_repo: str | None
+    default_branch: str
+    setup: str
+
+
+@dataclass(frozen=True)
+class Config:
+    root: Path
+    timezone: str
+    repos: tuple[Repo, ...]
+    backend: str
+    agent: str
+    claude_args: tuple[str, ...]
+    codex_args: tuple[str, ...]
+    allowed_tools: dict[str, tuple[str, ...]]
+    rules: dict[str, tuple[str, ...]]
+    due: dict[str, int]
+    # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
+    unknown_keys: tuple[str, ...]
+
+
+def parse_duration(text: str) -> int:
+    """`"1h30m"` → 5400 seconds. Units d, h, m and s, largest first; the total must be positive."""
+    match = DURATION.fullmatch(text)
+    if not text or not match:
+        raise ValueError(f"not a duration: {text!r} (use for example 90m, 2h or 1d)")
+    days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    total = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+    if total <= 0:
+        raise ValueError(f"not a positive duration: {text!r}")
+    return total
+
+
+class _Table:
+    """One TOML table being validated: typed getters that record which keys were read."""
+
+    def __init__(self, path: Path, prefix: str, data: object):
+        self.path, self.prefix = path, prefix
+        if not isinstance(data, dict):
+            raise self.error("", "must be a table")
+        self.data, self.seen = data, set()
+
+    def error(self, key: str, problem: str) -> ConfigError:
+        return ConfigError(f"{self.path}: {(self.prefix + key).rstrip('.')} {problem}")
+
+    def get(self, key: str, kind: type, default: object) -> object:
+        self.seen.add(key)
+        value = self.data.get(key, default)
+        if not isinstance(value, kind):
+            raise self.error(key, f"must be a {kind.__name__}, not {type(value).__name__}")
+        return value
+
+    def choice(self, key: str, choices: tuple[str, ...], default: str) -> str:
+        value = self.get(key, str, default)
+        if value not in choices:
+            raise self.error(key, f"must be one of {', '.join(choices)}, not {value!r}")
+        return value
+
+    def strings(self, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+        value = self.get(key, list, list(default))
+        if not all(isinstance(item, str) for item in value):
+            raise self.error(key, "must be a list of strings")
+        return tuple(value)
+
+    def table(self, key: str) -> _Table:
+        self.seen.add(key)
+        return _Table(self.path, f"{self.prefix}{key}.", self.data.get(key, {}))
+
+    def per_lane_kind(self, key: str) -> _Table:
+        table = self.table(key)
+        for kind in table.data:
+            if kind not in LANE_KINDS:
+                raise table.error(kind, f"is not a lane kind ({', '.join(LANE_KINDS)})")
+        return table
+
+    def unknown(self) -> list[str]:
+        return [f"{self.prefix}{key}" for key in self.data if key not in self.seen]
+
+
+def load(root: Path) -> Config:
+    """Read and validate `<root>/project.toml`; a missing key takes its default."""
+    path = root / "project.toml"
+    try:
+        with path.open("rb") as file:
+            data = tomllib.load(file)
+    except OSError as error:
+        raise ConfigError(f"{path}: {error.strerror}") from error
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{path}: {error}") from error
+
+    top = _Table(path, "", data)
+    timezone = top.get("timezone", str, "UTC")
+    try:
+        zoneinfo.ZoneInfo(timezone)
+    except (ValueError, zoneinfo.ZoneInfoNotFoundError):
+        raise top.error("timezone", f"is not a known time zone: {timezone!r}") from None
+
+    repos, tables = [], [top]
+    for index, entry in enumerate(top.get("repos", list, [])):
+        table = _Table(path, f"repos[{index}].", entry)
+        tables.append(table)
+        name, slug = table.get("name", str, ""), table.get("slug", str, "")
+        if not NAME.fullmatch(name):
+            raise table.error("name", f"must be a directory name under src/, not {name!r}")
+        if not SLUG.fullmatch(slug):
+            raise table.error("slug", f"must be a GitHub owner/name, not {slug!r}")
+        if any(repo.name == name for repo in repos):
+            raise table.error("name", f"{name!r} is used by two repos")
+        repos.append(
+            Repo(
+                name=name,
+                slug=slug,
+                role=table.choice("role", REPO_ROLES, "primary"),
+                orca_repo=table.get("orca_repo", str, "") or None,
+                default_branch=table.get("default_branch", str, "main"),
+                setup=table.get("setup", str, ""),
+            )
+        )
+
+    dispatch = top.table("dispatch")
+    plain = top.table("plain")
+    tables += [dispatch, plain]
+    tools = plain.per_lane_kind("allowed_tools")
+    rules = top.per_lane_kind("rules")
+    for kind in LANE_KINDS:
+        for name in rules.strings(kind):
+            if not NAME.fullmatch(name):
+                raise rules.error(kind, f"names a rule that is not a file name under rules/: {name!r}")
+    due = top.per_lane_kind("due")
+    due_seconds = {}
+    for kind in LANE_KINDS:
+        try:
+            due_seconds[kind] = parse_duration(due.get(kind, str, DEFAULT_DUE[kind]))
+        except ValueError as error:
+            raise due.error(kind, str(error)) from None
+
+    return Config(
+        root=root,
+        timezone=timezone,
+        repos=tuple(repos),
+        backend=dispatch.choice("backend", BACKENDS, "auto"),
+        agent=dispatch.choice("agent", AGENTS, "claude"),
+        claude_args=plain.strings("claude_args"),
+        codex_args=plain.strings("codex_args"),
+        allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS) for kind in LANE_KINDS},
+        rules={kind: rules.strings(kind) for kind in LANE_KINDS},
+        due=due_seconds,
+        unknown_keys=tuple(key for table in tables for key in table.unknown()),
+    )
+
+
+def local_timezone() -> str:
+    """The host's IANA zone from `/etc/localtime`, else UTC: the skeleton's guess at the owner's zone."""
+    target = os.path.realpath("/etc/localtime")
+    _, marker, name = target.partition("zoneinfo/")
+    return name if marker and name else "UTC"
+
+
+def skeleton() -> str:
+    """The `project.toml` that `steward init` writes; every value is the default spelled out."""
+    tools = ", ".join(f'"{tool}"' for tool in DEFAULT_ALLOWED_TOOLS)
+    per_kind = {
+        "allowed_tools": "".join(f"{kind} = [{tools}]\n" for kind in LANE_KINDS),
+        "rules": "".join(f"{kind} = []\n" for kind in LANE_KINDS),
+        "due": "".join(f'{kind} = "{DEFAULT_DUE[kind]}"\n' for kind in LANE_KINDS),
+    }
+    return f"""\
+# Steward project config (DESIGN §2). The project root holds no code; each repo is checked out at src/<name>.
+
+# The owner's time zone (an IANA name), for times shown to the owner.
+timezone = "{local_timezone()}"
+
+# One [[repos]] entry per code repo:
+# [[repos]]
+# name = "steward"              # the checkout at src/<name>, and the name `--repo` takes
+# slug = "kulmin/steward"       # the GitHub owner/name
+# role = "primary"              # primary, submodule, ops or reference
+# orca_repo = "steward-src"     # the Orca repo registered for src/<name>
+# default_branch = "main"
+# setup = ""                    # runs in every new lane worktree before the agent starts
+
+[dispatch]
+backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain
+agent = "claude"  # claude or codex, for lanes started without --agent
+
+# The plain backend's agent arguments.
+[plain]
+claude_args = []
+codex_args = []
+
+[plain.allowed_tools]  # Claude's --allowedTools per lane kind
+{per_kind["allowed_tools"]}
+# Rule snippets (rules/<name>.md) appended to every brief of a lane kind, in order.
+[rules]
+{per_kind["rules"]}
+# How long a lane of each kind has before its worker_done is overdue.
+[due]
+{per_kind["due"]}"""

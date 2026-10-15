@@ -1,0 +1,37 @@
+"""What environment steward runs in (DESIGN §2): the agent, the role and the dispatch backend."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from steward import orca
+
+CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
+
+
+def agent(environ: Mapping[str, str]) -> str:
+    """`claude`, `codex` or `none`: the agent this process runs under."""
+    if environ.get("CLAUDECODE"):
+        return "claude"
+    if any(environ.get(name) for name in CODEX_VARIABLES):
+        return "codex"
+    return "none"
+
+
+def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str]:
+    """`lane`, `coordinator` or `unknown`, and why. Inherited `ORCA_*` variables alone never make a lane."""
+    if environ.get("STEWARD_LANE"):
+        return "lane", f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    if root is not None and cwd.is_relative_to(root):
+        return "coordinator", "the cwd is at or below the project root"
+    return "unknown", "not a lane, and the cwd is outside the project root"
+
+
+def backend(configured: str, environ: Mapping[str, str]) -> tuple[str, str]:
+    """The backend `dispatch.backend` selects, and why. `auto` reads the terminal, never reachability."""
+    if configured != "auto":
+        return configured, f'dispatch.backend = "{configured}"'
+    if orca.in_terminal(environ):
+        return "orca", "dispatch.backend = auto, in an Orca terminal"
+    return "plain", "dispatch.backend = auto, not in an Orca terminal"

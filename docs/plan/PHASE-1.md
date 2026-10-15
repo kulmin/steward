@@ -88,11 +88,11 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
 - `steward init [<dir>]`: writes a `project.toml` skeleton, `state/log/`, `state/blobs/` and `rules/`, and
   registers the project; on a directory that already has a `project.toml` it only registers it. It refuses
   inside a git working tree, because a project root is never a repo (decision 22), and it refuses to write a
-  skeleton inside a Syncthing folder (a `.stfolder` marker in the directory or an ancestor), so a machine
-  waiting for its first sync never creates a competing `project.toml` (DESIGN §2, install step 5). `install` gains the
+  skeleton in a directory a Syncthing folder syncs (a `.stfolder` marker in the directory or an ancestor,
+  whose `.stignore` does not provably exclude it), so a machine waiting for its first sync never creates a
+  competing `project.toml` (DESIGN §2, install step 5). `install` gains the
   `steward init ~/Projects/steward` and `steward doctor --project ~/Projects/steward` steps, so a fresh
-  clone passes `doctor`. Running `./install` on this host waits for the `.stfolder` item in Later, because
-  `init` refuses there today; the acceptance below uses a fresh `HOME` and does not depend on it.
+  clone passes `doctor`. Generating `~/Projects/.stignore` (install step 4) is deferred to phase 4b.
 - `steward doctor [--json]` with environment detection:
   - Orca: CLI found (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca`), reachable (a read-only
     `worker-list` with a 5 s timeout), running in an Orca terminal (`ORCA_TERMINAL_HANDLE`, `ORCA_PANE_KEY`);
@@ -449,8 +449,6 @@ read-only cases, rendering against fixtures.
 ## Later
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
-- `steward init` refuses under any `.stfolder` ancestor, which blocks `~/Projects/steward` on this host (`~/.stfolder` exists, `~/.stignore` excludes `/Projects`); check whether the path is actually synced. S2's live `./install` on this host waits for this (S2 scope).
-- No phase 1 slice generates `.stignore`; defer it explicitly to phase 4b or add it to S2.
 - A fix-round author checks out the local PR branch, which may be stale after an earlier lane's push; use `git worktree add -B <b> <path> origin/<b>` after the fetch.
 - The environment scrub covers only `ORCA_*`; also unset `CLAUDECODE` and the Codex thread variables.
 - Codex writable roots lack `~/.local/state/steward` (heavy slots, possibly the lane lock); add it when `heavy` lands, and say where the lane lock lives.

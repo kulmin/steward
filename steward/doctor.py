@@ -1,0 +1,85 @@
+"""`steward doctor`: the environment and project checks, each OK, WARN or FAIL (DESIGN §2)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+
+from steward import environment, orca
+from steward.config import ConfigError, load
+from steward.project import ProjectError, resolve
+
+HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="print one JSON object instead of check lines")
+
+
+def run(args: argparse.Namespace) -> int:
+    report = diagnose(args.project, dict(os.environ), Path.cwd())
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for check in report["checks"]:
+            print(f"{check['status']:<4}  {check['name']:<16}  {check['detail']}")
+    return 0 if report["ok"] else 1
+
+
+def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
+    checks = []
+
+    def check(name: str, status: str, detail: str) -> None:
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    check("python", "OK", platform.python_version())
+    git = _git_version()
+    check("git", "OK" if git else "FAIL", git or "git is not on PATH")
+
+    project = config = None
+    try:
+        resolution = resolve(flag, environ, cwd)
+        project = {"root": str(resolution.root), "source": resolution.source}
+        config = load(resolution.root)
+        check("project", "OK", f"{resolution.root} (from {resolution.source})")
+        for key in config.unknown_keys:
+            check("project", "WARN", f"project.toml: unknown key {key}")
+    except (ProjectError, ConfigError) as error:
+        check("project", "FAIL", str(error))
+
+    chosen, reason = environment.backend(config.backend if config else "auto", environ)
+    needs_orca = chosen == "orca"
+    cli = orca.cli(environ)
+    reachable = cli is not None and orca.reachable(cli, environ)
+    in_terminal = orca.in_terminal(environ)
+    check("orca.cli", "FAIL" if needs_orca and not cli else "OK", cli or "not found")
+    check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
+    check("orca.in_terminal", "OK", "yes" if in_terminal else "no")
+    agent = environment.agent(environ)
+    check("agent", "OK", agent)
+    role, why = environment.role(environ, cwd, config.root if config else None)
+    check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
+    check("backend", "OK", f"{chosen} ({reason})")
+
+    return {
+        "ok": all(check["status"] != "FAIL" for check in checks),
+        "checks": checks,
+        "python": platform.python_version(),
+        "git": git,
+        "project": project,
+        "orca": {"cli": cli, "reachable": reachable, "in_terminal": in_terminal},
+        "agent": agent,
+        "role": role,
+        "backend": {"chosen": chosen, "reason": reason},
+    }
+
+
+def _git_version() -> str | None:
+    if not shutil.which("git"):
+        return None
+    return subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip() or None

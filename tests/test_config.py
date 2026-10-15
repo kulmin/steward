@@ -1,0 +1,54 @@
+import os
+import re
+
+import pytest
+
+from steward import config, doctor
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("timezone = ", ""),
+        ('timezone = "Mars/Olympus"', "timezone"),
+        ('[dispatch]\nbackend = "tmux"', "dispatch.backend"),
+        ('[dispatch]\nagent = "gpt"', "dispatch.agent"),
+        ('[[repos]]\nname = "../escape"\nslug = "o/r"', "repos[0].name"),
+        ('[[repos]]\nname = "app"', "repos[0].slug"),
+        ('[rules]\nauthor = ["../../secrets"]', "rules.author"),
+        ('[rules]\nauthr = ["touch-it-move-it"]', "rules.authr"),
+        ('[due]\ngate = "soon"', "due.gate"),
+        ("[plain]\nclaude_args = [1]", "plain.claude_args"),
+    ],
+    ids=[
+        "not-toml",
+        "timezone",
+        "backend",
+        "agent",
+        "repo-name-path",
+        "repo-without-slug",
+        "rule-name-path",
+        "unknown-lane-kind",
+        "due",
+        "args-type",
+    ],
+)
+def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):
+    (tmp_path / "project.toml").write_text(text)
+    with pytest.raises(config.ConfigError, match=re.escape(f"project.toml: {names}")):
+        config.load(tmp_path)
+
+
+def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):
+    (project / "project.toml").write_text('ci_jobs = ["check"]\n[dispatch]\nlease = true\n')
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    assert report["ok"]
+    assert [check["detail"] for check in report["checks"] if check["status"] == "WARN"] == [
+        "project.toml: unknown key ci_jobs",
+        "project.toml: unknown key dispatch.lease",
+    ]
+
+
+@pytest.mark.parametrize(("text", "seconds"), [("90m", 5400), ("1h30m", 5400), ("1d", 86400), ("45s", 45)])
+def test_due_durations(text, seconds):
+    assert config.parse_duration(text) == seconds

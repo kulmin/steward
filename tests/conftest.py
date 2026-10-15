@@ -1,11 +1,12 @@
 import os
 
 import pytest
+from helpers import ORCA_FAKES, steward, write_script
 
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
-    """Point HOME and XDG_* at a temporary directory and drop inherited STEWARD_* variables."""
+    """Point HOME and XDG_* at a temporary directory and drop inherited steward, Orca and agent variables."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -17,8 +18,29 @@ def isolated_env(tmp_path, monkeypatch):
     ]:
         monkeypatch.setenv(name, str(home / sub))
     for name in list(os.environ):
-        if name.startswith("STEWARD_"):
+        if name.startswith(("STEWARD_", "ORCA_", "CLAUDE", "CODEX_")):
             monkeypatch.delenv(name)
     monkeypatch.delenv("PYTHON_COLORS", raising=False)
     monkeypatch.setenv("NO_COLOR", "1")
     return home
+
+
+@pytest.fixture(autouse=True)
+def fake_bin(tmp_path, monkeypatch):
+    """Fakes first on PATH: a failing `orca-ide`, and a bare `orca` that fails any test that runs it."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "bare-orca-calls"
+    write_script(bin_dir / "orca", f'echo "$@" >> "{calls}"\nexit 1')
+    write_script(bin_dir / "orca-ide", ORCA_FAKES["fails"])
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    yield bin_dir
+    assert not calls.exists(), f"bare `orca` ran with: {calls.read_text()}"
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A freshly initialised project root."""
+    root = tmp_path / "project"
+    assert steward("init", str(root)).returncode == 0
+    return root

@@ -37,3 +37,12 @@ def test_install_refuses_a_target_that_is_not_a_symlink(isolated_env):
     assert os.listdir(target.parent) == ["steward"]
     assert not target.is_symlink()
     assert target.read_text() == "mine"
+
+
+def test_install_reports_a_refused_init_and_exits_with_doctor_failing(isolated_env):
+    subprocess.run(["git", "init", "-q", str(isolated_env / "Projects")], check=True)
+    result = install()
+    assert result.returncode == 1
+    assert "git working tree" in result.stderr
+    assert "FAIL  project" in result.stdout
+    assert os.readlink(isolated_env / ".local" / "bin" / "steward") == str(LAUNCHER)

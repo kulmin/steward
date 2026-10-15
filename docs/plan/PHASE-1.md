@@ -22,7 +22,7 @@ wake for the PRs it owns, never a per-PR polling loop, so there is still one Git
 - Time is injectable (`STEWARD_CLOCK` in tests), so stall and overdue logic is tested without sleeping.
 - Tests meet the test-worth rule (DESIGN §8): each listed test protects behaviour a user, an integration or
   an owner rule depends on. A lane adds no test that fails the six criteria, and a gate asks for a new test
-  only when a surviving mutant changes such behaviour.
+  only when a surviving mutant changes such behaviour and a test at the cheapest layer meets all six.
 - Every change to a command updates its `--help` text and, when behaviour differs from DESIGN.md, the design.
 
 | Slice | Delivers | Depends on | Issue |
@@ -53,7 +53,9 @@ read by `steward watch inbox` → gate → merge), visible in `steward view`.
 - `steward/__init__.py` (version), `steward/__main__.py`, and `steward/cli.py`: an argparse entry point with
   a subcommand registry, `--version` and the global `--project`.
 - `bin/steward`: a launcher that resolves its own symlink and runs the package from the checkout.
-- `install`: idempotent, links `~/.local/bin/steward`. Later slices add their steps to it.
+- `install`: idempotent, links `~/.local/bin/steward`. Later slices add their steps to it. Registering the
+  Codex plugin marketplace (DESIGN §2, install step 3) waits for the phase that ships a Codex plugin;
+  phase 1's `install` prints that it skipped the step.
 - `.github/workflows/ci.yml`: **one job** on Python 3.11 running `ruff check`, `ruff format --check` and
   `pytest` (the owner wants fewer, faster CI jobs).
 - `.gitignore` additions: `.pytest_cache/`, `.ruff_cache/`.
@@ -82,7 +84,9 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
   `$STEWARD_PROJECT`, walking up to `project.toml`, git remote lookup).
 - `steward init [<dir>]`: writes a `project.toml` skeleton, `state/log/`, `state/blobs/` and `rules/`, and
   registers the project; on a directory that already has a `project.toml` it only registers it. It refuses
-  inside a git working tree, because a project root is never a repo (decision 22). `install` gains the
+  inside a git working tree, because a project root is never a repo (decision 22), and it refuses to write a
+  skeleton inside a Syncthing folder (a `.stfolder` marker in the directory or an ancestor), so a machine
+  waiting for its first sync never creates a competing `project.toml` (DESIGN §2, install step 4). `install` gains the
   `steward init ~/Projects/steward` and `steward doctor --project ~/Projects/steward` steps, so a fresh
   clone passes `doctor`.
 - `steward doctor [--json]` with environment detection:
@@ -97,7 +101,8 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
 
 **Acceptance criteria:**
 - `steward init` in an empty non-git directory creates the layout and registers it; a second run changes
-  nothing; inside a git working tree it refuses with exit 1.
+  nothing; inside a git working tree it refuses with exit 1; in a directory under a `.stfolder` marker with
+  no `project.toml` it refuses with exit 1 and writes nothing.
 - Each resolution source works alone, and the precedence holds when several are present.
 - `doctor --json` has the keys `orca.cli`, `orca.reachable`, `orca.in_terminal`, `agent`, `role`, and
   `backend.chosen`/`backend.reason`.
@@ -154,28 +159,46 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
 **Scope:**
 - `DispatchBackend` with `start`, `send`, `inbox`, `ack`, `report`, `ask`, `reply`, `alive` and `stop`, and
   the plain implementation:
-  - the worktree: `git worktree add ~/.local/share/steward/worktrees/<project>/<lane>` on a new branch from the
-    repo's default branch (or `--base <ref>`). A gate (`--kind gate --pr N --head <sha>`) fetches
-    `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
-  - setup: the repo's `setup` command runs in the new worktree before the agent starts. A failure refuses
-    the start, writes `lane.setup_failed` with the output as a blob, and removes the worktree;
-  - the agent: headless `claude -p --permission-mode bypassPermissions` or `codex exec -s workspace-write
-    --add-dir <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>
-    -c sandbox_workspace_write.network_access=true`, with the brief on stdin, so the lane can run steward,
-    git, the tests and `git push` unattended. The arguments are defaults that `project.toml` may override;
+  - the worktree: `git worktree add ~/.local/share/steward/worktrees/<project>/<lane>`. The checkout step is
+    backend-independent (DESIGN §2), so S5 reuses it: a gate (`--kind gate --pr N --head <sha>`) fetches
+    `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA; an author with
+    `--pr N` (a fix round after a gate) checks out that PR's head branch, so its signed pushes update the
+    same PR without forcing; any other author gets a new branch from the repo's default branch (or
+    `--base <ref>`);
+  - setup, also backend-independent: the repo's `setup` command runs in the new worktree before the agent
+    starts. A failure refuses the start, writes `lane.setup_failed` with the output as a blob, and removes
+    the worktree;
+  - the agent, with the narrowest permissions that still run headless: `claude -p --permission-mode dontAsk
+    --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>/.steward/mcp.json
+    --strict-mcp-config --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json -s
+    workspace-write --add-dir <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>
+    -c sandbox_workspace_write.network_access=true -c mcp_servers.<name>.enabled=false` (one `-c` per
+    user-global server, read by name), with the brief on stdin, so the lane can run steward, git, the tests
+    and `git push` unattended. `dontAsk` denies any tool outside the list instead of prompting; the default
+    list (`Bash Read Edit Write Glob Grep`) lives in `project.toml` per lane kind. `lane start` generates the
+    per-role MCP config (`.steward/` goes into `.git/info/exclude`); in phase 1 it is empty for every role,
+    and §7's renderer fills it in phase 1b without changing the flags. The arguments are defaults that
+    `project.toml` may override;
   - the process: a tmux session `steward-<lane>` when tmux exists, else a background process logging to a
-    file next to the worktree. Its environment drops every `ORCA_*` variable and sets `STEWARD_PROJECT` and
-    `STEWARD_LANE`, passed to tmux with `-e` because a new tmux session takes the server's environment;
-  - the messages: events in steward's log.
+    file next to the worktree. `STEWARD_PROJECT` and `STEWARD_LANE` are passed to tmux with `-e`. Because
+    `-e` can only add variables and a new tmux session inherits the tmux server's global environment
+    (which holds `ORCA_*` when the first lane was started from an Orca terminal), the agent command itself
+    is wrapped in `env -u <name> …` for every `ORCA_*` name in steward's and the tmux server's environment;
+  - the messages: events in steward's log;
+  - a late reply: the agent's session id is recorded on `lane.started`, and `lane reply` to a lane whose
+    process has exited relaunches it resumed in that session (`claude -p --resume <id>` or
+    `codex exec resume <id> -`) with the same flags and the reply on stdin, writing `lane.resumed`.
 - Coordinator commands: `steward lane start --kind author|gate|accept|investigate --repo <name>
   [--issue N] [--pr N] [--head <sha>] [--base <ref>] [--due <duration>] [--agent claude|codex] [--model M]
   --spec -`, `lane list|show`, `lane send`, `lane reply`, `lane retire`.
 - Lane commands, run from inside the lane: `steward lane done --outcome succeeded|failed --body …`,
   `lane ask --question … [--options …] [--wait <s>]`, `lane ask --resume <id> [--wait <s>]`,
-  `lane heartbeat --phase …`, `lane escalate`, `lane check`.
-- The brief: the project preamble, the brief, an interim lane contract (replaced by the `steward-lane`
-  skill in S7), and the rule snippets listed for the lane kind in `project.toml`, appended verbatim
-  in order. Each snippet is stored as a blob, and its `blob:<sha>` ref is recorded on `lane.started`.
+  `lane heartbeat --phase …`, `lane escalate`, `lane check`. `lane ask` prints the ask id first, flushed,
+  then waits; the default `--wait` is per agent (90 s for Claude Code, 5 s for Codex, DESIGN §2).
+- The brief, in the one order of DESIGN §1 and §2: the project preamble, an interim lane contract (replaced
+  by the `steward-lane` skill in S7), the brief, and then the rule snippets listed for the lane kind in
+  `project.toml`, appended verbatim in order. Each snippet is stored as a blob, and its `blob:<sha>` ref is
+  recorded on `lane.started`.
 - `lane start` also opens the default expectation "worker_done by due", where due is `--due` or else the
   lane kind's default from `project.toml`.
 - Until S5 lands, an `auto` choice of Orca refuses with a message naming `dispatch.backend = "plain"`.
@@ -185,24 +208,35 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
 - With a fake `claude` that runs `steward lane heartbeat`, `steward lane ask` and `steward lane done`, one
   round trip writes `lane.started`, `lane.heartbeat`, `lane.ask`, `lane.reply` and `lane.done` in order, and
   the lane's status moves through starting, running, asked and done.
-- The agent receives exactly the preamble, brief, contract and the snippets for its kind, in that order.
+- The agent receives exactly the preamble, contract, brief and the snippets for its kind, in that order.
   A missing snippet refuses the start before any worktree, process or event exists.
-- `lane ask` prints the reply when it arrives within `--wait` (default 90 s, under the agent's 2-minute tool
-  timeout); otherwise it exits 3 and prints the ask id, and `lane ask --resume <id>` or `lane check`
-  returns the reply once it lands, without writing a second `lane.ask`.
+- `lane ask` prints the ask id before it waits, so a fake agent killed during the wait still has it; it
+  prints the reply when one arrives within `--wait`, and otherwise exits 3. `lane ask --resume <id>` or
+  `lane check` returns the reply once it lands, without writing a second `lane.ask`. The default `--wait`
+  differs for `--agent claude` and `--agent codex`.
+- A fake agent that exits after `lane ask` exits 3 is relaunched by `lane reply` with its recorded session
+  id and the reply on stdin; the log has one `lane.ask`, then `lane.reply` and `lane.resumed`.
 - A failing `setup` refuses the start and leaves no worktree or process; a gate whose PR head is not
-  `--head` refuses; the agent's environment has no `ORCA_*` variable, on both launch paths.
+  `--head` refuses; an author started with `--pr N` is on that PR's head branch and its push is a
+  fast-forward of it. The agent's environment has no `ORCA_*` variable on both launch paths, including
+  when the fixture starts the tmux server with `ORCA_*` set.
+- The fake agent's recorded arguments show `--strict-mcp-config` with the generated (empty) MCP config and
+  `--permission-mode dontAsk`, never `bypassPermissions`; the fake `codex` gets an `enabled=false` override
+  for each server in a fixture `~/.codex/config.toml`.
 - The expectation's due time comes from `--due` or the kind's default, checked with `STEWARD_CLOCK`.
 - Both launch paths work: tmux, and background when tmux is not on `PATH`.
-- `lane retire` refuses a dirty worktree or one with unpushed commits, and otherwise stops the agent, removes
-  the worktree and writes `lane.retired`.
+- `lane retire` first stops the agent (so nothing can write after the check), then refuses a dirty worktree
+  or one with unpushed commits, keeping the worktree and recording the lane as stopped; otherwise it
+  removes the worktree and writes `lane.retired`.
 - Lane commands need no flags inside the worktree: the project and lane resolve from the environment.
 
 - One live smoke test per agent, run by hand and recorded in the PR: a real `claude -p` and a real `codex exec`
-  lane heartbeats, commits, pushes and reports done with the default arguments.
+  lane heartbeats, commits, pushes and reports done with the default arguments, which proves `dontAsk` with
+  the default tool list still runs headless.
 
-**Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates); the
-fake agent script; a `touch-it-move-it` snippet (the DESIGN §1 example) as the rule fixture; the tmux path
+**Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates and a PR
+head branch for fix rounds); the fake agent script; a `touch-it-move-it` snippet (the DESIGN §1 example) as
+the rule fixture, a project-rule fixture that lives only in the tests and never in a skill; the tmux path
 is skipped only when tmux is missing; refusal cases for snippets, setup,
 gate heads and retirement.
 
@@ -212,16 +246,21 @@ gate heads and retirement.
 
 **Scope:**
 - One Orca wrapper module, the only code that runs the Orca CLI (`$ORCA_CLI_COMMAND`, else `orca-ide`).
-- The Orca `DispatchBackend`: task creation and `worker-start --repo name:<orca_repo>`; send, check and ACK;
+- The Orca `DispatchBackend`: task creation; the worktree made first with `orca-ide worktree create --repo
+  name:<orca_repo> --setup skip` (no agent), then S4's backend-independent checkout and setup run in it
+  (the exact-head gate checkout of `refs/pull/N/head` with its refusal, the PR head branch for an author
+  `--pr N` fix round, and the repo's `setup` with `lane.setup_failed` and removal on failure), and only then
+  `worker-start --task <id> --worktree path:<p>` dispatches the agent into it; send, check and ACK;
   `worker_done`, `ask`, `heartbeat` and `escalation` messages carrying both task id and dispatch id; reply;
-  liveness from the worker list. The lane id is the Orca dispatch id.
+  liveness from the worker list. The lane id is the Orca dispatch id. Orca lanes keep today's inherited MCP
+  set until §7's launch path lands in phase 1b.
 - Every Orca message a lane sends or the coordinator reads is also written as the same steward event as
   under the plain backend, so the log and the viewer do not depend on the backend.
 - `auto` selection: Orca when the coordinator runs in an Orca terminal; an unreachable Orca makes
   `lane start` refuse with the reason, never fall back to plain.
-- `lane retire` and `stop` through Orca: the same refusals as S4 (a dirty worktree, unpushed commits), then
-  the worker is stopped and its worktree removed through Orca, and `lane.retired` is written, so a lane is
-  retired in the same turn as its worker_done.
+- `lane retire` and `stop` through Orca, in S4's order: the worker is stopped first, then the same
+  refusals as S4 (a dirty worktree, unpushed commits) keep the worktree; otherwise it is removed through
+  Orca and `lane.retired` is written, so a lane is retired in the same turn as its worker_done.
 - A `doctor` contract check that parses real `worker-list` and `check` output.
 - The exact commands, flags and JSON shapes come from the installed `orca-ide --help` and real output,
   recorded as fixtures that the fake `orca-ide` replays.
@@ -230,10 +269,16 @@ gate heads and retirement.
 - The S4 round-trip scenario passes against the fake `orca-ide`, and steward's event sequence matches S4's
   except for backend fields.
 - The fake records every invocation: none uses bare `orca`, and every lane message carries both ids.
+- An Orca gate started with `--pr N --head <sha>` refuses, before any `worker-start`, when the fixture's
+  `refs/pull/N/head` is not `<sha>`, and otherwise dispatches into a worktree whose HEAD is exactly `<sha>`;
+  an author `--pr N` lane is on the PR's head branch; a failing `setup` refuses before any `worker-start`
+  and the worktree is removed. The fake `orca-ide` records the order: `worktree create`, then
+  `worker-start --worktree path:<p>`.
 - `doctor` explains the backend choice in each case of the matrix (Orca terminal or not, Orca reachable or
   not, `dispatch.backend` forced), and `lane start` refuses when the chosen backend is unreachable.
-- `lane retire` on an Orca lane refuses a dirty or unpushed worktree, and otherwise stops the worker,
-  removes the worktree and writes `lane.retired`; the fake `orca-ide` records both calls.
+- `lane retire` on an Orca lane stops the worker first, then refuses a dirty or unpushed worktree and keeps
+  it, and otherwise removes the worktree and writes `lane.retired`; the fake `orca-ide` records both calls
+  in that order.
 - When the recorded output shape changes, the contract check fails with a message naming the field.
 - One live smoke test, run by hand and recorded in the PR: a trivial investigate lane started with
   `steward lane start` in the steward project returns its worker_done.
@@ -248,8 +293,9 @@ and broken fixtures.
 
 **Scope:**
 - A watcher framework: `START <watcher> <cursor>` first, then one flushed `<TAG> <subject> <text>` line
-  per change, edge-triggered; a cursor and heartbeat in the cache's `monitors` table, so a re-armed watcher
-  resumes where it stopped; every emitted line is also an event. Delivery is at-least-once: each line's
+  per change, edge-triggered; a cursor and heartbeat in a machine-local monitor file outside the disposable
+  cache (DESIGN §2), which the cache's `monitors` table reads, so a re-armed watcher resumes where it
+  stopped even after `steward cache rebuild`; every emitted line is also an event. Delivery is at-least-once: each line's
   subject is a stable id, and `inbox drain --ack` and the coordinator skip an id they have already handled.
 - `steward watch inbox`: lane messages on either backend as `DELIVERY` lines, with
   `steward inbox drain [--ack]`. This is the phase 1 exception in DESIGN §2: until the lease lands (phase
@@ -271,7 +317,8 @@ and broken fixtures.
 - `watch inbox` delivers the same lines for the S4 and S5 round trips.
 - An overdue expectation prints `OVERDUE` once; after `expect close` it prints nothing more.
 - A lane with no heartbeat for the threshold prints `STALL` once; a killed lane process prints `DEAD`.
-- `steward now` from a freshly rebuilt cache matches `steward now` before the rebuild.
+- `steward now` from a freshly rebuilt cache matches `steward now` before the rebuild, watchers' last
+  beats included, and a watcher re-armed after the rebuild resumes from its cursor.
 
 **Tests:** watchers as subprocesses read line by line with timeouts, the injected clock, short tick
 intervals, kill and re-arm.
@@ -285,8 +332,9 @@ intervals, kill and re-arm.
   wake → drain → process → ACK → end turn, `doctor` on every wake, `steward now` after compaction, retire
   in the same turn, one `gh` read per wake until the GitHub watcher lands), `steward-dispatch` (briefing:
   issue first, check for a live lane, brief the property, an outcome check per instruction, model choice,
-  production elevation per decision 19, rule snippets with "touch it, move it" as the example, the brief
-  template), `steward-lane` (the worker contract, which replaces S4's interim text, including the six
+  production elevation per decision 19, rule snippets described only as the generic mechanism, "follow the
+  project rules appended to your brief", with no project's rule as an example (the worked example stays in
+  DESIGN §1 and the S4 test fixture), the brief template), `steward-lane` (the worker contract, which replaces S4's interim text, including the six
   test-worth criteria for every test an author adds or touches), `steward-gate` (a fresh independent worker,
   `/code-review high <PR> --comment` on the exact head, Codex `$code-review`, mutation that asks for a new
   test only when a surviving mutant changes behaviour that matters and notes detail-level or equivalent

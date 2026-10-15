@@ -462,3 +462,6 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - S4: a gate's `setup` that exits 0 after changing a tracked file leaves the agent reviewing a tree that differs from `<sha>`; refuse a gate whose worktree is dirty after setup.
 - S6: a killed supervisor can orphan a still-running agent, and the tick's relaunch then starts a second writer in the same worktree; end the whole process group or verify the agent is gone before relaunching.
 - S6: `STALL` applies only to `running` lanes, so a live agent that hangs before its first heartbeat stays `starting` forever; apply the threshold to `starting` lanes too.
+- S4: `--ignore-user-config` skips only `$CODEX_HOME/config.toml`, so a checkout's `.codex/config.toml` can still add MCP servers to a Codex lane; disable or isolate project config too, and test with a marker server declared in the repo.
+- S7: `dontAsk` denies `Skill`, which the default tool list omits, so after S7 a Claude lane cannot load `steward-lane` and a gate cannot run `/code-review`; add `Skill` to those lane kinds' lists (or inject the skill content) and cover the post-S7 gate path.
+- S4: a relaunch after `lane.exited` is unconditional, so a late `lane send` or unread message can resume a lane that already reported done; check the lane's status first and refuse terminal states (done, failed, stopped, retired).

@@ -203,11 +203,13 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   worktree); any other author fetches the remote's default branch (or `--base`) and puts the worktree on a
   new `<branch>` at the fetched SHA, never at the local checkout's branch, which may be stale or on another
   branch. Only the mechanism differs: plain creates the worktree there with `git worktree add -b <branch>
-  <path> <sha>`, and Orca, whose worktree already exists, runs `git checkout -B <branch> <sha>` inside it,
-  so the lane never stays on Orca's own branch and base. Then the repo's `setup` runs in the worktree, and
-  a failure refuses the start and removes the worktree. Under Orca the worktree is made with `orca-ide worktree create … --setup skip`
-  and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts
-  an agent on an unchecked tree.
+  <path> <sha>`, and Orca, whose worktree already exists, runs `git checkout -b <branch> <sha>` inside it,
+  so the lane never stays on Orca's own branch and base. Both refuse when `<branch>` already exists (it
+  may hold a retired lane's or the owner's local commits), so neither backend ever resets a branch. Then
+  the repo's `setup` runs in the worktree, and a failure refuses the start and removes the worktree. Under
+  Orca the worktree is made with `orca-ide worktree create … --setup skip` and the agent is dispatched
+  into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked
+  tree.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
@@ -633,10 +635,11 @@ folders of the synced legacy references. The file is never synced and `projects.
 blocks before anything is cloned; steward's own block is always written, even before its project exists.
 On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before `install`, so
 `/steward/src` is added to `.stignore` by hand (or the folder is paused) before that one clone. A git
-checkout directly under `~/Projects` that is not a registered project (another repo the owner keeps there)
+checkout under `~/Projects` that is not a registered project (another repo the owner keeps there)
 gets its own exclusion too: the generator excludes every directory, at any depth, that holds a `.git` and
-no `project.toml`, without descending into registered projects (their blocks already cover them), so no live
-`.git` syncs, including the nested ones such as those under `CargoClaimSolutions/`.
+no `project.toml`. Inside a registered project, whose block excludes only `src`, `ops` and `local`, it
+excludes just the `.git` directory of each nested checkout, so the legacy references still sync without
+their `.git`. No live `.git` syncs, including the nested ones such as those under `CargoClaimSolutions/`.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).

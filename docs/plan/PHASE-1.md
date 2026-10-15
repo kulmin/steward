@@ -91,7 +91,8 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
   skeleton inside a Syncthing folder (a `.stfolder` marker in the directory or an ancestor), so a machine
   waiting for its first sync never creates a competing `project.toml` (DESIGN §2, install step 5). `install` gains the
   `steward init ~/Projects/steward` and `steward doctor --project ~/Projects/steward` steps, so a fresh
-  clone passes `doctor`.
+  clone passes `doctor`. Running `./install` on this host waits for the `.stfolder` item in Later, because
+  `init` refuses there today; the acceptance below uses a fresh `HOME` and does not depend on it.
 - `steward doctor [--json]` with environment detection:
   - Orca: CLI found (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca`), reachable (a read-only
     `worker-list` with a 5 s timeout), running in an Orca terminal (`ORCA_TERMINAL_HANDLE`, `ORCA_PANE_KEY`);
@@ -172,7 +173,8 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     start refuses and names that worktree); any other author fetches the remote's default branch
     (or `--base <ref>`) and puts the worktree on a new `<branch>` at the fetched SHA, never at the local
     checkout's branch: plain with `git worktree add -b <branch> <path> <sha>`, Orca (S5) with
-    `git checkout -B <branch> <sha>` inside the worktree it already created;
+    `git checkout -b <branch> <sha>` inside the worktree it already created; both refuse an existing
+    `<branch>`, never resetting it;
   - setup, also backend-independent: the repo's `setup` command runs in the new worktree before the agent
     starts, with the agent's scrubbed environment (no `ORCA_*`). A failure refuses the start, writes
     `lane.setup_failed` with the output as a blob, and removes the worktree;
@@ -241,15 +243,17 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   `lane.resumed`. The same holds for both orders at the boundary: a `lane reply` written while the fake
   agent is still exiting is delivered by the supervisor's relaunch, and `lane send` to an exited lane
   relaunches it with the message on stdin. A fake `codex` that prints `thread.started` on the tmux path is
-  resumed with that thread id. The fakes' recorded relaunch arguments match the real CLIs' rules: the
-  `claude` relaunch has `--resume <id>` and no `--session-id`, and the `codex` relaunch has every launch
-  flag (`-s`, `--add-dir`, `--ignore-user-config`) before `resume <id> -` and none after it.
+  resumed with that thread id. The fakes' recorded relaunch arguments are compared in full with the
+  launch arguments: the `claude` relaunch equals the launch arguments minus `--session-id <uuid>` plus
+  `--resume <id>`, and the `codex` relaunch equals the launch arguments followed by `resume <id> -`, with
+  nothing after it.
 - A failing `setup` refuses the start and leaves no worktree or process, and its `lane.setup_failed` names
   the lane id; a gate whose PR head is not `--head` refuses, and so does a gate without `--head`; an author
   without `--pr` branches from the remote's default branch even when the source checkout is stale and on
   another branch; an author started with `--pr N` is on that PR's head branch and its push is a
-  fast-forward of it. The agent's environment has no `ORCA_*` variable on both launch paths, including
-  when the fixture starts the tmux server with `ORCA_*` set.
+  fast-forward of it; an author without `--pr` whose `<branch>` already exists with a local-only commit
+  refuses, and the branch still holds that commit. The agent's environment has no `ORCA_*` variable on
+  both launch paths, including when the fixture starts the tmux server with `ORCA_*` set.
 - The fake agent's recorded arguments show `--strict-mcp-config` with the generated (empty) MCP config and
   `--permission-mode dontAsk`, never `bypassPermissions`; the fake `codex` gets `--ignore-user-config`
   and no `-c mcp_servers` override in phase 1.
@@ -285,9 +289,10 @@ gate heads and retirement.
 - The Orca `DispatchBackend`: task creation; the worktree made first with `orca-ide worktree create --repo
   name:<orca_repo> --setup skip` (no agent), then S4's backend-independent checkout and setup run in it
   (the exact-head gate checkout of `refs/pull/N/head` with its refusal, the PR head branch for an author
-  `--pr N` fix round, a new author branch put on the fetched base with `git checkout -B <branch> <sha>`
-  inside the created worktree, and the repo's `setup` with `lane.setup_failed` and removal on failure), and
-  only then `worker-start --task <id> --worktree path:<p>` dispatches the agent into it; send, check and ACK;
+  `--pr N` fix round, a new author branch put on the fetched base with `git checkout -b <branch> <sha>`
+  inside the created worktree (refusing an existing `<branch>`), and the repo's `setup` with
+  `lane.setup_failed` and removal on failure), and only then `worker-start --task <id> --worktree path:<p>`
+  dispatches the agent into it; send, check and ACK;
   `worker_done`, `ask`, `heartbeat` and `escalation` messages carrying both task id and dispatch id; reply;
   liveness from the worker list. The lane keeps the steward lane id made before the worktree (S4); the task
   id and dispatch id that `worker-start` returns are recorded on `lane.dispatched`, and incoming messages map
@@ -305,8 +310,8 @@ gate heads and retirement.
   recorded as fixtures that the fake `orca-ide` replays.
 
 **Acceptance criteria:**
-- The S4 round-trip scenario passes against the fake `orca-ide`, and steward's event sequence matches S4's,
-  plus `lane.dispatched` after the setup.
+- The S4 round-trip scenario passes against the fake `orca-ide`, and steward's event sequence matches S4's
+  except for backend fields, plus `lane.dispatched` after `worker-start` returns.
 - The fake records every invocation: none uses bare `orca`, and every lane message carries both ids.
 - An Orca gate refused before `worker-start` (head mismatch or failed setup) still has its refusal event
   under its lane id; a dispatched lane's `lane.dispatched` carries the task id and dispatch id, and
@@ -315,9 +320,10 @@ gate heads and retirement.
   `refs/pull/N/head` is not `<sha>`, and otherwise dispatches into a worktree whose HEAD is exactly `<sha>`;
   an author `--pr N` lane is on the PR's head branch; an author without `--pr` is on its new branch at the
   remote default branch's fetched SHA, not on Orca's branch, even when the source checkout is stale and on
-  another branch; a failing `setup` refuses before any `worker-start` and the worktree is removed. The
-  fake `orca-ide` records the order: `worktree create`, then
-  `worker-start --worktree path:<p>`.
+  another branch; an author without `--pr` whose `<branch>` already exists with a local-only commit
+  refuses before any `worker-start`, and the branch still holds that commit; a failing `setup` refuses
+  before any `worker-start` and the worktree is removed. The fake `orca-ide` records the order:
+  `worktree create`, then `worker-start --worktree path:<p>`.
 - `doctor` explains the backend choice in each case of the matrix (Orca terminal or not, Orca reachable or
   not, `dispatch.backend` forced), and `lane start` refuses when the chosen backend is unreachable.
 - `lane retire` on an Orca lane stops the worker first, then refuses a dirty or unpushed worktree and keeps
@@ -443,7 +449,7 @@ read-only cases, rendering against fixtures.
 ## Later
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
-- `steward init` refuses under any `.stfolder` ancestor, which blocks `~/Projects/steward` on this host (`~/.stfolder` exists, `~/.stignore` excludes `/Projects`); check whether the path is actually synced. Needed before S2's live install.
+- `steward init` refuses under any `.stfolder` ancestor, which blocks `~/Projects/steward` on this host (`~/.stfolder` exists, `~/.stignore` excludes `/Projects`); check whether the path is actually synced. S2's live `./install` on this host waits for this (S2 scope).
 - No phase 1 slice generates `.stignore`; defer it explicitly to phase 4b or add it to S2.
 - A fix-round author checks out the local PR branch, which may be stale after an earlier lane's push; use `git worktree add -B <b> <path> origin/<b>` after the fetch.
 - The environment scrub covers only `ORCA_*`; also unset `CLAUDECODE` and the Codex thread variables.

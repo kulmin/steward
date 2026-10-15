@@ -358,13 +358,19 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     worktree = Path(state.started["worktree"])
     with lanes.locked(root, args.lane, environ):
         backend.stop(args.lane)  # first, so nothing can write to the worktree after the check below
-        reasons = []
+        reasons, head = [], None
         if worktree.exists():
-            if dispatch.git("status", "--porcelain", cwd=worktree):
-                reasons.append("the worktree has uncommitted changes")
-            unpushed = dispatch.git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=worktree)
-            if unpushed != "0":
-                reasons.append(f"{unpushed} commits are not pushed")
+            try:
+                if dispatch.lane_git(source, worktree, "status", "--porcelain"):
+                    reasons.append("the worktree has uncommitted changes")
+                unpushed = dispatch.lane_git(
+                    source, worktree, "rev-list", "--count", "HEAD", "--not", "--remotes"
+                )
+                if unpushed != "0":
+                    reasons.append(f"{unpushed} commits are not pushed")
+                head = dispatch.lane_git(source, worktree, "rev-parse", "HEAD")
+            except Refused as error:
+                reasons.append(str(error))
         if reasons:
             reason = "; ".join(reasons)
             lanes.append(
@@ -377,7 +383,6 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             )
             print(f"steward lane retire: stopped {args.lane} and kept {worktree}: {reason}", file=sys.stderr)
             return 1
-        head = dispatch.git("rev-parse", "HEAD", cwd=worktree) if worktree.exists() else None
         dispatch.remove_worktree(source, worktree, None)
         receipt = {"worktree": str(worktree), "head": head, "branch": state.started.get("branch")}
         lanes.append(root, args.lane, "lane.retired", receipt, environ, by="root")

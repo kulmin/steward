@@ -196,6 +196,10 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
     else:
         assert session == ["thread-42"]
         assert "--ignore-user-config" in launch and not [arg for arg in launch if "mcp_servers" in arg]
+        # The shared repo's config and hooks are never writable to the lane, only what a commit writes.
+        writable = [launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"]
+        common = str(lab.source / ".git")
+        assert common not in writable and f"{common}/objects" in writable and f"{common}/refs" in writable
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
 
@@ -441,6 +445,30 @@ def test_retire_keeps_a_worktree_with_unpushed_commits(lab):
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "1 commits are not pushed" in kept.stderr
     assert os.path.isdir(worktree_of(lab, lane))
+
+
+@pytest.mark.parametrize("plant", ["pointer", "fsmonitor"])
+def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
+    # The coordinator's git runs as the owner, outside any agent sandbox: a redirected .git pointer is
+    # refused, and an fsmonitor (or a hook) set in the repo's config never runs.
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
+    planted = lab.tmp / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    if plant == "pointer":
+        fake = lab.tmp / "fake.git"
+        git("init", "--quiet", "--bare", str(fake), cwd=lab.tmp)
+        git("config", "core.fsmonitor", str(planted), cwd=fake)
+        Path(worktree, ".git").write_text(f"gitdir: {fake}\n")
+    else:
+        git("config", "core.fsmonitor", str(planted), cwd=lab.source)
+    result = steward("lane", "retire", lane, cwd=lab.root)
+    assert not marker.exists()
+    if plant == "pointer":
+        assert result.returncode == 1 and "inspect it by hand" in result.stderr
+        assert os.path.isdir(worktree)
 
 
 def test_a_recorded_pid_whose_start_time_differs_is_never_signalled(lab):

@@ -233,9 +233,13 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Codex's writable roots are the worktree, `<project>/state`, `~/.cache/steward`, the repo's git directory
-  and the worktree's own git directory (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the
-  target of the cwd's `.git` pointer, so a commit fails (codex-cli 0.162.1, 2026-10-16).
+  Codex's writable roots are the worktree, `<project>/state`, `~/.cache/steward`, the repo's `.git/objects`,
+  `.git/refs` and `.git/logs` (what a commit and a push write), and the worktree's own git directory
+  (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
+  so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
+  Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
+  checkout or another lane. `lane retire` runs its git checks only after the lane stopped, only when the
+  worktree's `.git` pointer and `commondir` still lead into `src/<repo>`, and with fsmonitor and hooks off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
@@ -296,7 +300,7 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
 - **Known limits (phase 1).** These are the trust boundary of today's workflow, not new exposure, and the
   owner may tighten them later:
   - Lanes and the repo's `setup` run as the owner's user with no OS sandbox. A Claude lane's `Bash` entry is
-    unrestricted, and `setup` (for example `pnpm install`) runs the checked-out PR's lifecycle scripts. Today's
+    unrestricted (so, unlike a Codex lane, it can also change the repo's git config), and `setup` (for example `pnpm install`) runs the checked-out PR's lifecycle scripts. Today's
     Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's own lanes
     on private repos. Setup gets the same scrubbed environment as the agent (no `ORCA_*`); an OS sandbox is
     a later decision.

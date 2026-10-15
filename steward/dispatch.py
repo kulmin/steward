@@ -225,9 +225,38 @@ def git_common_dir(path: Path) -> Path:
 
 
 def git_dirs(worktree: Path) -> list[Path]:
-    """The git directories a commit in `worktree` writes: the repo's, and the worktree's own, which Codex's
-    sandbox keeps read-only as the target of the cwd's `.git` pointer unless it is a writable root itself."""
-    return [git_common_dir(worktree), Path(git("rev-parse", "--absolute-git-dir", cwd=worktree))]
+    """The git directories a commit or push in `worktree` writes, and no more: the repo's objects, refs and
+    reflogs, and the worktree's own git directory (which Codex's sandbox otherwise keeps read-only as the
+    target of the cwd's `.git` pointer). The repo's `config` and `hooks` stay read-only to a Codex lane, so it
+    cannot plant anything that later runs outside its sandbox, in the owner's checkout or another lane."""
+    common = git_common_dir(worktree)
+    shared = [common / name for name in ("objects", "refs", "logs")]
+    for directory in shared:
+        directory.mkdir(exist_ok=True)
+    return [*shared, Path(git("rev-parse", "--absolute-git-dir", cwd=worktree))]
+
+
+def lane_git(source: Path, worktree: Path, *args: str) -> str:
+    """Run git in a lane's worktree from the coordinator's side, after the lane stopped. The lane could have
+    rewritten its worktree's `.git` pointer or its git directory's `commondir`, so both must still lead into
+    `source`; and fsmonitor and hooks, which git would run as the owner, are off."""
+    common = git_common_dir(source)
+    pointer = _pointer(worktree / ".git", "gitdir: ")
+    gitdir = Path(pointer).resolve() if pointer else None
+    commondir = (
+        _pointer(gitdir / "commondir", "") if gitdir and gitdir.parent == common / "worktrees" else None
+    )
+    if commondir is None or (gitdir / commondir).resolve() != common:
+        raise Refused(f"the .git of {worktree} no longer leads into {source}; inspect it by hand")
+    return git("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree)
+
+
+def _pointer(path: Path, prefix: str) -> str | None:
+    """The target a git pointer file names, or None when it is not a regular file of that form."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    text = path.read_text(errors="replace").strip()
+    return text.removeprefix(prefix) if text.startswith(prefix) else None
 
 
 def write_mcp_config(worktree: Path) -> Path:

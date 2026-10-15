@@ -183,7 +183,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>.mcp.json
     --strict-mcp-config --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
     --ignore-user-config -m <model> -c model_reasoning_effort=<effort> -s workspace-write --add-dir
-    <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir> --add-dir <worktree git dir>
+    <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>/{objects,refs,logs} --add-dir <worktree git dir>
     -c sandbox_workspace_write.network_access=true` (`--ignore-user-config` skips `~/.codex/config.toml`,
     so neither its `[mcp_servers.*]` nor the MCP servers of the plugins it enables reach the lane; auth still
     comes from `CODEX_HOME`), with the brief on stdin, so the lane can run steward, git, the tests

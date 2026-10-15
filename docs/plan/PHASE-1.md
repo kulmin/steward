@@ -7,8 +7,11 @@ secrets, MCP rendering, the GitHub watcher and the check runner follow in phase 
 
 **How every slice is built.** Each slice has one issue in the `phase-1` milestone and ships as one PR that
 `Closes` it. An author lane writes it, a fresh gate lane runs `/code-review high <PR> --comment` on the exact
-head, and the coordinator merges once the gate is clean and CI is green. Once S4 has merged, later
-slices' lanes are dispatched with `steward lane start` rather than by hand.
+head, and the coordinator merges once the gate is clean and CI is green. Lanes are dispatched by hand
+through Orca until S6 has merged, because before then nothing delivers a plain lane's worker_done to the
+coordinator; from S7 on they are dispatched with `steward lane start` and read with `steward watch inbox`.
+Until the GitHub watcher lands (phase 1b), the coordinator reads PR, CI and gate state with one `gh` read per
+wake for the PRs it owns, never a per-PR polling loop, so there is still one GitHub poller.
 
 **Conventions for all slices:**
 - Python 3.11 or later, **standard library only at runtime**. `ruff` and `pytest` are development tools only.
@@ -26,7 +29,7 @@ slices' lanes are dispatched with `steward lane start` rather than by hand.
 | [S3](#s3-event-log-blob-store-and-cache) | Per-host per-day event log, blob store, SQLite cache and rebuild | S2 | #3 |
 | [S4](#s4-lanes-on-the-plain-backend) | `DispatchBackend`, `steward lane …` on the plain backend, rule snippets in briefs | S3 | #4 |
 | [S5](#s5-lanes-on-the-orca-backend) | The Orca backend behind the same interface | S4 | #5 |
-| [S6](#s6-watchers-and-steward-now) | `steward watch inbox\|expectations\|lanes`, `steward expect`, `steward now` | S4 (S5 for the Orca inbox) | #6 |
+| [S6](#s6-watchers-and-steward-now) | `steward watch inbox\|expectations\|lanes`, `steward expect`, `steward now` | S4, S5 | #6 |
 | [S7](#s7-first-skills) | Skills: entry, coordinator loop, dispatch and briefing, lane contract, gate, merge | S6 | #7 |
 | [S8](#s8-viewer-v1-read-only) | `steward view`: Now, Lanes, Log, Monitors, read-only | S6 | #8 |
 
@@ -70,18 +73,21 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
 
 **Scope:**
 - `project.toml` loading with `tomllib` and validation: repos (slug, role, `orca_repo`, default branch,
-  setup), `dispatch.backend`, `[rules]` per lane kind, the owner's time zone.
+  setup), `dispatch.backend`, the plain backend's agent arguments, `[rules]` per lane kind, the default
+  `due` per lane kind, the owner's time zone.
 - `~/.config/steward/projects.toml` and the resolution order of DESIGN §2 (`--project`,
   `$STEWARD_PROJECT`, walking up to `project.toml`, git remote lookup).
 - `steward init [<dir>]`: writes a `project.toml` skeleton, `state/log/`, `state/blobs/` and `rules/`, and
-  registers the project. It refuses inside a git working tree, because a project root is never a repo
-  (decision 22).
+  registers the project; on a directory that already has a `project.toml` it only registers it. It refuses
+  inside a git working tree, because a project root is never a repo (decision 22). `install` gains the
+  `steward init ~/Projects/steward` and `steward doctor --project ~/Projects/steward` steps, so a fresh
+  clone passes `doctor`.
 - `steward doctor [--json]` with environment detection:
   - Orca: CLI found (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca`), reachable (a read-only
     `worker-list` with a 5 s timeout), running in an Orca terminal (`ORCA_TERMINAL_HANDLE`, `ORCA_PANE_KEY`);
   - agent: Claude Code, Codex or none;
-  - role: lane (`$STEWARD_LANE`; S4 adds matching against lane records), coordinator (cwd is the project
-    root) or unknown;
+  - role: lane (`$STEWARD_LANE`; S4 adds matching against lane records), coordinator (cwd at or below the
+    project root, not a lane) or unknown;
   - backend: the one `auto` would choose, and why;
   - basics: Python version, `git`, project resolution and how it resolved.
   Each check prints `OK`, `WARN` or `FAIL`; the exit code is 1 only when a check fails.
@@ -92,10 +98,11 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
 - Each resolution source works alone, and the precedence holds when several are present.
 - `doctor --json` has the keys `orca.cli`, `orca.reachable`, `orca.in_terminal`, `agent`, `role`, and
   `backend.chosen`/`backend.reason`.
-- With `ORCA_*` variables set but no `STEWARD_LANE` and the cwd at the project root, the role is
-  `coordinator`, so inherited Orca variables never make a lane.
+- With `ORCA_*` variables set but no `STEWARD_LANE` and the cwd at the project root or in `src/<repo>`, the
+  role is `coordinator`, so inherited Orca variables never make a lane.
 - A hanging Orca CLI makes `doctor` report `orca.reachable = false` within the timeout, not hang.
-- `doctor` passes on a freshly initialised project.
+- `doctor` passes on a freshly initialised project, and `./install` on a fresh `HOME` ends with a passing
+  `doctor`.
 
 **Tests:** a fake `orca-ide` that answers, fails, or hangs; environment matrices for agent and role
 detection; temporary projects for init and resolution. A test asserts that no code path invokes `orca`.
@@ -122,6 +129,9 @@ disposable SQLite cache.
 **Acceptance criteria:**
 - 8 processes appending 200 events each produce 1,600 valid lines with nothing interleaved.
 - A last line without a newline is skipped by readers and ingested once it is complete.
+- An appender that finds an unterminated last line while holding the lock (its writer died) moves the
+  fragment to a blob, truncates the file to the last newline and writes a `log.fragment` event before its
+  own; the cache treats the shrink as a rebuild. Test: partial line, then a new event, then rebuild.
 - The same blob written from two hosts yields one file with identical bytes.
 - Events sort by (hlc, host, id). A host whose wall clock is an hour behind still orders its new events
   after the events it has already read.
@@ -142,21 +152,30 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
 - `DispatchBackend` with `start`, `send`, `inbox`, `ack`, `report`, `ask`, `reply`, `alive` and `stop`, and
   the plain implementation:
   - the worktree: `git worktree add ~/.local/share/steward/worktrees/<project>/<lane>` on a new branch from the
-    repo's default branch (or `--base`);
-  - the agent: headless `claude -p` or `codex exec` with the brief on stdin, in a tmux session
-    `steward-<lane>` when tmux exists, else a background process logging to a file next to the worktree,
-    with `STEWARD_PROJECT` and `STEWARD_LANE` in its environment;
+    repo's default branch (or `--base <ref>`). A gate (`--kind gate --pr N --head <sha>`) fetches
+    `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
+  - setup: the repo's `setup` command runs in the new worktree before the agent starts. A failure refuses
+    the start, writes `lane.setup_failed` with the output as a blob, and removes the worktree;
+  - the agent: headless `claude -p --permission-mode bypassPermissions` or `codex exec -s workspace-write
+    --add-dir <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>
+    -c sandbox_workspace_write.network_access=true`, with the brief on stdin, so the lane can run steward,
+    git, the tests and `git push` unattended. The arguments are defaults that `project.toml` may override;
+  - the process: a tmux session `steward-<lane>` when tmux exists, else a background process logging to a
+    file next to the worktree. Its environment drops every `ORCA_*` variable and sets `STEWARD_PROJECT` and
+    `STEWARD_LANE`, passed to tmux with `-e` because a new tmux session takes the server's environment;
   - the messages: events in steward's log.
 - Coordinator commands: `steward lane start --kind author|gate|accept|investigate --repo <name>
-  [--issue N] [--pr N] [--agent claude|codex] [--model M] --spec -`, `lane list|show`, `lane send`,
-  `lane reply`, `lane retire`.
+  [--issue N] [--pr N] [--head <sha>] [--base <ref>] [--due <duration>] [--agent claude|codex] [--model M]
+  --spec -`, `lane list|show`, `lane send`, `lane reply`, `lane retire`.
 - Lane commands, run from inside the lane: `steward lane done --outcome succeeded|failed --body …`,
-  `lane ask --question … [--options …] [--timeout …]`, `lane heartbeat --phase …`, `lane escalate`,
-  `lane check`.
+  `lane ask --question … [--options …] [--wait <s>]`, `lane ask --resume <id> [--wait <s>]`,
+  `lane heartbeat --phase …`, `lane escalate`, `lane check`.
 - The brief: the project preamble, the brief, an interim lane contract (replaced by the `steward-lane`
   skill in S7), and the rule snippets listed for the lane kind in `project.toml`, appended verbatim
-  in order. The snippets' hashes are recorded on `lane.started`.
-- `lane start` also opens the default expectation "worker_done by due".
+  in order. Each snippet is stored as a blob, and its `blob:<sha>` ref is recorded on `lane.started`.
+- `lane start` also opens the default expectation "worker_done by due", where due is `--due` or else the
+  lane kind's default from `project.toml`.
+- Until S5 lands, an `auto` choice of Orca refuses with a message naming `dispatch.backend = "plain"`.
 - `doctor` learns to recognise a lane by its recorded worktree.
 
 **Acceptance criteria:**
@@ -165,15 +184,23 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   the lane's status moves through starting, running, asked and done.
 - The agent receives exactly the preamble, brief, contract and the snippets for its kind, in that order.
   A missing snippet refuses the start before any worktree, process or event exists.
-- `lane ask` blocks until `lane reply` and prints the answer. On timeout it exits with a distinct code and
-  writes `lane.ask_timeout`.
+- `lane ask` prints the reply when it arrives within `--wait` (default 90 s, under the agent's 2-minute tool
+  timeout); otherwise it exits 3 and prints the ask id, and `lane ask --resume <id>` or `lane check`
+  returns the reply once it lands, without writing a second `lane.ask`.
+- A failing `setup` refuses the start and leaves no worktree or process; a gate whose PR head is not
+  `--head` refuses; the agent's environment has no `ORCA_*` variable, on both launch paths.
+- The expectation's due time comes from `--due` or the kind's default, checked with `STEWARD_CLOCK`.
 - Both launch paths work: tmux, and background when tmux is not on `PATH`.
 - `lane retire` refuses a dirty worktree or one with unpushed commits, and otherwise stops the agent, removes
   the worktree and writes `lane.retired`.
 - Lane commands need no flags inside the worktree: the project and lane resolve from the environment.
 
-**Tests:** a temporary repo with a bare remote as `origin`; the fake agent script; the tmux path is
-skipped only when tmux is missing; refusal cases for snippets and retirement.
+- One live smoke test per agent, run by hand and recorded in the PR: a real `claude -p` and a real `codex exec`
+  lane heartbeats, commits, pushes and reports done with the default arguments.
+
+**Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates); the
+fake agent script; the tmux path is skipped only when tmux is missing; refusal cases for snippets, setup,
+gate heads and retirement.
 
 ## S5. Lanes on the Orca backend
 
@@ -186,7 +213,11 @@ skipped only when tmux is missing; refusal cases for snippets and retirement.
   liveness from the worker list. The lane id is the Orca dispatch id.
 - Every Orca message a lane sends or the coordinator reads is also written as the same steward event as
   under the plain backend, so the log and the viewer do not depend on the backend.
-- `auto` selection: Orca when the coordinator runs in an Orca terminal and Orca is reachable.
+- `auto` selection: Orca when the coordinator runs in an Orca terminal; an unreachable Orca makes
+  `lane start` refuse with the reason, never fall back to plain.
+- `lane retire` and `stop` through Orca: the same refusals as S4 (a dirty worktree, unpushed commits), then
+  the worker is stopped and its worktree removed through Orca, and `lane.retired` is written, so a lane is
+  retired in the same turn as its worker_done.
 - A `doctor` contract check that parses real `worker-list` and `check` output.
 - The exact commands, flags and JSON shapes come from the installed `orca-ide --help` and real output,
   recorded as fixtures that the fake `orca-ide` replays.
@@ -196,7 +227,9 @@ skipped only when tmux is missing; refusal cases for snippets and retirement.
   except for backend fields.
 - The fake records every invocation: none uses bare `orca`, and every lane message carries both ids.
 - `doctor` explains the backend choice in each case of the matrix (Orca terminal or not, Orca reachable or
-  not, `dispatch.backend` forced).
+  not, `dispatch.backend` forced), and `lane start` refuses when the chosen backend is unreachable.
+- `lane retire` on an Orca lane refuses a dirty or unpushed worktree, and otherwise stops the worker,
+  removes the worktree and writes `lane.retired`; the fake `orca-ide` records both calls.
 - When the recorded output shape changes, the contract check fails with a message naming the field.
 - One live smoke test, run by hand and recorded in the PR: a trivial investigate lane started with
   `steward lane start` in the steward project returns its worker_done.
@@ -212,10 +245,12 @@ and broken fixtures.
 **Scope:**
 - A watcher framework: `START <watcher> <cursor>` first, then one flushed `<TAG> <subject> <text>` line
   per change, edge-triggered; a cursor and heartbeat in the cache's `monitors` table, so a re-armed watcher
-  resumes where it stopped; every emitted line is also an event.
+  resumes where it stopped; every emitted line is also an event. Delivery is at-least-once: each line's
+  subject is a stable id, and `inbox drain --ack` and the coordinator skip an id they have already handled.
 - `steward watch inbox`: lane messages on either backend as `DELIVERY` lines, with
-  `steward inbox drain [--ack]`. Until the lease lands (phase 1b), a second inbox watcher for the same
-  project on the same host refuses to start.
+  `steward inbox drain [--ack]`. This is the phase 1 exception in DESIGN §2: until the lease lands (phase
+  1b), the watcher runs without it, and refuses when another inbox watcher for the project runs on this
+  host (a lock) or the log shows an unstopped one on another host.
 - `steward expect add|close|list` and `steward watch expectations`: `OVERDUE` once when an expectation
   passes its due time, and `MET` when its check command succeeds or its lane reports done.
 - `steward watch lanes`: `STALL` when a live lane has no heartbeat or phase change within the threshold,
@@ -227,7 +262,8 @@ and broken fixtures.
 **Acceptance criteria:**
 - Every watcher's first line is `START …`, and each later line is readable immediately through a pipe.
 - An unchanged state prints nothing on later ticks.
-- Killing and re-arming a watcher neither repeats nor loses a line.
+- Killing and re-arming a watcher never loses a line, and repeats at most the line in flight, with the same
+  id.
 - `watch inbox` delivers the same lines for the S4 and S5 round trips.
 - An overdue expectation prints `OVERDUE` once; after `expect close` it prints nothing more.
 - A lane with no heartbeat for the threshold prints `STALL` once; a killed lane process prints `DEAD`.
@@ -243,8 +279,9 @@ intervals, kill and re-arm.
 **Scope:**
 - `skills/steward` (entry point and owner-rules digest), `steward-coordinator` (the loop: arm the watchers,
   wake → drain → process → ACK → end turn, `doctor` on every wake, `steward now` after compaction, retire
-  in the same turn), `steward-dispatch` (briefing: issue first, check for a live lane, brief the property,
-  an outcome check per instruction, model choice, rule snippets, the brief template), `steward-lane` (the
+  in the same turn, one `gh` read per wake until the GitHub watcher lands), `steward-dispatch` (briefing:
+  issue first, check for a live lane, brief the property, an outcome check per instruction, model choice,
+  production elevation per decision 19, rule snippets, the brief template), `steward-lane` (the
   worker contract, which replaces S4's interim text), `steward-gate` (a fresh independent worker,
   `/code-review high <PR> --comment` on the exact head, Codex `$code-review`, REAL vs THEORETICAL, reply and
   resolve every thread, the circuit breaker) and `steward-merge` (the merge-readiness list, squash with
@@ -257,7 +294,9 @@ intervals, kill and re-arm.
 **Acceptance criteria:**
 - Every skill has frontmatter with `name` and a `description` that states its trigger. A `SKILL.md`
   stays under 300 lines, and longer material goes to `references/`.
-- Every `steward …` command a skill names exists, checked by running `steward <command> --help`.
+- Every `steward …` command a skill names exists, checked by running `steward <command> --help`. Commands
+  that arrive in phase 1b (`rules`, `pregate`, `secret`, `lease`, `handoff`) are not named until they land;
+  the PR lists each such omission so the 1b slice adds it back.
 - No skill names `orca` or `orca-ide` outside an "Orca:" paragraph, and no skill contains a FreightClaims
   term, so the skills are identical in both modes and across projects.
 - `install` links the skills idempotently into both directories.

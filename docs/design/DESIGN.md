@@ -1,8 +1,9 @@
 # Portable workflow: skills, one CLI, and work state that syncs per project
 
 **Accepted design**, 2026-10-15. The owner accepted it with *"kulmin/steward are right and you decide the rest
-with start now"*: every question in §10 took its recommended default, and the owner's later feedback is folded
-in (environment detection and two dispatch backends in §2, rule snippets in §1, the project-root model in §5).
+with start now"*: every question in §10 took its recommended default (decisions 2, 3 and 11 restate theirs for
+the project-root model and the phase split), and the owner's later feedback is folded in (environment
+detection and two dispatch backends in §2, rule snippets in §1, the project-root model in §5).
 The tool and the skill family are named **`steward`**. The phase 1 build order is in
 [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md).
 
@@ -94,11 +95,12 @@ orchestration and orca-cli are today.
 6. **Rule snippets are appended to every author and gate brief.** A project keeps short, self-contained rule
    texts in `<project>/rules/<name>.md`, and `project.toml` lists which apply to which lane kinds
    (`[rules] author = ["touch-it-move-it"]`, `gate = ["touch-it-move-it"]`). `steward lane start` appends
-   them, in order and verbatim, after the brief and the lane contract. It records their hashes on the
-   `lane.started` event, so the viewer shows which rules a lane was given. A missing snippet refuses the
-   dispatch. Example: FreightClaims' "touch it, move it" rule says that a lane changing a controller method
-   moves that method's authorization checks into the service and lowers the ratchet count in the same
-   PR, and that gates verify the count fell for each touched method. The rule belongs in the snippet; the
+   them, in order and verbatim, after the brief and the lane contract. It stores each snippet as a blob and
+   records the `blob:<sha>` refs on the `lane.started` event, so the viewer shows the exact text a lane was
+   given even after the file changes. A missing snippet refuses the dispatch. Example: FreightClaims'
+   "touch it, move it" rule says that a lane changing a controller method moves that method's
+   authorization checks into the service and lowers the ratchet count in the same PR, and that gates
+   verify the count fell for each touched method. The rule belongs in the snippet; the
    generic skills only say "follow the project rules appended to your brief".
 
 **Claude first, Codex parity.** Both agents use the same SKILL.md files. The differences are confined to
@@ -125,13 +127,15 @@ project, so its checkout sits under its project root like any other code repo (�
 git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Projects/steward/src/steward/install
 ```
 
-`install` is idempotent and does six things:
+`install` is idempotent and does seven things:
 1. Links `~/.local/bin/steward`.
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`.
 3. Registers the Codex plugin marketplace.
-4. Writes the `.stignore` templates (§6.3).
-5. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
-6. Runs `steward doctor`.
+4. Registers projects: `steward init ~/Projects/steward` (which only registers an existing `project.toml`),
+   plus every other `project.toml` found under `~/Projects`.
+5. Writes `~/Projects/.stignore` with a block per registered project (§6.3).
+6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
+7. Runs `steward doctor --project ~/Projects/steward`.
 
 Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
 
@@ -160,8 +164,9 @@ to a host, not a project. Everything that changes over time is an event (§3).
   Orca terminal (`ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set).
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (its thread variables are set), else none.
 - **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd or the Orca terminal handle matches a live
-  lane's recorded worktree or terminal; the coordinator when the cwd is the project root; otherwise
-  unknown. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
+  lane's recorded worktree or terminal; the coordinator when the cwd is at or below the project root
+  (for example `src/<repo>`) and the process is not a lane; otherwise unknown. Lane worktrees never sit under
+  the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
   that Codex workers inherit them).
 - **Backend:** the dispatch backend chosen below, and why.
 
@@ -173,13 +178,20 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
 | --- | --- | --- |
 | Worktree | `worker-start --repo name:<orca repo>` creates it in Orca's managed directory | steward runs `git worktree add` under `~/.local/share/steward/worktrees/<project>/<lane>` (machine-local) |
 | Agent | the Orca worker terminal | headless `claude -p` or `codex exec`, given the brief on stdin, in a tmux session `steward-<lane>`, or as a background process with a log file when tmux is absent |
-| Lane → coordinator (`done`, `ask`, `heartbeat`, `escalate`) | Orca orchestration messages | events in steward's own log; `steward lane ask` waits for the matching `lane.reply` event |
+| Lane → coordinator (`done`, `ask`, `heartbeat`, `escalate`) | Orca orchestration messages | events in steward's own log; `steward lane ask` waits briefly for the matching `lane.reply` event, then returns a resumable ask id (below) |
 | Coordinator → lane (`send`) | Orca terminal send or durable message | a `lane.message` event the lane reads at its next checkpoint (`steward lane check`); a headless agent cannot be interrupted |
 | Liveness | Orca worker list | the tmux session or PID, plus the last heartbeat |
 
 - **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
-  the coordinator runs in an Orca terminal and Orca is reachable, and plain otherwise. A lane keeps the
-  backend recorded on its `lane.started` event for its whole life.
+  the coordinator runs in an Orca terminal, and plain otherwise. Reachability never changes the choice: when
+  the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
+  slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
+  `lane.started` event for its whole life.
+- **Asking without being killed.** An agent runs `steward lane ask` as a tool call, which its harness kills
+  at its timeout (2 minutes by default for Claude Code). So `lane ask` writes the question, waits at most
+  `--wait` (default 90 s) and prints the reply if one arrived; otherwise it exits 3 and prints the ask id.
+  The lane continues or ends its turn, and later gets the reply with `steward lane ask --resume <id>` or
+  `steward lane check`, never asking twice. Under Orca the id is the Orca message id.
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.
@@ -228,6 +240,10 @@ and never repeats an unchanged state:
 - Stderr stays visible.
 - The first line on start is `START <watcher> <cursor>`, which proves the watcher emits.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
+  **Phase 1 exception:** until the lease lands in phase 1b, `watch inbox` runs without it. Phase 1 runs on
+  one host (`~/Projects` is not synced to a second machine before phase 4b), and the watcher refuses when
+  another inbox watcher for the project runs on this host (a lock) or the log shows an unstopped one on
+  another host.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 
@@ -283,7 +299,7 @@ merged. **So the database is never synced.**
 **Cache schema.** The key columns are below; each table is a projection of events.
 
 ```sql
-repos(id PK, slug, role /*primary|submodule|ops|reference*/, path, remote, orca_repo_id, default_branch, watch)
+repos(id PK, slug, role /*primary|submodule|ops|reference*/, path, remote, orca_repo, default_branch, watch)
 runs(run_id PK, host, coordinator_handle, agent, started_at, ended_at)
 lanes(dispatch_id PK, task_id, run_id, host, name, kind /*author|gate|accept|investigate|design|ops*/,
       repo_id, pr, issue, release, spec_blob, rules JSON, base_ref, branch, worktree_path, terminal_handle,
@@ -476,7 +492,8 @@ entries are derived from the absolute cwd, so every machine uses user `patrick` 
   - dispatch;
   - merge;
   - release or tag;
-  - run `steward watch github` (still one GitHub poller across all machines) and `watch inbox`;
+  - run `steward watch github` (still one GitHub poller across all machines) and `watch inbox` (phase 1
+    runs it before the lease exists; see the §2 exception);
   - change the lease;
   - write `project.toml` or the vault.
 
@@ -516,7 +533,7 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 (?d)**/__pycache__
 **/*.db-wal
 **/*.db-shm
-// one block per registered project, generated from ~/.config/steward/projects.toml
+// one block per registered project, generated from ~/.config/steward/projects.toml (steward's block always)
 /steward/src
 /steward/local
 /CargoClaimSolutions/freightclaims/src
@@ -528,10 +545,12 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 The `src` and `ops` checkouts (the tool's own checkout included) are not synced, because code moves by git;
 syncing a live `.git` directory risks a torn index. Projects sit at different depths, so the exclusions are
 anchored per project rather than written as depth wildcards: a bare `**/src` would also drop the `src`
-folders of the synced legacy references. `steward init` adds a new project's block.
-`doctor` checks that the ignore file matches the template, warns on any `.sync-conflict-` file in
-`state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory limit (the 2 GB cap
-already set on this host).
+folders of the synced legacy references. The file is never synced and `projects.toml` is machine-local, so
+`install`, `init` and `resume` register every `project.toml` found under `~/Projects` and regenerate the
+blocks before anything is cloned; steward's own block is always written, even before its project exists.
+`doctor` checks that the ignore file matches what that generation would write, warns on any
+`.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory
+limit (the 2 GB cap already set on this host).
 
 ### 6.4 Memory and agent state
 
@@ -601,7 +620,7 @@ its CLI is installed on this host today. The current Secret Service provider is 
   (`secrets.agent_prefix = "agents/freightclaims/"`) is checked on every call, and the personal vault is
   not reachable at all.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (from the Orca dispatch environment) and time. The viewer has a Secrets-access page.
+  (from `$STEWARD_LANE`) and time. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 
@@ -610,7 +629,7 @@ its CLI is installed on this host today. The current Secret Service provider is 
 `steward handoff [--to <device>] [--park]` runs on the machine giving up the lease. It refuses at the
 first failed check and prints the reason:
 1. **Lanes.** Every lane must be finished: worker_done processed and retired. Alternatively, with `--park`,
-   live lanes are told (through Orca) to push their WIP to their branch, write their report and finish.
+   live lanes are told (`steward lane send`) to push their WIP to their branch, write their report and finish.
    They are then recorded `parked`, with branch, head, brief and report, for re-dispatch.
 2. **Code.** Every checkout listed in `project.toml`, plus the tool repo, is clean or pushed. A dirty main
    checkout or an unpushed branch refuses.
@@ -628,13 +647,13 @@ first failed check and prints the reason:
 2. **Sync.** Syncthing reports the folder up to date from the previous holder (or warns when it is offline).
    There must be no conflict copies; vault copies go through `keepassxc-cli merge`.
 3. **Lease.** Take it by CAS. A held lease refuses unless `--steal` is used with the owner's OK.
-4. **Code.** Clone or fetch every repo at its recorded path, initialise submodules, and run each repo's
-   `setup`.
+4. **Code.** Register every project found under `~/Projects` and regenerate `.stignore` (§6.3) first, then
+   clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`.
 5. **Memory and secrets.** Create the memory symlink, check that the vault is unlocked and the agent
    prefix is readable, and fail fast if the key file is missing.
 6. **Cache.** Rebuild it from the logs and advance the hybrid logical clock past the highest value seen.
-7. **Orca.** Create and bind a new Orca run. The old run lived on the other machine; it is recorded as
-   ended, never rebound.
+7. **Run.** Start a new coordinator run (under Orca, create and bind a new Orca run). The old run lived on the
+   other machine; it is recorded as ended, never rebound.
 8. **Report.** Print `steward now` and the re-dispatch list. Root then runs
    `steward lane redispatch <old ctx>` for each parked lane (the stored brief, the resume preamble and the
    pushed branch, in a fresh worktree) and arms the monitors as the `steward-coordinator` skill says.
@@ -719,8 +738,9 @@ How to handle it flexible?"*
    - The MCP set is fixed for the life of a lane. Temporary elevation, such as production read during an
      incident, is an explicit project switch:
      `steward mcp elevate --role investigator --add prod-db-read --reason "<incident>" --until <time>`.
-   - The `steward-dispatch` skill requires the owner's OK for any `prod-*` elevation, following the
-     production authority rules.
+   - Following decision 19, root may grant a read-only production elevation (`access` `read` or `docs`) for
+     at most one hour during an incident, logged with its reason. Any elevation that adds `write` or
+     `prod-write` needs the owner's explicit OK; the `steward-dispatch` skill encodes both rules.
    - Elevation logs an event and applies only to lanes dispatched while it is active, and those lanes are
      labelled *elevated*. It expires automatically, and `doctor` flags any lane still running after expiry.
 
@@ -900,7 +920,8 @@ Memory defects found (to fix during the switch, not now):
 ## 10. Decisions
 
 The owner, 2026-10-15: *"kulmin/steward are right and you decide the rest with start now"*. Questions 1 to 19
-each took the recommended default. Decisions 20 to 22 come from the owner's feedback the same day.
+each took the recommended default; decisions 2, 3 and 11 restate theirs for the project-root model and the
+phase 1 / 1b split. Decisions 20 to 22 come from the owner's feedback the same day.
 
 1. **Name:** `steward` (`steward lane start`, `steward-gate`).
 2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`

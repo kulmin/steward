@@ -28,6 +28,8 @@ HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 CHUNK = 8192
+JSON_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|(.))", re.DOTALL)
+JSON_UNESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
 class EventError(Exception):
@@ -197,11 +199,25 @@ def _repair(root: Path, path: Path) -> dict | None:
         fragment = file.read(size - end)
     data = {"file": f"{path.parent.name}/{path.name}", "bytes": len(fragment)}
     try:
+        scrub.check(_unescape(fragment.decode(errors="replace")))  # its raw strings, as `append` checks
         data["blob"] = blobs.put(root, fragment)
     except scrub.SecretError as error:
         data["refused"] = str(error)
     os.truncate(path, end)
     return data
+
+
+def _unescape(text: str) -> str:
+    """`text` with every JSON escape decoded, in strings or not: a partial line need not parse. A surrogate
+    escape becomes U+FFFD, which no token holds, as the character it was half of does not either."""
+
+    def decode(match: re.Match[str]) -> str:
+        if match[1] is None:
+            return JSON_UNESCAPED.get(match[2], match[0])
+        code = int(match[1], 16)
+        return "\ufffd" if 0xD800 <= code <= 0xDFFF else chr(code)
+
+    return JSON_ESCAPE.sub(decode, text)
 
 
 def _newest(directory: Path) -> Path | None:
@@ -228,7 +244,7 @@ def _last_hlc(path: Path) -> Hlc | None:
         for line in _lines_backwards(file, end):
             try:
                 found = Hlc.parse(json.loads(line).get("hlc"))
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, RecursionError):
                 continue
             if found is not None:
                 return found

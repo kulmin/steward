@@ -3,6 +3,7 @@ import multiprocessing
 import os
 from pathlib import Path
 
+import pytest
 from helpers import steward
 
 from steward import blobs, events
@@ -67,7 +68,9 @@ def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(proj
 def test_an_appender_moves_a_dead_writers_fragment_to_a_blob(project):
     assert steward("note", "first", "--project", str(project)).returncode == 0
     (day,) = events.log_files(project)
-    fragment = b'{"v":1,"id":"01DEAD","kind":"note","data":{"text":"cut'
+    fragment = (
+        b'{"v":1,"id":"01DEAD","kind":"note","data":{"text":"cut \\ud83d\\ude00'  # as an ASCII writer escapes
+    )
     with day.open("ab") as file:
         file.write(fragment)
     assert [event["data"]["text"] for event in log_lines(project)] == ["first"]
@@ -101,3 +104,27 @@ def test_a_lane_notes_as_itself(project):
     )
     assert steward("note", "root says", cwd=project).returncode == 0
     assert [event["actor"] for event in log_lines(project)] == ["lane:lane_01X", "root"]
+
+
+@pytest.mark.parametrize("escaped", ["a\\nghp_", "\\u0067hp_"], ids=["newline", "unicode"])
+def test_a_fragment_hiding_a_token_behind_a_json_escape_is_refused(project, escaped):
+    # Decoded, `\n` puts a newline before the token, and `\u0067` is its first letter; the raw text shows
+    # neither token, so only scrubbing the decoded strings sees them.
+    assert steward("note", "first", "--project", str(project)).returncode == 0
+    (day,) = events.log_files(project)
+    fragment = ('{"v":1,"id":"01DEAD","kind":"note","data":{"text":"' + escaped + "A" * 36).encode()
+    with day.open("ab") as file:
+        file.write(fragment)
+
+    assert steward("note", "second", "--project", str(project)).returncode == 0
+    repair = log_lines(project)[1]["data"]
+    assert "blob" not in repair
+    assert repair["refused"].endswith("(GitHub token)")
+    assert not list((project / "state" / "blobs").rglob("*"))
+
+
+@pytest.mark.parametrize("moment", ["1969-12-31T23:59:59Z", "2286-11-21T00:00:00Z"], ids=["pre-epoch", "far"])
+def test_a_clock_the_event_clock_cannot_encode_is_refused_before_writing(project, moment):
+    with pytest.raises(ValueError, match="outside the event clock"):
+        events.append(project, "note", actor="root", environ={**os.environ, "STEWARD_CLOCK": moment})
+    assert events.log_files(project) == []

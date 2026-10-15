@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -53,14 +55,35 @@ def put(root: Path, content: bytes) -> str:
 
 
 def get(root: Path, ref: str) -> bytes:
-    """The content of a stored blob, by `blob:<sha256>` or the bare hash."""
+    """The content of a stored blob, by `blob:<sha256>` or the bare hash.
+
+    The blob tree is synced, so foreign input: a symlink in it (its fan-out directory or the blob itself) is
+    refused rather than followed, and so is anything but a regular file, so a read never leaves the store.
+    """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
         raise BlobError(f"not a blob reference: {ref!r} (expected blob:<sha256> or a sha256)")
+    store = root / "state" / "blobs"
+    refused = BlobError(f"blob {sha} in {store} is a symlink or not a regular file, so it is refused")
+    nofollow = os.O_RDONLY | os.O_NOFOLLOW
+    descriptors = []
     try:
-        return path(root, sha).read_bytes()
+        descriptors.append(os.open(store, os.O_RDONLY | os.O_DIRECTORY))
+        descriptors.append(os.open(sha[:2], nofollow | os.O_DIRECTORY, dir_fd=descriptors[-1]))
+        descriptors.append(os.open(sha, nofollow | os.O_NONBLOCK, dir_fd=descriptors[-1]))
+        if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
+            raise refused
+        with os.fdopen(descriptors.pop(), "rb") as file:
+            return file.read()
     except FileNotFoundError:
-        raise BlobError(f"no blob {sha} in {root / 'state' / 'blobs'}") from None
+        raise BlobError(f"no blob {sha} in {store}") from None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise refused from None
+        raise
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:

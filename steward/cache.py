@@ -167,9 +167,10 @@ def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
 
 
 def _row(line: bytes) -> tuple | None:
+    """The `events` row for a log line, or None when it is not one. Other hosts' lines are foreign input."""
     try:
         event = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(event, dict) or not all(
         isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind")
@@ -177,7 +178,7 @@ def _row(line: bytes) -> tuple | None:
         return None
     data = event.get("data")
     text = data.get("text") if isinstance(data, dict) else None
-    return (
+    row = (
         event["id"],
         event.get("v"),
         event.get("ts"),
@@ -191,6 +192,20 @@ def _row(line: bytes) -> tuple | None:
         json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         line.decode(errors="replace"),
     )
+    return row if all(map(_bindable, row)) else None
+
+
+def _bindable(value: object) -> bool:
+    """Whether SQLite can store `value`: not an object or array, an int past 64 bits or a lone surrogate."""
+    if isinstance(value, int):
+        return -(2**63) <= value < 2**63
+    if isinstance(value, str):
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return False
+        return True
+    return value is None or isinstance(value, float)
 
 
 def query(

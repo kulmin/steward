@@ -9,18 +9,29 @@ from dataclasses import dataclass
 
 HLC_PATTERN = re.compile(r"(\d{13})-(\d{4})")
 MAX_COUNTER = 9999
+MAX_WALL = 10**13 - 1  # the most milliseconds 13 digits hold: 2286-11-20
 
 
 def now(environ: Mapping[str, str]) -> datetime.datetime:
-    """The current UTC time, or `STEWARD_CLOCK` (an ISO 8601 time; a naive one is UTC) when it is set."""
+    """The current UTC time, or `STEWARD_CLOCK` (an ISO 8601 time; a naive one is UTC) when it is set.
+
+    Refuses a time the event clock cannot encode: before 1970, or past 13 digits of milliseconds.
+    """
     fixed = environ.get("STEWARD_CLOCK")
     if not fixed:
-        return datetime.datetime.now(datetime.UTC)
-    try:
-        moment = datetime.datetime.fromisoformat(fixed)
-    except ValueError:
-        raise ValueError(f"STEWARD_CLOCK is not an ISO 8601 time: {fixed!r}") from None
-    return moment.replace(tzinfo=datetime.UTC) if moment.tzinfo is None else moment.astimezone(datetime.UTC)
+        moment = datetime.datetime.now(datetime.UTC)
+    else:
+        try:
+            moment = datetime.datetime.fromisoformat(fixed)
+            moment = moment.replace(tzinfo=datetime.UTC) if moment.tzinfo is None else moment
+            moment = moment.astimezone(datetime.UTC)
+        except (ValueError, OverflowError):
+            raise ValueError(
+                f"STEWARD_CLOCK is not an ISO 8601 time in UTC's years 1 to 9999: {fixed!r}"
+            ) from None
+    if not 0 <= millis(moment) <= MAX_WALL:
+        raise ValueError(f"the clock reads {moment.isoformat()}, outside the event clock's 1970 to 2286")
+    return moment
 
 
 def millis(moment: datetime.datetime) -> int:

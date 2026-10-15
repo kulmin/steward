@@ -157,6 +157,16 @@ def test_unknown_kinds_and_fields_are_kept_verbatim(project):
     assert (row["kind"], row["line"].encode() + b"\n") == ("future.thing", line)
 
 
+def test_a_synced_time_past_year_9999_prints_as_written(project):
+    line = foreign_line("01A", "1792097240990-0000", data={"text": "theirs"})
+    other_host_file(project).write_bytes(
+        line.replace(b"2026-10-16T00:00:00.000Z", b"9999-12-31T23:59:59-23:59")
+    )
+    result = steward("log", cwd=project)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["9999-12-31T23:59:59-23:59", "other-0000", "root", "note", "-", "theirs"]
+
+
 @pytest.mark.parametrize(
     ("filters", "expected"),
     [
@@ -204,3 +214,35 @@ def test_log_filters(project, filters, expected):
     assert result.returncode == 0, result.stderr
     assert [json.loads(line)["data"]["text"] for line in result.stdout.splitlines()] == expected
     assert steward("log", *filters, cwd=project, env=now).stdout.count("\n") == len(expected)
+
+
+@pytest.mark.parametrize(
+    "since",
+    ["9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59", "999999999999999999d", "yesterday"],
+    ids=["iso-past-9999", "iso-before-1", "duration-overflow", "malformed"],
+)
+def test_a_bad_since_is_a_usage_error(project, since):
+    result = steward("log", "--since", since, cwd=project)
+    assert (result.returncode, result.stdout) == (2, "")
+    assert result.stderr.startswith("steward log: --since") and "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","v":{}}',
+        b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","epoch":18446744073709551616}',
+        b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","subject":"\\ud800"}',
+        b"[" * 100_000,
+    ],
+    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting"],
+)
+def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, bad):
+    good = foreign_line("01A", "1792097240990-0000", data={"text": "theirs"})
+    other_host_file(project).write_bytes(good + bad + b"\n")
+    assert steward("note", "mine", cwd=project).returncode == 0  # reads the bad line for the latest clock
+    result = steward("log", "--json", cwd=project)
+    assert result.returncode == 0, result.stderr
+    logged = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [event["data"]["text"] for event in logged] == ["theirs", "mine"]
+    assert "skipped an invalid line" in result.stderr

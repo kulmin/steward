@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from steward import __version__, doctor, init
+from steward import __version__, blobs, cache, doctor, init, log
 
 
 @dataclass(frozen=True)
@@ -26,11 +26,25 @@ class Command:
 COMMANDS: list[Command] = [
     Command("init", init.HELP, init.configure, init.run),
     Command("doctor", doctor.HELP, doctor.configure, doctor.run),
+    Command("log", log.HELP, log.configure, log.run),
+    Command("note", log.NOTE_HELP, log.configure_note, log.run_note),
+    Command("cache", cache.HELP, cache.configure, cache.run),
+    Command("blob", blobs.HELP, blobs.configure, blobs.run),
 ]
 
 
 def add_global_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--project", metavar="<dir>", help="the project root to act on")
+
+
+def global_options() -> argparse.ArgumentParser:
+    """A parent parser that lets the global options follow a subcommand (or an action of one) too.
+
+    The last one given wins; SUPPRESS stops an absent one clobbering an earlier one.
+    """
+    parser = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    add_global_options(parser)
+    return parser
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,14 +54,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"steward {__version__}")
     add_global_options(parser)
-    # Global options parse after the subcommand too, where the last one given wins; SUPPRESS stops an
-    # absent one clobbering an earlier one.
-    global_options = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
-    add_global_options(global_options)
     subparsers = parser.add_subparsers(title="commands", dest="command", metavar="<command>", required=True)
     for command in COMMANDS:
         subparser = subparsers.add_parser(
-            command.name, help=command.help, description=command.help, parents=[global_options]
+            command.name, help=command.help, description=command.help, parents=[global_options()]
         )
         command.configure(subparser)
         subparser.set_defaults(run=command.run)

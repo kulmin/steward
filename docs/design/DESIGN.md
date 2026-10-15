@@ -358,16 +358,25 @@ merged. **So the database is never synced.**
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
   Large text always goes to a blob, so lines stay small (under 4 KB).
-- **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the day file.
-  Readers ignore a final line without a newline, because a writer may be mid-append, and Syncthing
-  delivers files by atomic rename.
-- **Ordering.** Events sort by (hybrid logical clock, host, ulid). On `resume`, the new host's clock
-  starts above the highest clock it has seen, so clock skew between machines cannot reorder history.
-- **The cache.** The cache holds the tables below. It is refreshed incrementally by remembering each
+- **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
+  directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
+  line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.
+  An appender that finds such a line while holding the lock knows its writer died: it moves the fragment to
+  a blob, cuts the file back to the last newline and logs a `log.fragment` event before its own.
+- **Ordering.** Events sort by (hybrid logical clock, host, ulid). The clock is `<13-digit UTC ms>-<4-digit
+  counter>`, so its text sorts as its value does. An appender takes it above the highest clock in every
+  host's logs (the last complete line of each host's newest day file), so a host whose wall clock is behind
+  still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
+  the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
+  UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
+  wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once into
+  `~/.config/steward/host-id`.
+- **The cache.** The cache holds the tables below, at `~/.cache/steward/<project-id>.db`, where the project
+  id is the root's directory name and a hash of its path. It is refreshed incrementally by remembering each
   file's byte offset and ingesting new lines, on start and on every CLI call and watcher tick. It is
-  rebuilt from scratch when the schema version changes, when a file shrank, or when `steward cache
-  rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
-  JSONL; phase 1 measures it. The viewer and every query read the cache.
+  rebuilt from scratch when the schema version changes, when a file shrank or vanished, or when `steward
+  cache rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
+  JSONL; phase 1 measured 100,000 events (about 100 days) at under 4 s. The viewer and every query read the cache.
 - **Three kinds of data, treated differently:**
   1. *Authored facts* are logged: lanes, briefs, expectations, gates, findings, reports, receipts,
      decisions, questions, cases, pins, lease, secret access.
@@ -425,7 +434,7 @@ cases(id PK, customer, contact, opened_at, summary, status, next_step, issues JS
 pins(id PK, text, until)
 lease(epoch PK, host, taken_at, released_at, reason)
 secret_access(at, host, actor, lane, entry, op /*read|write|list|reveal*/, ok)
-events(id PK, ts, hlc, host, epoch, actor, kind, subject, text, data JSON)    -- every log line, verbatim
+events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` verbatim
 monitors(name PK, host, pid, started_at, last_beat, last_event, cursor JSON)   -- read from the machine-local monitor files (§2)
 search USING fts5(kind, ref, text)
 ```

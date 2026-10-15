@@ -1,0 +1,167 @@
+import datetime
+import json
+import os
+import re
+import sqlite3
+
+import pytest
+from helpers import steward
+
+from steward import cache, clock, events
+from steward.clock import Hlc
+
+
+def note(root, text, **env):
+    return events.append(root, "note", actor="root", data={"text": text}, environ={**os.environ, **env})
+
+
+def foreign_line(id, hlc, kind="note", **fields):
+    """A complete line as another host (or a newer steward) wrote it."""
+    event = {"v": 1, "id": id, "ts": "2026-10-16T00:00:00.000Z", "hlc": hlc, "host": "other-0000"}
+    return (
+        json.dumps({**event, "epoch": 0, "actor": "root", "kind": kind, "subject": "", **fields}) + "\n"
+    ).encode()
+
+
+def other_host_file(root):
+    directory = events.log_dir(root) / "other-0000"
+    directory.mkdir(exist_ok=True)
+    return directory / "2026-10-16.jsonl"
+
+
+def cached(root):
+    connection = cache.refresh(root, os.environ)
+    try:
+        return [dict(row) for row in cache.query(connection)]
+    finally:
+        connection.close()
+
+
+def ids(root):
+    return [row["id"] for row in cached(root)]
+
+
+def test_a_line_still_being_written_is_skipped_until_it_is_complete(project):
+    line = foreign_line("01A", "1792097240990-0000")
+    file = other_host_file(project)
+    file.write_bytes(line[:20])
+    assert ids(project) == []
+    with file.open("ab") as handle:
+        handle.write(line[20:])
+    assert ids(project) == ["01A"]
+
+
+def test_a_refresh_reads_only_the_bytes_added_since_the_last(project):
+    file = other_host_file(project)
+    file.write_bytes(foreign_line("01A", "1792097240990-0000"))
+    assert ids(project) == ["01A"]
+    # Rewriting an ingested line in place is invisible to a refresh, which starts at the old end...
+    file.write_bytes(
+        file.read_bytes().replace(b'"01A"', b'"01Z"') + foreign_line("01B", "1792097240991-0000")
+    )
+    assert ids(project) == ["01A", "01B"]
+    # ...and a rebuild reads every byte again.
+    cache.refresh(project, os.environ, rebuild=True).close()
+    assert ids(project) == ["01Z", "01B"]
+
+
+def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env):
+    other = {"XDG_CONFIG_HOME": str(isolated_env / "other-config")}
+    note(project, "one", STEWARD_CLOCK="2026-10-15T23:59:59Z")
+    cached(project)
+    note(project, "two", STEWARD_CLOCK="2026-10-16T00:00:01Z", **other)
+    note(project, "three", STEWARD_CLOCK="2026-10-16T00:00:02Z")
+    cached(project)
+    note(project, "four", **other)
+    before = cached(project)
+    connection = cache.refresh(project, os.environ)
+    search = connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall()
+    connection.close()
+
+    cache.path(project, os.environ).unlink()
+    assert cached(project) == before
+    assert [row["text"] for row in before] == ["one", "two", "three", "four"]
+    assert len(events.log_files(project)) == 3
+    connection = cache.refresh(project, os.environ)
+    assert connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall() == search
+    matches = connection.execute("SELECT ref FROM search WHERE search MATCH 'three'").fetchall()
+    assert [tuple(row) for row in matches] == [(before[2]["id"],)]
+
+
+@pytest.mark.parametrize("change", ["shrank", "vanished"])
+def test_a_file_that_shrank_or_vanished_rebuilds_the_cache(project, change):
+    note(project, "kept")
+    file = other_host_file(project)
+    file.write_bytes(foreign_line("01A", "1792097240990-0000") + foreign_line("01B", "1792097240991-0000"))
+    assert len(ids(project)) == 3
+    if change == "shrank":
+        file.write_bytes(foreign_line("01A", "1792097240990-0000"))
+        assert len(ids(project)) == 2
+    else:
+        file.unlink()
+        assert len(ids(project)) == 1
+
+
+def test_a_cache_from_another_schema_version_is_rebuilt(project):
+    note(project, "kept")
+    cached(project)
+    with sqlite3.connect(cache.path(project, os.environ)) as connection:
+        connection.execute("DROP TABLE events")
+        connection.execute("PRAGMA user_version = 0")
+    assert [row["text"] for row in cached(project)] == ["kept"]
+
+
+def test_unknown_kinds_and_fields_are_kept_verbatim(project):
+    line = foreign_line("01A", "1792097240990-0000", kind="future.thing", data={"x": 1}, extra="kept")
+    other_host_file(project).write_bytes(line + b"not json\n")
+    (row,) = cached(project)
+    assert (row["kind"], row["line"].encode() + b"\n") == ("future.thing", line)
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ([], ["a", "b", "c", "d"]),
+        (["--kind", "note"], ["a", "b", "d"]),
+        (["--kind", "lane"], ["c"]),
+        (["--subject", "pr:1"], ["b"]),
+        (["--actor", "lane:lane_1"], ["d"]),
+        (["--host", "other-0000"], ["c"]),
+        (["--since", "90m"], ["c", "d"]),
+        (["--since", "2026-10-16T11:00:00+00:00"], ["c", "d"]),
+        (["--since", "2026-10-16T19:00"], ["c", "d"]),
+    ],
+    ids=[
+        "none",
+        "kind",
+        "kind-prefix",
+        "subject",
+        "actor",
+        "host",
+        "since-duration",
+        "since-time",
+        "since-local",
+    ],
+)
+def test_log_filters(project, filters, expected):
+    # A time without an offset is the owner's: 19:00 in Makassar (UTC+8) is 11:00 UTC.
+    toml = project / "project.toml"
+    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
+
+    def append(text, clock, **fields):
+        events.append(project, environ={**os.environ, "STEWARD_CLOCK": clock}, **fields, data={"text": text})
+
+    append("a", "2026-10-16T09:00:00Z", kind="note", actor="root")
+    append("b", "2026-10-16T10:00:00Z", kind="note", actor="root", subject="pr:1")
+    eleven = datetime.datetime(2026, 10, 16, 11, tzinfo=datetime.UTC)
+    line = foreign_line("01C", str(Hlc(clock.millis(eleven), 0)), kind="lane.started", data={"text": "c"})
+    other_host_file(project).write_bytes(
+        line.replace(b"2026-10-16T00:00:00.000Z", b"2026-10-16T11:00:00.000Z")
+    )
+    append("d", "2026-10-16T11:30:00Z", kind="note", actor="lane:lane_1")
+
+    now = {"STEWARD_CLOCK": "2026-10-16T12:00:00Z"}
+    result = steward("log", "--json", *filters, cwd=project, env=now)
+    assert result.returncode == 0, result.stderr
+    assert [json.loads(line)["data"]["text"] for line in result.stdout.splitlines()] == expected
+    assert steward("log", *filters, cwd=project, env=now).stdout.count("\n") == len(expected)

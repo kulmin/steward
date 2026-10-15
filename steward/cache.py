@@ -1,0 +1,231 @@
+"""The cache (DESIGN §3): a disposable SQLite projection of the event logs at `~/.cache/steward/<id>.db`.
+
+It ingests each day file incrementally from the byte offset it reached, and it rebuilds from scratch when its
+schema version differs, when a file shrank or vanished, or on `steward cache rebuild`. It is never synced.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from steward import events
+from steward.project import ProjectError, resolve
+
+HELP = "manage the machine-local cache of the event logs"
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE events(id TEXT PRIMARY KEY, v INTEGER, ts TEXT, hlc TEXT, host TEXT, epoch INTEGER, actor TEXT,
+    kind TEXT, subject TEXT, text TEXT, data TEXT, line TEXT NOT NULL);
+CREATE INDEX events_order ON events(hlc, host, id);
+CREATE INDEX events_kind ON events(kind);
+CREATE INDEX events_subject ON events(subject);
+CREATE TABLE lanes(id TEXT PRIMARY KEY, dispatch_id TEXT, task_id TEXT, run_id TEXT, host TEXT, name TEXT,
+    kind TEXT, repo_id TEXT, pr INTEGER, issue INTEGER, release TEXT, spec_blob TEXT, rules TEXT,
+    base_ref TEXT, branch TEXT, worktree_path TEXT, terminal_handle TEXT, backend TEXT, agent TEXT,
+    model TEXT, effort TEXT, session_id TEXT, pid INTEGER, pid_start TEXT, status TEXT, outcome TEXT,
+    summary TEXT, report_id TEXT, started_at TEXT, done_at TEXT, retired_at TEXT, retire_receipt TEXT,
+    redispatched_as TEXT);
+CREATE TABLE expectations(id TEXT PRIMARY KEY, lane TEXT, what TEXT, check_cmd TEXT, created_at TEXT,
+    due_at TEXT, msg_id TEXT, state TEXT, met_at TEXT, closed_reason TEXT);
+CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at TEXT, last_beat TEXT,
+    last_event TEXT, cursor TEXT);
+CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
+"""
+SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
+
+# Event kind → the function that projects it into the tables above. Later slices register their kinds; every
+# other kind, including one a newer steward wrote, stays in `events` only.
+PROJECTIONS: dict[str, Callable[[sqlite3.Connection, dict], None]] = {}
+
+
+def project_id(root: Path) -> str:
+    """The project's machine-local id: its directory name and a hash of its path."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("-.") or "project"
+    return f"{name}-{hashlib.sha256(str(root).encode()).hexdigest()[:12]}"
+
+
+def path(root: Path, environ: Mapping[str, str]) -> Path:
+    cache_home = environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return Path(cache_home) / "steward" / f"{project_id(root)}.db"
+
+
+def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) -> sqlite3.Connection:
+    """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch."""
+    database = path(root, environ)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database, isolation_level=None, timeout=30)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        current = connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        if rebuild or not current or not _ingest(connection, root):
+            _reset(connection)
+            _ingest(connection, root)
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        connection.close()
+        raise
+    return connection
+
+
+def _reset(connection: sqlite3.Connection) -> None:
+    def tables() -> list[tuple[str, str]]:
+        return connection.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+
+    # A virtual table first: dropping it drops its shadow tables, which cannot be dropped on their own.
+    for name, sql in tables():
+        if sql.upper().startswith("CREATE VIRTUAL TABLE"):
+            connection.execute(f'DROP TABLE "{name}"')
+    for name, _ in tables():
+        connection.execute(f'DROP TABLE "{name}"')
+    for statement in filter(str.strip, SCHEMA.split(";")):
+        connection.execute(statement)
+    # A SQLite build without FTS5 has no search table; nothing else changes.
+    with contextlib.suppress(sqlite3.OperationalError):
+        connection.execute(SEARCH)
+    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def has_search(connection: sqlite3.Connection) -> bool:
+    return connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'search'").fetchone() is not None
+
+
+def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
+    """Read the bytes each file gained since the last refresh. False when a rebuild is needed instead."""
+    known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
+    search = has_search(connection)
+    log = events.log_dir(root)
+    seen, new = set(), []
+    for file in events.log_files(root):
+        name = file.relative_to(log).as_posix()
+        seen.add(name)
+        size = file.stat().st_size
+        offset, recorded = known.get(name, (0, -1))
+        if size < recorded:
+            return False
+        if size == recorded:
+            continue
+        lines, end = events.complete_lines(file, offset)
+        rows = []
+        for position, line in enumerate(lines):
+            if not line.strip():
+                continue
+            row = _row(line)
+            if row is None:
+                print(
+                    f"steward: skipped an invalid line in {file}, line {position + 1} after byte {offset}",
+                    file=sys.stderr,
+                )
+                continue
+            rows.append(row)
+        connection.executemany("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        if search:
+            connection.executemany(
+                "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
+                [(row[7], row[0], row[9]) for row in rows if row[9]],
+            )
+        connection.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (name, end, max(size, end)))
+        new.extend(rows)
+    if known.keys() - seen:
+        return False
+    for row in sorted(new, key=lambda row: (row[3], row[4], row[0])):
+        project = PROJECTIONS.get(row[7])
+        if project is not None:
+            project(connection, json.loads(row[11]))
+    return True
+
+
+def _row(line: bytes) -> tuple | None:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(event, dict) or not all(
+        isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind")
+    ):
+        return None
+    data = event.get("data")
+    text = data.get("text") if isinstance(data, dict) else None
+    return (
+        event["id"],
+        event.get("v"),
+        event.get("ts"),
+        event["hlc"],
+        event["host"],
+        event.get("epoch"),
+        event.get("actor"),
+        event["kind"],
+        event.get("subject"),
+        text if isinstance(text, str) else None,
+        json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+        line.decode(errors="replace"),
+    )
+
+
+def query(
+    connection: sqlite3.Connection,
+    *,
+    kind: str | None = None,
+    subject: str | None = None,
+    host: str | None = None,
+    actor: str | None = None,
+    since: str | None = None,
+) -> list[sqlite3.Row]:
+    """Events matching every given filter, in log order: (hlc, host, id). `kind` also matches `<kind>.*`."""
+    clauses, values = [], []
+    if kind:
+        clauses.append("(kind = ? OR substr(kind, 1, ?) = ?)")
+        values += [kind, len(kind) + 1, kind + "."]
+    for column, value in (("subject", subject), ("host", host), ("actor", actor)):
+        if value:
+            clauses.append(f"{column} = ?")
+            values.append(value)
+    if since:
+        clauses.append("ts >= ?")
+        values.append(since)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return connection.execute(f"SELECT * FROM events {where} ORDER BY hlc, host, id", values).fetchall()
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+    actions.add_parser(
+        "rebuild",
+        parents=[global_options()],
+        help="rebuild the cache from the event logs",
+        description="Drop the cache and rebuild it from every event log. Every command refreshes it "
+        "incrementally on its own, so this is only needed to start over.",
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    started = time.perf_counter()
+    try:
+        root = resolve(args.project, os.environ, Path.cwd()).root
+        connection = refresh(root, os.environ, rebuild=True)
+    except (ProjectError, OSError, sqlite3.Error) as error:
+        print(f"steward cache {args.action}: {error}", file=sys.stderr)
+        return 1
+    count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
+    files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
+    elapsed = time.perf_counter() - started
+    print(f"rebuilt {path(root, os.environ)}: {count} events from {files} files in {elapsed:.2f}s")
+    return 0

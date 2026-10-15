@@ -1,0 +1,65 @@
+"""Time: the wall clock (injectable as `STEWARD_CLOCK`) and the hybrid logical clock that orders events."""
+
+from __future__ import annotations
+
+import datetime
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+HLC_PATTERN = re.compile(r"(\d{13})-(\d{4})")
+MAX_COUNTER = 9999
+
+
+def now(environ: Mapping[str, str]) -> datetime.datetime:
+    """The current UTC time, or `STEWARD_CLOCK` (an ISO 8601 time; a naive one is UTC) when it is set."""
+    fixed = environ.get("STEWARD_CLOCK")
+    if not fixed:
+        return datetime.datetime.now(datetime.UTC)
+    try:
+        moment = datetime.datetime.fromisoformat(fixed)
+    except ValueError:
+        raise ValueError(f"STEWARD_CLOCK is not an ISO 8601 time: {fixed!r}") from None
+    return moment.replace(tzinfo=datetime.UTC) if moment.tzinfo is None else moment.astimezone(datetime.UTC)
+
+
+def millis(moment: datetime.datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+def iso(moment: datetime.datetime) -> str:
+    """`2026-10-16T04:37:12.345Z`: UTC with milliseconds, so the text sorts as the time does."""
+    return (
+        moment.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+    )
+
+
+@dataclass(frozen=True, order=True)
+class Hlc:
+    """A hybrid logical clock value: wall milliseconds, then a counter for events within one millisecond.
+
+    Its text form `<13-digit ms>-<4-digit counter>` sorts as the value does.
+    """
+
+    wall: int
+    counter: int
+
+    def __str__(self) -> str:
+        return f"{self.wall:013d}-{self.counter:04d}"
+
+    @classmethod
+    def parse(cls, text: object) -> Hlc | None:
+        match = HLC_PATTERN.fullmatch(text) if isinstance(text, str) else None
+        return cls(int(match.group(1)), int(match.group(2))) if match else None
+
+    def tick(self, wall: int) -> Hlc:
+        """The next value after this one at physical time `wall`: never below this one, whatever `wall` is."""
+        if wall > self.wall:
+            return Hlc(wall, 0)
+        if self.counter < MAX_COUNTER:
+            return Hlc(self.wall, self.counter + 1)
+        return Hlc(self.wall + 1, 0)
+
+    def date(self) -> str:
+        """The UTC day of its wall part: the day file an event with this clock goes to."""
+        return datetime.datetime.fromtimestamp(self.wall / 1000, datetime.UTC).strftime("%Y-%m-%d")

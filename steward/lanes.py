@@ -83,6 +83,8 @@ def next_status(status: str, kind: str, data: Mapping) -> str:
         return status
     if kind == "lane.done":
         return "done" if data.get("outcome") == "succeeded" else "failed"
+    if kind == "lane.refused":  # after lane.started: the agent could not be launched
+        return "failed"
     if kind == "lane.ask":
         return "asked"
     if kind in ("lane.heartbeat", "lane.resumed") or (kind == "lane.reply" and status == "asked"):
@@ -281,6 +283,7 @@ for _kind in (
     "lane.done",
     "lane.stopped",
     "lane.retired",
+    "lane.refused",
 ):
     cache.PROJECTIONS[_kind] = _project
 cache.PROJECTIONS["expect.added"] = _project_expectation

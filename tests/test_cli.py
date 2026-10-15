@@ -51,6 +51,11 @@ def test_help_lists_registered_subcommands(frobnicate, capsys):
     assert "frobnicate the project" in capsys.readouterr().out
 
 
-def test_registered_subcommand_runs_with_global_project(frobnicate):
-    assert cli.main(["--project", "/p", "frobnicate"]) == 7
+@pytest.mark.parametrize(
+    "argv",
+    [["--project", "/p", "frobnicate"], ["frobnicate", "--project", "/p"]],
+    ids=["before", "after"],
+)
+def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
+    assert cli.main(argv) == 7
     assert frobnicate[0].project == "/p"

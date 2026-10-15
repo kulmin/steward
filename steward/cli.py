@@ -23,20 +23,25 @@ class Command:
 COMMANDS: list[Command] = []
 
 
+def add_global_options(parser: argparse.ArgumentParser, default: object) -> None:
+    parser.add_argument("--project", metavar="<dir>", default=default, help="the project root to act on")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="steward",
         description="Run software projects with AI agents: lanes, watchers and per-project work state.",
     )
     parser.add_argument("--version", action="version", version=f"steward {__version__}")
-    parser.add_argument(
-        "--project",
-        metavar="<dir>",
-        help="the project root to act on",
-    )
+    add_global_options(parser, default=None)
+    # Global options parse after the subcommand too; SUPPRESS stops an absent one clobbering an earlier one.
+    global_options = argparse.ArgumentParser(add_help=False)
+    add_global_options(global_options, default=argparse.SUPPRESS)
     subparsers = parser.add_subparsers(title="commands", dest="command", metavar="<command>", required=True)
     for command in COMMANDS:
-        subparser = subparsers.add_parser(command.name, help=command.help, description=command.help)
+        subparser = subparsers.add_parser(
+            command.name, help=command.help, description=command.help, parents=[global_options]
+        )
         command.configure(subparser)
         subparser.set_defaults(run=command.run)
     return parser

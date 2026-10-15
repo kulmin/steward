@@ -135,12 +135,13 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`.
 3. Registers the Codex plugin marketplace, from the phase that first ships a Codex plugin in this repo
    (phase 5, Codex parity); until then `install` skips this step and says so.
-4. Registers projects: `steward init ~/Projects/steward`, plus every other `project.toml` found under
+4. Writes `~/Projects/.stignore` (§6.3) from every `project.toml` found under `~/Projects`, plus steward's
+   own block. This step comes before `init` and does not depend on it succeeding.
+5. Registers projects: `steward init ~/Projects/steward`, plus every other `project.toml` found under
    `~/Projects`. `init` registers an existing `project.toml` and writes a skeleton only when there is none
    **and** the folder is not inside a Syncthing folder (no `.stfolder` marker in it or an ancestor). Inside
    a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
-   machine never creates a competing `project.toml` (phase 4b).
-5. Writes `~/Projects/.stignore` with a block per registered project (§6.3).
+   machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
 7. Runs `steward doctor --project ~/Projects/steward`.
 
@@ -183,11 +184,11 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
 
 | | Orca backend | Plain backend |
 | --- | --- | --- |
-| Worktree | `worker-start --repo name:<orca repo>` creates it in Orca's managed directory | steward runs `git worktree add` under `~/.local/share/steward/worktrees/<project>/<lane>` (machine-local) |
-| Agent | the Orca worker terminal | headless `claude -p` or `codex exec`, given the brief on stdin, in a tmux session `steward-<lane>`, or as a background process with a log file when tmux is absent |
+| Worktree | `orca-ide worktree create --repo name:<orca repo> --setup skip` creates it in Orca's managed directory; the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`) | steward runs `git worktree add` under `~/.local/share/steward/worktrees/<project>/<lane>` (machine-local) |
+| Agent | the Orca worker terminal | headless `claude -p` or `codex exec`, given the brief on stdin, run by a steward supervisor in a tmux session `steward-<lane>`, or as a background process with a log file when tmux is absent |
 | Lane → coordinator (`done`, `ask`, `heartbeat`, `escalate`) | Orca orchestration messages | events in steward's own log; `steward lane ask` waits briefly for the matching `lane.reply` event, then returns a resumable ask id (below) |
-| Coordinator → lane (`send`) | Orca terminal send or durable message | a `lane.message` event the lane reads at its next checkpoint (`steward lane check`); a headless agent cannot be interrupted |
-| Liveness | Orca worker list | the tmux session or PID, plus the last heartbeat |
+| Coordinator → lane (`send`) | Orca terminal send or durable message | a `lane.message` event the lane reads at its next checkpoint (`steward lane check`); a headless agent cannot be interrupted, and one that has exited is relaunched to read it (below) |
+| Liveness | Orca worker list | the supervisor's PID verified by its start time, plus the last heartbeat |
 
 - **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
   the coordinator runs in an Orca terminal, and plain otherwise. Reachability never changes the choice: when
@@ -195,20 +196,31 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
   `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
-  agent runs, the same way on both backends: a gate (`--pr N --head <sha>`) fetches `refs/pull/N/head`,
-  refuses when it is not `<sha>`, and checks out exactly that SHA; an author with `--pr N` (a fix round)
-  checks out that PR's head branch, so it pushes to the same PR without forcing; any other author gets a
-  new branch from the default branch or `--base`. Then the repo's `setup` runs in the worktree, and a
-  failure refuses the start and removes the worktree. Under Orca the worktree is made with
-  `orca-ide worktree create … --setup skip` and the agent is dispatched into it afterwards
-  (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked tree.
+  agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
+  without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
+  an author with `--pr N` (a fix round) checks out that PR's head branch, so it pushes to the same PR
+  without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
+  worktree); any other author fetches the remote's default branch (or `--base`) and gets a new branch from
+  the fetched SHA with `git worktree add -b <branch>`, never from the local checkout's branch, which may be
+  stale or on another branch. Then the repo's `setup` runs in the worktree, and a failure refuses the start
+  and removes the worktree. Under Orca the worktree is made with `orca-ide worktree create … --setup skip`
+  and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts
+  an agent on an unchecked tree.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
   Claude launches with a generated per-role `--mcp-config <worktree>/.steward/mcp.json --strict-mcp-config`
-  and connectors off, and Codex with `-c mcp_servers.<name>.enabled=false` for every user-global server.
-  In phase 1 the generated set is empty for every role; §7's renderer fills it in phase 1b without
-  changing the flags.
+  and connectors off, and Codex with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
+  (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`. Disabling
+  servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
+  `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
+  Because the user config is skipped, steward passes the model, the reasoning effort and the sandbox
+  settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
+  it in phase 1b without changing the flags (Codex servers as `-c mcp_servers.<name>.…` overrides, which
+  still load under `--ignore-user-config`, verified 2026-10-15).
+- **The agent is chosen, never guessed.** `--agent claude|codex` defaults to `dispatch.agent` in
+  `project.toml` (default `claude`), never to the agent the coordinator happens to run in, so a lane started
+  from a plain shell is deterministic.
 - **Asking without being killed.** An agent runs `steward lane ask` as a tool call, which its harness kills
   at its timeout (2 minutes by default for Claude Code, much shorter for Codex's shell tool unless the model
   sets one). So `lane ask` writes the question and **prints the ask id at once**, flushed, before it waits;
@@ -217,26 +229,54 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   `project.toml` may override it. A kill during the wait therefore never loses the id. The lane continues
   or ends its turn, and later gets the reply with `steward lane ask --resume <id>` or `steward lane check`,
   never asking twice. Under Orca the id is the Orca message id.
-- **A reply wakes an ended plain lane.** A headless `claude -p` or `codex exec` process exits when the agent
-  ends its turn, so nothing would be left to read a late reply. `lane start` records the agent's session id
-  (Claude: the `--session-id` steward passes; Codex: the thread id from `codex exec --json`). When
-  `lane reply` answers a lane whose process has exited, steward relaunches it resumed in that session
-  (`claude -p --resume <id>` or `codex exec resume <id> -`) with the same flags, the reply on stdin, and a
-  `lane.resumed` event.
+- **A supervisor owns each plain lane's process.** A headless `claude -p` or `codex exec` process exits when
+  the agent ends its turn, for example after `lane ask` exits 3, so nothing would be left to read a late
+  reply or message. The tmux session or background process therefore runs `steward lane supervise <lane>`
+  (internal), which runs the agent and:
+  - tees the agent's stdout to `<lane>.log` next to the worktree and records the session id in a
+    `lane.session` event: Claude's is the `--session-id` steward passes, and Codex's is the `thread.started`
+    id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path;
+  - when the agent exits, takes the lane's lock and either relaunches it resumed in that session
+    (`claude -p --resume <id>` or `codex exec resume <id> -`, with the same flags), with every unread
+    `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing is
+    unread, writes `lane.exited` and ends.
+  `lane reply` and `lane send` take the same lock: while the supervisor lives they only append, and the
+  supervisor sees the event when the agent exits; once `lane.exited` is written they start a new
+  supervisor that relaunches the lane the same way. A reply landing while the agent is still ending its
+  turn is therefore never lost. A message counts as read when `lane ask`, `lane check` or a relaunch's stdin
+  delivered it. `watch lanes` repeats the check on every tick, so a supervisor that was killed still leaves
+  no unread message behind. A plain lane in `asked` with no process is waiting for its reply, not dead.
+- **Process identity.** Steward records the supervisor's PID together with its start time
+  (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
+  signal, so a reused PID is treated as gone and never signalled; stopping signals the supervisor's
+  process group.
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.
-- Lane ids are Orca dispatch ids under Orca, and steward-made ULIDs (`lane_<ulid>`) under the plain backend.
+- **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a
+  worktree, so the checkout refusal, `lane.setup_failed`, the snippet blobs on `lane.started` and the default
+  expectation all name the lane. Under Orca the task id and dispatch id exist only after `worker-start`;
+  they are recorded on a `lane.dispatched` event as attributes of the lane, and messages that carry them map
+  back to it. Every `steward lane …` command accepts either the lane id or the Orca dispatch id.
+- **Known limits (phase 1).** These are the trust boundary of today's workflow, not new exposure, and the
+  owner may tighten them later:
+  - Lanes and the repo's `setup` run as the owner's user with no OS sandbox. A Claude lane's `Bash` entry is
+    unrestricted, and `setup` (for example `pnpm install`) runs the checked-out PR's lifecycle scripts. Today's
+    Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's own lanes
+    on private repos. Setup gets the same scrubbed environment as the agent (no `ORCA_*`); an OS sandbox is
+    a later decision.
+  - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
+    workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout and runs `setup` (above), starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records ctx, task, terminal, worktree, model and backend. |
-| re-dispatching after a reboot or move | `steward lane redispatch <old ctx>`: the stored brief + resume preamble, on the lane's pushed branch |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout and runs `setup` (above), starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
+| re-dispatching after a reboot or move | `steward lane redispatch <old lane>`: the stored brief + resume preamble, on the lane's pushed branch |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
-| `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <ctx>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
+| `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
 | `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
 | `drain.py`, `show_msgs.py` | `steward inbox drain [--ack <delivery>]` |
 | `lane_stall_monitor.py` (+ the unpushed-commit check from `lane_watch.py`) | `steward watch lanes` |
@@ -300,7 +340,7 @@ merged. **So the database is never synced.**
   hash, so two machines writing the same blob write identical bytes. Syncthing can therefore never
   produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
 - **One event per line:**
-  `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<ctx>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
+  `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
   Large text always goes to a blob, so lines stay small (under 4 KB).
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the day file.
   Readers ignore a final line without a newline, because a writer may be mid-append, and Syncthing
@@ -336,10 +376,10 @@ merged. **So the database is never synced.**
 ```sql
 repos(id PK, slug, role /*primary|submodule|ops|reference*/, path, remote, orca_repo, default_branch, watch)
 runs(run_id PK, host, coordinator_handle, agent, started_at, ended_at)
-lanes(dispatch_id PK, task_id, run_id, host, name, kind /*author|gate|accept|investigate|design|ops*/,
+lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, name, kind /*author|gate|accept|investigate|design|ops*/,
       repo_id, pr, issue, release, spec_blob, rules JSON, base_ref, branch, worktree_path, terminal_handle,
-      backend /*orca|plain*/, agent, model, effort,
-      status /*starting|running|asked|done|failed|parked|retired*/, outcome, summary, report_id,
+      backend /*orca|plain*/, agent, model, effort, session_id, pid, pid_start,
+      status /*starting|running|asked|done|failed|parked|stopped|retired*/, outcome, summary, report_id,
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
@@ -376,7 +416,8 @@ search USING fts5(kind, ref, text)
 
 **"Current state" (today's STATE.md head) is generated, never hand-edited.** `steward now` renders:
 - the lease holder, the coordinator, the run and its armed monitors;
-- live and parked lanes, with kind, PR, age and last phase;
+- live and parked lanes, with kind, PR, age and last phase, and stopped lanes (agent stopped, worktree kept
+  because it was dirty or unpushed) with the refusal reason;
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);
@@ -391,14 +432,15 @@ After a compaction or a resume, root reads `steward now`, not a summary.
 | --- | --- |
 | `lane start` → lane event, brief blob, a default expectation "worker_done by due" | `note`: a judgement or owner statement worth keeping |
 | inbox watcher → worker_done, question and escalation events; lane status | `decide`: an owner ruling (verbatim quote, scope, what it supersedes) |
-| `lane retire` → retired, with the receipt | `ask-owner` / `answered`: open owner questions |
+| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
 | expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
 | `lease`, `handoff` and `resume` steps; every `secret` access (by name) | |
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
-`steward doctor` on every wake. Doctor flags a dead watcher, a settled lane not yet retired, an overdue
+`steward doctor` on every wake. Doctor flags a dead watcher, a settled lane not yet retired, a stopped lane
+whose kept worktree needs a decision, an overdue
 expectation, a merged PR without a receipt, a log or memory conflict copy, and a missing lease (from
 phase 1b; phase 1 skips every lease check, §2).
 
@@ -439,8 +481,8 @@ as working dir"*. So:
 - The **Orca project** is the synced, non-git project root (`~/Projects/<project>`). The coordinator session
   runs there, reads `project.toml` and writes the state.
 - Each code repo under `src/<repo>` is registered as **its own Orca repo** (e.g. `steward-src` for
-  `~/Projects/steward/src/steward`), purely as the source of lane worktrees: `worker-start --repo
-  name:<repo>`. `project.toml` records the name as each repo's `orca_repo`.
+  `~/Projects/steward/src/steward`), purely as the source of lane worktrees: `orca-ide worktree create
+  --repo name:<repo>`, into which `worker-start --worktree path:<p>` dispatches the agent (§2). `project.toml` records the name as each repo's `orca_repo`.
 - The coordinator never needs a git working directory, and the project root holds no code.
 
 Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder
@@ -585,6 +627,11 @@ anchored per project rather than written as depth wildcards: a bare `**/src` wou
 folders of the synced legacy references. The file is never synced and `projects.toml` is machine-local, so
 `install`, `init` and `resume` register every `project.toml` found under `~/Projects` and regenerate the
 blocks before anything is cloned; steward's own block is always written, even before its project exists.
+On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before `install`, so
+`/steward/src` is added to `.stignore` by hand (or the folder is paused) before that one clone. A git
+checkout directly under `~/Projects` that is not a registered project (another repo the owner keeps there)
+gets its own exclusion too: the generator excludes every top-level directory that holds a `.git` and no
+`project.toml`, so no live `.git` syncs.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).
@@ -657,7 +704,8 @@ its CLI is installed on this host today. The current Secret Service provider is 
   (`secrets.agent_prefix = "agents/freightclaims/"`) is checked on every call, and the personal vault is
   not reachable at all.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (from `$STEWARD_LANE`) and time. The viewer has a Secrets-access page.
+  (from `$STEWARD_LANE`, or under Orca, where no per-launch environment exists, the lane whose recorded
+  worktree contains the cwd) and time. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 
@@ -692,7 +740,7 @@ first failed check and prints the reason:
 7. **Run.** Start a new coordinator run (under Orca, create and bind a new Orca run). The old run lived on the
    other machine; it is recorded as ended, never rebound.
 8. **Report.** Print `steward now` and the re-dispatch list. Root then runs
-   `steward lane redispatch <old ctx>` for each parked lane (the stored brief, the resume preamble and the
+   `steward lane redispatch <old lane>` for each parked lane (the stored brief, the resume preamble and the
    pushed branch, in a fresh worktree) and arms the monitors as the `steward-coordinator` skill says.
 
 ## 7. MCP servers: per project, per role, generated per launch
@@ -710,7 +758,8 @@ How to handle it flexible?"*
 - **Codex** (`~/.codex/config.toml`):
   - `[mcp_servers]` contains `twilio-docs`, `bluehost`, `aws-mcp` and `resend` (url), and `dokploy`
     (stdio `npx @dokploy/mcp`, whose `env` holds `DOKPLOY_API_KEY` and `DOKPLOY_URL` in plain text);
-  - the `github@openai-curated` and `cloudflare@cloudflare` plugins may add more;
+  - the `github@openai-curated` and `cloudflare@cloudflare` plugins add their own servers (`cloudflare`
+    is enabled through the plugin, with no `[mcp_servers.*]` table);
   - there are no profiles.
 - **Consequence:** every lane inherits the user-global set. Today a Codex *gate* lane can reach production
   Dokploy and AWS (which has been retired), and a Claude gate lane gets Cloudflare account access plus the
@@ -745,11 +794,12 @@ How to handle it flexible?"*
      with `--mcp-config <worktree>/.steward/mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
      `allowedMcpServers` list equal to the role set, so nothing else can load.
-   - **Codex**: it writes a profile file `$CODEX_HOME/steward-<project>-<role>.config.toml` holding that
-     role's `[mcp_servers.*]` and launches with `--profile steward-<project>-<role>`. It adds
-     `-c mcp_servers.<name>.enabled=false` for every user-global server outside the set. Codex has no
-     "strict" flag that I could find, so the generator disables global servers by name, and `doctor` warns
-     when a new global server appears.
+   - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
+     and with it every `[mcp_servers.*]` table and every plugin that config enables, and passes the role's
+     servers as `-c mcp_servers.<name>.<key>=…` overrides, plus the model and reasoning effort the skipped
+     config would have set. Disabling global servers by name does not work: a plugin's server has no
+     `[mcp_servers.*]` table, and `-c mcp_servers.cloudflare.enabled=false` against the plugin's
+     `cloudflare` server makes Codex refuse to start (`invalid transport`).
    - **The root session** starts through `steward root` (Claude) or `steward root --agent codex`, which
      uses the same generator with the coordinator role.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
@@ -759,7 +809,8 @@ How to handle it flexible?"*
      pre-launched agent: it writes `.claude/settings.local.json` (`disableClaudeAiConnectors`,
      `allowedMcpServers`, `enabledMcpjsonServers`) plus a generated `.mcp.json` into the worktree, and
      writes `.codex/config.toml` (a trusted project layer), before `worker-start --worktree path:<p>`. A
-     phase 1b spike decides between the two.
+     phase 1b spike decides between the two; a project layer cannot drop the user config's plugin servers,
+     so the fallback is acceptable for Codex only if the spike shows a way to turn them off.
 5. **Tokens are never in config files.**
    - A stdio server is wrapped: `command = "steward"`,
      `args = ["secret","run","--env","DOKPLOY_API_KEY=agents/freightclaims/dokploy-staging","--","npx","@dokploy/mcp"]`.
@@ -792,11 +843,13 @@ How to handle it flexible?"*
 | `headersHelper` for HTTP servers (shell command printing a JSON header object, 10 s limit, not cached) | Verified in docs; present in the binary |
 | `--strict-mcp-config` also excludes claude.ai connectors and plugin MCP servers | **Assumed.** Not stated in the docs, though the binary has a message "MCP servers are restricted to explicitly passed config". The design also sets `disableClaudeAiConnectors` so it does not depend on this. Spike. |
 | Codex `[mcp_servers.<n>]` keys: command, args, env, env_vars, url, bearer_token_env_var, http_headers, env_http_headers, http_headers_helper, enabled, enabled_tools, disabled_tools, startup_timeout_sec | Verified in docs (learn.chatgpt.com config reference); key names present in the 0.162.1 binary |
-| Codex `--profile <name>` layers `$CODEX_HOME/<name>.config.toml` over the user config; legacy `[profiles.*]` tables are no longer read | Verified in the installed `codex --help` and the docs |
-| A Codex profile file may define `mcp_servers` | **Assumed** (it is a full config layer). Spike. |
-| Codex `-c mcp_servers.<n>.enabled=false` disables a server per launch | Verified in docs (that exact example) |
+| Codex `--profile <name>` layers `$CODEX_HOME/<name>.config.toml` over the user config; legacy `[profiles.*]` tables are no longer read | Verified in the installed `codex --help` and the docs; not used, because it keeps the user config's servers |
+| Codex `-c mcp_servers.<n>.enabled=false` disables a server per launch | Verified in docs (that exact example), but only for `[mcp_servers.*]` entries: with all five on this host disabled, `codex mcp list` still showed the plugin server `cloudflare` enabled, and disabling it by name made Codex refuse to start (2026-10-15) |
+| `codex exec --ignore-user-config` skips `$CODEX_HOME/config.toml` while auth still uses `CODEX_HOME` | Verified in the installed 0.162.1 `codex exec --help`. On this host a run without it started the config's MCP servers (OAuth refresh errors for `aws-mcp`, `resend`, `bluehost`) and a run with it started none (2026-10-15) |
+| A `-c mcp_servers.<n>.command=…` server still starts under `--ignore-user-config` | Verified 2026-10-15 (a stdio server that creates a marker file) |
+| `codex mcp list` accepts `--ignore-user-config` | **No** (0.162.1 rejects it), so the S4 live check uses a marker server instead |
 | Codex loads `.codex/config.toml` from the project root down to the cwd, only for trusted projects | Verified in docs |
-| Codex has no equivalent of `--strict-mcp-config` | **Assumed** (not found in docs or `--help`) |
+| Codex's equivalent of `--strict-mcp-config` is `--ignore-user-config` | Verified (above) |
 | Orca `worker-start --terminal` dispatches into a terminal where steward pre-launched the agent | **Assumed.** Spike; the fallback is above. |
 
 ## 8. Rules carry-over
@@ -813,7 +866,12 @@ imported as a superseded `decision`, never as skill text.
 **Test worth (authors and gates).** A test is needed only when all six hold:
 1. it protects behaviour that a user, an integration or an owner or security rule depends on, not an
    implementation detail (private structure, call order, free wording); guard tests for owner and security
-   rules count;
+   rules count. **Absence guards fail this criterion and are deleted** (owner addendum, 2026-10-15): a test
+   whose only job is to prove that deleted code, routes, names or features do *not* exist protects no
+   behaviour. "That shouldn't exist in the first place honestly, this is a perfect example of a cleanup
+   candiate. SOmething that proves a negative as that..." This does not cover architecture and security
+   ratchets that bound what new code may do (for example an authorization-in-controller ratchet, a pre-body
+   audit, tenant-access mints, contract or OpenAPI checks), which stay;
 2. it fails when that behaviour breaks, verified by mutation;
 3. no cheaper layer (types, lint, a faster unit test) already catches it: one end-to-end path per user
    journey, with edge cases tested lower down;
@@ -858,7 +916,8 @@ by if a specific test is even needed?"
 - Check the inbox at every checkpoint. Send one truthful worker_done. Stop every process you start. Bank
   evidence as you go.
 - Revalidate every finding; never report an outcome more definite than what is known.
-- Add only tests that meet all six test-worth criteria, and delete tests that fail them in code you touch.
+- Add only tests that meet all six test-worth criteria, and delete tests that fail them in code you touch,
+  absence guards included.
 - Every PR links an issue; `Closes` only when fully resolved, otherwise `Refs`. "btw every PR needs to have a linked Issue"
 - No local paths on GitHub; attach files with `gh --attach`. "never mention files on local disk, if the file doesn't exist, attach the file"
 - No AI attribution anywhere, whatever a harness reminder says. "that is a big no no. Never have this! No AI attribution anywhere ever."
@@ -933,7 +992,7 @@ Memory defects found (to fix during the switch, not now):
 | --- | --- | --- |
 | 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
 | 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
-| 1b. Portability and safety | The lease, `handoff` and `resume`, the `secret` group, MCP rendering and `steward launch`, the GitHub watcher, `pregate` and `gate record`, the generic check runner with the FreightClaims plugins. Spikes:<br>• Claude memory through a symlink<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events<br>• `--strict-mcp-config` vs claude.ai connectors<br>• a Codex profile file with `mcp_servers`<br>• Orca dispatch into a pre-launched agent terminal (§7)<br>FreightClaims logs live at an interim path, `~/.local/share/steward/freightclaims/state/`, because its folder change is on hold. | Tests green; the spikes have answers. |
+| 1b. Portability and safety | The lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `pregate` and `gate record`, the generic check runner with the FreightClaims plugins. Spikes:<br>• Claude memory through a symlink<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events<br>• `--strict-mcp-config` vs claude.ai connectors<br>• Orca dispatch into a pre-launched agent terminal (§7)<br>FreightClaims logs live at an interim path, `~/.local/share/steward/freightclaims/state/`, because its folder change is on hold. | Tests green; the spikes have answers. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
@@ -974,7 +1033,7 @@ Memory defects found (to fix during the switch, not now):
   `check --peek`).
 - *Rules lost in the rewrite* → the §8 list is generated from the classification and reviewed by the owner
   before the skills ship.
-- *MCP drift* (a new user-global server silently reaching lanes) → strict launch flags for Claude, by-name disables for Codex, and a `doctor` diff of the global configs against the catalog.
+- *MCP drift* (a new user-global server silently reaching lanes) → strict launch flags for Claude, `--ignore-user-config` for Codex, and a `doctor` diff of the global configs against the catalog.
 - *Replacing gnome-keyring* breaks other apps' stored secrets → migrate their items into KeePassXC (into
   personal or agent groups) before switching the provider. Phase 4b, on the owner's go.
 

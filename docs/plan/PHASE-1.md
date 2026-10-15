@@ -457,3 +457,8 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - A gate refused before dispatch can leave its Orca task and worktree behind; the worktree is removed only on a setup failure, so define the order of task creation and refusal cleanup.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
+- S4: the background (no tmux) supervisor inherits the coordinator's process group, so signalling its group on retire can kill the coordinator; start it in its own session and assert a different PGID.
+- S4: a reply or message piped to a relaunched agent is marked read on delivery and is lost if the agent crashes before acting on it; keep it unread until the agent acknowledges it, accepting duplicate delivery.
+- S4: a gate's `setup` that exits 0 after changing a tracked file leaves the agent reviewing a tree that differs from `<sha>`; refuse a gate whose worktree is dirty after setup.
+- S6: a killed supervisor can orphan a still-running agent, and the tick's relaunch then starts a second writer in the same worktree; end the whole process group or verify the agent is gone before relaunching.
+- S6: `STALL` applies only to `running` lanes, so a live agent that hangs before its first heartbeat stays `starting` forever; apply the threshold to `starting` lanes too.

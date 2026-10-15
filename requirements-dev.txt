@@ -1,0 +1,4 @@
+# Development tools only; steward itself has no runtime dependencies.
+pytest==9.1.1
+pytest-xdist==3.8.0
+ruff==0.17.1

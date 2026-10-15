@@ -1,0 +1,39 @@
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from steward import __version__
+
+CHECKOUT = Path(__file__).resolve().parent.parent
+LAUNCHER = CHECKOUT / "bin" / "steward"
+
+
+def install():
+    return subprocess.run([CHECKOUT / "install"], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("existing", [None, "/stale/checkout/bin/steward"], ids=["fresh", "stale-link"])
+def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, existing):
+    bin_dir = isolated_env / ".local" / "bin"
+    if existing:
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "steward").symlink_to(existing)
+    for _ in range(2):
+        assert install().returncode == 0
+        assert os.listdir(bin_dir) == ["steward"]
+        assert os.readlink(bin_dir / "steward") == str(LAUNCHER)
+    # The link runs the checkout from anywhere, which needs the launcher to resolve its own symlink.
+    result = subprocess.run([bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path)
+    assert result.stdout == f"steward {__version__}\n"
+
+
+def test_install_refuses_a_target_that_is_not_a_symlink(isolated_env):
+    target = isolated_env / ".local" / "bin" / "steward"
+    target.parent.mkdir(parents=True)
+    target.write_text("mine")
+    assert install().returncode == 1
+    assert os.listdir(target.parent) == ["steward"]
+    assert not target.is_symlink()
+    assert target.read_text() == "mine"

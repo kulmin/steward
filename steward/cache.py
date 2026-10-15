@@ -22,7 +22,7 @@ from steward import events
 from steward.project import ProjectError, resolve
 
 HELP = "manage the machine-local cache of the event logs"
-SCHEMA_VERSION = 2  # 2: the lanes and expectations projections
+SCHEMA_VERSION = 2  # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);

@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from helpers import steward
+from helpers import skill, steward
 from lanefixtures import HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, dispatch, lanes, process, watch
@@ -92,7 +92,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     # The brief: the preamble, the contract, the brief and the author's snippets, verbatim and in order.
     stdin = call["stdin"]
     assert stdin.startswith(f"# Steward lane {lane}\n")
-    parts = [dispatch.CONTRACT, "Build the thing.\n", RULE, "Second rule, verbatim.\n  "]
+    parts = [skill("steward-lane"), "Build the thing.\n", RULE, "Second rule, verbatim.\n  "]
     positions = [stdin.index(part) for part in parts]
     assert positions == sorted(positions) and stdin.endswith(parts[-1])
     assert [rule["name"] for rule in started["rules"]] == ["touch-it-move-it", "second"]
@@ -342,6 +342,10 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
 
     lane = lab.started("--kind", "gate", "--pr", "7", "--head", head)
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == head
+    # The gate gets the gate skill in its brief, and the Skill tool `/code-review` runs through.
+    call = lab.wait(lambda: lab.call(1), what="the gate's agent")
+    assert skill("steward-lane") in call["stdin"] and skill("steward-gate") in call["stdin"]
+    assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
 
 
 @pytest.mark.parametrize("setup", ["echo changed > README", "git checkout --quiet --detach HEAD^"])

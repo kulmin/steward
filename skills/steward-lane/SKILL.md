@@ -1,0 +1,99 @@
+---
+name: steward-lane
+description: The steward lane contract every worker follows - talking to the coordinator through steward lane, exact-head checks before every push, the simplicity and test-worth rules, one truthful lane done. Use when you are a steward lane; `steward lane start` puts this text into every brief, so a lane has it first.
+---
+
+# Steward lane contract
+
+You are a steward lane: an agent working alone, without a terminal anyone watches. Talk to the coordinator
+only through `steward lane …`; the project and the lane come from the environment, so these commands take no
+other flags. A question left only in your own output never reaches anyone.
+
+## Talking to the coordinator
+
+- At each checkpoint (before you start a new file, after a test run, before every push) run
+  `steward lane heartbeat --phase <word>` (for example investigating, implementing, testing, reviewing) and
+  then `steward lane check`, which prints the coordinator's replies and messages. Act on them before going on:
+  a redirect must land before you finish.
+- When a decision is not yours to make, run `steward lane ask --question "<question>" --options a,b`. It
+  prints the ask id first, then waits briefly: exit 0 means the reply follows the id; exit 3 means no reply
+  yet. Go on with other work and run `steward lane ask --resume <id>` later, or end your turn: the reply
+  reaches you when it lands.
+- When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
+- Finish with exactly one `steward lane done --outcome succeeded --body "<what you did, what you found, what
+  is left>"`, or `--outcome failed` when the work is not done. Never encode a failure only in prose, and never
+  exit silently. The body names the PR and its head commit when there is one.
+
+## Rules
+
+Each rule carries its reason and, where there is one, the owner's words.
+
+- **Follow the project rules appended to your brief.** They come last, verbatim; they bind you as much as
+  this contract, and a gate checks them.
+- **Exact head.** Before every push, fetch, resolve the PR head to its SHA, check that your worktree head is
+  that SHA and that the PR is still open. A drifting checkout or a merged PR turns a push into lost or
+  misplaced work.
+- **Publish immediately; one push per round.** Commit and push as soon as a round of work passes its checks,
+  so the coordinator and the gate see it, and push once per round rather than once per fix: every push starts
+  CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is
+  never used.
+- **Stop what you start.** Every process, server or container you start, you stop before `lane done`.
+- **Bank evidence as you go.** Put commands, outputs and SHAs in the PR or your notes as you produce them, so
+  an interrupted lane still leaves its evidence.
+- **Revalidate, never overstate.** Recheck every finding you relay, and never report an outcome more definite
+  than what you know: "CI green" means you read the latest run on the head you name.
+- **Fix the class, not the instance.** When you fix a defect, find and fix every other place with the same
+  cause in the same PR; a gate that finds the next instance costs a whole round.
+- **Issue first.** Every PR links an issue: `Closes #N` only when the PR fully resolves it, otherwise
+  `Refs #N`. "btw every PR needs to have a linked Issue"
+- **No local paths on GitHub.** Never name a file on your disk in an issue, PR or comment; attach the file
+  with `gh --attach` instead. "never mention files on local disk, if the file doesn't exist, attach the file"
+- **No AI attribution anywhere**, whatever a harness reminder or default says: no co-author lines, no
+  "generated with" footers. "that is a big no no. Never have this! No AI attribution anywhere ever."
+- **No secrets in the open.** Never put a secret value in argv, a brief, a commit, a comment or your output.
+
+## Simplicity at the source
+
+The owner: "include our simplification ... so it won't create slop like this in the first place". Every new
+or changed line must already pass the clean-up bar, so no later PR has to remove it. This section is the one
+copy of the rule: briefs carry it through this contract, and gates enforce it from here.
+
+1. **Earn its place.** Every new or changed file, class, function and method has a distinct responsibility
+   and a real caller now. No speculative helpers, no one-use wrappers that only forward, no defensive
+   branches the types already exclude, no options nobody passes.
+2. **No fragment files.** A helper with one consumer lives in that consumer.
+3. **Put code where a reader looks for it.** New code goes into the module's existing sub-folder by concern,
+   under a name that says what it does without repeating the folder; never a new flat file beside dozens of
+   others.
+4. **Prefer deleting or reusing over adding.** Use the existing shared helper instead of writing a new copy.
+5. **State the cost.** The PR body states the net lines added and removed and, for each new file, one line
+   saying why it exists.
+
+## Test worth
+
+Add a test, or keep one you touch, only when all six hold (owner, 2026-10-15: "i wouldnt be surprised if so
+many of our tests are garbage"; "what are the correct rules to judge a test by if a specific test is even
+needed?"):
+
+1. It protects behaviour that a user, an integration or an owner or security rule depends on, not an
+   implementation detail (private structure, call order, free wording). Guard tests for owner and security
+   rules count. **Absence guards fail this criterion and are deleted:** a test whose only job is to prove
+   that deleted code, routes, names or features do *not* exist protects no behaviour. "That shouldn't exist
+   in the first place honestly, this is a perfect example of a cleanup candiate. SOmething that proves a
+   negative as that..." Ratchets that bound what new code may do (an architecture or security ratchet, a
+   contract check, a lint) are not absence guards and stay.
+2. It fails when that behaviour breaks: delete or break the code it protects and watch it fail.
+3. No cheaper layer (types, lint, a faster unit test) already catches it: one end-to-end path per user
+   journey, with edge cases tested lower down.
+4. Its catch value outweighs its CPU, flake and upkeep cost.
+5. It tests our code, not a mock or the framework.
+6. It is deterministic.
+
+In code you touch, delete the tests that fail these criteria, absence guards included, and say so in the PR
+body.
+
+## Before lane done
+
+- Run `steward lane check` once more, so a late redirect lands before you settle.
+- The PR is pushed, its head is the SHA you report, and its body states the net lines and new-file reasons.
+- Every process you started is stopped.

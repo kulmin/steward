@@ -1,0 +1,99 @@
+---
+name: steward-dispatch
+description: Briefing and launching steward lanes - issue first, check for a live lane, brief the property not the mechanism, an outcome check per instruction, model choice, and the brief template. Use before every `steward lane start` and before any instruction to a running lane.
+---
+
+# Steward dispatch
+
+A lane does what its brief makes it do, nothing more. Most wasted rounds trace back to a brief that named a
+mechanism instead of a property, or an instruction nobody checked.
+
+## Before you dispatch
+
+1. **File the issue first,** with a milestone, before any fix lane. The issue holds the scope and the
+   acceptance criteria; the brief points at it. "Always file an issue first"
+2. **Simplify rather than file.** When the fix is to delete code with no future, the lane deletes it; never
+   file an issue against code that should not exist. "move towards simplification always."
+3. **Check for a live lane on the PR or issue** with `steward lane list`. A second lane on the same branch
+   races the first; steer the live one with `steward lane send <lane> --body "<instruction>"` instead.
+4. **One dispatch per new task.** A new task is a new lane, never a settled one reused: once a lane reports
+   done, it is retired, and the next task gets a fresh `steward lane start`. "after worker_done you start
+   new ones, never reuse lanes / workers"
+5. **Verify a relayed finding before amplifying it.** A finding from a gate, a lane or a bot goes into a
+   brief only once you have read its evidence; a wrong finding in a brief becomes a wrong fix.
+
+## Launching
+
+```sh
+steward lane start --kind author --issue <N> --spec brief.md     # new work on a new branch
+steward lane start --kind author --pr <N> --spec brief.md        # a fix round on the PR's branch
+steward lane start --kind gate --pr <N> --head <sha> --spec brief.md
+steward lane start --kind investigate --issue <N> --spec brief.md
+```
+
+`steward lane start` builds what the lane receives, always in this order: the project preamble (project,
+lane, repo, worktree, exact checkout), the lane contract (the `steward-lane` skill, and for a gate the
+`steward-gate` skill too), your brief, and last the project's rule snippets for that lane kind, verbatim.
+So the brief never restates the contract (the simplicity and test-worth rules reach every lane through it),
+and never copies a project rule: the snippets are appended for you, and the brief only says "follow the
+project rules appended to your brief". A missing snippet refuses the start. Gates verify the snippets on
+the diff like any other rule. "yes adopt this rule now" (the owner, adopting the first project rule)
+
+Every start records a default expectation that the lane reports done by its due time; pass `--due` when
+the default for its kind is wrong.
+
+**Model choice.** Judgement work (authoring, gating, investigating) runs on the latest Opus at high effort:
+pass `--model` and `--effort` to `steward lane start`. Fable is hard-blocked unless the owner names it for
+the task. "Fable gets a hard block, remove it everywhere"
+
+Codex: choose the model through the `openai-docs` skill, and pass it with `--agent codex --model <model>`.
+
+**Production elevation.** A lane gets no production access by default. During an incident, root may grant
+read-only production access for at most one hour, says so and why in the brief, and records it with
+`steward note`; anything that writes to production needs the owner's explicit OK first (decision 19).
+
+## Writing the brief
+
+- **Brief the property, not the mechanism.** Say what must be true when the lane is done ("a gate on a
+  moved head refuses with both SHAs"), not which lines to edit. The lane finds the mechanism; a brief that
+  dictates one inherits your mistakes.
+- **One outcome check per instruction.** Every instruction says how you will see that it happened and by
+  when: the PR, the comment, the command output. "not read and acknowledged, but they actually do what you
+  expect them to do in a reasonable time."
+- **Point at the source, don't paste it.** Name the issue, the design section and the PR; the lane reads
+  them at the exact revision.
+- **Say what is out of scope,** so the lane does not grow the PR into the next issue.
+
+The template, filled in and passed with `--spec`:
+
+```markdown
+## Task
+<one paragraph: the property that must hold when you are done, for issue #N>
+
+## Read first
+- Issue #N (scope and every acceptance criterion)
+- <design or plan section>, <PR #M and its review threads, for a fix round>
+
+## Done when
+- <outcome 1>, seen in <where>
+- <outcome 2>, seen in <where>
+- PR open with `Closes #N` (or `Refs #N`), CI green on its head, net lines and new-file reasons in the body
+
+## Out of scope
+- <what belongs to a later issue>
+
+## Report
+`steward lane done` with the PR, its head SHA and what is left.
+
+Follow the project rules appended to your brief.
+```
+
+## Instructions to a running lane
+
+- Steer a live lane with `steward lane send <lane> --body "<instruction>"`; it reads the message at its next
+  `steward lane check`, or on relaunch. Answer its asks with `steward lane reply <lane> --body "<answer>"`.
+- Every instruction gets an outcome check with a deadline:
+  `steward expect add --what "<what you expect>" --due 90m --lane <lane>`, or `--check "<command>"` when a
+  command can tell. `steward watch expectations` reports it MET or OVERDUE.
+- An inbox check is never chained with a push in one command: a failed push must not hide a delivery, nor a
+  drain a push.

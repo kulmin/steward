@@ -8,6 +8,7 @@ from steward import __version__
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 LAUNCHER = CHECKOUT / "bin" / "steward"
+SKILLS = sorted(os.listdir(CHECKOUT / "skills"))
 
 
 def install():
@@ -24,6 +25,12 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, existing)
         assert install().returncode == 0
         assert os.listdir(bin_dir) == ["steward"]
         assert os.readlink(bin_dir / "steward") == str(LAUNCHER)
+        # Codex reads ~/.agents/skills; Claude's links point into it, so both read the checkout's files.
+        for name in SKILLS:
+            shared = isolated_env / ".agents" / "skills" / name
+            assert os.readlink(shared) == str(CHECKOUT / "skills" / name)
+            assert os.readlink(isolated_env / ".claude" / "skills" / name) == str(shared)
+        assert sorted(os.listdir(isolated_env / ".claude" / "skills")) == SKILLS
     # The link runs the checkout from anywhere, which needs the launcher to resolve its own symlink.
     result = subprocess.run([bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path)
     assert result.stdout == f"steward {__version__}\n"

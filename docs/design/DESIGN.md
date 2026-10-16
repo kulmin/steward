@@ -96,9 +96,10 @@ orchestration and orca-cli are today.
 6. **Rule snippets are appended to every author and gate brief.** A project keeps short, self-contained rule
    texts in `<project>/rules/<name>.md`, and `project.toml` lists which apply to which lane kinds
    (`[rules] author = ["touch-it-move-it"]`, `gate = ["touch-it-move-it"]`). `steward lane start` appends
-   them, in order and verbatim, last: a lane receives the project preamble, the lane contract, the brief,
-   then the snippets (the one brief order, §2). It stores each snippet as a blob and
-   records the `blob:<sha>` refs on the `lane.started` event, so the viewer shows the exact text a lane was
+   them, in order and verbatim, last: a lane receives the project preamble, the lane contract (the
+   `steward-lane` skill, and for a gate `steward-gate` too), the brief, then the snippets (the one brief
+   order, §2). It stores each snippet as a blob and records the `blob:<sha>` refs on the `lane.started`
+   event, so the viewer shows the exact text a lane was
    given even after the file changes. A missing snippet refuses the dispatch. Example: FreightClaims'
    "touch it, move it" rule says that a lane changing a controller method moves that method's
    authorization checks into the service and lowers the ratchet count in the same PR, and that gates
@@ -242,8 +243,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   stopped that agent and says so (`--agent-stopped`), never taking a missing dispatch for nothing to stop.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
-  prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
-  Claude launches with a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
+  prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex gets the
+  `workspace-write` sandbox. Neither inherits the user-global MCP servers: Claude launches with a generated
+  per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
   the worktree, never in it, so it cannot change a tracked file or be committed),
   connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
   checked-out `.claude/settings.json` cannot add permissions or hooks (without the flag it loads, verified

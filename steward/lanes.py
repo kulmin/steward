@@ -119,12 +119,13 @@ def next_status(status: str, kind: str, data: Mapping) -> str:
 
 
 def fold(rows: list[sqlite3.Row]) -> Lane | None:
-    """The lane described by its events in log order, or None before its `lane.started`."""
+    """The lane described by its events in log order, or None before its `lane.started`. Its id is the
+    events' subject, the lane they were read for, never a `lane` a lane wrote into its `lane.started`."""
     lane, pending = None, []
     for row in rows:
         kind, data = row["kind"], event_data(row)
         if kind == "lane.started":
-            lane = Lane(id=str(data.get("lane")), started=data)
+            lane = Lane(id=str(row["subject"]).removeprefix("lane:"), started=data)
             continue
         if lane is None:
             continue

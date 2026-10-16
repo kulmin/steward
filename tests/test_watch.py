@@ -416,7 +416,7 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     lab.wait(lambda: not process.alive(orphaned["pid"], orphaned["pid_start"]), what="the supervisor")
 
     # A synced line is foreign input: a lane started without a worktree is judged, and ends nothing; one
-    # naming no lane is skipped, not reported again on every tick.
+    # naming no lane is its subject's, so it is reported once, not again on every tick.
     malformed = {"lane": "lane_bad", "kind": "author", "backend": "plain"}
     lanes.append(lab.root, "lane_bad", "lane.started", malformed, {**os.environ, **old}, by="lane:lane_bad")
     nameless = {"kind": "author", "backend": "plain"}
@@ -430,9 +430,10 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
 
     watcher = watching("lanes", lab.root, LATER)
     assert watcher.line() == "START lanes -"
-    lines = {watcher.line() for _ in range(5)}
+    lines = {watcher.line() for _ in range(6)}
     assert lines == {
         "STALL lane_bad no heartbeat or phase change for 1h00m (phase -)",
+        "STALL lane_none no heartbeat or phase change for 1h00m (phase -)",
         f"STALL {stalls} no heartbeat or phase change for 1h00m (phase working)",
         f"STALL {hangs} no heartbeat or phase change for 1h00m (phase -)",
         f"DEAD {dies} no process runs it (running)",

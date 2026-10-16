@@ -313,10 +313,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   command line still match), which dispatch is messaged, judged and stopped, which worktree and repo are
   checked and removed, which session is resumed, and which lane a mailbox message or dispatch id names all
   come from it. The log says the same, but a lane's forged `lane.started`, `lane.supervisor`,
-  `lane.session`, `lane.dispatched` or `lane.retired` steers none of them. A lane with no record on this
-  host (started elsewhere, or by an older steward) is refused every owner action with a message that says
-  so; `lane retire --by-hand` records it retired once the owner stopped it and removed its tree. A blob
-  whose content is not its hash's is refused, and a lane id that is not a plain name never names a file.
+  `lane.session`, `lane.dispatched` or `lane.retired` steers none of them, and the lane a supervisor or
+  relaunch writes to is the one its events' subject names, never a `lane` field a lane wrote. A lane with
+  no record on this host (started elsewhere, or by an older steward) is refused every owner action with a
+  message that says so; `lane retire --by-hand` records it retired once the owner stopped it and removed
+  its tree. A blob whose content is not its hash's is refused, and a lane id that is not a plain name never
+  names a file.
 - **The agent's environment** (and `setup`'s) drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -371,6 +373,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
     a later decision.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
+  - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
+    `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
+    relaunch. Authenticated delivery is a later decision.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

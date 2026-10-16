@@ -458,5 +458,6 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.
 - S6: `steward now` shows a stopped watcher as live; show it stopped when its pid is dead or `monitor.stopped` is its last event.
 - S6: `lane stop` and `lane retire` leave the lane's expectations open; close them.
+- S6: the log does not authenticate `lane.message` and `lane.reply`, so a Codex lane can prompt any lane, including a Claude one (DESIGN Known limits); decide on authenticated delivery.
 - S6: `watch expectations` runs every check on every tick, one after another; throttle each (for example to once a minute) so a slow one does not delay the others.
 - S7: `dontAsk` denies `Skill`, which the default tool list omits, so after S7 a Claude lane cannot load `steward-lane` and a gate cannot run `/code-review`; add `Skill` to those lane kinds' lists (or inject the skill content) and cover the post-S7 gate path.

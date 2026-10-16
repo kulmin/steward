@@ -187,7 +187,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         # the watcher judging the others.
         try:
             state = lanes.fold(rows)
-            if state is None or state.id != lane or not lanes.NAME.fullmatch(lane):  # a forged lane.started
+            if state is None or not lanes.NAME.fullmatch(lane):  # a lane id of a forged lane.started
                 continue
             record = lanes.record(root, lane, environ)  # a lane's own backend may be a forged one too
             name = record["backend"] if record else state.started.get("backend") or "plain"

@@ -303,7 +303,10 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
 def test_status_runs_on_a_heartbeat_and_a_new_supervisor_clears_exited():
     # `lane list` shows a heartbeating lane as running, and a relaunched lane is not relaunched again.
     kinds = ["lane.started", "lane.supervisor", "lane.heartbeat", "lane.exited", "lane.supervisor"]
-    rows = [{"id": f"e{index}", "kind": kind, "data": "{}"} for index, kind in enumerate(kinds)]
+    rows = [
+        {"id": f"e{index}", "kind": kind, "subject": "lane:lane_1", "data": "{}"}
+        for index, kind in enumerate(kinds)
+    ]
     assert lanes.fold(rows[:3]).status == "running"
     assert lanes.fold(rows[:4]).exited and not lanes.fold(rows).exited
 
@@ -588,6 +591,20 @@ def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
 
     assert steward("lane", "retire", first, cwd=lab.root).returncode == 0
     assert theirs.is_dir() and not Path(started["worktree"]).exists()
+
+
+def test_a_lane_started_naming_another_lane_never_steers_the_supervisor_into_that_lane(lab):
+    lab.set_behaviour(f'while [ ! -e "{lab.tmp}/go-$STEWARD_LANE" ]; do sleep 0.05; done')
+    first, second = lab.started("--kind", "author"), lab.started("--kind", "author")
+    forged = {**started_data(lab, first), "lane": second}
+    lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
+    (lab.tmp / f"go-{first}").touch()
+    lab.wait(lambda: "lane.exited" in lab.kinds(first) + lab.kinds(second), what="the first lane's exit")
+
+    assert "lane.exited" in lab.kinds(first) and "lane.exited" not in lab.kinds(second)
+    assert not lanes.owned(lab.root, second, os.environ).get("exited")
+    assert steward("lane", "send", second, "--body", "hello", cwd=lab.root).returncode == 0
+    assert lab.kinds(second).count("lane.supervisor") == 1  # never two agents in one tree
 
 
 def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab):

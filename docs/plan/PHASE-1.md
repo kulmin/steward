@@ -452,7 +452,11 @@ read-only cases, rendering against fixtures.
 ## Later
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
-- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2).
+- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2). Grant only the heavy slots, never the whole directory: `monitors/<id>/checks/` and the cursors must stay outside every lane-writable root, or a lane could rewrite a real expectation's check copy and run it on the host.
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
+- S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.
+- S6: `steward now` shows a stopped watcher as live; show it stopped when its pid is dead or `monitor.stopped` is its last event.
+- S6: `lane stop` and `lane retire` leave the lane's expectations open; close them.
+- S6: `watch expectations` runs every check on every tick, one after another; throttle each (for example to once a minute) so a slow one does not delay the others.
 - S7: `dontAsk` denies `Skill`, which the default tool list omits, so after S7 a Claude lane cannot load `steward-lane` and a gate cannot run `/code-review`; add `Skill` to those lane kinds' lists (or inject the skill content) and cover the post-S7 gate path.

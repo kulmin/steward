@@ -349,9 +349,12 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     os.kill(orphaned["pid"], signal.SIGKILL)  # its agent lives on, orphaned, while the lane waits
     lab.wait(lambda: not process.alive(orphaned["pid"], orphaned["pid_start"]), what="the supervisor")
 
-    # A synced line is foreign input: a lane started without a worktree is judged, and ends nothing.
+    # A synced line is foreign input: a lane started without a worktree is judged, and ends nothing; one
+    # naming no lane is skipped, not reported again on every tick.
     malformed = {"lane": "lane_bad", "kind": "author", "backend": "plain"}
     lanes.append(lab.root, "lane_bad", "lane.started", malformed, {**os.environ, **old}, by="lane:lane_bad")
+    nameless = {"kind": "author", "backend": "plain"}
+    lanes.append(lab.root, "lane_none", "lane.started", nameless, {**os.environ, **old}, by="lane:lane_none")
 
     watcher = watching("lanes", lab.root, LATER)
     assert watcher.line() == "START lanes -"

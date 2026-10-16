@@ -187,7 +187,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         # the watcher judging the others.
         try:
             state = lanes.fold(rows)
-            if state is None:
+            if state is None or state.id != lane:  # a lane.started naming no lane, or another
                 continue
             name = state.started.get("backend") or "plain"
             if name not in backends:

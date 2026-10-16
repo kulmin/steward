@@ -10,8 +10,11 @@ Like the real CLI, it answers in text without `--json`, and refuses a `worker_do
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
-FAKE_ORCA_START_FAILS starts the worker but answers that it is not ready; FAKE_ORCA_STOP_FAILS and
-FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
+FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
+timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
+`--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without a `runId`, and
+FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
+FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
 """
 
 import contextlib
@@ -55,8 +58,10 @@ def state():
         data.setdefault("seq", 0)
         try:
             yield data
-        finally:  # also when a handler exits inside, having answered
-            path.write_text(json.dumps(data))
+        finally:  # also when a handler exits inside, having answered; whole, as test readers take no lock
+            staging = STATE / f".state.{os.getpid()}.json"
+            staging.write_text(json.dumps(data))
+            os.replace(staging, path)
 
 
 def new_id(data, prefix):
@@ -101,7 +106,7 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
         "body": body,
         "type": kind,
         "thread_id": thread,
-        "payload": json.dumps(payload) if payload is not None else None,
+        "payload": json.dumps(payload) if isinstance(payload, dict) else payload,
         "read": False,
     }
     data["messages"][entry["id"]] = entry
@@ -174,7 +179,10 @@ def worker_start(argv, args):
         env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
         env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
         record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
-        (calls / f"{number}.json").write_text(json.dumps(record))
+        staging = calls.parent / f".call-{os.getpid()}.json"  # linked in whole, as the fake agents do
+        staging.write_text(json.dumps(record))
+        os.link(staging, calls / f"{number}.json")
+        staging.unlink()
         behaviour = os.environ["FAKE_ORCA_BEHAVIOUR"]
         log = open(STATE / f"{terminal}.log", "wb")  # noqa: SIM115 - the worker owns it
         worker = subprocess.Popen(
@@ -205,11 +213,19 @@ def worker_start(argv, args):
             effect["id"] = terminal
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
-    if os.environ.get("FAKE_ORCA_START_FAILS"):  # `--help`: exits 1 with the stage it failed at
-        emit(
-            {"id": "fake", "ok": True, "result": result | {"state": "failed", "failedStage": "turn_started"}},
-            1,
-        )
+    if os.environ.get("FAKE_ORCA_START_FAILS"):
+        if "timeout-ms" not in args:
+            time.sleep(3600)
+        with state() as data:  # the terminal stays, idle, until worker-release closes it
+            data["dispatches"][dispatch]["status"] = "failed"
+        failed = fixture("worker-start-failed")["result"]
+        failed |= {"runId": RUN, "taskId": args["task"], "dispatchId": dispatch}
+        emit({"id": "fake", "ok": True, "result": failed}, 1)
+    if os.environ.get("FAKE_ORCA_START_UNREADABLE"):
+        print("orca-ide: lost the connection to the app")
+        sys.exit(1)
+    if os.environ.get("FAKE_ORCA_START_MALFORMED"):
+        ok({key: value for key, value in result.items() if key != "runId"})
     ok(result)
 
 
@@ -271,9 +287,10 @@ def send(args):
                 body=args.get("body", ""),
             )
             lifecycle = None
-        else:  # a worker to its Run, as `--from` the dispatched terminal
-            payload = {"taskId": args["task-id"], "dispatchId": args["dispatch-id"]}
+        else:  # a worker to its Run, as `--from` the dispatched terminal; Orca stores a raw --payload as sent
+            payload = {"taskId": args.get("task-id"), "dispatchId": args.get("dispatch-id")}
             payload |= {key: args[key] for key in ("outcome", "phase") if key in args}
+            payload = args.get("payload", payload)
             entry = message(
                 data,
                 sender=caller(args),

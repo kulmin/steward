@@ -2,6 +2,11 @@
 
 Every event of a lane has the subject `lane:<lane id>`. The cache projects them into the `lanes` table for
 listing; decisions (relaunch, refuse, wait for a reply) fold the lane's events directly, in log order.
+
+A Codex lane may write the log, so no owner-side action takes its target from a lane's events: what runs and
+where, which process is stopped, which Orca dispatch is stopped or messaged, which worktree is removed and
+which session is resumed all come from this host's launch record of the lane (`record`), which only steward
+writes, to machine-local state no lane may write. A lane with no record here is refused, never guessed at.
 """
 
 from __future__ import annotations
@@ -10,12 +15,14 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from steward import cache, clock, events
+from steward.dispatch import Refused
 
 TERMINAL = ("done", "failed", "stopped", "retired")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -24,6 +31,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
 
 
 def new_id(environ: Mapping[str, str]) -> str:
@@ -62,6 +70,7 @@ class Lane:
     run: str | None = None
     terminal: str | None = None
     exited: bool = False  # the last supervisor wrote lane.exited: nothing runs the agent now
+    phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
     messages: dict[str, dict] = field(default_factory=dict)  # lane.reply / lane.message id → event
@@ -72,6 +81,12 @@ class Lane:
     def unread(self) -> list[dict]:
         """Replies and messages the agent has not read yet, oldest first."""
         return [event for key, event in self.messages.items() if key not in self.read]
+
+    def deliverable(self) -> list[dict]:
+        """The unread ones a relaunch may still deliver: each at most MAX_DELIVERIES times."""
+        return [
+            message for message in self.unread() if self.deliveries.get(message["id"], 0) < MAX_DELIVERIES
+        ]
 
     def reply_to(self, ask: str) -> dict | None:
         return next(
@@ -104,12 +119,13 @@ def next_status(status: str, kind: str, data: Mapping) -> str:
 
 
 def fold(rows: list[sqlite3.Row]) -> Lane | None:
-    """The lane described by its events in log order, or None before its `lane.started`."""
+    """The lane described by its events in log order, or None before its `lane.started`. Its id is the
+    events' subject, the lane they were read for, never a `lane` a lane wrote into its `lane.started`."""
     lane, pending = None, []
     for row in rows:
-        kind, data = row["kind"], _data(row)
+        kind, data = row["kind"], event_data(row)
         if kind == "lane.started":
-            lane = Lane(id=str(data.get("lane")), started=data)
+            lane = Lane(id=str(row["subject"]).removeprefix("lane:"), started=data)
             continue
         if lane is None:
             continue
@@ -126,9 +142,13 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.exited = True
         elif kind == "lane.session":
             lane.session = data.get("session")
+        elif kind == "lane.heartbeat":
+            lane.phase = as_text(data.get("phase"))
         elif kind == "lane.dispatched":
             lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
+        elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
+            lane.dispatch = data["dispatch"]  # a failed start's dispatch that may still run its agent
         elif kind == "lane.ask":
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
@@ -146,7 +166,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
     return lane
 
 
-def _data(row: sqlite3.Row) -> dict:
+def event_data(row: sqlite3.Row) -> dict:
+    """An event row's `data`, or {} when a synced line's is not an object."""
     try:
         data = json.loads(row["data"])
     except (TypeError, ValueError):
@@ -158,17 +179,30 @@ def load(connection: sqlite3.Connection, lane: str) -> Lane | None:
     return fold(cache.query(connection, subject=subject(lane)))
 
 
-def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
-    """The lane as the logs hold it now."""
+def history(root: Path, lane: str, environ: Mapping[str, str]) -> list[sqlite3.Row]:
+    """The lane's events as the logs hold them now, in log order."""
     connection = cache.refresh(root, environ)
     try:
-        return load(connection, lane)
+        return cache.query(connection, subject=subject(lane))
     finally:
         connection.close()
 
 
-def resolve(root: Path, ident: str, environ: Mapping[str, str]) -> str:
-    """The lane id `ident` names: a lane id as it is, or an Orca dispatch id recorded on a lane.dispatched."""
+def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
+    """The lane as the logs hold it now."""
+    return fold(history(root, lane, environ))
+
+
+def resolve(root: Path, ident: str, environ: Mapping[str, str], *, owner: bool = True) -> str:
+    """The lane id `ident` names: a lane id as it is, or the Orca dispatch this host's launch record of a lane
+    names. For an owner-side action never a `lane.dispatched` of the log, where a lane could claim another
+    lane's dispatch; a read (`owner=False`) also takes the log's, so another host's lane resolves too."""
+    if NAME.fullmatch(ident) and record_path(root, ident, environ).exists():
+        return ident
+    launches = records(root, environ).items()
+    found = next((lane for lane, launch in launches if launch.get("dispatch") == ident), None)
+    if found or owner:
+        return found or ident
     connection = cache.refresh(root, environ)
     try:
         row = connection.execute(
@@ -216,14 +250,89 @@ def locked(root: Path, lane: str, environ: Mapping[str, str]) -> Iterator[None]:
     between the supervisor's last look for unread messages and its `lane.exited`. It lives outside the
     worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
     its event, so the coordinator's inbox never writes that event a second time."""
-    directory = state_dir(root, environ)
-    directory.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(directory / f"{lane}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    path = _local(root, lane, environ, ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
     finally:
         os.close(descriptor)
+
+
+def _local(root: Path, lane: str, environ: Mapping[str, str], suffix: str) -> Path:
+    """A machine-local file of the lane; a lane id of a forged event could otherwise be `../../x`."""
+    if not NAME.fullmatch(lane):
+        raise Refused(f"not a lane id: {lane!r}")
+    return state_dir(root, environ) / f"{lane}{suffix}"
+
+
+# This host's launch record of a lane: written by `lane start`; the supervisor steward spawned, the Orca
+# worker it dispatched and the agent's session are each added by the steward process that made them. The only
+# source of an owner-side action on the lane (the module docstring).
+
+LEGACY = (
+    "lane {lane} has no launch record on this host: it was started on another host, or before steward kept "
+    "one, and its events may be a lane's own, so steward does not act on it from them"
+)
+
+
+def record_path(root: Path, lane: str, environ: Mapping[str, str]) -> Path:
+    return _local(root, lane, environ, ".launch.json")
+
+
+def write_record(root: Path, lane: str, environ: Mapping[str, str], record: dict) -> None:
+    """Write the lane's launch record once, at `lane start`."""
+    path = record_path(root, lane, environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        json.dump(record, file)
+
+
+def update_record(root: Path, lane: str, environ: Mapping[str, str], **changes) -> dict:
+    """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
+    (callers may hold the lane's lock, which is not reentrant)."""
+    path = record_path(root, lane, environ)
+    descriptor = os.open(path.with_name(f"{lane}.launch.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        updated = {**owned(root, lane, environ), **changes}
+        staging = path.with_name(f".{path.name}.{os.getpid()}")
+        staging.write_text(json.dumps(updated))
+        os.chmod(staging, 0o600)
+        os.replace(staging, path)
+    finally:
+        os.close(descriptor)
+    return updated
+
+
+def record(root: Path, lane: str, environ: Mapping[str, str]) -> dict | None:
+    """The lane's launch record on this host, or None when it has none (or only an older steward's, which
+    named the agent, argv and worktree alone)."""
+    try:
+        found = json.loads(record_path(root, lane, environ).read_text())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and found.get("backend") in ("plain", "orca") else None
+
+
+def owned(root: Path, lane: str, environ: Mapping[str, str]) -> dict:
+    """The lane's launch record on this host; refused for a lane that has none."""
+    found = record(root, lane, environ)
+    if found is None:
+        raise Refused(LEGACY.format(lane=lane))
+    return found
+
+
+def records(root: Path, environ: Mapping[str, str]) -> dict[str, dict]:
+    """Lane id → launch record, for every lane this host has one of."""
+    directory, found = state_dir(root, environ), {}
+    for path in sorted(directory.glob("*.launch.json")) if directory.is_dir() else ():
+        lane = path.name.removesuffix(".launch.json")
+        if NAME.fullmatch(lane) and (launch := record(root, lane, environ)) is not None:
+            found[lane] = launch
+    return found
 
 
 # The `lanes` table, projected from the events (DESIGN §3).
@@ -238,22 +347,22 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'starting',?)",
             (
                 lane,
-                _text(event.get("host")),
-                _text(data.get("kind")),
-                _text(data.get("repo")),
-                _int(data.get("pr")),
-                _int(data.get("issue")),
-                _text(data.get("spec")),
+                as_text(event.get("host")),
+                as_text(data.get("kind")),
+                as_text(data.get("repo")),
+                as_int(data.get("pr")),
+                as_int(data.get("issue")),
+                as_text(data.get("spec")),
                 json.dumps(data.get("rules", [])),
-                _text(data.get("base")),
-                _text(data.get("branch")),
-                _text(data.get("worktree")),
-                _text(data.get("backend")),
-                _text(data.get("agent")),
-                _text(data.get("model")),
-                _text(data.get("effort")),
-                _text(data.get("session")),
-                _text(event.get("ts")),
+                as_text(data.get("base")),
+                as_text(data.get("branch")),
+                as_text(data.get("worktree")),
+                as_text(data.get("backend")),
+                as_text(data.get("agent")),
+                as_text(data.get("model")),
+                as_text(data.get("effort")),
+                as_text(data.get("session")),
+                as_text(event.get("ts")),
             ),
         )
         return
@@ -267,59 +376,46 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     if kind == "lane.supervisor":
         connection.execute(
             "UPDATE lanes SET pid = ?, pid_start = ? WHERE id = ?",
-            (_int(data.get("pid")), _text(data.get("pid_start")), lane),
+            (as_int(data.get("pid")), as_text(data.get("pid_start")), lane),
         )
     elif kind == "lane.session":
-        connection.execute("UPDATE lanes SET session_id = ? WHERE id = ?", (_text(data.get("session")), lane))
+        connection.execute(
+            "UPDATE lanes SET session_id = ? WHERE id = ?", (as_text(data.get("session")), lane)
+        )
     elif kind == "lane.dispatched":
         connection.execute(
             "UPDATE lanes SET task_id = ?, dispatch_id = ?, run_id = ?, terminal_handle = ? WHERE id = ?",
             (
-                _text(data.get("task")),
-                _text(data.get("dispatch")),
-                _text(data.get("run")),
-                _text(data.get("terminal")),
+                as_text(data.get("task")),
+                as_text(data.get("dispatch")),
+                as_text(data.get("run")),
+                as_text(data.get("terminal")),
                 lane,
             ),
         )
+    elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
+        connection.execute("UPDATE lanes SET dispatch_id = ? WHERE id = ?", (data["dispatch"], lane))
     elif kind == "lane.done":
         connection.execute(
             "UPDATE lanes SET outcome = ?, summary = ?, done_at = ? WHERE id = ?",
-            (_text(data.get("outcome")), _text(data.get("body")), _text(event.get("ts")), lane),
+            (as_text(data.get("outcome")), as_text(data.get("body")), as_text(event.get("ts")), lane),
         )
     elif kind in ("lane.stopped", "lane.retired"):
         connection.execute(
             "UPDATE lanes SET retire_receipt = ?, retired_at = ? WHERE id = ?",
             (
                 json.dumps(data),
-                _text(event.get("ts")) if kind == "lane.retired" else None,
+                as_text(event.get("ts")) if kind == "lane.retired" else None,
                 lane,
             ),
         )
 
 
-def _project_expectation(connection: sqlite3.Connection, event: dict) -> None:
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    if not isinstance(data.get("id"), str):
-        return
-    connection.execute(
-        "INSERT OR REPLACE INTO expectations(id, lane, what, created_at, due_at, state)"
-        " VALUES (?,?,?,?,?,'open')",
-        (
-            data["id"],
-            _text(data.get("lane")),
-            _text(data.get("what")),
-            _text(event.get("ts")),
-            _text(data.get("due_at")),
-        ),
-    )
-
-
-def _text(value: object) -> str | None:
+def as_text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _int(value: object) -> int | None:
+def as_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2**63 else None
 
 
@@ -338,4 +434,3 @@ for _kind in (
     "lane.refused",
 ):
     cache.PROJECTIONS[_kind] = _project
-cache.PROJECTIONS["expect.added"] = _project_expectation

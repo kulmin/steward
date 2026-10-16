@@ -190,8 +190,9 @@ Orca fails only when the chosen backend is Orca; an unknown role and a `project.
 not know (a newer steward may have written it) warn.
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
-They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` and
-`ack` (coordinator side), `report` and `ask` (lane side), `reply`, `alive` and `stop`.
+They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` (bring
+what reached the coordinator into the log; coordinator side), `report` and `ask` (lane side), `reply`, `alive`
+and `stop`. The coordinator's deliveries and acknowledgements are steward events on both backends (below).
 
 | | Orca backend | Plain backend |
 | --- | --- | --- |
@@ -229,9 +230,16 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   and only then `task-create` and `worker-start`. A refusal after `worktree create` removes the worktree
   through Orca (`worktree rm`), Orca's branch in the clone Orca used, and the branch the start created; a
   `worker-start` that fails also marks its task failed (`task-update --status failed --result cancelled`),
-  after stopping the dispatch a not-ready answer names (`worker-stop`), so a refused start leaves no
-  worktree, task, running worker or branch behind. When that `worker-stop` fails too, the refusal keeps the
-  worktree an agent may still write, and names the dispatch to stop before `lane retire`.
+  after stopping the dispatch a not-ready (or unreadable ready) answer names (`worker-stop`) and closing its
+  agent terminal (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide
+  1.4.223, 2026-10-16: a readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch
+  and a `worker-release` recovery hint). So a refused start leaves no worktree, task, running worker,
+  terminal or branch behind. `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca
+  answers with its dispatch rather than steward giving up first. When the stop or the release fails, or
+  no answer names a dispatch the start may have left, the refusal keeps the worktree an agent may still
+  write; `lane.refused` records the dispatch, and `lane retire` stops and releases it first. When no
+  answer names one, `lane.refused` records the start as unfenced, and `lane retire` refuses until the owner
+  stopped that agent and says so (`--agent-stopped`), never taking a missing dispatch for nothing to stop.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
@@ -251,8 +259,12 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
-  checkout or another lane. `lane retire` runs its git checks only after the lane stopped, only when the
-  worktree's `.git` pointer and `commondir` still lead into `src/<repo>`, and with fsmonitor and hooks off.
+  checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
+  and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and the
+  repo's own, never what the worktree's `.git` pointer or its `commondir` name, which a lane may flip at any
+  moment. It refuses a repo whose worktrees read their own config (`extensions.worktreeConfig`), which the
+  lane's git directory holds; it never checks a submodule's content, whose git reads the submodule's own
+  config; and fsmonitor and hooks are off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
@@ -292,7 +304,25 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`~/.local/state/steward/lanes/<project-id>/<lane>.lock`); the lane's own commands never take it, so it
   needs no place in a Codex lane's writable roots. `watch lanes` repeats the check on every tick, so a
-  supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process is waiting for its reply, not dead.
+  supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process
+  is waiting for its reply, not dead.
+- **Owner-side actions read only the launch record.** A Codex lane may write the log, the cache and the
+  blobs, so no action steward takes as the owner gets its target from a lane's events. `lane start` writes
+  the lane's launch record beside the lock (`<lane>.launch.json`, machine-local, outside every sandbox's
+  writable roots): backend, agent, kind, repo, branch, worktree, model, effort, argv, brief and session.
+  The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
+  tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
+  terminal (before `lane.dispatched`), a failed start its dispatch or that it is unfenced, and `lane retire`
+  that it retired. What runs and where, what is stopped (the supervisor, only while its start time and
+  command line still match), which dispatch is messaged, judged and stopped, which worktree and repo are
+  checked and removed, which session is resumed, and which lane a mailbox message or dispatch id names all
+  come from it. The log says the same, but a lane's forged `lane.started`, `lane.supervisor`,
+  `lane.session`, `lane.dispatched` or `lane.retired` steers none of them, and the lane a supervisor or
+  relaunch writes to is the one its events' subject names, never a `lane` field a lane wrote. A lane with
+  no record on this host (started elsewhere, or by an older steward) is refused every owner action with a
+  message that says so; `lane retire --by-hand` records it retired once the owner stopped it and removed
+  its tree. A blob whose content is not its hash's is refused, and a lane id that is not a plain name never
+  names a file.
 - **The agent's environment** (and `setup`'s) drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -300,7 +330,8 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   its process group never reaches the coordinator.
 - **Process identity.** Steward records the supervisor's PID together with its start time
   (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
-  signal, so a reused PID is treated as gone and never signalled. A supervisor that died while its group
+  signal, so a reused PID is treated as gone and never signalled; before a signal the leader's command line
+  must still be `lane supervise <lane>`. A supervisor that died while its group
   lives on (an orphaned agent) is still stopped through the group, since a PID is never reused while a
   process group of that number exists; stopping signals the supervisor's
   process group.
@@ -317,7 +348,12 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   same steward event as under the plain backend, with the Orca message id in `message`; that id is the
   ask's or message's id in steward too. Whichever side reads a message no event records yet (one sent with
   `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
-  report, and the lane's `ask` or `check` for a reply or message. The sender holds the lane lock from its
+  report (and any other message in its mailbox as an `inbox.message`), and the lane's `ask` or `check` for a
+  reply or message. The coordinator's inbox acknowledges an Orca batch only once every message in it is
+  logged, so its own acknowledgements, not Orca's, decide what is processed; a message of a lane whose
+  `lane.dispatched` is not written yet (`worker-start` has not returned) holds its batch, which Orca replays
+  at the next pull. A message whose text holds a secret-shaped string is logged with the refusal in its
+  place, so it can never stall the inbox. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before
@@ -341,6 +377,9 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
     a later decision.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
+  - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
+    `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
+    relaunch. Authenticated delivery is a later decision.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.
@@ -378,21 +417,53 @@ scripts move to the project skill and plugins.
 `steward watch …` is a long-running process that prints **one flushed line per event**, edge-triggered,
 and never repeats an unchanged state:
 - The line format is `<TAG> <subject> <short text>`, for example `DELIVERY d_123 2 worker_done,question`,
-  `ALERT CI-FAILED #1979 …` or `OVERDUE exp_… "#1966 gate verdict"`.
-- Every line is also an event.
-- Each watcher keeps a heartbeat and a cursor in a machine-local state file
+  `ALERT CI-FAILED #1979 …` or `OVERDUE exp_… "#1966 gate verdict"`. The subject is a stable id, so a reader
+  skips one it has already handled: delivery is at least once.
+- Every line is also an event: a tick first writes each change it finds as an event of the watcher
+  (`monitor:<name>`), and then prints every such event of this host after the watcher's cursor, moving the
+  cursor past each line as it prints it.
+- Each watcher keeps a heartbeat and that cursor in a machine-local state file
   (`~/.local/state/steward/monitors/<project-id>/<watcher>.json`, written by temporary file and rename),
   not in the disposable cache, so a re-arm resumes where it stopped even after a cache rebuild; the cache's
   `monitors` table is read from these files. This is required because Codex monitors end at 30 minutes and
-  Claude Monitors are re-armed on expiry.
-- Stderr stays visible.
-- The first line on start is `START <watcher> <cursor>`, which proves the watcher emits.
+  Claude Monitors are re-armed on expiry. A watcher killed between printing a line and saving its cursor
+  prints that one line again when re-armed, with the same subject; a SIGTERM or SIGINT stops it between
+  ticks, so a stop repeats nothing.
+- Stderr stays visible, and a tick that fails is retried on the next.
+- The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
+  proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
+- A second copy of a watcher for the project on the same host refuses to start.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
   **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
   phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host
   (`~/Projects` is not synced to a second machine before phase 4b), and the inbox watcher instead refuses
   when another inbox watcher for the project runs on this host (a lock) or the log shows an unstopped one
   on another host.
+
+**The phase 1 watchers.**
+- `steward watch inbox` prints `DELIVERY <id> <count> <types>`. An inbox entry is a lane's `lane.done`,
+  `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca the watcher first pulls the
+  coordinator's mailbox into the log (above), so both backends deliver the same lines. A delivery
+  (`inbox.delivery`) groups the entries no earlier one holds. `steward inbox drain [--ack <delivery>…]`
+  acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
+  entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that
+  arrived in between is drained again. A long text is a blob, which syncs apart from its event, so a
+  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain.
+- `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
+  `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
+  one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only
+  the copy `expect add` wrote to this host's machine-local monitor state, never a command it finds in the
+  log or the cache, which a Codex lane may write.
+- `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
+  minutes, `DEAD` when its supervisor or its Orca worker no longer runs, and `UNPUSHED` once per head when
+  its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
+  reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
+  again there, so a heartbeat that lands meanwhile counts as the sign of life it is. `DEAD`, `UNPUSHED` and
+  the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
+  On every tick it also
+  relaunches a plain lane no supervisor runs that has an unread
+  reply or message, after ending the process group of the supervisor that was killed, so an agent it
+  orphaned never writes beside the relaunched one.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 
@@ -415,7 +486,10 @@ merged. **So the database is never synced.**
   produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
-  Large text always goes to a blob, so lines stay small (under 4 KB).
+  Large text always goes to a blob, and so does any other field, of any type and from any source, that would
+  still take a line past 4 KB (as its JSON), so lines stay small and no field's size can make a write fail.
+  The Orca pull keeps only the shapes steward reads (a heartbeat's `phase` as text, a question's `options` as
+  a list's strings) and reads a payload it cannot decode as empty, so no lane's message can either.
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
   directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.

@@ -33,7 +33,7 @@ JSON_UNESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n
 
 
 class EventError(Exception):
-    """An event cannot be written: a bad kind or host id, or a line too long even with its text in blobs."""
+    """An event cannot be written: a bad kind or host id, or a line too long even with its fields in blobs."""
 
 
 def log_dir(root: Path) -> Path:
@@ -91,8 +91,9 @@ def append(
     """Append one event to this host's log and return it as written.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
-    an infinity, before anything is written. String fields of `data` that would take the line past MAX_LINE
-    move to blobs, largest first, as `blob:<sha>`, except the `inline` ones, which readers use as they are.
+    an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
+    blobs, largest first, as `blob:<sha>` of a text's text or any other value's JSON, except the `inline`
+    ones, which readers use as they are: so no field's size, from any source, stalls a write.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")
@@ -110,7 +111,7 @@ def append(
         "subject": subject,
         "data": dict(data or {}),
     }
-    scrub.check("\n".join(_strings(event)))
+    scrub.check("\n".join(strings(event)))
     _fit(root, event, inline)
 
     directory = log_dir(root) / host
@@ -149,7 +150,7 @@ def append(
     return event
 
 
-def _strings(value: object) -> Iterator[str]:
+def strings(value: object) -> Iterator[str]:
     """Every key and string in `value`, raw, for the scrubber. The JSON text would hide a token: a newline
     there is `\\n`, and its letter right before the token defeats the patterns' left guard. Joining the
     strings with newlines is safe, since no pattern matches across a newline or is guarded against one."""
@@ -158,10 +159,10 @@ def _strings(value: object) -> Iterator[str]:
     elif isinstance(value, dict):
         for key, item in value.items():
             yield str(key)
-            yield from _strings(item)
+            yield from strings(item)
     elif isinstance(value, list | tuple):
         for item in value:
-            yield from _strings(item)
+            yield from strings(item)
 
 
 def _encode(event: dict) -> bytes:
@@ -174,18 +175,20 @@ def _encode(event: dict) -> bytes:
 
 def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
     data = event["data"]
-    movable = sorted(
-        (key for key, value in data.items() if isinstance(value, str) and key not in inline),
-        key=lambda k: -len(data[k]),
-    )
-    for key in movable:
-        if len(_encode(event)) <= MAX_LINE:
+    size = len(_encode(event))  # first: NaN or an infinity refuses before any blob is written
+    texts = {
+        key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        for key, value in data.items()
+        if key not in inline
+    }
+    for key in sorted(texts, key=lambda k: -len(texts[k])):
+        if size <= MAX_LINE:
             return
-        data[key] = blobs.put(root, data[key].encode())
-    size = len(_encode(event))
+        data[key] = blobs.put(root, texts[key].encode())
+        size = len(_encode(event))
     if size > MAX_LINE:
         raise EventError(
-            f"the {event['kind']} event is {size} bytes, over {MAX_LINE} even with its text in blobs"
+            f"the {event['kind']} event is {size} bytes, over {MAX_LINE} even with its fields in blobs"
         )
 
 

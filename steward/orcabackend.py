@@ -6,16 +6,22 @@ repo's `setup`, and only then creates the task and dispatches the worker into th
 starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca message a lane
 sends, and every one the coordinator reads, is also the same steward event as under the plain backend, with
 the Orca message id in `message`, so the log does not depend on the backend.
+
+The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
+worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
+before it logs `lane.dispatched`. A lane may write the log, so a dispatch named only there is never stopped or
+messaged, and never maps a mailbox message to a lane.
 """
 
 from __future__ import annotations
 
 import contextlib
+import datetime
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, config, lanes, orca, scrub
+from steward import blobs, cache, clock, config, events, lanes, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refused,
@@ -60,7 +66,7 @@ class OrcaBackend(DispatchBackend):
     def __init__(self, root: Path, environ: Mapping[str, str]):
         self.root, self.environ = root, environ
         self._delivery: str | None = None  # the mailbox batch the last `check` returned, acked by mark_read
-        self._inbox: dict[str, str] = {}  # message id → its batch, for `ack`
+        self._workers: dict[str, list[orca.Worker]] = {}  # Run → its worker list, read once per backend
 
     def _lane(self, lane: str, *, dispatched: bool = True) -> Lane:
         """The lane; with `dispatched`, once its lane.dispatched is written. The worker may run its first
@@ -126,41 +132,45 @@ class OrcaBackend(DispatchBackend):
         """A retire refuses while Orca keeps the worktree, so it is retried rather than left in Orca."""
         if worktree.exists():
             self._orca(orca.remove_worktree, worktree)
-        self.remove(source, worktree, None)
+        remove_worktree(source, worktree, None)  # whatever Orca left
 
     # The coordinator's side.
 
     def start(self, lane: str) -> None:
-        state = self._lane(lane, dispatched=False)
-        started = state.started
-        brief = blobs.get(self.root, started["brief"]).decode()
-        title = f"{lane} {started['kind']} {started['repo']}"
+        """Under the lane's lock from `worker-start` until its dispatch is recorded, so a `lane retire` in
+        between waits for the dispatch it must stop, never finding none and removing a tree a worker uses."""
+        with lanes.locked(self.root, lane, self.environ):
+            self._start(lane)
+
+    def _start(self, lane: str) -> None:
+        record = lanes.owned(self.root, lane, self.environ)
+        if record.get("retired"):
+            raise Refused(f"lane {lane} was retired before its worker started")
+        brief = blobs.get(self.root, record["brief"]).decode()
+        title = f"{lane} {record['kind']} {record['repo']}"
         task = self._orca(orca.create_task, brief, title)
         try:
             worker = orca.start_worker(
                 self.environ,
                 task,
-                Path(started["worktree"]),
-                started["agent"],
-                started.get("model"),
-                started.get("effort"),
+                Path(record["worktree"]),
+                record["agent"],
+                record.get("model"),
+                record.get("effort"),
             )
         except orca.OrcaError as error:
-            # A worker that is not ready may still run (`outcome_unknown`); stop it before its worktree goes,
-            # and keep the worktree when that fails too.
-            left = None
-            if isinstance(error, orca.StartFailed) and error.dispatch:
-                try:
-                    orca.stop_worker(self.environ, error.dispatch)
-                except orca.OrcaError as stop:
-                    left = stop
+            dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
+            left = self._fence(error, dispatch)
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
             if left is not None:
+                # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
+                fence = {"dispatch": dispatch} if dispatch else {"unfenced": True}
+                lanes.update_record(self.root, lane, self.environ, **fence)
                 raise WorkerLeft(
-                    f"Orca: {error}, and stopping its dispatch {error.dispatch} failed ({left}); "
-                    "the worktree stays: stop it with `orca-ide orchestration worker-stop`, "
-                    f"then `steward lane retire {lane}`"
+                    f"Orca: {error}, and {left}; the worktree stays: stop the worker, "
+                    f"then `steward lane retire {lane}`",
+                    dispatch,
                 ) from None
             raise Refused(f"Orca: {error}") from None
         data = {
@@ -169,10 +179,34 @@ class OrcaBackend(DispatchBackend):
             "run": worker.run,
             "terminal": worker.terminal,
         }
+        lanes.update_record(self.root, lane, self.environ, **data)  # first: what the coordinator acts on
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
+    def _fence(self, error: orca.OrcaError, dispatch: str | None) -> str | None:
+        """After a failed `worker-start`: stop the dispatch it left and close its agent terminal, which Orca
+        keeps even for a failed start. None when nothing can still write to the worktree, else why not."""
+        if dispatch is None:
+            return (
+                "no dispatch names a worker it may have started"
+                if isinstance(error, orca.Unanswered)
+                else None
+            )
+        try:
+            orca.stop_worker(self.environ, dispatch)
+            released = orca.release_worker(self.environ, dispatch)
+        except orca.OrcaError as failure:
+            return f"stopping its dispatch {dispatch} failed ({failure})"
+        return None if released in RELEASED else f"Orca kept its agent terminal (worker-release: {released})"
+
+    def _dispatched(self, lane: str) -> dict:
+        """The lane's launch record, once `start` added the dispatch it made."""
+        record = lanes.owned(self.root, lane, self.environ)
+        if not record.get("dispatch"):
+            raise Refused(f"lane {lane} was never dispatched to an Orca worker from this host")
+        return record
+
     def _deliverable(self, lane: str, kind: str) -> Lane:
-        state = self._lane(lane)
+        state = self._lane(lane, dispatched=False)  # the dispatch is the launch record's (`_dispatched`)
         if state.status in lanes.TERMINAL:
             raise Refused(f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now")
         return state
@@ -184,10 +218,11 @@ class OrcaBackend(DispatchBackend):
     def send(self, lane: str, text: str) -> str:
         scrub.check(text)
         with lanes.locked(self.root, lane, self.environ):
-            state = self._deliverable(lane, "lane.message")
+            self._deliverable(lane, "lane.message")
+            record = self._dispatched(lane)
             subject = _subject("steward lane send", text)
             message = self._orca(
-                orca.message, run=state.run, dispatch=state.dispatch, subject=subject, body=text
+                orca.message, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
             )
             data = {"text": text, "message": message}
             lanes.append(self.root, lane, "lane.message", data, self.environ, by="root")
@@ -199,32 +234,77 @@ class OrcaBackend(DispatchBackend):
             state = self._deliverable(lane, "lane.reply")
             if state.reply_to(ask) is not None:
                 raise Refused(f"ask {ask} of lane {lane} already has a reply")
-            message = self._orca(orca.reply, run=state.run, ask_id=ask, body=text)
+            message = self._orca(orca.reply, run=self._dispatched(lane)["run"], ask_id=ask, body=text)
             data = {"ask": ask, "text": text, "message": message}
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
-    def inbox(self) -> list[dict]:
-        """The coordinator's oldest unacknowledged batch, each lane message also written as its event."""
-        delivery, messages = self._orca(orca.check)
-        entries = []
-        for message in messages:
-            lane = self._lane_of(message)
-            kind = INBOX_KINDS.get(message.type)
-            if lane and kind:
-                self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
-            self._inbox[message.id] = delivery
-            entries.append(
-                {
-                    "id": message.id,
-                    "lane": lane,
-                    "kind": kind,
-                    "type": message.type,
-                    "subject": message.subject,
-                }
-                | {"body": message.body, "payload": message.payload}
+    def inbox(self) -> None:
+        """Pull the coordinator's mailbox into the log, a batch at a time. Orca replays a batch until it is
+        acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
+        as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
+        not written yet holds its batch for a later pull, so it is never logged without its lane."""
+        ack = None
+        while True:
+            delivery, messages = self._orca(orca.check, ack=ack)
+            if delivery is None or not all(self._log(message) for message in messages):
+                return
+            ack = delivery
+
+    def _log(self, message: orca.Message) -> bool:
+        """Log one mailbox message unless an event already records it; False to hold its batch."""
+        lane = self._lane_of(message)
+        kind = INBOX_KINDS.get(message.type)
+        if lane is None and isinstance(message.payload.get("dispatchId"), str) and self._dispatching():
+            return False
+        if lane and kind:
+            self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
+            return True
+        subject = f"orca:{message.id}"
+        connection = cache.refresh(self.root, self.environ)
+        try:
+            logged = bool(cache.query(connection, subject=subject))
+        finally:
+            connection.close()
+        if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile
+            data = {"message": message.id, "type": message.type, "lane": lane}
+            data |= {"subject": message.subject, "body": message.body}
+            by = lanes.actor(lane) if lane else "root"
+            events.append(
+                self.root,
+                "inbox.message",
+                actor=by,
+                subject=subject,
+                data=_scrubbed(data),
+                environ=self.environ,
             )
-        return entries
+        return True
+
+    def _dispatching(self) -> bool:
+        """Whether an Orca lane this host started recently enough to be in `worker-start` still has no
+        dispatch: by its launch record, whose start time no lane can push into the future."""
+        since = clock.iso(clock.now(self.environ) - datetime.timedelta(seconds=orca.CALL_TIMEOUT))
+        starting = [
+            lane
+            for lane, record in lanes.records(self.root, self.environ).items()
+            if record.get("backend") == "orca"
+            and not record.get("dispatch")
+            and str(record.get("started_at")) >= since
+        ]
+        if not starting:
+            return False
+        connection = cache.refresh(self.root, self.environ)
+        try:
+            settled = {
+                row["id"]
+                for row in connection.execute(
+                    f"SELECT id FROM lanes WHERE status IN ({','.join('?' * len(lanes.TERMINAL))})",
+                    lanes.TERMINAL,
+                )
+            }
+        finally:
+            connection.close()
+        return any(lane not in settled for lane in starting)
 
     def _lane_of(self, message: orca.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")
@@ -240,10 +320,12 @@ class OrcaBackend(DispatchBackend):
             return {"outcome": payload.get("outcome"), "body": message.body, "message": message.id}
         if kind == "lane.ask":
             question = payload.get("question") if isinstance(payload.get("question"), str) else message.body
-            options = [option for option in payload.get("options") or [] if isinstance(option, str)]
+            options = payload.get("options") if isinstance(payload.get("options"), list) else []
+            options = [option for option in options if isinstance(option, str)]
             return {"question": question, "options": options, "message": message.id}
         if kind == "lane.heartbeat":
-            return {"phase": payload.get("phase"), "message": message.id}
+            phase = payload.get("phase")
+            return {"phase": phase if isinstance(phase, str) else None, "message": message.id}
         return {"body": message.body, "message": message.id}
 
     def _record(self, lane: str, kind: str, data: dict, by: str) -> None:
@@ -255,26 +337,28 @@ class OrcaBackend(DispatchBackend):
                 return
             if kind not in lanes.MESSAGE_KINDS and state.status in lanes.TERMINAL:
                 return  # a settled lane keeps its outcome
-            lanes.append(self.root, lane, kind, data, self.environ, by=by)
-
-    def ack(self, ids: list[str]) -> None:
-        for delivery in dict.fromkeys(self._inbox.get(key) for key in ids):
-            if delivery:
-                self._orca(orca.check, ack=delivery)
+            lanes.append(self.root, lane, kind, _scrubbed(data), self.environ, by=by)
 
     def alive(self, lane: str) -> bool:
-        state = self._lane(lane)
-        workers = self._orca(orca.workers, state.run)
-        return any(worker.dispatch == state.dispatch and worker.status == "dispatched" for worker in workers)
+        """Whether the lane's worker still owns its task. The worker list is read once per Run, and again for
+        a dispatch it does not name yet: one a start recorded after the read."""
+        record = self._dispatched(lane)
+        run = record.get("run")
+        if not any(worker.dispatch == record["dispatch"] for worker in self._workers.get(run, [])):
+            self._workers[run] = self._orca(orca.workers, run)
+        return any(
+            worker.dispatch == record["dispatch"] and worker.status == "dispatched"
+            for worker in self._workers[run]
+        )
 
     def stop(self, lane: str) -> None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more."""
-        state = self._lane(lane, dispatched=False)
-        if state.dispatch:
-            self._orca(orca.stop_worker, state.dispatch)
+        dispatch = lanes.owned(self.root, lane, self.environ).get("dispatch")
+        if dispatch:
+            self._orca(orca.stop_worker, dispatch)
             # A settled worker's agent still idles in its terminal, which only the release closes; one Orca
             # did not close (retained, pending or unknown) could still write, so the retire refuses.
-            released = self._orca(orca.release_worker, state.dispatch)
+            released = self._orca(orca.release_worker, dispatch)
             if released not in RELEASED:
                 raise Refused(
                     f"Orca did not close the worker's terminal of lane {lane} (worker-release: {released}); "
@@ -347,3 +431,16 @@ class OrcaBackend(DispatchBackend):
             self._orca(orca.check, terminal=self._lane(lane).terminal, ack=self._delivery)
             self._delivery = None
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
+
+
+def _scrubbed(data: dict) -> dict:
+    """A read message's data with any text the scrubber refuses replaced by the refusal, so a message that
+    holds a secret is still logged, and its batch acknowledged, without the secret."""
+    clean = {}
+    for key, value in data.items():
+        try:
+            scrub.check("\n".join(events.strings(value)))  # of any type: a payload's value may be anything
+        except scrub.SecretError as error:
+            value = str(error) if isinstance(value, str) else [str(error)]
+        clean[key] = value
+    return clean

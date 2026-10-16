@@ -1,0 +1,75 @@
+{
+  "id": "24fc8b88-9f79-42c1-8948-29a92f1253e3",
+  "ok": true,
+  "result": {
+    "runId": "run_0341d3f1b70e",
+    "taskId": "task_56ca0fbaee23",
+    "dispatchId": "ctx_cac2496ad0db",
+    "state": "failed",
+    "stage": "agent_readiness",
+    "failedStage": "agent_readiness",
+    "lastError": "timeout",
+    "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+    },
+    "launch": {
+      "requested": {
+        "agent": "claude",
+        "model": null,
+        "effort": null
+      },
+      "effective": {
+        "agent": "claude",
+        "model": null,
+        "effort": null
+      }
+    },
+    "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+    },
+    "effects": [
+      {
+        "kind": "worktree",
+        "action": "reused",
+        "id": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s6-probe"
+      },
+      {
+        "kind": "setup",
+        "action": "not_applicable",
+        "state": "not_applicable"
+      },
+      {
+        "kind": "terminal",
+        "role": "agent",
+        "action": "created",
+        "id": "term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11",
+        "surface": "visible"
+      }
+    ],
+    "residualResources": [
+      {
+        "kind": "terminal",
+        "role": "agent",
+        "action": "created",
+        "id": "term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11",
+        "surface": "visible"
+      }
+    ],
+    "recovery": "This start created a terminal that never ran the Task. Close it with: orca orchestration worker-release --dispatch ctx_cac2496ad0db",
+    "mutation": {
+      "requestId": "de17ed5f-690c-4080-80c3-39f8740e1b42",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

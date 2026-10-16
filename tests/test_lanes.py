@@ -1,33 +1,21 @@
+import contextlib
 import json
 import os
 import select
-import shutil
 import signal
 import subprocess
 from pathlib import Path
 
 import pytest
 from helpers import steward
-from lanefixtures import RULE, build, git
+from lanefixtures import HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, dispatch, lanes, process
-
-HAS_TMUX = shutil.which("tmux") is not None
+from steward import blobs, dispatch, lanes, process, watch
 
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch):
-    lab = build(project, tmp_path, fake_bin, monkeypatch)
-    # A private tmux server per test, never the owner's; background lanes when STEWARD_TMUX names nothing.
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
-    monkeypatch.delenv("TMUX", raising=False)
-    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
-    yield lab
-    for event in lab.events():
-        if event["kind"] == "lane.supervisor":
-            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
-    if HAS_TMUX:
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch)
 
 
 def use_tmux(monkeypatch, lab, server_env=None):
@@ -267,9 +255,12 @@ def test_a_lane_that_reported_done_is_not_relaunched_for_a_message_it_left_unrea
         """
     )
     lane = lab.started("--kind", "author")
+    # Nor while its supervisor runs, though the lane wrote a lane.exited: never two agents in one tree.
+    lanes.append(lab.root, lane, "lane.exited", {}, os.environ, by=lanes.actor(lane))
     assert steward("lane", "send", lane, "--body", "too late", cwd=lab.root).returncode == 0
+    assert lab.kinds(lane).count("lane.supervisor") == 1
     go.touch()
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_kind(lane, "lane.exited", count=2)
     assert lab.call(2) is None and "lane.resumed" not in lab.kinds(lane)
 
 
@@ -312,7 +303,10 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
 def test_status_runs_on_a_heartbeat_and_a_new_supervisor_clears_exited():
     # `lane list` shows a heartbeating lane as running, and a relaunched lane is not relaunched again.
     kinds = ["lane.started", "lane.supervisor", "lane.heartbeat", "lane.exited", "lane.supervisor"]
-    rows = [{"id": f"e{index}", "kind": kind, "data": "{}"} for index, kind in enumerate(kinds)]
+    rows = [
+        {"id": f"e{index}", "kind": kind, "subject": "lane:lane_1", "data": "{}"}
+        for index, kind in enumerate(kinds)
+    ]
     assert lanes.fold(rows[:3]).status == "running"
     assert lanes.fold(rows[:4]).exited and not lanes.fold(rows).exited
 
@@ -475,28 +469,29 @@ def test_retire_keeps_a_worktree_with_unpushed_commits(lab):
     assert os.path.isdir(worktree_of(lab, lane))
 
 
-@pytest.mark.parametrize("plant", ["pointer", "fsmonitor"])
+@pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])
 def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
-    # The coordinator's git runs as the owner, outside any agent sandbox: a redirected .git pointer is
-    # refused, and an fsmonitor (or a hook) set in the repo's config never runs.
+    # The coordinator's git runs as the owner, outside any agent sandbox: a filter the lane set in a submodule
+    # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config.
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
     planted = lab.tmp / "planted.sh"
-    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
     planted.chmod(0o755)
-    if plant == "pointer":
-        fake = lab.tmp / "fake.git"
-        git("init", "--quiet", "--bare", str(fake), cwd=lab.tmp)
-        git("config", "core.fsmonitor", str(planted), cwd=fake)
-        Path(worktree, ".git").write_text(f"gitdir: {fake}\n")
+    if plant == "submodule":
+        sub = Path(worktree, "sub")
+        git("init", "--quiet", str(sub), cwd=lab.tmp)
+        (sub / ".gitattributes").write_text("* filter=planted\n")
+        git("add", ".", cwd=sub)
+        git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "--quiet", "-m", "sub", cwd=sub)
+        git("config", "filter.planted.clean", str(planted), cwd=sub)
+        git("add", "sub", cwd=worktree)
+        os.utime(sub / ".gitattributes", ns=(1, 1))  # same size, other stat: git must filter it to compare
     else:
         git("config", "core.fsmonitor", str(planted), cwd=lab.source)
-    result = steward("lane", "retire", lane, cwd=lab.root)
+    steward("lane", "retire", lane, cwd=lab.root)
     assert not marker.exists()
-    if plant == "pointer":
-        assert result.returncode == 1 and "inspect it by hand" in result.stderr
-        assert os.path.isdir(worktree)
 
 
 def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
@@ -536,3 +531,96 @@ def test_doctor_recognises_a_lane_by_its_worktree(lab):
     lane = lab.started("--kind", "author")
     result = steward("doctor", "--json", "--project", str(lab.root), cwd=worktree_of(lab, lane))
     assert json.loads(result.stdout)["role"] == "lane"
+
+
+# A Codex lane may write the log, so each owner-side action takes its target from this host's launch record of
+# the lane, never from the lane's events: these forge the events and check the action ignores them.
+
+
+def started_data(lab, lane):
+    return next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+
+
+def test_a_supervisor_pid_a_lane_forged_is_never_signalled_by_the_relaunch_or_retire(lab):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    supervisor = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
+    lab.wait(lambda: not process.alive(supervisor["pid"], supervisor["pid_start"]), what="the exit")
+    owner = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    # A group whose leader is gone, as an orphaned agent's is: the relaunch ends such a group first.
+    group = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!; read x"],
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        orphan = int(group.stdout.readline())
+        leader = {"pid": group.pid, "pid_start": process.start_time(group.pid)}
+        group.stdin.close()
+        group.wait()
+        forged = [("lane.supervisor", leader), ("lane.message", {"text": "the nudge"})]
+        for kind, data in forged:
+            lanes.append(lab.root, lane, kind, data, os.environ, by=lanes.actor(lane))
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane, os.environ))
+        assert process.start_time(orphan) is not None  # relaunched, and the forged group left alone
+        lab.wait_kind(lane, "lane.exited", 2)
+
+        victim = {"pid": owner.pid, "pid_start": process.start_time(owner.pid)}
+        lanes.append(lab.root, lane, "lane.supervisor", victim, os.environ, by=lanes.actor(lane))
+        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+        assert owner.poll() is None
+        # Even a PID and start time that match are signalled only while they run a lane's supervisor.
+        assert not process.stop_group(owner.pid, victim["pid_start"], runs=("lane supervise", lane))
+        assert owner.poll() is None
+    finally:
+        owner.kill()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(orphan, signal.SIGKILL)
+
+
+def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
+    first, second = lab.started("--kind", "author"), lab.started("--kind", "author")
+    for lane in (first, second):
+        lab.wait_kind(lane, "lane.exited")
+    started, theirs = started_data(lab, first), Path(started_data(lab, second)["worktree"])
+    # Another lane's tree, clean and pushed, and another repo for the owner's git.
+    forged = {**started, "worktree": str(theirs), "repo": "elsewhere"}
+    lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
+    lanes.append(lab.root, first, "lane.retired", {}, os.environ, by=lanes.actor(first))  # "nothing to stop"
+
+    assert steward("lane", "retire", first, cwd=lab.root).returncode == 0
+    assert theirs.is_dir() and not Path(started["worktree"]).exists()
+
+
+def test_a_lane_started_naming_another_lane_never_steers_the_supervisor_into_that_lane(lab):
+    lab.set_behaviour(f'while [ ! -e "{lab.tmp}/go-$STEWARD_LANE" ]; do sleep 0.05; done')
+    first, second = lab.started("--kind", "author"), lab.started("--kind", "author")
+    forged = {**started_data(lab, first), "lane": second}
+    lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
+    (lab.tmp / f"go-{first}").touch()
+    lab.wait(lambda: "lane.exited" in lab.kinds(first) + lab.kinds(second), what="the first lane's exit")
+
+    assert "lane.exited" in lab.kinds(first) and "lane.exited" not in lab.kinds(second)
+    assert not lanes.owned(lab.root, second, os.environ).get("exited")
+    assert steward("lane", "send", second, "--body", "hello", cwd=lab.root).returncode == 0
+    assert lab.kinds(second).count("lane.supervisor") == 1  # never two agents in one tree
+
+
+def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(started_data(lab, lane)["worktree"])
+    record = lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json"
+    record.unlink()  # started by an older steward, or on another host
+
+    for action in (["retire", lane], ["send", lane, "--body", "hello"]):
+        refused = steward("lane", *action, cwd=lab.root)
+        assert refused.returncode == 1 and "has no launch record on this host" in refused.stderr
+    assert "--by-hand" in steward("lane", "retire", lane, cwd=lab.root).stderr
+    assert worktree.is_dir() and lab.status(lane) != "retired"
+
+    by_hand = steward("lane", "retire", lane, "--by-hand", cwd=lab.root)
+    assert by_hand.returncode == 0 and "nothing stopped or removed" in by_hand.stdout
+    assert lab.status(lane) == "retired" and worktree.is_dir()

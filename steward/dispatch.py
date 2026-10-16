@@ -34,14 +34,19 @@ class Refused(Exception):
 
 
 class WorkerLeft(Refused):
-    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays."""
+    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays.
+    `dispatch` is the Orca dispatch that may run it, when one is known; `lane retire` stops it."""
+
+    def __init__(self, message: str, dispatch: str | None = None):
+        super().__init__(message)
+        self.dispatch = dispatch
 
 
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
-    `start`, `send`, `inbox`, `ack`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer`
-    (the reply to an ask, once it landed), `check` (unread replies and messages) and `mark_read` (after
-    printing them)."""
+    `start`, `send`, `inbox`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the
+    reply to an ask, once it landed), `check` (unread replies and messages) and `mark_read` (after printing
+    them)."""
 
     name: str
 
@@ -71,12 +76,9 @@ class DispatchBackend(abc.ABC):
         """Answer a lane's ask; returns the reply id."""
 
     @abc.abstractmethod
-    def inbox(self) -> list[dict]:
-        """Lane reports the coordinator has not acknowledged, oldest first."""
-
-    @abc.abstractmethod
-    def ack(self, ids: list[str]) -> None:
-        """Acknowledge inbox entries by id."""
+    def inbox(self) -> None:
+        """Bring the lane reports that reached the coordinator into the log, where `steward inbox` reads
+        them."""
 
     @abc.abstractmethod
     def report(self, lane: str, kind: str, data: dict) -> str:
@@ -122,8 +124,8 @@ def worktrees_dir(root: Path, environ: Mapping[str, str]) -> Path:
     return Path(data_home) / "steward" / "worktrees" / cache.project_id(root)
 
 
-def git(*args: str, cwd: Path, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
     if check and result.returncode != 0:
         raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
     return result.stdout.strip()
@@ -267,39 +269,42 @@ def git_common_dir(path: Path) -> Path:
     return (path / git("rev-parse", "--git-common-dir", cwd=path)).resolve()
 
 
-def git_dirs(worktree: Path) -> list[Path]:
-    """The git directories a commit or push in `worktree` writes, and no more: the repo's objects, refs and
-    reflogs, and the worktree's own git directory (which Codex's sandbox otherwise keeps read-only as the
-    target of the cwd's `.git` pointer). The repo's `config` and `hooks` stay read-only to a Codex lane, so it
-    cannot plant anything that later runs outside its sandbox, in the owner's checkout or another lane."""
-    common = git_common_dir(worktree)
-    shared = [common / name for name in ("objects", "refs", "logs")]
+def git_dirs(gitdir: Path) -> list[Path]:
+    """The git directories a commit or push in the worktree of `gitdir` writes, and no more: the repo's
+    objects, refs and reflogs, and the worktree's own git directory `gitdir` (which Codex's sandbox otherwise
+    keeps read-only as the target of the cwd's `.git` pointer). The repo's `config` and `hooks` stay read-only
+    to a Codex lane, so it cannot plant anything that later runs outside its sandbox, in the owner's checkout
+    or another lane."""
+    shared = [gitdir.parent.parent / name for name in ("objects", "refs", "logs")]
     for directory in shared:
         directory.mkdir(exist_ok=True)
-    return [*shared, Path(git("rev-parse", "--absolute-git-dir", cwd=worktree))]
+    return [*shared, gitdir]
 
 
-def lane_git(source: Path, worktree: Path, *args: str) -> str:
-    """Run git in a lane's worktree from the coordinator's side, after the lane stopped. The lane could have
-    rewritten its worktree's `.git` pointer or its git directory's `commondir`, so both must still lead into
-    `source`; and fsmonitor and hooks, which git would run as the owner, are off."""
-    common = git_common_dir(source)
-    pointer = _pointer(worktree / ".git", "gitdir: ")
-    gitdir = Path(pointer).resolve() if pointer else None
-    commondir = (
-        _pointer(gitdir / "commondir", "") if gitdir and gitdir.parent == common / "worktrees" else None
+def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
+    """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
+    sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the
+    launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
+    directory's `commondir` name (a live lane may flip either at any time). A repo whose worktrees read their
+    own config (which the lane's git directory holds) is refused, and fsmonitor and hooks, which git would run
+    as the owner, are off."""
+    common = gitdir.parent.parent  # git keeps a worktree's git directory at <common>/worktrees/<id>
+    worktree_config = git(
+        "config", "--file", "config", "--type=bool", "extensions.worktreeConfig", cwd=common, check=False
     )
-    if commondir is None or (gitdir / commondir).resolve() != common:
-        raise Refused(f"the .git of {worktree} no longer leads into {source}; inspect it by hand")
-    return git("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree)
-
-
-def _pointer(path: Path, prefix: str) -> str | None:
-    """The target a git pointer file names, or None when it is not a regular file of that form."""
-    if path.is_symlink() or not path.is_file():
-        return None
-    text = path.read_text(errors="replace").strip()
-    return text.removeprefix(prefix) if text.startswith(prefix) else None
+    if worktree_config == "true":
+        raise Refused(
+            f"the worktrees of {common} read their own config, which a lane may write; inspect it by hand"
+        )
+    pinned = {
+        **os.environ,
+        "GIT_DIR": str(gitdir),
+        "GIT_COMMON_DIR": str(common),
+        "GIT_WORK_TREE": str(worktree),
+    }
+    return git(
+        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree, env=pinned
+    )
 
 
 def write_mcp_config(worktree: Path) -> Path:

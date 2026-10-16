@@ -59,7 +59,7 @@ def run(args: argparse.Namespace) -> int:
         else:
             summary = row["text"] or ("" if row["data"] == "{}" else row["data"])
             fields = (
-                _local(row["ts"], zone),
+                local(row["ts"], zone),
                 row["host"],
                 row["actor"],
                 row["kind"],
@@ -89,7 +89,8 @@ def _since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:
         raise UsageError(f"--since {text} falls outside the years 1 to 9999 in UTC") from None
 
 
-def _local(ts: object, zone: zoneinfo.ZoneInfo) -> str:
+def local(ts: object, zone: zoneinfo.ZoneInfo) -> str:
+    """A stored UTC time as the owner reads it: in the project's time zone, to the second."""
     try:
         return datetime.datetime.fromisoformat(str(ts)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
     except (ValueError, OverflowError):  # a synced line's ts is foreign input

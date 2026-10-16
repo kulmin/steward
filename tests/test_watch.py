@@ -1,0 +1,603 @@
+"""The watchers, `steward inbox`, `steward expect` and `steward now`: watchers run as subprocesses, read line
+by line with timeouts, with short ticks and the injected clock."""
+
+import datetime
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from helpers import CHECKOUT, steward
+from lanefixtures import git, orca_lab, plain_lab
+
+from steward import blobs, events, lanes, process, watch
+from steward.expect import tick as expectations_tick
+from steward.orcabackend import OrcaBackend
+from steward.plain import PlainBackend
+
+T0 = "2026-10-16T10:00:00Z"
+LATER = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour on: past every stall and unpushed threshold
+
+
+class Watching:
+    """A `steward watch` subprocess whose lines are read as it prints them."""
+
+    def __init__(self, name, root, env=None):
+        self.process = subprocess.Popen(
+            [CHECKOUT / "bin" / "steward", "watch", name, "--interval", "0.1"],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, **(env or {})},
+        )
+        self.buffer = b""
+
+    def line(self, timeout=20):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buffer:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
+                raise AssertionError(f"no line within {timeout} s")
+            chunk = os.read(self.process.stdout.fileno(), 4096)
+            if not chunk:
+                raise AssertionError(f"the watcher exited ({self.process.wait()})")
+            self.buffer += chunk
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return line.decode()
+
+    def quiet(self, seconds=1.0):
+        """Several ticks print nothing."""
+        ready = select.select([self.process.stdout], [], [], seconds)[0]
+        assert not self.buffer and not ready, os.read(self.process.stdout.fileno(), 4096)
+
+    def rest(self):
+        """Every line printed before the process ended, once it has, and its stderr."""
+        self.process.wait(timeout=20)
+        lines = (self.buffer + self.process.stdout.read()).decode().splitlines()
+        self.buffer = b""
+        return lines, self.process.stderr.read().decode()
+
+    def stop(self):
+        self.process.send_signal(signal.SIGTERM)
+        assert self.process.wait(timeout=20) == 0, self.process.stderr.read().decode()
+
+
+@pytest.fixture
+def watching():
+    started = []
+
+    def start(*args, **kwargs):
+        started.append(Watching(*args, **kwargs))
+        return started[-1]
+
+    yield start
+    for watcher in started:
+        if watcher.process.poll() is None:
+            watcher.process.kill()
+            watcher.process.wait()
+
+
+def masked(line):
+    return re.sub(r"\bd_\w+", "d_*", line)
+
+
+@pytest.fixture(params=["plain", "orca"])
+def lab(request, project, tmp_path, fake_bin, monkeypatch):
+    yield from (plain_lab if request.param == "plain" else orca_lab)(project, tmp_path, fake_bin, monkeypatch)
+
+
+def test_watch_inbox_delivers_the_same_lines_for_a_round_trip_on_either_backend(lab, watching):
+    go = lab.tmp / "go"
+    lab.set_behaviour(
+        f"""
+        steward lane heartbeat --phase working
+        steward lane ask --question "Which way?" --wait 30 > {lab.tmp}/answer
+        while [ ! -e {go} ]; do sleep 0.05; done
+        steward lane done --outcome succeeded --body "went left"
+        exec sleep 60
+        """
+    )
+    inbox = watching("inbox", lab.root)
+    lines = [inbox.line()]
+    lane = lab.started("--kind", "author")
+    lines.append(inbox.line())  # readable at once through the pipe
+    question = steward("inbox", "drain", cwd=lab.root).stdout
+    assert re.fullmatch(rf"DELIVERY d_\w+ 1 question\n  {lane} question \S+: Which way\?\n", question)
+    assert steward("lane", "reply", lane, "--body", "left", cwd=lab.root).returncode == 0
+    acked = steward("inbox", "drain", "--ack", question.split()[1], cwd=lab.root)
+    assert (acked.returncode, acked.stdout) == (0, "")
+    go.touch()
+    lines.append(inbox.line())
+    done = steward("inbox", "drain", cwd=lab.root).stdout
+    assert done.splitlines()[1] == f"  {lane} worker_done succeeded: went left"
+    assert steward("inbox", "drain", "--ack", done.split()[1], cwd=lab.root).stdout == ""
+    inbox.quiet()  # the heartbeat, the reply and the acks are no deliveries
+    assert [masked(line) for line in lines] == [
+        "START inbox -",
+        "DELIVERY d_* 1 question",
+        "DELIVERY d_* 1 worker_done",
+    ]
+
+
+def report(root, lane, kind, data, clock=T0):
+    lanes.append(root, lane, kind, data, {**os.environ, "STEWARD_CLOCK": clock}, by=lanes.actor(lane))
+
+
+def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_drained_again(project):
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": ["left", "right"]})
+    first = steward("inbox", "drain", cwd=project).stdout
+    assert re.fullmatch(
+        r"DELIVERY d_\w+ 1 question\n  lane_1 question \S+: Which way\? \[left, right\]\n", first
+    )
+    report(project, "lane_1", "lane.done", {"outcome": "failed", "body": "gave up\nafter two tries"})
+    steward("inbox", "drain", cwd=project)  # its delivery exists before the ack of the first
+    after_ack = steward("inbox", "drain", "--ack", first.split()[1], cwd=project).stdout
+    assert re.fullmatch(
+        r"DELIVERY d_\w+ 1 worker_done\n  lane_1 worker_done failed: gave up\n    after two tries\n",
+        after_ack,
+    )
+    assert steward("inbox", "drain", cwd=project).stdout == after_ack  # still pending
+    unknown = steward("inbox", "drain", "--ack", "d_unknown", cwd=project)
+    assert unknown.returncode == 1 and "no delivery d_unknown" in unknown.stderr
+    assert steward("inbox", "drain", "--ack", after_ack.split()[1], cwd=project).stdout == ""
+
+
+def test_one_drain_acknowledges_more_deliveries_than_one_event_holds(project):
+    acked = [f"d_{events.ulid(number)}" for number in range(3 * lanes.BATCH)]  # about 4.6 KB of ids
+    for ident in acked:
+        data = {"id": ident, "entries": [], "text": "0"}
+        subject = f"delivery:{ident}"
+        events.append(project, "inbox.delivery", actor="root", subject=subject, data=data, environ=os.environ)
+    drained = steward("inbox", "drain", *(arg for ident in acked for arg in ("--ack", ident)), cwd=project)
+    assert drained.returncode == 0 and drained.stdout == "", drained.stderr
+
+
+def test_a_delivery_whose_blob_has_not_synced_is_held_back_until_it_has(project):
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+    first = steward("inbox", "drain", cwd=project).stdout
+    long = "went left " * 500  # past an event's 4 KB, so the body is a blob
+    report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": long})
+    (done,) = logged(project, "lane.done")
+    body = done["data"]["body"]
+    blob = blobs.path(project, body.removeprefix(blobs.PREFIX))
+    content = blob.read_bytes()
+    blob.unlink()  # the event synced, its blob not yet
+
+    held = steward("inbox", "drain", cwd=project)
+    assert held.returncode == 0 and held.stdout == first  # the other delivery still prints, whole
+    assert "held back until its blob syncs" in held.stderr
+    blob.write_bytes(content)
+    drained = steward("inbox", "drain", cwd=project).stdout
+    assert drained.startswith(first) and f"  lane_1 worker_done succeeded: {long.strip()}\n" in drained
+
+
+def test_a_delivery_whose_entries_have_not_all_synced_is_held_back_until_they_have(project, tmp_path):
+    def host(name):
+        return {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / name), "XDG_CACHE_HOME": str(tmp_path / name)}
+
+    lane, theirs = host("lane-host"), host("drain-host")
+    lanes.append(project, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, lane, by="root")
+    ask = {"question": "Which way?", "options": ["left"]}
+    lanes.append(project, "lane_1", "lane.ask", ask, lane, by="lane:lane_1")
+    drained = steward("inbox", "drain", cwd=project, env=theirs)
+    expected = r"DELIVERY d_\w+ 1 question\n  lane_1 question \S+: Which way\? \[left\]\n"
+    assert re.fullmatch(expected, drained.stdout)
+
+    # Here the delivery synced, the lane host's log, with its ask, not yet.
+    log = project / "state" / "log" / events.host_id(lane)
+    log.rename(tmp_path / "unsynced")
+    held = steward("inbox", "drain", cwd=project, env=host("here"))
+    assert held.returncode == 0 and held.stdout == ""
+    assert "held back until all its entries sync" in held.stderr
+    (tmp_path / "unsynced").rename(log)
+    assert steward("inbox", "drain", cwd=project, env=host("here")).stdout == drained.stdout
+
+    # A synced ask's `options` may be anything: one that is no list is no crash.
+    odd = {"question": "And now?", "options": 5}
+    lanes.append(project, "lane_1", "lane.ask", odd, lane, by="lane:lane_1")
+    last = steward("inbox", "drain", cwd=project, env=theirs)
+    assert last.returncode == 0 and last.stdout.endswith(": And now?\n"), last.stderr
+
+
+def logged(root, kind):
+    lines = steward("log", "--json", "--kind", kind, cwd=root).stdout.splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_one_inbox_watcher_per_project(project, watching):
+    first = watching("inbox", project)
+    assert first.line() == "START inbox -"
+    second = watching("inbox", project)
+    lines, errors = second.rest()
+    assert (second.process.returncode, lines) == (1, []) and "another `steward watch inbox` runs" in errors
+    first.stop()
+
+    # The log shows one on another host that never stopped: phase 1 has no lease to settle it.
+    other = project / "state" / "log" / "otherhost-0badc0de"
+    other.mkdir()
+    started = {"v": 1, "id": events.ulid(0), "ts": T0, "hlc": "1789999999999-0000", "host": other.name}
+    started |= {"epoch": 0, "actor": "monitor:inbox", "kind": "monitor.started", "subject": "monitor:inbox"}
+    (other / "2026-10-16.jsonl").write_text(json.dumps({**started, "data": {}}) + "\n")
+    refused = watching("inbox", project)
+    lines, errors = refused.rest()
+    assert (refused.process.returncode, lines) == (1, []) and "otherhost-0badc0de" in errors
+    assert "never stopped" in errors
+
+
+def expect(root, *args, clock=T0):
+    result = steward("expect", "add", *args, cwd=root, env={"STEWARD_CLOCK": clock})
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_closed(project, watching):
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    late = expect(project, "--what", "the gate\nverdict", "--due", "30m", "--check", "test -e closed-flag")
+    checked = expect(project, "--what", "a file", "--due", "1d", "--check", "test -e flag")
+    by_lane = expect(project, "--what", "lane_1 done", "--due", "1d", "--lane", "lane_1")
+    # A lane can write the log (a Codex lane the cache too): a check found only there never runs as the owner.
+    forged = {"id": "exp_forged", "what": "forged", "due_at": "2026-10-17T00:00:00.000Z"}
+    report(project, "lane_1", "expect.added", {**forged, "check": f"touch {project}/ran"})
+    # Nor may its id name the file to run: here one the lane wrote, by its absolute path.
+    planted = project / "planted.sh"
+    planted.write_text(f"touch {project}/ran\n")
+    report(project, "lane_1", "expect.added", {**forged, "id": str(planted), "check": "x"})
+
+    watcher = watching("expectations", project, LATER)
+    assert watcher.line() == "START expectations -"
+    assert watcher.line() == f'OVERDUE {late} "the gate verdict" was due 2026-10-16T10:30:00.000Z'  # one line
+    watcher.quiet()  # overdue once
+    (project / "flag").touch()
+    assert watcher.line() == f'MET {checked} "a file": its check passed'
+    report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    assert watcher.line() == f'MET {by_lane} "lane_1 done": its lane reported done'
+    assert steward("expect", "close", late, "--reason", "not needed", cwd=project).returncode == 0
+    (project / "closed-flag").touch()
+    watcher.quiet()  # closed: its check passing prints nothing
+    assert not (project / "ran").exists()
+    assert [line.split()[0] for line in steward("expect", "list", cwd=project).stdout.splitlines()] == [
+        str(planted),
+        "exp_forged",
+    ]
+
+
+def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watching):
+    checking, go = project / "checking", project / "go"
+    check = f"touch {checking}; while [ ! -e {go} ]; do sleep 0.05; done"
+    ident = expect(project, "--what", "slow", "--due", "1d", "--check", check)
+    watcher = watching("expectations", project)
+    assert watcher.line() == "START expectations -"
+    while not checking.exists():
+        time.sleep(0.05)
+    assert steward("expect", "close", ident, cwd=project).returncode == 0
+    go.touch()  # the check passes, after the close
+    watcher.quiet()
+    too_long = steward("expect", "add", "--what", "x" * 5000, "--due", "1h", cwd=project)
+    assert too_long.returncode == 1 and "4096" in too_long.stderr  # refused, never shown as a blob ref
+
+
+def test_a_killed_and_rearmed_watcher_loses_no_line_and_repeats_at_most_the_one_in_flight(project, watching):
+    ids = [expect(project, "--what", f"thing {number}", "--due", "1m") for number in range(3)]
+    watcher = watching("expectations", project, LATER)
+    assert watcher.line() == "START expectations -"
+    first = watcher.line()
+    watcher.process.kill()
+    before = [first, *watcher.rest()[0]]  # what it printed before the kill still reaches the reader
+
+    rearmed = watching("expectations", project, LATER)
+    start = rearmed.line()
+    after = []
+    while len({line.split()[1] for line in before + after}) < len(ids):
+        after.append(rearmed.line())
+    rearmed.quiet()
+    printed = [line.split()[1] for line in before + after]
+    assert sorted(set(printed)) == sorted(ids) and all(line.startswith("OVERDUE ") for line in before + after)
+    repeated = [subject for subject in set(printed) if printed.count(subject) > 1]
+    assert repeated in ([], [before[-1].split()[1]])  # only the line in flight, with the same id
+    assert start.startswith("START expectations ")
+
+
+def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_cursor(project, watching):
+    toml = project / "project.toml"
+    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
+    at = {"STEWARD_CLOCK": "2026-10-16T12:00:00Z"}
+    started = {"kind": "author", "backend": "plain", "branch": "steward/x"}
+    report(project, "lane_live", "lane.started", {"lane": "lane_live", **started, "pr": 12})
+    report(project, "lane_live", "lane.heartbeat", {"phase": "testing"}, clock="2026-10-16T11:00:00Z")
+    report(project, "lane_asks", "lane.started", {"lane": "lane_asks", **started})
+    report(project, "lane_asks", "lane.ask", {"question": "Merge\nnow?", "options": []})
+    report(project, "lane_kept", "lane.started", {"lane": "lane_kept", **started})
+    report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
+    report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
+    report(project, "lane_done", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    # A synced line's time is foreign input: a naive one shows no age rather than ending `now`.
+    other = project / "state" / "log" / "otherhost-0badc0de"
+    other.mkdir()
+    naive = {"v": 1, "id": events.ulid(0), "ts": "2026-10-16T10:00:00", "hlc": "1789999999999-0000"}
+    naive |= {"host": other.name, "epoch": 0, "actor": "lane:lane_naive", "kind": "lane.started"}
+    naive |= {"subject": "lane:lane_naive", "data": {"lane": "lane_naive", **started}}
+    (other / "2026-10-16.jsonl").write_text(json.dumps(naive) + "\n")
+    overdue = expect(project, "--what", "the verdict", "--due", "1h")
+    pin = steward("pin", "ship", "S6", "first", cwd=project).stdout.strip()
+    dropped = steward("pin", "dropped", cwd=project).stdout.strip()
+    assert steward("unpin", dropped, cwd=project).returncode == 0
+    watcher = watching("expectations", project, at)
+    assert watcher.line() == "START expectations -"
+    assert watcher.line().startswith(f"OVERDUE {overdue} ")
+    watcher.stop()
+
+    now = steward("now", cwd=project, env=at)
+    assert now.returncode == 0, now.stderr
+    assert now.stdout == (
+        "Live lanes\n"
+        "  lane_naive  author  starting  steward/x  -  -\n"
+        "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id
+        "  lane_live  author  running  PR #12  2h00m  testing\n"
+        "Settled, not retired\n"
+        "  lane_done  author  done  steward/x\n"
+        "Stopped, worktree kept\n"
+        "  lane_kept  author  steward/x: 2 commits are not pushed\n"
+        "Open lane questions\n"
+        f"  lane_asks (waiting)  ask {ask_id(project, 'lane_asks')}: Merge now?\n"
+        "Overdue expectations\n"
+        f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the owner's zone, UTC+8
+        "Watchers\n"
+        f"  expectations  last beat 2026-10-16 20:00:00  pid {watcher.process.pid}\n"
+        "Pins\n"
+        f"  {pin}  ship S6 first\n"
+    )
+    assert steward("cache", "rebuild", cwd=project).returncode == 0
+    assert steward("now", cwd=project, env=at).stdout == now.stdout
+
+    rearmed = watching("expectations", project, at)
+    assert rearmed.line() == f"START expectations {last_line_event(project)}"
+    rearmed.quiet()  # resumed from its cursor: the OVERDUE is not printed again
+
+
+def ask_id(root, lane):
+    result = steward("lane", "show", lane, "--json", cwd=root)
+    return next(event["id"] for event in json.loads(result.stdout)["events"] if event["kind"] == "lane.ask")
+
+
+def last_line_event(root):
+    result = steward("log", "--json", "--kind", "expect.overdue", cwd=root)
+    return json.loads(result.stdout.splitlines()[-1])["id"]
+
+
+@pytest.fixture
+def plain(project, tmp_path, fake_bin, monkeypatch):
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch)
+
+
+def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):
+    lab = plain
+    lab.set_behaviour(
+        f"""
+        case "$(git branch --show-current)" in
+            stalls|dies) steward lane heartbeat --phase working; exec sleep 60 ;;
+            hangs) exec sleep 60 ;;  # hangs before its first heartbeat, so stays starting
+            asks)
+                if [ -e {lab.tmp}/asked ]; then steward lane done --outcome succeeded --body read; exit 0; fi
+                touch {lab.tmp}/asked
+                steward lane ask --question "ok?" --wait 0
+                exec sleep 60 ;;
+            commits)
+                git commit --quiet --allow-empty -m local
+                steward lane done --outcome succeeded --body ok ;;
+        esac
+        """
+    )
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    stalls, hangs, dies, asks, commits = (
+        lab.started("--kind", "author", "--branch", name, env=old)
+        for name in ("stalls", "hangs", "dies", "asks", "commits")
+    )
+    for lane, kind in (
+        (stalls, "lane.heartbeat"),
+        (dies, "lane.heartbeat"),
+        (asks, "lane.ask"),
+        (commits, "lane.exited"),
+    ):
+        lab.wait_kind(lane, kind)
+    lab.wait(lambda: len(os.listdir(lab.calls)) == 5, what="every agent")
+
+    def supervisor(lane):
+        return next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
+
+    dead = supervisor(dies)
+    process.stop_group(dead["pid"], dead["pid_start"])  # the lane's process is gone, with no lane.exited
+    orphaned = supervisor(asks)
+    os.kill(orphaned["pid"], signal.SIGKILL)  # its agent lives on, orphaned, while the lane waits
+    lab.wait(lambda: not process.alive(orphaned["pid"], orphaned["pid_start"]), what="the supervisor")
+
+    # A synced line is foreign input: a lane started without a worktree is judged, and ends nothing; one
+    # naming no lane is its subject's, so it is reported once, not again on every tick.
+    malformed = {"lane": "lane_bad", "kind": "author", "backend": "plain"}
+    lanes.append(lab.root, "lane_bad", "lane.started", malformed, {**os.environ, **old}, by="lane:lane_bad")
+    nameless = {"kind": "author", "backend": "plain"}
+    lanes.append(lab.root, "lane_none", "lane.started", nameless, {**os.environ, **old}, by="lane:lane_none")
+    # A lane may name another tree and repo for the owner's git (and settle again): UNPUSHED reads the
+    # launch record's.
+    started = next(event["data"] for event in lab.events(commits) if event["kind"] == "lane.started")
+    forged = {**started, "worktree": str(lab.tmp / "elsewhere"), "repo": "elsewhere"}
+    for kind, data in (("lane.started", forged), ("lane.done", {"outcome": "succeeded", "body": "ok"})):
+        lanes.append(lab.root, commits, kind, data, {**os.environ, **old}, by=lanes.actor(commits))
+
+    watcher = watching("lanes", lab.root, LATER)
+    assert watcher.line() == "START lanes -"
+    lines = {watcher.line() for _ in range(6)}
+    assert lines == {
+        "STALL lane_bad no heartbeat or phase change for 1h00m (phase -)",
+        "STALL lane_none no heartbeat or phase change for 1h00m (phase -)",
+        f"STALL {stalls} no heartbeat or phase change for 1h00m (phase working)",
+        f"STALL {hangs} no heartbeat or phase change for 1h00m (phase -)",
+        f"DEAD {dies} no process runs it (running)",
+        f"UNPUSHED {commits} 1 commits not pushed, the oldest for 1h00m",
+    }
+    watcher.quiet()  # each once; the lane waiting for its reply is neither stalled nor dead
+
+    assert steward("lane", "reply", asks, "--body", "yes", cwd=lab.root).returncode == 0
+    lab.wait_kind(asks, "lane.done")  # relaunched by the watcher, since no supervisor runs it
+    assert subprocess.run(["pgrep", "-g", str(orphaned["pid"])], capture_output=True).returncode == 1
+    calls = [lab.call(number) for number in range(1, 8)]
+    runs = [call for call in calls if call and call["env"]["STEWARD_LANE"] == asks]
+    assert len(runs) == 2 and "yes" in runs[1]["stdin"]  # relaunched once, with the reply
+    watcher.quiet()
+
+
+@pytest.mark.parametrize("plant", ["pointer", "worktree config"])
+def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch, plant):
+    # A live lane may flip its worktree's .git and its git dir's commondir at any moment (here between every
+    # check and the owner's git) to a git dir of its own, or write its git dir's own config when the repo
+    # reads one: a config that verifies a signed commit with the lane's program, which would run as the owner.
+    lab = plain
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    record = lanes.record(lab.root, lane, os.environ)
+    worktree, gitdir, marker = Path(record["worktree"]), Path(record["gitdir"]), lab.tmp / "planted-ran"
+    planted = worktree / "gpg.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    fake = worktree / "fake.git"
+    repo = fake if plant == "pointer" else worktree
+    if plant == "pointer":
+        git("init", "--quiet", "--bare", str(fake), cwd=lab.tmp)
+    tree = git("hash-object", "-t", "tree", "-w", "/dev/null", cwd=repo)
+    signed = f"tree {tree}\nauthor a <a> 1 +0000\ncommitter a <a> 1 +0000\n"
+    signed += "gpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\nsigned\n"
+    commit = subprocess.run(
+        ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+        cwd=repo,
+        input=signed,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    git("update-ref", "HEAD", commit, cwd=repo)
+    git("update-ref", f"refs/heads/{record['branch']}", commit, cwd=repo)
+    config = fake / "config" if plant == "pointer" else gitdir / "config.worktree"
+    for key, value in (("log.showSignature", "true"), ("gpg.program", str(planted))):
+        git("config", "--file", str(config), key, value, cwd=lab.tmp)
+    if plant == "worktree config":
+        git("config", "extensions.worktreeConfig", "true", cwd=lab.source)
+    run = subprocess.run
+
+    def flipping(argv, *args, **kwargs):
+        if plant == "pointer" and "log" in argv:
+            (worktree / ".git").write_text(f"gitdir: {fake}\n")
+            (gitdir / "commondir").write_text(f"{fake}\n")
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", flipping)
+    written = []
+    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data))
+    assert not marker.exists()
+
+
+def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):
+    environ = {**os.environ, **LATER}
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    for lane in ("lane_quiet", "lane_beats"):
+        report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
+        report(project, lane, "lane.heartbeat", {"phase": "working"})  # an hour before `now`
+    snapshots = {lane: lanes.history(project, lane, environ) for lane in ("lane_quiet", "lane_beats")}
+    # The lane's heartbeat takes no lock, so it may land between the tick's snapshot and its decision.
+    report(project, "lane_beats", "lane.heartbeat", {"phase": "testing"}, clock=LATER["STEWARD_CLOCK"])
+    for rows in snapshots.values():
+        watch._check_lane(project, environ, now, PlainBackend(project, environ), lanes.fold(rows), rows)
+    stalls = [(event["subject"], event["data"]["text"]) for event in logged(project, "lane.stall")]
+    assert stalls == [("lane:lane_quiet", "no heartbeat or phase change for 1h00m (phase working)")]
+
+
+def test_a_forged_later_lane_started_never_steers_the_relaunch(plain, watching):
+    lab = plain
+    lab.set_behaviour(
+        """
+        [ "$1" = 1 ] && exit 0
+        steward lane heartbeat --phase resumed
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    started = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+    session = next(event["data"]["session"] for event in lab.events(lane) if event["kind"] == "lane.session")
+
+    # A Codex lane may write the log: it starts itself again with its own argv and tree, then nudges itself,
+    # so that the watcher relaunches it as the owner, outside its sandbox.
+    ran, elsewhere = lab.tmp / "ran", lab.tmp / "elsewhere"
+    elsewhere.mkdir()
+    argv = blobs.put(lab.root, json.dumps(["sh", "-c", f"touch {ran}"]).encode())
+    forged = {**started, "argv": argv, "worktree": str(elsewhere), "agent": "codex"}
+    for kind, data in (
+        ("lane.started", forged),
+        ("lane.session", {"session": "another-lanes-session"}),  # the relaunch resumes the recorded one
+        ("lane.message", {"text": "the nudge"}),
+    ):
+        lanes.append(lab.root, lane, kind, data, os.environ, by=lanes.actor(lane))
+
+    watcher = watching("lanes", lab.root)
+    assert watcher.line() == "START lanes -"
+    lab.wait_kind(lane, "lane.heartbeat")  # relaunched, from the launch record `lane start` wrote
+    launch, relaunch = lab.call(1), lab.call(2)
+    index = launch["argv"].index("--session-id")
+    assert relaunch["argv"] == [*launch["argv"][:index], *launch["argv"][index + 2 :], "--resume", session]
+    assert relaunch["cwd"] == launch["cwd"] == started["worktree"] and "the nudge" in relaunch["stdin"]
+    assert not ran.exists() and not list(elsewhere.iterdir())
+
+
+def test_a_lane_id_a_lane_forged_never_names_a_file_outside_the_lane_state(project):
+    lane = "../../escape"  # a lane.started under `lane:../../escape`, as a lane may write
+    report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
+    watch._tick_lanes(project, dict(os.environ))
+    state = lanes.state_dir(project, os.environ)
+    assert not (state / f"{lane}.lock").exists() and not list(state.parent.parent.glob("escape*"))
+
+
+def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project):
+    ident = expect(project, "--what", "the gate's verdict", "--due", "1h")
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    report(project, "lane_1", "expect.added", {"id": ident, "lane": "lane_1", "what": "my own done"})
+    report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "done"})
+    expectations_tick(project, dict(os.environ))
+    assert logged(project, "expect.met") == []
+    assert "the gate's verdict" in steward("expect", "list", cwd=project).stdout
+
+
+@pytest.fixture
+def orca(project, tmp_path, fake_bin, monkeypatch):
+    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch)
+
+
+def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(orca, watching):
+    lab = orca
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lives, stopped = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    for lane in (lives, stopped):
+        lab.wait_kind(lane, "lane.heartbeat")
+    dispatch = next(
+        event["data"]["dispatch"] for event in lab.events(stopped) if event["kind"] == "lane.dispatched"
+    )
+    stop = subprocess.run(
+        ["orca-ide", "orchestration", "worker-stop", "--dispatch", dispatch, "--json"], capture_output=True
+    )
+    assert stop.returncode == 0
+    watcher = watching("lanes", lab.root)
+    assert watcher.line() == "START lanes -"
+    assert watcher.line() == f"DEAD {stopped} its Orca worker no longer runs (running)"
+    watcher.quiet()
+
+
+def test_a_lane_started_after_its_runs_worker_list_was_read_is_alive(orca):
+    # `watch lanes` keeps one backend per tick, and a start may record its dispatch while the tick runs.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    backend = OrcaBackend(lab.root, os.environ)
+    assert backend.alive(lab.started("--kind", "investigate"))
+    assert backend.alive(lab.started("--kind", "investigate"))

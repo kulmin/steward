@@ -19,6 +19,9 @@ from pathlib import Path
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
+# Milliseconds Orca may take to make a worker ready, below CALL_TIMEOUT: past it Orca still answers, with the
+# dispatch it made, so steward can fence that dispatch instead of losing track of a starting agent.
+START_TIMEOUT_MS = 90_000
 ASK_TIMEOUT_MS = 100  # the first `ask` returns its message id at once, timed out; `ask --resume` then waits
 # Seconds an `ask` may take beyond its own timeout: the CLI's start and the round trip, never the general
 # timeout, so a hanging Orca cannot hold the ask id past the agent's tool timeout.
@@ -29,12 +32,17 @@ class OrcaError(Exception):
     """An Orca call failed; the message names the command and Orca's reason."""
 
 
-class ContractError(OrcaError):
+class Unanswered(OrcaError):
+    """Orca gave no answer steward can read (none in time, or not JSON), so what the call did is unknown."""
+
+
+class ContractError(Unanswered):
     """Orca answered in a shape steward does not read; the message names the field."""
 
 
 class StartFailed(OrcaError):
-    """`worker-start` answered, but the worker is not ready; `dispatch` names the Dispatch it may leave."""
+    """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
+    leave behind, still running or holding an agent terminal."""
 
     def __init__(self, message: str, dispatch: str | None):
         super().__init__(message)
@@ -103,7 +111,7 @@ def call(environ: Mapping[str, str], *args: str, timeout: float = CALL_TIMEOUT) 
     except OSError as error:
         raise OrcaError(f"{verb}: {error}") from None
     except subprocess.TimeoutExpired:
-        raise OrcaError(f"{verb} did not answer within {timeout:g} s") from None
+        raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
     return _result(verb, code, out, err)
 
 
@@ -111,7 +119,7 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     try:
         document = json.loads(out)
     except ValueError:
-        raise OrcaError(f"{verb} exited {code}: {(err or out).strip()[-500:] or 'no output'}") from None
+        raise Unanswered(f"{verb} exited {code}: {(err or out).strip()[-500:] or 'no output'}") from None
     if not isinstance(document, dict):
         raise ContractError(f"{verb}: the output is not a JSON object")
     if document.get("ok") is not True:
@@ -175,8 +183,8 @@ def read_messages(result: dict, verb: str = "check") -> list[Message]:
         if isinstance(payload, str):
             try:
                 payload = json.loads(payload)
-            except ValueError:
-                raise ContractError(f"{where}: result.payload is not JSON") from None
+            except (ValueError, RecursionError):  # not JSON, or nested too deep to read: none steward reads
+                payload = {}
         messages.append(
             Message(
                 _get(row, "id", str, where),
@@ -250,7 +258,11 @@ def start_worker(
     model: str | None,
     effort: str | None,
 ) -> Dispatched:
-    """Dispatch `task` to a new agent in the existing worktree; it never reruns setup there."""
+    """Dispatch `task` to a new agent in the existing worktree; it never reruns setup there.
+
+    Orca answers a worker that is not ready (`failed` or `outcome_unknown`, exit 1) with `ok: true` and the
+    dispatch it made (recorded: `worker-start-failed.json`); that, and a ready answer steward cannot read, is
+    StartFailed with that dispatch."""
     verb = "worker-start"
     args = ["orchestration", "worker-start", "--task", task, "--worktree", f"path:{worktree}"]
     args += [
@@ -258,29 +270,36 @@ def start_worker(
         agent,
         *(["--model", model] if model else []),
         *(["--effort", effort] if effort else []),
+        "--timeout-ms",
+        str(START_TIMEOUT_MS),
     ]
     result = call(environ, *args)
-    state = _get(result, "state", str, verb)
-    if state != "ready":
-        dispatch = result.get("dispatchId")
-        raise StartFailed(
-            f"{verb}: the worker is {state} (stage {result.get('failedStage') or result.get('stage')})",
-            dispatch if isinstance(dispatch, str) else None,
+    dispatch = result.get("dispatchId") if isinstance(result.get("dispatchId"), str) else None
+    try:
+        state = _get(result, "state", str, verb)
+        if state != "ready":
+            stage = result.get("failedStage") or result.get("stage")
+            raise StartFailed(f"{verb}: the worker is {state} (stage {stage})", dispatch)
+        terminal = next(
+            (
+                effect.get("id")
+                for effect in _get(result, "effects", list, verb)
+                if isinstance(effect, dict)
+                and effect.get("kind") == "terminal"
+                and effect.get("role") == "agent"
+            ),
+            None,
         )
-    terminal = next(
-        (
-            effect.get("id")
-            for effect in _get(result, "effects", list, verb)
-            if isinstance(effect, dict) and effect.get("kind") == "terminal" and effect.get("role") == "agent"
-        ),
-        None,
-    )
-    return Dispatched(
-        _get(result, "runId", str, verb),
-        _get(result, "taskId", str, verb),
-        _get(result, "dispatchId", str, verb),
-        terminal if isinstance(terminal, str) else None,
-    )
+        return Dispatched(
+            _get(result, "runId", str, verb),
+            _get(result, "taskId", str, verb),
+            _get(result, "dispatchId", str, verb),
+            terminal if isinstance(terminal, str) else None,
+        )
+    except ContractError as error:
+        if dispatch is None:
+            raise  # a worker may run, and nothing names it
+        raise StartFailed(str(error), dispatch) from None
 
 
 def workers(environ: Mapping[str, str], run: str) -> list[Worker]:

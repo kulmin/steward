@@ -3,49 +3,21 @@
 import contextlib
 import json
 import os
-import signal
+import re
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
-from lanefixtures import RULE, build, git
+from helpers import ORCA_FAKES, steward, write_script
+from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, dispatch, orcabackend
-
-COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
-REMOTE = "git@github.com:kulmin/app.git"
+from steward import blobs, clock, dispatch, lanes
 
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch):
-    lab = build(project, tmp_path, fake_bin, monkeypatch)
-    lab.orca = tmp_path / "orca"
-    write_script(
-        fake_bin / "orca-ide", f'exec "{sys.executable}" "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"'
-    )
-    for name, value in {
-        "FAKE_ORCA_STATE": lab.orca,
-        "FAKE_ORCA_REPOS": json.dumps({"app-src": str(lab.source)}),
-        "FAKE_ORCA_CALLS": lab.calls,
-        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
-        "FAKE_ORCA_PATH": dispatch.CHECKOUT / "bin",
-        **COORDINATOR,  # the coordinator runs in an Orca terminal, so `auto` picks Orca
-    }.items():
-        monkeypatch.setenv(name, str(value))
-    # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable.
-    git("config", "remote.origin.url", REMOTE, cwd=lab.source)
-    git("config", f"url.{lab.origin}.insteadOf", REMOTE, cwd=lab.source)
-    lab.orca_repo = "app-src"
-    lab.configure()
-    assert steward("init", str(project)).returncode == 0  # registers kulmin/app
-    yield lab
-    state = lab.orca / "state.json"
-    for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(worker["pid"], signal.SIGKILL)
+    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch)
 
 
 def orca_calls(lab):
@@ -205,17 +177,62 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
         "--outcome",
         "failed",
     )
-    backend = orcabackend.OrcaBackend(lab.root, os.environ)
-    inbox = backend.inbox()
-    assert [entry["kind"] for entry in inbox] == ["lane.heartbeat", "lane.ask", "lane.done"]
-    assert {entry["lane"] for entry in inbox} == {lane}
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    delivery, *entries = drained.stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 2 question,worker_done", delivery)
+    assert [entry.split()[:2] for entry in entries] == [[lane, "question"], [lane, "worker_done"]]
     kinds = lab.kinds(lane)
     assert [kinds.count(kind) for kind in ("lane.heartbeat", "lane.ask", "lane.reply", "lane.message")] == [
         1
     ] * 4
     assert data_of(lab, lane, "lane.done")["body"] == "raw report" and lab.status(lane) == "failed"
-    backend.ack([entry["id"] for entry in inbox])
-    assert orcabackend.OrcaBackend(lab.root, os.environ).inbox() == []
+    # Every message of the coordinator's mailbox is logged, so its batches are acknowledged to Orca; the
+    # delivery stays pending until the coordinator acknowledges it.
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+    acked = steward("inbox", "drain", "--ack", delivery.split()[1], cwd=lab.root)
+    assert (acked.returncode, acked.stdout) == (0, "")
+
+
+def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
+    # worker-start has not returned yet: the lane's launch record and lane.started are written, its dispatch
+    # is not.
+    lane = "lane_starting"
+    started = {"lane": lane, "kind": "investigate", "backend": "orca"}
+    launch = {"backend": "orca", "started_at": clock.iso(clock.now(os.environ))}
+    lanes.state_dir(lab.root, os.environ).mkdir(parents=True)
+    (lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json").write_text(json.dumps(launch))
+    lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
+    secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
+    elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
+    raw("orchestration", "send", *elsewhere)
+    ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
+    held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
+    assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
+    assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
+
+    # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
+    dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+    lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
+    assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
+    lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
+    drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert drained[:3] == held  # the replayed message is not logged again
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", drained[3]) and drained[4:] == [
+        f"  {lane} escalation: early"
+    ]
+    assert secret not in "".join(path.read_text() for path in (lab.root / "state" / "log").rglob("*.jsonl"))
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def mailbox(lab, handle):
+    return [
+        entry
+        for entry in json.loads((lab.orca / "state.json").read_text())["messages"].values()
+        if entry["to_handle"] == handle
+    ]
 
 
 def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(lab):
@@ -288,12 +305,25 @@ def test_an_orca_fix_round_is_on_the_pr_branch(lab):
     assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "feature", cwd=lab.seed)
 
 
-@pytest.mark.parametrize("failure", ["setup", "worker-start"])
+def worker_running(lab):
+    """Whether any worker process the fake started (its agent terminal) still runs."""
+    running = False
+    for worker in json.loads((lab.orca / "state.json").read_text())["dispatches"].values():
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(worker["pid"], 0)
+            running = True
+    return running
+
+
+@pytest.mark.parametrize("failure", ["setup", "worker-start", "malformed"])
 def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch, failure):
+    lab.set_behaviour("exec sleep 60")
     if failure == "setup":
         lab.configure(setup="exit 4")
-    else:
+    elif failure == "worker-start":  # as recorded: Orca's own readiness wait timed out, and it says so
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    else:
+        monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
     result = lab.start("--kind", "author", "--branch", "fix-it")
     assert result.returncode == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -304,12 +334,15 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch
     assert "worktree rm" in order and order.index("worktree create") < order.index("worktree rm")
     if failure == "setup":
         assert "orchestration task-create" not in order and "orchestration worker-start" not in order
-    else:  # Orca answered, but the worker is not ready: its dispatch is stopped before its worktree goes
-        assert "the worker is failed (stage turn_started)" in result.stderr
+    else:  # no usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes
+        expected = "the worker is failed (stage agent_readiness)" if failure == "worker-start" else "runId"
+        assert expected in result.stderr
         (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
-        stop = next(call["argv"] for call in orca_calls(lab) if "worker-stop" in call["argv"])
-        assert flag(stop, "--dispatch") == left
-        assert order.index("orchestration worker-stop") < order.index("worktree rm")
+        for verb in ("worker-stop", "worker-release"):
+            argv = next(call["argv"] for call in orca_calls(lab) if verb in call["argv"])
+            assert flag(argv, "--dispatch") == left
+            assert order.index(f"orchestration {verb}") < order.index("worktree rm")
+        assert not worker_running(lab)
         update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
         assert flag(update, "--status") == "failed"
     assert not list((lab.orca / "workspaces").iterdir())
@@ -329,12 +362,39 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
     assert flag(update, "--status") == "failed"
 
-    # Once the worker is stopped by hand, the lane retires like any other.
-    (worker,) = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
-    os.killpg(worker["pid"], signal.SIGKILL)
+    # The refusal recorded the dispatch, so once Orca answers again the retire stops it first, like any other.
+    assert worker_running(lab)
     monkeypatch.delenv("FAKE_ORCA_START_FAILS")
     monkeypatch.delenv("FAKE_ORCA_STOP_FAILS")
+    before = len(orca_calls(lab))
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired" and not worktree.exists() and not worker_running(lab)
+    retire = commands(lab)[before:]
+    assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
+
+
+def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent_is_stopped(lab, monkeypatch):
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_UNREADABLE", "1")  # the worker runs, but no answer names it
+    result = lab.start("--kind", "investigate")
+    assert result.returncode == 1 and "no dispatch names a worker" in result.stderr
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert data_of(lab, lane, "lane.refused").get("unfenced") is True and lab.status(lane) == "failed"
+    worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
+    assert worktree.is_dir() and worker_running(lab)
+
+    # A missing dispatch is not nothing to stop: the retire refuses, and removes nothing.
+    monkeypatch.delenv("FAKE_ORCA_START_UNREADABLE")
+    before = len(orca_calls(lab))
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
+    assert worktree.is_dir() and lab.status(lane) == "failed" and len(orca_calls(lab)) == before
+
+    (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]  # the owner finds and stops it
+    stop = ["orca-ide", "orchestration", "worker-stop", "--dispatch", left, "--json"]
+    assert subprocess.run(stop, capture_output=True).returncode == 0
+    lab.wait(lambda: not worker_running(lab), what="the worker to stop")
+    assert steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired" and not worktree.exists()
 
 
@@ -353,6 +413,63 @@ def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
     assert lab.wait(code.exists, what="the lane's done") and code.read_text() != "0\n"
     assert not [call for call in orca_calls(lab) if "worker_done" in call["argv"]]
     assert "lane.done" not in lab.kinds(lane)
+
+
+def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
+    # Through each entry point: heartbeats whose phase is not text or is nested past Python's recursion limit,
+    # questions whose options are not a list or are nested (Orca's raw --payload, which a lane may send
+    # itself), asks whose options pass one event line (`steward lane ask` and `orca-ide`), a message of no
+    # lane kind, and a synced log line whose event id is far longer than a ULID.
+    options = ",".join(f"option {n} {'x' * 200}" for n in range(25))
+    ids, sent = lab.tmp / "ids", lab.tmp / "sent"
+    lab.set_behaviour(
+        f"""
+        while [ ! -e {ids} ]; do sleep 0.05; done
+        for payload in {lab.tmp}/payload-*.json; do
+          orca-ide orchestration send --type heartbeat --subject alive --payload "$(cat $payload)" --json
+        done
+        orca-ide orchestration send --type status --subject "$(cat {lab.tmp}/long)" --body long \\
+          --payload "$(cat {lab.tmp}/payload-0.json)" --json
+        for question in {lab.tmp}/question-*.json; do
+          orca-ide orchestration send --type question --subject odd --body "Odd options?" \\
+            --payload "$(cat $question)" --json
+        done
+        steward lane ask --question "Which way?" --options "{options}" --wait 0
+        orca-ide orchestration ask --question "Which other way?" --options "{options}" --timeout-ms 1 --json
+        touch {sent}
+        exec sleep 60
+        """
+    )
+    lane = lab.started("--kind", "investigate")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    payload = {"taskId": dispatched["task"], "dispatchId": dispatched["dispatch"]}
+    phases = [json.dumps(["x" * 200] * 25), json.dumps({"k": "ghp_" + "A1b2" * 9}), "[" * 1500 + "]" * 1500]
+    for number, phase in enumerate(phases):  # as JSON text, which is how the nested one can be written at all
+        (lab.tmp / f"payload-{number}.json").write_text(json.dumps(payload)[:-1] + f', "phase": {phase}}}')
+    question = json.dumps({**payload, "question": ["not text"]})[:-1]
+    for number, odd in enumerate(["5", "[" * 1500 + "]" * 1500]):
+        (lab.tmp / f"question-{number}.json").write_text(question + f', "options": {odd}}}')
+    (lab.tmp / "long").write_text("s" * 5000)
+    ids.touch()
+    lab.wait(sent.exists, what="the lane's messages")
+    forged = {**lab.events(lane)[-1], "id": "X" * 4000, "host": "peer-0001", "kind": "lane.done"}
+    forged |= {"subject": "lane:lane_forged", "data": {"outcome": "succeeded", "body": "forged"}}
+    peer = lab.root / "state" / "log" / "peer-0001"
+    peer.mkdir()
+    (peer / f"{forged['ts'][:10]}.jsonl").write_text(json.dumps(forged) + "\n")
+
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    listed = f"[{options.replace(',', ', ')}]"
+    assert drained.stdout.count(listed) == 2
+    assert "lane_forged worker_done succeeded: forged" in drained.stdout
+    assert "s" * 5000 in drained.stdout
+    assert re.search(r"question msg_\d+: Odd options\?\n", drained.stdout)
+    # Python 3.11's json cannot read the nested payload, so steward logs that one as a message of no lane.
+    heartbeats = [e for e in lab.events() if "lane.heartbeat" in (e["kind"], f"lane.{e['data'].get('type')}")]
+    asks = [e for e in lab.events() if e["kind"] == "lane.ask" or e["data"].get("type") == "question"]
+    assert len(heartbeats) == 3 and len(asks) == 4
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
 def test_an_orca_repo_of_another_clone_refuses_and_leaves_nothing_there(lab, monkeypatch):
@@ -426,3 +543,68 @@ def test_an_unreachable_orca_refuses_the_start_and_never_falls_back_to_plain(lab
     assert result.returncode == 1 and "Orca does not answer" in result.stderr
     assert lab.events() == [] and lab.call(1) is None
     assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+
+
+def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
+    # A lane may write the log: it names another lane's dispatch as its own, for the coordinator's messages,
+    # its stop and the inbox's mapping to go there.
+    lab.set_behaviour('steward lane ask --question "ok?" --wait 0; exec sleep 60')
+    first, second = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    lab.wait_kind(first, "lane.ask")
+    mine, theirs = data_of(lab, first, "lane.dispatched"), data_of(lab, second, "lane.dispatched")
+    theirs = {**theirs, "run": "run_theirs"}  # and the Run the coordinator's reply goes to
+    lanes.append(lab.root, first, "lane.dispatched", theirs, os.environ, by=lanes.actor(first))
+    assert steward("lane", "reply", first, "--body", "yes", cwd=lab.root).returncode == 0
+    (replied,) = [call["argv"] for call in orca_calls(lab) if "reply" in call["argv"]]
+    assert flag(replied, "--run") == mine["run"]
+    forged = {**data_of(lab, first, "lane.started"), "backend": "plain"}  # and its own backend
+    lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
+
+    assert lanes.resolve(lab.root, theirs["dispatch"], os.environ) == second
+    assert steward("lane", "send", first, "--body", "for the first", cwd=lab.root).returncode == 0
+    (sent,) = [call["argv"] for call in orca_calls(lab) if "--to" in call["argv"]]
+    assert flag(sent, "--to") == f"dispatch:{mine['dispatch']}"
+    assert steward("lane", "retire", first, cwd=lab.root).returncode == 0
+    stops = [flag(call["argv"], "--dispatch") for call in orca_calls(lab) if "worker-stop" in call["argv"]]
+    assert stops == [mine["dispatch"]]
+    state = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    os.killpg(state[theirs["dispatch"]]["pid"], 0)  # the second lane's worker still runs
+
+
+def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monkeypatch):
+    # worker-start has started the worker but not answered yet: a retire in between must not find no dispatch
+    # and remove the tree the worker already writes.
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_DELAY", "3")
+    start = subprocess.Popen(
+        [dispatch.CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "investigate"],
+        cwd=lab.root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    start.stdin.write("Do the thing.")
+    start.stdin.close()
+    state = lab.orca / "state.json"
+    lab.wait(lambda: state.exists() and json.loads(state.read_text())["dispatches"], what="the worker")
+    (lane,) = {
+        event["subject"].removeprefix("lane:") for event in lab.events() if event["kind"] == "lane.started"
+    }
+
+    retire = steward("lane", "retire", lane, cwd=lab.root)
+    assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
+    assert retire.returncode == 0, retire.stderr
+    (dispatch_id,) = json.loads(state.read_text())["dispatches"]
+    stops = [flag(call["argv"], "--dispatch") for call in orca_calls(lab) if "worker-stop" in call["argv"]]
+    assert stops == [dispatch_id] and not worker_running(lab)
+    assert lab.status(lane) == "retired"
+
+
+def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    dispatch_id = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    lanes.record_path(lab.root, lane, os.environ).unlink()  # as on a host this lane's events synced to
+    shown = steward("lane", "show", dispatch_id, "--json", cwd=lab.root)
+    assert shown.returncode == 0 and json.loads(shown.stdout)["lane"]["id"] == lane
+    assert lanes.resolve(lab.root, dispatch_id, os.environ) == dispatch_id  # but no owner action takes it

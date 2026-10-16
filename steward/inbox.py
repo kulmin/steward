@@ -1,0 +1,220 @@
+"""`steward inbox drain` and `steward watch inbox`: lane reports reach the coordinator as deliveries.
+
+An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`: a message in
+the coordinator's Orca mailbox that is none of these. The Orca backend first pulls its mailbox into the log
+(DESIGN §2), so both backends deliver the same entries. A delivery (`inbox.delivery`) groups the entries no
+earlier delivery holds, and stays pending until `inbox drain --ack <delivery>` acknowledges it
+(`inbox.acked`): the coordinator acknowledges only what it processed, so a delivery that lands meanwhile is
+drained again. Delivery is at least once; the coordinator skips a delivery id it has already handled.
+
+A long text is a blob, which syncs apart from its event: a delivery naming one not here yet is held back, so
+the coordinator never acknowledges it unread, and printed by a later drain once it arrived.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import sqlite3
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, plain, watch
+from steward.dispatch import Refused
+from steward.project import resolve
+
+HELP = "drain the lane reports delivered to the coordinator, acknowledging those it processed"
+TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
+ENTRY_KINDS = (*TYPES, "inbox.message")
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+    drain = actions.add_parser(
+        "drain",
+        parents=[global_options()],
+        help="print every pending delivery, after acknowledging the --ack ones",
+        description="Acknowledge each --ack delivery (one you processed), then print every delivery still "
+        "pending, each entry under its `DELIVERY <id> <count> <types>` line. Acknowledge only what you "
+        "processed: a delivery that arrived since the last drain stays pending and is printed again.",
+    )
+    drain.add_argument(
+        "--ack",
+        action="append",
+        default=[],
+        metavar="<delivery>",
+        help="a delivery you processed; may repeat",
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        if args.ack:
+            connection = cache.refresh(root, environ)
+            try:
+                known = {data["id"] for data, _ in _deliveries(root, connection, pending=False)}
+            finally:
+                connection.close()
+            unknown = [delivery for delivery in args.ack if delivery not in known]
+            if unknown:
+                raise Refused(f"no delivery {', '.join(unknown)}")
+            for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
+                acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
+                events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
+        deliver(root, environ, actor="root")
+        connection = cache.refresh(root, environ)
+        try:
+            pending = _deliveries(root, connection, pending=True)
+        finally:
+            connection.close()
+    except (*lanecmd.ERRORS, ValueError) as error:
+        print(f"steward inbox {args.action}: {error}", file=sys.stderr)
+        return 1
+    for data, entries in pending:
+        if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
+            held = f"{data['id']} held back until all its entries sync (drain again)"
+            print(f"steward inbox {args.action}: {held}", file=sys.stderr)
+            continue
+        try:
+            described = [_describe(root, row) for row in entries]
+        except (blobs.BlobError, OSError) as error:
+            held = f"{data['id']} held back until its blob syncs (drain again)"
+            print(f"steward inbox {args.action}: {held}: {error}", file=sys.stderr)
+            continue
+        print(f"DELIVERY {data['id']} {data.get('text', '')}")
+        for text in described:
+            print("  " + "\n    ".join(text.splitlines()))
+    return 0
+
+
+def deliver(root: Path, environ: Mapping[str, str], *, actor: str) -> None:
+    """Pull the backend's mailbox into the log, then group the entries no delivery holds into deliveries.
+    Under the inbox lock, so a watcher and a drain never deliver one entry twice."""
+    with watch.locked(cache.monitors_dir(root, environ) / "inbox.deliver.lock"):
+        chosen, _ = environment.backend(config.load(root).backend, environ)
+        try:
+            lanecmd.BACKENDS[chosen](root, environ).inbox()
+        except Refused as error:  # what the log holds is still delivered
+            print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
+        connection = cache.refresh(root, environ)
+        try:
+            delivered = _deliveries(root, connection, pending=False)
+            held = {key for data, _ in delivered for key in data["entries"]}
+            fresh = [row for row in _entries(connection) if row["id"] not in held]
+        finally:
+            connection.close()
+        for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
+            batch = fresh[start : start + lanes.BATCH]
+            ident = "d_" + events.ulid(clock.millis(clock.now(environ)))
+            types = ",".join(dict.fromkeys(_type(row) for row in batch))
+            data = {"id": ident, "entries": [row["id"] for row in batch], "text": f"{len(batch)} {types}"}
+            events.append(
+                root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
+            )
+
+
+def _entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    return connection.execute(
+        f"SELECT * FROM events WHERE kind IN ({','.join('?' * len(ENTRY_KINDS))}) ORDER BY hlc, host, id",
+        ENTRY_KINDS,
+    ).fetchall()
+
+
+def _deliveries(
+    root: Path, connection: sqlite3.Connection, *, pending: bool
+) -> list[tuple[dict, list[sqlite3.Row | None]]]:
+    """Each delivery's data and entries, in log order, None for an entry (or the blob of an over-long entry
+    list) not synced here yet; with `pending`, only those not acknowledged."""
+    acked = set()
+    for row in cache.query(connection, kind="inbox.acked"):
+        with contextlib.suppress(blobs.BlobError, OSError):  # its blob not synced yet: nothing acked yet
+            acked.update(_list(root, row, "deliveries"))
+    entries = {row["id"]: row for row in _entries(connection)}
+    found = []
+    for row in cache.query(connection, kind="inbox.delivery"):
+        data = lanes.event_data(row)
+        if isinstance(data.get("id"), str) and not (pending and data["id"] in acked):
+            try:
+                data["entries"] = _list(root, row, "entries")
+                found.append((data, [entries.get(key) for key in data["entries"]]))
+            except (blobs.BlobError, OSError):
+                data["entries"] = []
+                found.append((data, [None]))
+    return found
+
+
+def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
+    """The strings an event lists under `key`: a synced line's may be anything, and a list too long for its
+    line is a blob of its JSON (BlobError or OSError until that blob syncs)."""
+    value = lanes.event_data(row).get(key)
+    if isinstance(value, str):
+        try:
+            value = json.loads(plain.text_of(root, value))
+        except (ValueError, RecursionError):
+            return []
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _type(row: sqlite3.Row) -> str:
+    return TYPES.get(row["kind"]) or str(lanes.event_data(row).get("type"))
+
+
+def _describe(root: Path, row: sqlite3.Row) -> str:
+    """One entry as the coordinator reads it: the lane, the type, and what it says."""
+    data = lanes.event_data(row)
+    kind = row["kind"]
+    if kind == "inbox.message":
+        subject = _text(root, data.get("subject"))
+        heading = f"{data.get('lane') or '-'} {data.get('type')} {data.get('message')}: {subject}"
+        return f"{heading}\n{_text(root, data.get('body'))}"
+    lane = (row["subject"] or "").removeprefix("lane:")
+    if kind == "lane.done":
+        return f"{lane} worker_done {data.get('outcome')}: {_text(root, data.get('body'))}"
+    if kind == "lane.ask":
+        ask = data["message"] if isinstance(data.get("message"), str) else row["id"]
+        options = _list(root, row, "options")
+        choose = f" [{', '.join(options)}]" if options else ""
+        return f"{lane} question {ask}: {_text(root, data.get('question'))}{choose}"
+    return f"{lane} escalation: {_text(root, data.get('body'))}"
+
+
+def _text(root: Path, value: object) -> str:
+    return plain.text_of(root, value).strip()
+
+
+def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
+    """Phase 1 has no lease (DESIGN §2): one inbox watcher per project, so none while the log shows one on
+    another host that never stopped. This host's is the watcher lock."""
+    host = events.host_id(environ)
+    connection = cache.refresh(root, environ)
+    try:
+        rows = connection.execute(
+            "SELECT host, kind, ts FROM events WHERE actor = 'monitor:inbox' AND host != ?"
+            " AND kind IN ('monitor.started', 'monitor.stopped') ORDER BY hlc, host, id",
+            (host,),
+        ).fetchall()
+    finally:
+        connection.close()
+    last = {row["host"]: row for row in rows}
+    running = [row for row in last.values() if row["kind"] == "monitor.started"]
+    if running:
+        row = running[0]
+        return (
+            f"an inbox watcher started on {row['host']} at {row['ts']} and never stopped; stop it there first"
+        )
+    return None
+
+
+watch.WATCHERS["inbox"] = watch.Watcher(
+    "DELIVERY lines for lane reports on either backend; read them with `steward inbox drain`",
+    {"inbox.delivery": "DELIVERY"},
+    lambda root, environ: deliver(root, environ, actor="monitor:inbox"),
+    _refuse,
+)

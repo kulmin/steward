@@ -41,11 +41,14 @@ def use_tmux(monkeypatch, lab, server_env=None):
 
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_lane_round_trip(lab, monkeypatch, launch):
-    # Inherited Orca and agent variables never reach the agent, whether steward or the tmux server has them.
-    lab.configure(author=["touch-it-move-it", "second"], backend="plain")
+    # Inherited Orca and agent variables never reach setup or the agent, whether steward or the tmux server
+    # has them, and a tmux server started with other XDG directories never splits the lane's paths.
+    setup_env = lab.tmp / "setup-env"
+    lab.configure(author=["touch-it-move-it", "second"], backend="plain", setup=f"env > {setup_env}")
     (lab.root / "rules" / "second.md").write_text("Second rule, verbatim.\n  ")
     if launch == "tmux":
-        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1"})
+        stale = {name: str(lab.tmp / "stale" / name) for name in ("XDG_DATA_HOME", "XDG_STATE_HOME")}
+        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1", **stale})
     go = lab.tmp / "go"
     lab.set_behaviour(
         f"""
@@ -79,6 +82,10 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
 
     call = lab.call(1)
     assert not [name for name in call["env"] if name.startswith("ORCA_") or name == "CLAUDECODE"]
+    setup_names = [line.partition("=")[0] for line in setup_env.read_text().splitlines()]
+    assert "PATH" in setup_names and not [
+        name for name in setup_names if name.startswith(("ORCA_", "CLAUDECODE"))
+    ]
     assert (call["env"]["STEWARD_LANE"], call["env"]["STEWARD_PROJECT"]) == (lane, str(lab.root))
     started = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
     supervisor = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
@@ -87,6 +94,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert call["cwd"] == worktree
     argv = call["argv"]
     assert argv[:3] == ["-p", "--permission-mode", "dontAsk"] and "bypassPermissions" not in argv
+    assert argv[argv.index("--setting-sources") + 1] == ""  # a checkout's .claude/settings.json never loads
     assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep"
     assert argv[argv.index("--session-id") + 1] == started["session"]
     mcp = argv[argv.index("--mcp-config") + 1]
@@ -283,6 +291,30 @@ def test_a_delivery_the_relaunched_agent_never_acted_on_is_delivered_again(lab):
     assert "again" in lab.call(2)["stdin"] and "again" in lab.call(3)["stdin"]
     lab.wait_kind(lane, "lane.exited", count=2)
     assert lab.call(4) is None
+
+
+def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_times(lab):
+    lab.set_behaviour(
+        """
+        [ "$1" = 1 ] && steward lane ask --question "ok?" --wait 0 && exit 0
+        exit 1
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    assert steward("lane", "reply", lane, "--body", "again", cwd=lab.root).returncode == 0
+    lab.wait_kind(lane, "lane.exited", count=2)
+    assert all("again" in lab.call(number)["stdin"] for number in (2, 3, 4)) and lab.call(5) is None
+    exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
+    assert exited["code"] == 1 and "did not act on its unread messages" in exited["reason"]
+
+
+def test_status_runs_on_a_heartbeat_and_a_new_supervisor_clears_exited():
+    # `lane list` shows a heartbeating lane as running, and a relaunched lane is not relaunched again.
+    kinds = ["lane.started", "lane.supervisor", "lane.heartbeat", "lane.exited", "lane.supervisor"]
+    rows = [{"id": f"e{index}", "kind": kind, "data": "{}"} for index, kind in enumerate(kinds)]
+    assert lanes.fold(rows[:3]).status == "running"
+    assert lanes.fold(rows[:4]).exited and not lanes.fold(rows).exited
 
 
 def worktree_of(lab, lane):

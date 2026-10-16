@@ -181,7 +181,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     `lane.setup_failed` with the output as a blob, and removes the worktree;
   - the agent, with the narrowest permissions that still run headless: `claude -p --permission-mode dontAsk
     --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>.mcp.json
-    --strict-mcp-config --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
+    --strict-mcp-config --setting-sources "" --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
     --ignore-user-config -m <model> -c model_reasoning_effort=<effort> -s workspace-write --add-dir
     <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>/{objects,refs,logs} --add-dir <worktree git dir>
     -c sandbox_workspace_write.network_access=true` (`--ignore-user-config` skips `~/.codex/config.toml`,
@@ -197,9 +197,11 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     `steward-<lane>` when tmux exists, else as a background process; either way it tees the agent's stdout to
     `<lane>.log` next to the worktree. Steward records the supervisor's PID with its start time and checks
     both before every liveness check or signal, so a reused PID is never taken for the lane.
-    `STEWARD_PROJECT` and `STEWARD_LANE` are passed to tmux with `-e`. Because a new tmux session inherits
-    the tmux server's global environment (which holds `ORCA_*` when the first lane was started from an Orca
-    terminal), the supervisor builds the agent's environment from its own minus every `ORCA_*` name;
+    The tmux session gets the background path's environment (the coordinator's, scrubbed, plus
+    `STEWARD_PROJECT` and `STEWARD_LANE`) with `-e`, so a tmux server started earlier with another `HOME`,
+    `XDG_*` or agent auth never splits the lane's lock, cache or log paths. Because the session still inherits
+    the rest of the server's global environment (which holds `ORCA_*` when the first lane was started from an
+    Orca terminal), the supervisor builds the agent's environment from its own minus every `ORCA_*` name;
   - the messages: events in steward's log;
   - the session: the supervisor writes `lane.session` with Claude's `--session-id` at launch, or with the
     `thread.started` id it reads from Codex's `--json` output on the tee, which `lane.started` cannot carry;

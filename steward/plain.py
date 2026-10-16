@@ -26,6 +26,7 @@ from steward.dispatch import CHECKOUT, DispatchBackend, Refused, scrubbed, workt
 from steward.lanes import Lane
 
 INBOX_KINDS = ("lane.done", "lane.ask", "lane.escalation")
+TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
 
 
@@ -56,6 +57,8 @@ def launch_args(
             "--mcp-config",
             str(mcp),
             "--strict-mcp-config",
+            "--setting-sources",
+            "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
             "--settings",
             '{"disableClaudeAiConnectors":true}',
         ]
@@ -224,10 +227,13 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     command = tmux(environ)
     if command:
         session = f"steward-{lane}"
-        # The session inherits the tmux server's global environment, which may hold ORCA_* from the terminal
-        # that started the server; the supervisor scrubs the agent's environment itself, so none reaches it.
+        # The session inherits the tmux server's global environment, which may predate this shell's HOME,
+        # XDG_* or agent auth, and may hold ORCA_* from the terminal that started the server. So it gets the
+        # background path's environment with -e (the supervisor scrubs the agent's environment again).
         argv = [command, "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", session, "-c", str(worktree)]
-        argv += ["-e", f"STEWARD_PROJECT={root}", "-e", f"STEWARD_LANE={lane}", "--", *supervise]
+        for name, value in agent_env(root, lane, environ).items():
+            argv += [] if name in TMUX_OWN else ["-e", f"{name}={value}"]
+        argv += ["--", *supervise]
         deadline = time.monotonic() + SESSION_RETRY
         while True:
             result = subprocess.run(argv, capture_output=True, text=True, env=dict(environ))

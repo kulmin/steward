@@ -227,8 +227,12 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
   Claude launches with a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
-  the worktree, never in it, so it cannot change a tracked file or be committed)
-  and connectors off, and Codex with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
+  the worktree, never in it, so it cannot change a tracked file or be committed),
+  connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
+  checked-out `.claude/settings.json` cannot add permissions or hooks (without the flag it loads, verified
+  with a marker `apiKeyHelper` on claude 2.1.296, 2026-10-16). Auth still comes from Claude's stored
+  credentials or `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, never from a settings file. Codex launches
+  with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
   (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`; it also skips
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15

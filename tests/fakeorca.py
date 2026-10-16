@@ -287,9 +287,10 @@ def send(args):
                 body=args.get("body", ""),
             )
             lifecycle = None
-        else:  # a worker to its Run, as `--from` the dispatched terminal
-            payload = {"taskId": args["task-id"], "dispatchId": args["dispatch-id"]}
+        else:  # a worker to its Run, as `--from` the dispatched terminal; Orca stores a raw --payload as sent
+            payload = {"taskId": args.get("task-id"), "dispatchId": args.get("dispatch-id")}
             payload |= {key: args[key] for key in ("outcome", "phase") if key in args}
+            payload = json.loads(args["payload"]) if "payload" in args else payload
             entry = message(
                 data,
                 sender=caller(args),

@@ -14,6 +14,8 @@ the coordinator never acknowledges it unread, and printed by a later drain once 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import sqlite3
 import sys
@@ -57,7 +59,7 @@ def run(args: argparse.Namespace) -> int:
         if args.ack:
             connection = cache.refresh(root, environ)
             try:
-                known = {data["id"] for data, _ in _deliveries(connection, pending=False)}
+                known = {data["id"] for data, _ in _deliveries(root, connection, pending=False)}
             finally:
                 connection.close()
             unknown = [delivery for delivery in args.ack if delivery not in known]
@@ -69,7 +71,7 @@ def run(args: argparse.Namespace) -> int:
         deliver(root, environ, actor="root")
         connection = cache.refresh(root, environ)
         try:
-            pending = _deliveries(connection, pending=True)
+            pending = _deliveries(root, connection, pending=True)
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
@@ -103,7 +105,8 @@ def deliver(root: Path, environ: Mapping[str, str], *, actor: str) -> None:
             print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
         connection = cache.refresh(root, environ)
         try:
-            held = {key for data, _ in _deliveries(connection, pending=False) for key in data["entries"]}
+            delivered = _deliveries(root, connection, pending=False)
+            held = {key for data, _ in delivered for key in data["entries"]}
             fresh = [row for row in _entries(connection) if row["id"] not in held]
         finally:
             connection.close()
@@ -125,25 +128,38 @@ def _entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def _deliveries(
-    connection: sqlite3.Connection, *, pending: bool
+    root: Path, connection: sqlite3.Connection, *, pending: bool
 ) -> list[tuple[dict, list[sqlite3.Row | None]]]:
-    """Each delivery's data and entries, in log order, None for an entry not synced here yet; with
-    `pending`, only those not acknowledged."""
-    acked = {key for row in cache.query(connection, kind="inbox.acked") for key in _ids(row, "deliveries")}
+    """Each delivery's data and entries, in log order, None for an entry (or the blob of an over-long entry
+    list) not synced here yet; with `pending`, only those not acknowledged."""
+    acked = set()
+    for row in cache.query(connection, kind="inbox.acked"):
+        with contextlib.suppress(blobs.BlobError, OSError):  # its blob not synced yet: nothing acked yet
+            acked.update(_list(root, row, "deliveries"))
     entries = {row["id"]: row for row in _entries(connection)}
     found = []
     for row in cache.query(connection, kind="inbox.delivery"):
         data = lanes.event_data(row)
         if isinstance(data.get("id"), str) and not (pending and data["id"] in acked):
-            data["entries"] = _ids(row, "entries")
-            found.append((data, [entries.get(key) for key in data["entries"]]))
+            try:
+                data["entries"] = _list(root, row, "entries")
+                found.append((data, [entries.get(key) for key in data["entries"]]))
+            except (blobs.BlobError, OSError):
+                data["entries"] = []
+                found.append((data, [None]))
     return found
 
 
-def _ids(row: sqlite3.Row, key: str) -> list[str]:
-    """The ids an event lists under `key`; a synced line's may be anything."""
-    ids = lanes.event_data(row).get(key)
-    return [item for item in ids if isinstance(item, str)] if isinstance(ids, list) else []
+def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
+    """The strings an event lists under `key`: a synced line's may be anything, and a list too long for its
+    line is a blob of its JSON (BlobError or OSError until that blob syncs)."""
+    value = lanes.event_data(row).get(key)
+    if isinstance(value, str):
+        try:
+            value = json.loads(plain.text_of(root, value))
+        except (ValueError, RecursionError):
+            return []
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def _type(row: sqlite3.Row) -> str:
@@ -155,15 +171,15 @@ def _describe(root: Path, row: sqlite3.Row) -> str:
     data = lanes.event_data(row)
     kind = row["kind"]
     if kind == "inbox.message":
-        heading = f"{data.get('lane') or '-'} {data.get('type')} {data.get('message')}: {data.get('subject')}"
+        subject = _text(root, data.get("subject"))
+        heading = f"{data.get('lane') or '-'} {data.get('type')} {data.get('message')}: {subject}"
         return f"{heading}\n{_text(root, data.get('body'))}"
     lane = (row["subject"] or "").removeprefix("lane:")
     if kind == "lane.done":
         return f"{lane} worker_done {data.get('outcome')}: {_text(root, data.get('body'))}"
     if kind == "lane.ask":
         ask = data["message"] if isinstance(data.get("message"), str) else row["id"]
-        options = data.get("options") if isinstance(data.get("options"), list) else []  # a synced line's
-        options = [option for option in options if isinstance(option, str)]
+        options = _list(root, row, "options")
         choose = f" [{', '.join(options)}]" if options else ""
         return f"{lane} question {ask}: {_text(root, data.get('question'))}{choose}"
     return f"{lane} escalation: {_text(root, data.get('body'))}"

@@ -486,7 +486,8 @@ merged. **So the database is never synced.**
   produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
-  Large text always goes to a blob, so lines stay small (under 4 KB).
+  Large text always goes to a blob, and so does any other field, of any type and from any source, that would
+  still take a line past 4 KB (as its JSON), so lines stay small and no input can make a write fail.
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
   directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.

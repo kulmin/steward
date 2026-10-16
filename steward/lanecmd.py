@@ -336,7 +336,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             by="root",
             inline=STARTED_INLINE,
         )
-    except EventError as error:  # too long even with its text in blobs: nothing may run without its record
+    except EventError as error:  # too long even with its fields in blobs: nothing may run without its record
         backend.remove(source, worktree, target.branch if created else None)
         raise refuse("lane.refused", str(error)) from None
     try:

@@ -321,7 +321,7 @@ class OrcaBackend(DispatchBackend):
         if kind == "lane.ask":
             question = payload.get("question") if isinstance(payload.get("question"), str) else message.body
             options = [option for option in payload.get("options") or [] if isinstance(option, str)]
-            return lanes.ask_data(question, options, message=message.id)
+            return {"question": question, "options": options, "message": message.id}
         if kind == "lane.heartbeat":
             return {"phase": payload.get("phase"), "message": message.id}
         return {"body": message.body, "message": message.id}
@@ -393,7 +393,7 @@ class OrcaBackend(DispatchBackend):
         scrub.check("\n".join([question, *options]))
         with lanes.locked(self.root, lane, self.environ):
             asked = self._orca(orca.ask, question, options, state.terminal, orca.ASK_TIMEOUT_MS)
-            data = lanes.ask_data(question, options, message=asked.id)
+            data = {"question": question, "options": options, "message": asked.id}
             lanes.append(self.root, lane, "lane.ask", data, self.environ, by=lanes.actor(lane))
         return asked.id
 
@@ -436,9 +436,8 @@ def _scrubbed(data: dict) -> dict:
     holds a secret is still logged, and its batch acknowledged, without the secret."""
     clean = {}
     for key, value in data.items():
-        texts = [value] if isinstance(value, str) else value if isinstance(value, list) else []
         try:
-            scrub.check("\n".join(text for text in texts if isinstance(text, str)))
+            scrub.check("\n".join(events.strings(value)))  # of any type: a payload's value may be anything
         except scrub.SecretError as error:
             value = str(error) if isinstance(value, str) else [str(error)]
         clean[key] = value

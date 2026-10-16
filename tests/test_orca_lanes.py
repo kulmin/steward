@@ -415,26 +415,47 @@ def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
     assert "lane.done" not in lab.kinds(lane)
 
 
-def test_an_ask_whose_options_exceed_one_event_line_is_logged_and_never_stalls_the_inbox(lab):
-    # From `steward lane ask`, and from `orca-ide` directly, which a lane may run itself.
+def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
+    # Through each entry point: heartbeats whose phase is not text (Orca's raw --payload, which a lane may
+    # send itself), asks whose options pass one event line (`steward lane ask` and `orca-ide`), a message of
+    # no lane kind, and a synced log line whose event id is far longer than a ULID.
     options = ",".join(f"option {n} {'x' * 200}" for n in range(25))
-    asked = lab.tmp / "asked"
+    ids, sent = lab.tmp / "ids", lab.tmp / "sent"
     lab.set_behaviour(
         f"""
-        steward lane ask --question "Which way?" --options "{options}" --wait 0 > {lab.tmp}/ask
+        while [ ! -e {ids} ]; do sleep 0.05; done
+        for payload in {lab.tmp}/payload-*.json; do
+          orca-ide orchestration send --type heartbeat --subject alive --payload "$(cat $payload)" --json
+        done
+        orca-ide orchestration send --type status --subject "$(cat {lab.tmp}/long)" --body long \\
+          --payload "$(cat {lab.tmp}/payload-0.json)" --json
+        steward lane ask --question "Which way?" --options "{options}" --wait 0
         orca-ide orchestration ask --question "Which other way?" --options "{options}" --timeout-ms 1 --json
-        touch {asked}
+        touch {sent}
         exec sleep 60
         """
     )
     lane = lab.started("--kind", "investigate")
-    lab.wait(asked.exists, what="the lane's asks")
-    assert (lab.tmp / "ask").read_text() == f"{data_of(lab, lane, 'lane.ask')['message']}\n"
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    for number, phase in enumerate([["x" * 200] * 25, {"k": "ghp_" + "A1b2" * 9}]):
+        payload = {"taskId": dispatched["task"], "dispatchId": dispatched["dispatch"], "phase": phase}
+        (lab.tmp / f"payload-{number}.json").write_text(json.dumps(payload))
+    (lab.tmp / "long").write_text("s" * 5000)
+    ids.touch()
+    lab.wait(sent.exists, what="the lane's messages")
+    forged = {**lab.events(lane)[-1], "id": "X" * 4000, "host": "peer-0001", "kind": "lane.done"}
+    forged |= {"subject": "lane:lane_forged", "data": {"outcome": "succeeded", "body": "forged"}}
+    peer = lab.root / "state" / "log" / "peer-0001"
+    peer.mkdir()
+    (peer / f"{forged['ts'][:10]}.jsonl").write_text(json.dumps(forged) + "\n")
+
     drained = steward("inbox", "drain", cwd=lab.root)
     assert drained.returncode == 0, drained.stderr
-    listed = f"Options: {options.replace(',', ', ')}"
-    assert [line.strip() for line in drained.stdout.splitlines() if "Options:" in line] == [listed, listed]
-    assert lab.kinds(lane).count("lane.ask") == 2
+    listed = f"[{options.replace(',', ', ')}]"
+    assert drained.stdout.count(listed) == 2
+    assert "lane_forged worker_done succeeded: forged" in drained.stdout
+    assert "s" * 5000 in drained.stdout
+    assert lab.kinds(lane).count("lane.heartbeat") == 2
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 

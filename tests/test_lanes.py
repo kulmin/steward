@@ -447,13 +447,6 @@ def test_the_expectation_is_due_after_due_or_the_kinds_default(lab):
     assert due == {given: "2026-10-16T10:30:00.000Z", default: "2026-10-16T11:00:00.000Z"}
 
 
-def test_orca_chosen_by_auto_refuses_until_its_backend_lands(lab):
-    in_orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
-    result = lab.start("--kind", "author", env=in_orca)
-    assert result.returncode == 1 and 'dispatch.backend = "plain"' in result.stderr
-    assert lab.events() == []
-
-
 def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
     lane = lab.started("--kind", "author")

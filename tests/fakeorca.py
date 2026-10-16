@@ -1,0 +1,411 @@
+"""A fake `orca-ide` that replays the recorded output shapes in `fixtures/orca/` (orca-ide 1.4.223).
+
+It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, questions) in a state file and
+answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
+`calls.jsonl` with the caller's terminal. `worktree create` makes a real git worktree on Orca's own branch at
+the clone's `origin/main`; `worker-start` records the worker like the fake agents do (`calls/<n>.json`, the
+task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the worker's terminal.
+
+Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
+
+Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
+FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
+FAKE_ORCA_START_FAILS starts the worker but answers that it is not ready; FAKE_ORCA_STOP_FAILS and
+FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
+"""
+
+import contextlib
+import copy
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "orca"
+STATE = Path(os.environ["FAKE_ORCA_STATE"])
+RUN = "run_test"
+
+
+def fixture(name):
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+def emit(document, code=0):
+    print(json.dumps(document))
+    sys.exit(code)
+
+
+def ok(result):
+    emit({"id": "fake", "ok": True, "result": result})
+
+
+@contextlib.contextmanager
+def state():
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = STATE / "state.json"
+        data = json.loads(path.read_text()) if path.exists() else {}
+        for key in ("dispatches", "messages", "questions", "deliveries", "tasks"):
+            data.setdefault(key, {})
+        data.setdefault("seq", 0)
+        try:
+            yield data
+        finally:  # also when a handler exits inside, having answered
+            path.write_text(json.dumps(data))
+
+
+def new_id(data, prefix):
+    data["seq"] += 1
+    return f"{prefix}{data['seq']:012d}"
+
+
+def flags(argv):
+    found, index = {}, 0
+    while index < len(argv):
+        if argv[index].startswith("--"):
+            name = argv[index][2:]
+            if index + 1 < len(argv) and not argv[index + 1].startswith("--"):
+                found[name] = argv[index + 1]
+                index += 2
+                continue
+            found[name] = True
+        index += 1
+    return found
+
+
+def git(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def caller(args):
+    return args.get("from") or args.get("terminal") or os.environ.get("ORCA_TERMINAL_HANDLE")
+
+
+def lane_dispatch(data, handle):
+    return next((key for key, value in data["dispatches"].items() if value["terminal"] == handle), None)
+
+
+def message(data, *, sender, to, kind, subject, body, thread=None, payload=None):
+    template = fixture("send")["result"]["message"]
+    entry = template | {
+        "id": new_id(data, "msg_"),
+        "run_id": RUN,
+        "from_handle": sender,
+        "to_handle": to,
+        "subject": subject,
+        "body": body,
+        "type": kind,
+        "thread_id": thread,
+        "payload": json.dumps(payload) if payload is not None else None,
+        "read": False,
+    }
+    data["messages"][entry["id"]] = entry
+    return entry
+
+
+def public(entry):
+    return {key: value for key, value in entry.items() if key != "read"}
+
+
+def worktree_create(args):
+    name = args["name"]
+    repo = json.loads(os.environ["FAKE_ORCA_REPOS"])[args["repo"].removeprefix("name:")]
+    path = STATE / "workspaces" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "--quiet", "-b", f"orca/{name}", str(path), "refs/remotes/origin/main", cwd=repo)
+    result = fixture("worktree-create")["result"]
+    result["worktree"] |= {
+        "path": str(path),
+        "branch": f"refs/heads/orca/{name}",
+        "head": git("rev-parse", "HEAD", cwd=path),
+        "displayName": name,
+    }
+    ok(result)
+
+
+def worktree_rm(args):
+    if os.environ.get("FAKE_ORCA_RM_FAILS"):
+        emit(fixture("error"), 1)
+    path = Path(args["worktree"].removeprefix("path:"))
+    with state() as data:
+        for dispatch in data["dispatches"].values():
+            if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
+                stop(dispatch)
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
+    git("worktree", "remove", "--force", str(path), cwd=common)
+    ok(fixture("worktree-rm")["result"])
+
+
+def stop(dispatch):
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(dispatch["pid"], signal.SIGKILL)
+
+
+def task_create(args):
+    with state() as data:
+        task = new_id(data, "task_")
+        data["tasks"][task] = {"spec": args["spec"], "status": "ready"}
+    result = fixture("task-create")["result"]
+    result["task"] |= {"id": task, "run_id": RUN, "spec": args["spec"], "task_title": args.get("task-title")}
+    ok(result)
+
+
+def task_update(args):
+    with state() as data:
+        data["tasks"][args["id"]]["status"] = args["status"]
+    ok({"task": {"id": args["id"], "status": args["status"]}})
+
+
+def worker_start(argv, args):
+    worktree = args["worktree"].removeprefix("path:")
+    with state() as data:
+        dispatch, terminal = new_id(data, "ctx_"), new_id(data, "term_worker_")
+        spec = data["tasks"][args["task"]]["spec"]
+        data["tasks"][args["task"]]["status"] = "dispatched"
+        calls = Path(os.environ["FAKE_ORCA_CALLS"])
+        calls.mkdir(parents=True, exist_ok=True)
+        number = len(os.listdir(calls)) + 1
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("STEWARD_", "ORCA_"))}
+        env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
+        env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
+        record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
+        (calls / f"{number}.json").write_text(json.dumps(record))
+        behaviour = os.environ["FAKE_ORCA_BEHAVIOUR"]
+        log = open(STATE / f"{terminal}.log", "wb")  # noqa: SIM115 - the worker owns it
+        worker = subprocess.Popen(
+            ["sh", behaviour, str(number), "orca"],
+            cwd=worktree,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,  # never this command's own pipes, which its caller reads to the end
+            start_new_session=True,
+        )
+        data["dispatches"][dispatch] = {
+            "task": args["task"],
+            "terminal": terminal,
+            "worktree": worktree,
+            "status": "dispatched",
+            "pid": worker.pid,
+        }
+    # Orca returns only once the worker took its input, so the worker may already run lane commands.
+    time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
+    result = fixture("worker-start")["result"] | {
+        "runId": RUN,
+        "taskId": args["task"],
+        "dispatchId": dispatch,
+    }
+    for effect in result["effects"]:
+        if effect["kind"] in ("terminal", "dispatch_input"):
+            effect["id"] = terminal
+        elif effect["kind"] == "worktree":
+            effect["id"] = worktree
+    if os.environ.get("FAKE_ORCA_START_FAILS"):  # `--help`: exits 1 with the stage it failed at
+        emit(
+            {"id": "fake", "ok": True, "result": result | {"state": "failed", "failedStage": "turn_started"}},
+            1,
+        )
+    ok(result)
+
+
+def worker_list(args):
+    template = fixture("worker-list")["result"]
+    row = template["workers"][0]
+    with state() as data:
+        rows = [
+            copy.deepcopy(row)
+            | {
+                "dispatchId": key,
+                "taskId": value["task"],
+                "runId": RUN,
+                "dispatchStatus": value["status"],
+                "agentTerminalHandle": value["terminal"],
+            }
+            for key, value in reversed(data["dispatches"].items())
+        ]
+    limit = int(args.get("limit", 100))
+    ok(template | {"workers": rows[:limit], "page": template["page"] | {"total": len(rows)}})
+
+
+def worker_stop(args):
+    if os.environ.get("FAKE_ORCA_STOP_FAILS"):
+        emit(fixture("error"), 1)
+    with state() as data:
+        dispatch = data["dispatches"].get(args["dispatch"])
+        if dispatch is None:
+            emit(fixture("error"), 1)
+        settled = dispatch["status"] != "dispatched"
+        if not settled:
+            stop(dispatch)
+            dispatch["status"] = "failed"
+    result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"], "alreadySettled": settled}
+    ok(result | {"state": "succeeded" if dispatch["status"] == "completed" else "stopped"})
+
+
+def worker_release(args):
+    with state() as data:
+        dispatch = data["dispatches"][args["dispatch"]]
+        if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
+            ok({"dispatchId": args["dispatch"], "state": "retained"})  # the terminal stays
+        stop(dispatch)  # Orca closes the settled worker's agent terminal
+    ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
+
+
+def send(args):
+    if args["type"] == "worker_done" and args.get("outcome") not in ("succeeded", "failed"):
+        error = {"code": "invalid_argument", "message": "worker_done requires --outcome succeeded or failed"}
+        emit({"id": "fake", "ok": False, "error": error}, 1)
+    with state() as data:
+        if "to" in args:  # the coordinator to one dispatch
+            entry = message(
+                data,
+                sender=caller(args),
+                to=args["to"],
+                kind=args["type"],
+                subject=args["subject"],
+                body=args.get("body", ""),
+            )
+            lifecycle = None
+        else:  # a worker to its Run, as `--from` the dispatched terminal
+            payload = {"taskId": args["task-id"], "dispatchId": args["dispatch-id"]}
+            payload |= {key: args[key] for key in ("outcome", "phase") if key in args}
+            entry = message(
+                data,
+                sender=caller(args),
+                to=f"run:{RUN}",
+                kind=args["type"],
+                subject=args["subject"],
+                body=args.get("body", ""),
+                payload=payload,
+            )
+            lifecycle = None
+            if args["type"] == "worker_done":
+                data["dispatches"][args["dispatch-id"]]["status"] = "completed"
+                lifecycle = {
+                    "action": "completed",
+                    "taskId": args["task-id"],
+                    "dispatchId": args["dispatch-id"],
+                }
+    result = {"message": public(entry), **({"lifecycle": lifecycle} if lifecycle else {})}
+    ok(fixture("send")["result"] | result)
+
+
+def ask(args):
+    with state() as data:
+        if "resume" in args:
+            question = args["resume"]
+        else:
+            dispatch = lane_dispatch(data, caller(args))
+            task = data["dispatches"][dispatch]["task"]
+            options = args["options"].split(",") if "options" in args else []
+            payload = {
+                "taskId": task,
+                "dispatchId": dispatch,
+                "question": args["question"],
+                "options": options,
+            }
+            entry = message(
+                data,
+                sender=f"dispatch:{dispatch}",
+                to=f"run:{RUN}",
+                kind="question",
+                subject="Question",
+                body=args["question"],
+                payload=payload,
+            )
+            question = entry["id"]
+            entry["thread_id"] = question
+            data["questions"][question] = {"dispatch": dispatch, "answer": None}
+    deadline = time.monotonic() + int(args["timeout-ms"]) / 1000
+    while True:
+        with state() as data:
+            asked = data["questions"][question]
+            if asked["answer"] is not None:
+                data["messages"][asked["answer_id"]]["read"] = True  # as Orca: the answer was delivered
+                result = fixture("ask-answered")["result"]
+                ok(result | {"messageId": question, "threadId": question} | asked["result"])
+        if time.monotonic() >= deadline:
+            result = fixture("ask-timed-out")["result"] | {"messageId": question, "threadId": question}
+            emit({"id": "fake", "ok": True, "result": result}, 1)
+        time.sleep(0.05)
+
+
+def reply(args):
+    with state() as data:
+        asked = data["questions"][args["id"]]
+        if asked["answer"] is not None:  # Orca keeps the first answer and returns it
+            earlier = public(data["messages"][asked["answer_id"]])
+            ok(fixture("reply")["result"] | {"message": earlier, "duplicate": True})
+        entry = message(
+            data,
+            sender=f"run:{RUN}",
+            to=f"dispatch:{asked['dispatch']}",
+            kind="status",
+            subject="Re: Question",
+            body=args["body"],
+            thread=args["id"],
+        )
+        asked |= {
+            "answer": args["body"],
+            "answer_id": entry["id"],
+            "result": {"answer": args["body"], "answerMessageId": entry["id"]},
+        }
+    ok(fixture("reply")["result"] | {"message": public(entry)})
+
+
+def check(args):
+    with state() as data:
+        handle = caller(args)
+        dispatch = lane_dispatch(data, handle)
+        mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
+        if "ack" in args:
+            for key in data["deliveries"].pop(args["ack"], []):
+                data["messages"][key]["read"] = True
+        pending = [
+            entry
+            for entry in data["messages"].values()
+            if entry["to_handle"] == mailbox and not entry["read"]
+        ]
+        if "peek" in args:
+            ok(fixture("check-peek")["result"] | {"messages": [public(entry) for entry in pending]})
+        if not pending:
+            ok(fixture("check-empty")["result"] | {"acknowledged": args.get("ack")})
+        delivery = new_id(data, "delivery_")
+        data["deliveries"][delivery] = [entry["id"] for entry in pending]
+    template = fixture("check-lane" if dispatch else "check")["result"]
+    ok(template | {"deliveryId": delivery, "messages": [public(entry) for entry in pending]})
+
+
+def main():
+    argv = sys.argv[1:]
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "calls.jsonl", "a") as calls:
+        calls.write(json.dumps({"argv": argv, "handle": os.environ.get("ORCA_TERMINAL_HANDLE")}) + "\n")
+    if "--json" not in argv:
+        print(f"orca {' '.join(argv[:2])}: (text output; pass --json for JSON)")
+        sys.exit(0)
+    args = flags(argv)
+    command = " ".join(part for part in argv[:2] if not part.startswith("--"))
+    handlers = {
+        "worktree create": worktree_create,
+        "worktree rm": worktree_rm,
+        "orchestration task-create": task_create,
+        "orchestration task-update": task_update,
+        "orchestration worker-start": lambda args: worker_start(argv, args),
+        "orchestration worker-list": worker_list,
+        "orchestration worker-stop": worker_stop,
+        "orchestration worker-release": worker_release,
+        "orchestration send": send,
+        "orchestration ask": ask,
+        "orchestration reply": reply,
+        "orchestration check": check,
+    }
+    handlers[command](args)
+
+
+main()

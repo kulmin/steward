@@ -33,16 +33,34 @@ class Refused(Exception):
     """`lane start` (or another lane command) refuses; the message says why."""
 
 
+class WorkerLeft(Refused):
+    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays."""
+
+
 class DispatchBackend(abc.ABC):
-    """How lanes run and talk (DESIGN §2). The coordinator side: `start`, `send`, `inbox`, `ack`, `reply`,
-    `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the reply to an ask, once it landed),
-    `check` (unread replies and messages) and `mark_read` (after printing them)."""
+    """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
+    `start`, `send`, `inbox`, `ack`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer`
+    (the reply to an ask, once it landed), `check` (unread replies and messages) and `mark_read` (after
+    printing them)."""
 
     name: str
 
     @abc.abstractmethod
+    def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
+        """Make the lane's worktree with `target` checked out. Returns it, and whether the start created
+        `target.branch`; a refusal leaves no worktree behind."""
+
+    @abc.abstractmethod
+    def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
+        """Remove a lane's worktree, and `branch` when given (one the start created, holding nothing new)."""
+
+    def retire(self, source: Path, worktree: Path) -> None:
+        """Remove a retired lane's worktree; Refused when it could not, and the lane is not retired."""
+        self.remove(source, worktree, None)
+
+    @abc.abstractmethod
     def start(self, lane: str) -> None:
-        """Launch the agent of a lane whose `lane.started` is written."""
+        """Launch the agent of a lane whose `lane.started` is written; Refused leaves nothing running."""
 
     @abc.abstractmethod
     def send(self, lane: str, text: str) -> str:
@@ -69,8 +87,9 @@ class DispatchBackend(abc.ABC):
         """Ask the coordinator; returns the ask id at once, before any wait."""
 
     @abc.abstractmethod
-    def answer(self, lane: str, ask: str) -> dict | None:
-        """The reply to `ask` once it landed (its `text` resolved), else None."""
+    def answer(self, lane: str, ask: str, wait: float) -> dict | None:
+        """The reply to `ask` (its `text` resolved) if it lands within `wait` seconds, else None. A backend
+        may return at once; the caller then asks again until its own wait is over."""
 
     @abc.abstractmethod
     def check(self, lane: str) -> list[dict]:
@@ -194,16 +213,36 @@ def _worktree_holding(source: Path, branch: str) -> str | None:
 def add_worktree(source: Path, path: Path, target: Target) -> bool:
     """The plain backend's checkout: `git worktree add` at `path`. True when it created `target.branch`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    created = target.mode == "new-branch" or (target.mode == "pr-branch" and target.local is None)
     if target.mode == "detached":
         git("worktree", "add", "--quiet", "--detach", str(path), target.sha, cwd=source)
     elif target.mode == "pr-branch":
-        # A compare-and-swap from the local tip that was checked (or from none), so a commit that lands on
-        # the branch in between makes the start refuse instead of being reset away.
-        git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local or "0" * 40, cwd=source)
+        _fast_forward(source, target)
         git("worktree", "add", "--quiet", str(path), target.branch, cwd=source)
     else:
         git("worktree", "add", "--quiet", "-b", target.branch, str(path), target.sha, cwd=source)
+    return _track(path, target)
+
+
+def checkout(source: Path, path: Path, target: Target) -> bool:
+    """The Orca backend's checkout, in the worktree Orca already made at `path`: `git checkout`, so the lane
+    never stays on Orca's own branch and base. True when it created `target.branch`."""
+    if target.mode == "detached":
+        git("checkout", "--quiet", "--detach", target.sha, cwd=path)
+    elif target.mode == "pr-branch":
+        _fast_forward(source, target)
+        git("checkout", "--quiet", target.branch, cwd=path)
+    else:  # git refuses an existing <branch>, so a branch that appeared since the check is never reset
+        git("checkout", "--quiet", "-b", target.branch, target.sha, cwd=path)
+    return _track(path, target)
+
+
+def _fast_forward(source: Path, target: Target) -> None:
+    # A compare-and-swap from the local tip that was checked (or from none), so a commit that lands on the
+    # branch in between makes the start refuse instead of being reset away.
+    git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local or "0" * 40, cwd=source)
+
+
+def _track(path: Path, target: Target) -> bool:
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says.
         for key, value in (
@@ -212,7 +251,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> bool:
             ("merge", f"refs/heads/{target.branch}"),
         ):
             git("config", f"branch.{target.branch}.{key}", value, cwd=path)
-    return created
+    return target.mode == "new-branch" or (target.mode == "pr-branch" and target.local is None)
 
 
 def remove_worktree(source: Path, path: Path, branch: str | None) -> None:
@@ -317,8 +356,8 @@ flags.
   testing) and then `steward lane check`, which prints the coordinator's replies and messages; act on them.
 - When a decision is not yours to make, run `steward lane ask --question "<question>" [--options a,b]`. It
   prints the ask id first, then waits briefly: exit 0 means the reply follows the id; exit 3 means no reply
-  yet. Then go on with other work and run `steward lane ask --resume <id>` later, or end your turn: you are
-  resumed with the reply on stdin.
+  yet. Then go on with other work and run `steward lane ask --resume <id>` later, or end your turn: the reply
+  reaches you when it lands.
 - When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
 - Commit and push as you go, and never force-push.
 - Finish with exactly one `steward lane done --outcome succeeded|failed --body "<what you did, what you found,

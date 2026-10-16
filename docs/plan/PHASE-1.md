@@ -453,7 +453,6 @@ read-only cases, rendering against fixtures.
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2).
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
-- A gate refused before dispatch can leave its Orca task and worktree behind; the worktree is removed only on a setup failure, so define the order of task creation and refusal cleanup.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
 - S6: a killed supervisor can orphan a still-running agent, and the tick's relaunch then starts a second writer in the same worktree; end the whole process group or verify the agent is gone before relaunching.
 - S6: `STALL` applies only to `running` lanes, so a live agent that hangs before its first heartbeat stays `starting` forever; apply the threshold to `starting` lanes too.

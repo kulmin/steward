@@ -59,6 +59,7 @@ class Lab:
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
         self.skeleton = (root / "project.toml").read_text()
+        self.orca_repo = None
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(
                 python=sys.executable, calls=str(self.calls), behaviour=str(self.behaviour), agent=agent
@@ -70,7 +71,8 @@ class Lab:
 
     def configure(self, setup="", author=("touch-it-move-it",), backend="auto", agent="claude", extra=""):
         """Rewrite project.toml from `steward init`'s skeleton with one repo, `app`."""
-        repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n\n'
+        repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n'
+        repo += f'orca_repo = "{self.orca_repo}"\n\n' if self.orca_repo else "\n"
         text = re.sub(r"(?m)^\[dispatch\]$", repo + "[dispatch]", self.skeleton, count=1)
         text = re.sub(r"(?m)^author = \[\]$", f"author = {json.dumps(list(author))}", text, count=1)
         text = text.replace('backend = "auto"', f'backend = "{backend}"').replace(

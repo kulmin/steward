@@ -59,16 +59,24 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     chosen, reason = environment.backend(config.backend if config else "auto", environ)
     needs_orca = chosen == "orca"
     cli = orca.cli(environ)
-    reachable = cli is not None and orca.reachable(cli, environ)
+    workers = orca.probe(environ)
+    reachable = workers is not None
     in_terminal = orca.in_terminal(environ)
     check("orca.cli", "FAIL" if needs_orca and not cli else "OK", cli or "not found")
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
     check("orca.in_terminal", "OK", "yes" if in_terminal else "no")
+    if reachable:
+        status, detail = _contract(workers, environ if in_terminal else None)
+        check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
-    check("backend", "OK", f"{chosen} ({reason})")
+    if needs_orca:
+        then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
+    else:
+        then = "Orca is not needed" + (", though it answers" if reachable else "")
+    check("backend", "FAIL" if needs_orca and not reachable else "OK", f"{chosen} ({reason}); {then}")
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -81,6 +89,21 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "role": role,
         "backend": {"chosen": chosen, "reason": reason},
     }
+
+
+def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
+    """Whether the installed Orca's output still has the fields steward reads: the `worker-list` the probe
+    returned, and in an Orca terminal every message of the caller's mailbox (`check --all`, which marks
+    none read). An empty sample proves nothing about its fields, so it warns."""
+    try:
+        unchecked = [] if orca.read_workers(workers) else ["worker-list has no workers"]
+        if environ is not None and not orca.messages(environ):
+            unchecked.append("check --all has no messages")
+    except orca.OrcaError as error:
+        return "FAIL", str(error)
+    if unchecked:
+        return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
+    return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
 def _git_version() -> str | None:

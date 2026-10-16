@@ -1,0 +1,21 @@
+{
+  "id": "97a5118d-b305-4b52-a7d2-3d6e42324f67",
+  "ok": true,
+  "result": {
+    "answer": "a",
+    "messageId": "msg_be039a0f0894",
+    "answerMessageId": "msg_d8193467947c",
+    "threadId": "msg_be039a0f0894",
+    "timedOut": false,
+    "cancelled": false,
+    "connectionLost": false,
+    "timeoutMs": 10000,
+    "mutation": {
+      "requestId": "0576c173-bf7a-42b9-a0f4-750b584d032c",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

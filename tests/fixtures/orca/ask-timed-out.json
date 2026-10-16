@@ -1,0 +1,20 @@
+{
+  "id": "65300f80-73e2-49a9-95e1-42e33f1be9c7",
+  "ok": true,
+  "result": {
+    "answer": null,
+    "messageId": "msg_be039a0f0894",
+    "threadId": "msg_be039a0f0894",
+    "timedOut": true,
+    "cancelled": false,
+    "connectionLost": false,
+    "timeoutMs": 1500,
+    "mutation": {
+      "requestId": "08213082-c3d3-4fbb-bd69-2bdc4c9c1a3a",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

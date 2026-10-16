@@ -3,7 +3,7 @@ import os
 import time
 
 import pytest
-from helpers import ORCA_FAKES, steward, write_script
+from helpers import FIXTURES, ORCA_FAKES, steward, write_script
 
 from steward import doctor
 
@@ -46,13 +46,6 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
     assert json.loads(result.stdout)["orca"]["reachable"] is reachable
 
 
-def test_an_unreachable_orca_fails_doctor_only_when_dispatch_needs_it(project):
-    in_orca = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
-    assert in_orca["backend"]["chosen"] == "orca"
-    assert not in_orca["ok"]
-    assert doctor.diagnose(str(project), dict(os.environ), project)["ok"]
-
-
 @pytest.mark.parametrize(
     ("environ", "where", "role"),
     [
@@ -78,12 +71,44 @@ def test_agent(project, environ, agent):
     assert doctor.diagnose(str(project), {**os.environ, **environ}, project)["agent"] == agent
 
 
-@pytest.mark.parametrize(
-    ("configured", "environ", "chosen"),
-    [("auto", IN_ORCA, "orca"), ("auto", {}, "plain"), ("plain", IN_ORCA, "plain")],
-    ids=["auto-in-orca", "auto-outside-orca", "plain-in-orca"],
-)
-def test_backend(project, configured, environ, chosen):
+@pytest.mark.parametrize("configured", ["auto", "orca", "plain"])
+@pytest.mark.parametrize("terminal", [True, False], ids=["in-orca", "outside-orca"])
+@pytest.mark.parametrize("fake", ["answers", "fails"])
+def test_doctor_explains_the_backend_choice(project, fake_bin, configured, terminal, fake):
+    # `auto` reads the terminal, never reachability; an unreachable chosen Orca fails, and only then.
+    write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
-    assert doctor.diagnose(str(project), {**os.environ, **environ}, project)["backend"]["chosen"] == chosen
+    report = doctor.diagnose(str(project), {**os.environ, **(IN_ORCA if terminal else {})}, project)
+    chosen = configured if configured != "auto" else "orca" if terminal else "plain"
+    checks = {check["name"]: check for check in report["checks"]}
+    assert report["backend"]["chosen"] == chosen
+    refuses = chosen == "orca" and fake == "fails"
+    assert (checks["backend"]["status"], report["ok"]) == (("FAIL", False) if refuses else ("OK", True))
+    assert ("`lane start` refuses" in checks["backend"]["detail"]) is refuses
+    assert report["backend"]["reason"] in checks["backend"]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("command", "field", "status"),
+    [("worker-list", "dispatchStatus", "FAIL"), ("check-all", "type", "FAIL"), ("worker-list", None, "WARN")],
+    ids=["worker-list", "check", "no-rows"],
+)
+def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
+    project, fake_bin, tmp_path, command, field, status
+):
+    good = FIXTURES / "orca"
+    broken = json.loads((good / f"{command}.json").read_text())
+    rows = broken["result"]["workers" if command == "worker-list" else "messages"]
+    if field:
+        del rows[0][field]
+    else:
+        rows.clear()  # nothing to read the fields from: unchecked, never OK
+    (tmp_path / f"{command}.json").write_text(json.dumps(broken))
+    messages = tmp_path / "check-all.json" if command == "check-all" else good / "check-all.json"
+    workers = tmp_path / "worker-list.json" if command == "worker-list" else good / "worker-list.json"
+    write_script(fake_bin / "orca-ide", f'case "$*" in *check*) cat "{messages}";; *) cat "{workers}";; esac')
+    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
+    (contract,) = [check for check in report["checks"] if check["name"] == "orca.contract"]
+    assert contract["status"] == status
+    assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]

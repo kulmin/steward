@@ -1,0 +1,102 @@
+{
+  "id": "8e37cc0b-adaa-458e-a7ea-668172155441",
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_11751101b079",
+        "taskId": "task_ae6e9cecc5e8",
+        "runId": "run_a4c0d8f625be",
+        "workerState": "ready",
+        "dispatchStatus": "dispatched",
+        "agentTerminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "terminalState": "active",
+        "resource": {
+          "id": "wtr_77f775c1ba8e",
+          "ownershipState": "owned",
+          "releaseState": "not_requested",
+          "retainedReason": null,
+          "terminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+          "worktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+          "endpointId": "06111011-2788-40f5-b39f-8c777fc88457",
+          "endpointIncarnation": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62@@fa9f141e:de672fcb-2a88-4706-9103-733bf241e1fa",
+          "originDispatchId": "ctx_11751101b079",
+          "ownerDispatchId": "ctx_11751101b079",
+          "releaseRequestedAt": null,
+          "releaseCompletedAt": null,
+          "releaseError": null,
+          "recoveryAttemptCount": 0,
+          "lastRecoveryAt": null,
+          "archive": {
+            "source": null,
+            "status": null
+          }
+        },
+        "projection": {
+          "id": "ctx_11751101b079",
+          "dispatchId": "ctx_11751101b079",
+          "taskId": "task_ae6e9cecc5e8",
+          "runId": "run_a4c0d8f625be",
+          "role": "worker",
+          "parent": null,
+          "provider": {
+            "id": "claude",
+            "model": null
+          },
+          "host": {
+            "kind": "local",
+            "id": "local"
+          },
+          "workspace": {
+            "id": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+            "kind": "folder_or_worktree"
+          },
+          "stage": {
+            "worker": "ready",
+            "dispatch": "dispatched",
+            "detail": "input_accepted",
+            "activity": "working"
+          },
+          "outcome": "in_progress",
+          "liveness": {
+            "verdict": "live",
+            "observedAt": 1792134800401,
+            "source": "agent_status"
+          },
+          "evidence": {
+            "durable": true,
+            "liveStatus": "fresh",
+            "lastObservedAt": 1792134800401
+          },
+          "resource": {
+            "state": "owned"
+          },
+          "nextAction": {
+            "kind": "none",
+            "argv": []
+          },
+          "attention": {
+            "categories": [],
+            "requiresAction": false
+          }
+        }
+      }
+    ],
+    "counts": {
+      "active": 1
+    },
+    "page": {
+      "limit": 100,
+      "total": 1,
+      "hasMore": false,
+      "nextCursor": null
+    },
+    "scope": {
+      "run": "run_a4c0d8f625be",
+      "source": "bound"
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

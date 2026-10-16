@@ -1,0 +1,53 @@
+{
+  "id": "6754aac7-ab1d-4e3b-8d80-8d206a2d4dc7",
+  "ok": true,
+  "result": {
+    "runId": "run_a4c0d8f625be",
+    "deliveryId": "delivery_10101856756b",
+    "messages": [
+      {
+        "id": "msg_af2405cca8b4",
+        "run_id": "run_a4c0d8f625be",
+        "delivery_contract": "current_delivery",
+        "from_handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "to_handle": "run:run_a4c0d8f625be",
+        "subject": "alive",
+        "body": "",
+        "type": "heartbeat",
+        "priority": "normal",
+        "thread_id": null,
+        "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"phase\":\"probing\"}",
+        "created_at": "2026-10-16T07:13:27Z",
+        "delivered_at": null
+      },
+      {
+        "id": "msg_be039a0f0894",
+        "run_id": "run_a4c0d8f625be",
+        "delivery_contract": "current_delivery",
+        "from_handle": "dispatch:ctx_11751101b079",
+        "to_handle": "run:run_a4c0d8f625be",
+        "subject": "Question",
+        "body": "Probe question?",
+        "type": "question",
+        "priority": "normal",
+        "thread_id": "msg_be039a0f0894",
+        "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"question\":\"Probe question?\",\"options\":[\"a\",\"b\"]}",
+        "created_at": "2026-10-16T07:13:28Z",
+        "delivered_at": null
+      }
+    ],
+    "count": 2,
+    "replayed": false,
+    "acknowledged": null,
+    "timedOut": false,
+    "cancelled": false,
+    "connectionLost": false,
+    "mutation": {
+      "requestId": "c0c9e88c-749a-422d-9bcd-205f4496516a",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

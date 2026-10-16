@@ -14,7 +14,19 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, dispatch, environment, events, lanes, plain, scrub
+from steward import (
+    blobs,
+    cache,
+    clock,
+    config,
+    dispatch,
+    environment,
+    events,
+    lanes,
+    orcabackend,
+    plain,
+    scrub,
+)
 from steward.config import ConfigError, parse_duration
 from steward.dispatch import Refused
 from steward.events import EventError
@@ -46,6 +58,7 @@ STARTED_INLINE = (
     "agent",
     "session",
 )
+LANE_HELP = "the lane id, or its Orca dispatch id"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 
 
@@ -69,7 +82,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "Start a lane. Steward makes the lane id, prepares the worktree (a gate checks out exactly --head of "
         "PR --pr; an author with --pr checks out the PR's branch; any other lane gets a new --branch at the "
         "fetched --base), runs the repo's setup, and launches the agent with the project preamble, the lane "
-        "contract, the brief from --spec, and the rule snippets of the lane kind. It prints the lane id.",
+        "contract, the brief from --spec, and the rule snippets of the lane kind. dispatch.backend picks "
+        "where: Orca (a worktree Orca makes, then an Orca worker; `auto` in an Orca terminal) or plain (a "
+        "headless agent under a steward supervisor). A chosen backend that does not answer refuses the "
+        "start. It prints the lane id.",
     )
     start.add_argument("--kind", required=True, choices=config.LANE_KINDS)
     start.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
@@ -83,20 +99,20 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
     start.add_argument("--model", help="the agent's model")
-    start.add_argument("--effort", help="the agent's reasoning effort")
+    start.add_argument("--effort", help="the agent's reasoning effort (Orca needs --model with it)")
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
 
     listing = action("list", "list lanes that are not retired (coordinator)")
     listing.add_argument("--all", action="store_true", help="retired lanes too")
     listing.add_argument("--json", action="store_true", help="print one JSON array")
     show = action("show", "show a lane and its events (coordinator)")
-    show.add_argument("lane")
+    show.add_argument("lane", help=LANE_HELP)
     show.add_argument("--json", action="store_true", help="print one JSON object")
     send = action("send", "send a lane a message it reads at its next check, or on relaunch (coordinator)")
-    send.add_argument("lane")
+    send.add_argument("lane", help=LANE_HELP)
     send.add_argument("--body", required=True, metavar="<text>|-", help="the message, or - for stdin")
     reply = action("reply", "answer a lane's ask (coordinator)")
-    reply.add_argument("lane")
+    reply.add_argument("lane", help=LANE_HELP)
     reply.add_argument("--ask", help="the ask id (default: the lane's latest unanswered ask)")
     reply.add_argument("--body", required=True, metavar="<text>|-", help="the reply, or - for stdin")
     retire = action(
@@ -106,7 +122,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "changes or unpushed commits is kept and the lane is stopped (exit 1); otherwise the worktree is "
         "removed and the lane retired.",
     )
-    retire.add_argument("lane")
+    retire.add_argument("lane", help=LANE_HELP)
 
     done = action("done", "report the lane's outcome, once, at the end (lane)")
     done.add_argument("--outcome", required=True, choices=("succeeded", "failed"))
@@ -153,8 +169,12 @@ def _body(text: str) -> str:
     return sys.stdin.read() if text == "-" else text
 
 
-def _backend(root: Path, environ: Mapping[str, str]) -> plain.PlainBackend:
-    return plain.PlainBackend(root, environ)
+BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}
+
+
+def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
+    """The backend recorded on the lane's `lane.started`, which it keeps for its whole life."""
+    return BACKENDS[_lane(root, lane, environ).started.get("backend") or "plain"](root, environ)
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -172,16 +192,20 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     except ValueError as error:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
-    chosen, reason = environment.backend(project.backend, environ)
-    if chosen != "plain":
-        raise Refused(
-            f"the {chosen} backend is chosen ({reason}) and arrives in S5; until then set "
-            'dispatch.backend = "plain" in project.toml'
-        )
     agent = args.agent or project.agent
-    executable = shutil.which(agent, path=environ.get("PATH"))
-    if executable is None:
-        raise Refused(f"{agent} is not on PATH")
+    chosen, reason = environment.backend(project.backend, environ)
+    if chosen == "orca":
+        if args.effort and not args.model:
+            raise UsageError("--effort needs --model on the orca backend")
+        if not repo.orca_repo:
+            raise Refused(f"repo {repo.name} has no orca_repo in project.toml for Orca's worktree")
+        orcabackend.require(environ, reason)  # never falls back to plain
+        executable = None  # Orca launches the agent
+    else:
+        executable = shutil.which(agent, path=environ.get("PATH"))
+        if executable is None:
+            raise Refused(f"{agent} is not on PATH")
+    backend = BACKENDS[chosen](root, environ)
     spec = sys.stdin.read() if args.spec == "-" else Path(args.spec).read_text()
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
@@ -194,7 +218,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
-    worktree = dispatch.worktrees_dir(root, environ) / lane
     branch = args.branch or f"steward/{lane.lower()}"
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
 
@@ -206,12 +229,12 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         target = dispatch.resolve_target(
             source, repo, kind=args.kind, pr=args.pr, head=args.head, base=args.base, branch=branch
         )
-        created = dispatch.add_worktree(source, worktree, target)
+        worktree, created = backend.prepare(lane, source, target)
     except Refused as error:
         raise refuse("lane.refused", str(error)) from None
     code, output = dispatch.run_setup(repo, worktree, environ)
     if code != 0:
-        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        backend.remove(source, worktree, target.branch if created else None)
         raise refuse(
             "lane.setup_failed", f"setup exited {code}", code=code, output=dispatch.output_ref(root, output)
         )
@@ -219,23 +242,24 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         dispatch.git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
         or dispatch.git("rev-parse", "HEAD", cwd=worktree) != target.sha
     ):
-        dispatch.remove_worktree(source, worktree, None)
+        backend.remove(source, worktree, None)
         raise refuse("lane.refused", f"setup changed the checkout, so the tree is no longer {target.sha}")
 
-    mcp = dispatch.write_mcp_config(worktree)
-    session = str(uuid.uuid4()) if agent == "claude" else None
-    argv = plain.launch_args(
-        agent,
-        executable=executable,
-        config=project,
-        kind=args.kind,
-        session=session,
-        mcp=mcp,
-        model=args.model,
-        effort=args.effort,
-        environ=environ,
-        git_dirs=dispatch.git_dirs(worktree),
-    )
+    session = argv = None
+    if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
+        session = str(uuid.uuid4()) if agent == "claude" else None
+        argv = plain.launch_args(
+            agent,
+            executable=executable,
+            config=project,
+            kind=args.kind,
+            session=session,
+            mcp=dispatch.write_mcp_config(worktree),
+            model=args.model,
+            effort=args.effort,
+            environ=environ,
+            git_dirs=dispatch.git_dirs(worktree),
+        )
     preamble = dispatch.preamble(
         project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
     )
@@ -259,7 +283,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 "model": args.model,
                 "effort": args.effort,
                 "session": session,
-                "argv": blobs.put(root, json.dumps(argv).encode()),
+                **({"argv": blobs.put(root, json.dumps(argv).encode())} if argv else {}),
                 "spec": blobs.put(root, spec.encode()),
                 "brief": blobs.put(root, brief.encode()),
                 "rules": [{"name": name, "blob": blobs.put(root, text.encode())} for name, text in rules],
@@ -270,12 +294,13 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             inline=STARTED_INLINE,
         )
     except EventError as error:  # too long even with its text in blobs: nothing may run without its record
-        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        backend.remove(source, worktree, target.branch if created else None)
         raise refuse("lane.refused", str(error)) from None
     try:
-        _backend(root, environ).start(lane)
+        backend.start(lane)
     except Refused as error:
-        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        if not isinstance(error, dispatch.WorkerLeft):  # never delete a tree an agent may still write
+            backend.remove(source, worktree, target.branch if created else None)
         raise refuse("lane.refused", str(error)) from None
     expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
     expectation |= {"what": "worker_done by due", "due_at": due_at}
@@ -331,15 +356,16 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
 
 
 def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    ident = lanes.resolve(root, args.lane, environ)
     connection = cache.refresh(root, environ)
     try:
-        row = connection.execute("SELECT * FROM lanes WHERE id = ?", (args.lane,)).fetchone()
-        history = [dict(event) for event in cache.query(connection, subject=lanes.subject(args.lane))]
+        row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
+        history = [dict(event) for event in cache.query(connection, subject=lanes.subject(ident))]
     finally:
         connection.close()
     if row is None and not history:
         raise Refused(f"no lane {args.lane} in {root}")
-    lane = dict(row) if row else {"id": args.lane}
+    lane = dict(row) if row else {"id": ident}
     if args.json:
         print(
             json.dumps({"lane": lane, "events": [json.loads(event["line"]) for event in history]}, indent=2)
@@ -354,32 +380,34 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    _lane(root, args.lane, environ)
-    print(_backend(root, environ).send(args.lane, _body(args.body)))
+    lane = lanes.resolve(root, args.lane, environ)
+    print(_backend(root, lane, environ).send(lane, _body(args.body)))
     return 0
 
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    state = _lane(root, args.lane, environ)
+    lane = lanes.resolve(root, args.lane, environ)
+    state = _lane(root, lane, environ)
     ask = args.ask or state.open_ask()
     if ask is None:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:
         raise Refused(f"lane {args.lane} has no ask {ask}")
-    print(_backend(root, environ).reply(args.lane, ask, _body(args.body)))
+    print(_backend(root, lane, environ).reply(lane, ask, _body(args.body)))
     return 0
 
 
 def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    state = _lane(root, args.lane, environ)
+    lane = lanes.resolve(root, args.lane, environ)
+    state = _lane(root, lane, environ)
     if state.status == "retired":
-        print(f"{args.lane} is already retired")
+        print(f"{lane} is already retired")
         return 0
-    backend = _backend(root, environ)
+    backend = _backend(root, lane, environ)
     source = root / "src" / str(state.started.get("repo"))
     worktree = Path(state.started["worktree"])
-    with lanes.locked(root, args.lane, environ):
-        backend.stop(args.lane)  # first, so nothing can write to the worktree after the check below
+    with lanes.locked(root, lane, environ):
+        backend.stop(lane)  # first, so nothing can write to the worktree after the check below
         reasons, head = [], None
         if worktree.exists():
             try:
@@ -397,44 +425,46 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             reason = "; ".join(reasons)
             lanes.append(
                 root,
-                args.lane,
+                lane,
                 "lane.stopped",
                 {"reason": reason, "worktree": str(worktree)},
                 environ,
                 by="root",
             )
-            print(f"steward lane retire: stopped {args.lane} and kept {worktree}: {reason}", file=sys.stderr)
+            print(f"steward lane retire: stopped {lane} and kept {worktree}: {reason}", file=sys.stderr)
             return 1
-        dispatch.remove_worktree(source, worktree, None)
+        backend.retire(source, worktree)
         receipt = {"worktree": str(worktree), "head": head, "branch": state.started.get("branch")}
-        lanes.append(root, args.lane, "lane.retired", receipt, environ, by="root")
-    print(f"retired {args.lane}")
+        lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
+    print(f"retired {lane}")
     return 0
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
     print(
-        _backend(root, environ).report(lane, "lane.done", {"outcome": args.outcome, "body": _body(args.body)})
+        _backend(root, lane, environ).report(
+            lane, "lane.done", {"outcome": args.outcome, "body": _body(args.body)}
+        )
     )
     return 0
 
 
 def heartbeat(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    print(_backend(root, environ).report(lane, "lane.heartbeat", {"phase": args.phase}))
+    print(_backend(root, lane, environ).report(lane, "lane.heartbeat", {"phase": args.phase}))
     return 0
 
 
 def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    print(_backend(root, environ).report(lane, "lane.escalation", {"body": _body(args.body)}))
+    print(_backend(root, lane, environ).report(lane, "lane.escalation", {"body": _body(args.body)}))
     return 0
 
 
 def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    backend = _backend(root, environ)
+    backend = _backend(root, lane, environ)
     state = _lane(root, lane, environ)
     if args.resume:
         if args.resume not in state.asks:
@@ -447,7 +477,7 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     wait = args.wait if args.wait is not None else config.load(root).ask_wait[state.started["agent"]]
     deadline = time.monotonic() + wait
     while True:
-        reply = backend.answer(lane, ask_id)
+        reply = backend.answer(lane, ask_id, max(0.0, deadline - time.monotonic()))
         if reply is not None:
             print(reply["text"], flush=True)
             backend.mark_read(lane, [reply["id"]], "ask")  # only once printed: a kill before keeps it unread
@@ -465,7 +495,7 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    backend = _backend(root, environ)
+    backend = _backend(root, lane, environ)
     unread = backend.check(lane)
     for message in unread:
         if message["kind"] == "lane.reply":

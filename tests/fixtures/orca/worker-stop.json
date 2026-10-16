@@ -1,0 +1,17 @@
+{
+  "id": "0ae168c5-5229-4505-9377-1ecf9cd84edd",
+  "ok": true,
+  "result": {
+    "dispatchId": "ctx_11751101b079",
+    "state": "succeeded",
+    "alreadySettled": true,
+    "processAction": "none",
+    "mutation": {
+      "requestId": "40a63121-e07f-40f9-a8c0-a6e68a732d85",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

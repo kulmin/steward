@@ -1,6 +1,6 @@
 ---
 name: steward-lane
-description: The steward lane contract every worker follows - talking to the coordinator through steward lane, exact-head checks before every push, the simplicity and test-worth rules, one truthful lane done. Use when you are a steward lane; `steward lane start` puts this text into every brief, so a lane has it first.
+description: The steward lane contract every worker follows - talking to the coordinator through steward lane, the PR-head check before every push, GitHub write pacing, the simplicity and test-worth rules, one truthful lane done. Use when you are a steward lane; `steward lane start` puts this text into every brief, so a lane has it first.
 ---
 
 # Steward lane contract
@@ -29,10 +29,18 @@ other flags. A question left only in your own output never reaches anyone.
 Each rule carries its reason and, where there is one, the owner's words.
 
 - **Follow the project rules appended to your brief.** They come last, verbatim; they bind you as much as
-  this contract, and a gate checks them.
-- **Exact head.** Before every push, fetch, resolve the PR head to its SHA, check that your worktree head is
-  that SHA and that the PR is still open. A drifting checkout or a merged PR turns a push into lost or
-  misplaced work.
+  this contract.
+- **Check the PR head before every push.** When the PR exists, fetch and check that it is still open and that
+  its head is an ancestor of your HEAD (`git merge-base --is-ancestor <head> HEAD`), so your push only adds
+  commits. A merged PR or a head that moved under you turns a push into lost or misplaced work. (A gate
+  checks exact equality instead: `steward-gate` step 1.)
+- **Pace GitHub writes.** At most one GitHub write (a push, comment, review, reply, resolve, PR edit or
+  merge) per lane per 60 s, root counting as one lane, and never several in parallel: a burst trips GitHub's
+  secondary rate limit, which then blocks every lane on the account. Post a set of inline comments as one
+  pull-request review with its event set, never one write per comment, and never leave a review PENDING.
+  When GitHub refuses a write (HTTP 422, or a 403 that names the secondary rate limit), wait its
+  `retry-after` time or at least 60 s and retry once; if it is refused again, record the content with
+  `steward note --subject pr:<N>` naming the head SHA, and say so in `lane done`.
 - **Publish immediately; one push per round.** Commit and push as soon as a round of work passes its checks,
   so the coordinator and the gate see it, and push once per round rather than once per fix: every push starts
   CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is

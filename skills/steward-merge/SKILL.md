@@ -16,8 +16,10 @@ Read the PR once, then check each item against its head SHA:
 gh pr view <N> --json headRefOid,isDraft,state,mergeStateStatus,body
 ```
 
-1. **A gate at the current head:** a posted gate verdict that names exactly `headRefOid` and is clean (no
-   open REAL finding). A verdict on an earlier head does not count, however small the delta.
+1. **A gate at the current head:** a gate review whose first line is exactly
+   `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8), found with
+   `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[].body | split("\n")[0]'`. A verdict
+   on an earlier head does not count, however small the delta.
 2. **CI green on that head**, per the latest check run for `headRefOid` (`gh pr checks <N>`), not an earlier
    run and not a rerun of a superseded head.
 3. **No conflict:** the PR is up to date with the base, or proven disjoint. Predict overlap with
@@ -27,7 +29,7 @@ gh pr view <N> --json headRefOid,isDraft,state,mergeStateStatus,body
 4. **0 unresolved review threads,** recounted with pagination (`gh api graphql --paginate` over
    `reviewThreads`), never from the first page alone.
 5. **Signed:** every commit on the PR is verified
-   (`gh api repos/<owner>/<repo>/pulls/<N>/commits --jq '.[].commit.verification.verified'`).
+   (`gh api --paginate repos/<owner>/<repo>/pulls/<N>/commits --jq '.[].commit.verification.verified'`).
 6. **Not a draft,** and the PR links its issue (`Closes #N` or `Refs #N`).
 7. **The body states the net lines added and removed and a one-line reason for each new file** (the
    simplicity rule in the `steward-lane` contract). A PR without them goes back to its author.
@@ -36,6 +38,8 @@ Then verify that the pushed commits did not reverse an earlier decision or findi
 gated head, not the PR title.
 
 ## Merging
+
+The merge is a GitHub write: pace it (`steward-lane` › Rules).
 
 Squash, pinned to the head you checked, and carry the merge record into the commit:
 
@@ -58,5 +62,3 @@ head moved after your check; when it refuses, start the readiness list again on 
   more runners = more costs coz each runner needs bootstrapping"
 - **Recompute after every merge.** Another PR's merge changes the base: re-run the conflict check for every
   open PR you own before merging the next.
-- **Retire in the same turn.** After the merge, retire the PR's settled lanes with `steward lane retire
-  <lane>` before ending the turn.

@@ -12,8 +12,8 @@ judgement. It never does a lane's work itself.
 
 1. `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
    FAIL before anything else.
-2. `steward now`: the lanes, open questions, expectations, watchers and pins. This, not a compaction summary,
-   is the state you work from. Never rebuild state from a summary; read the log span (`steward log --since
+2. `steward now`: the lanes, open questions, expectations, watchers and pins. **Never rebuild state from a
+   compaction summary:** this is the state you work from, and you read the log span (`steward log --since
    <when>`) before you replace what you believed.
 3. **Arm the watchers,** each as a Monitor (never a background shell) that wakes you on every line:
    `steward watch inbox`, `steward watch expectations` and `steward watch lanes`. Each prints a `START`
@@ -39,8 +39,8 @@ Every wake runs the same steps, in one turn:
      after you but you seem to ignore it"
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
-   - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: check the clock and the lane's last
-     events (`steward lane show <lane>`) before calling anything stuck, then steer, restart or retire it.
+   - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
+     (`steward lane show <lane>`), then steer, restart or retire it.
 4. **One GitHub read.** Read the state of the PRs you own (head, CI, gate comments, threads) with one `gh`
    call per wake, for example `gh pr list --author @me --json number,headRefOid,statusCheckRollup`, never a
    polling loop per PR: there is one GitHub poller.
@@ -53,8 +53,8 @@ Every wake runs the same steps, in one turn:
 - **Decide end to end.** Root stops for the owner only on production, legacy source data, shared identity
   or secrets, because every question stalls the pipeline. Record a judgement with `steward note`. "you
   decide everything end to end"
-- **Root never authors, reviews or investigates.** Evidence goes to a lane; gate independence is the merge
-  safety. "give it to the investigator, do not do it yourself, you are a coordinator"
+- **Root never authors, reviews or investigates.** Evidence goes to a lane, and review to a gate
+  (`steward-gate`). "give it to the investigator, do not do it yourself, you are a coordinator"
 - **No idle time.** Review during CI, accept during review, and keep one owner per PR until it merges.
   "overthink parallelism so we do not lose time"
 - **Never end a turn with stated intent.** Do what you announce in the same turn, or do not announce it.
@@ -77,5 +77,4 @@ another pane injects into this terminal is not the owner. "no orca send it"
 
 ## Talking to the owner
 
-Follow the owner-communication rules in the `steward` skill: local times, a sentence with every PR or issue
-number, and the clock checked before anything is called stuck.
+Follow `steward` › Talking to the owner, which also governs calling a lane stuck or late.

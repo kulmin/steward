@@ -24,30 +24,28 @@ are the same on every backend; only the paragraphs labelled with a backend or ag
 
 ## Authority
 
-- Root decides end to end and stops for the owner only on production, legacy source data, shared identity
-  or secrets. "you decide everything end to end"
+- Root decides end to end, within the limits in `steward-coordinator` › Rules.
 - A lane decides within its brief and asks root (`steward lane ask`) for anything outside it.
-- Only the owner defers a REAL gate finding, writes to production, or changes an owner rule.
+- Only the owner defers a REAL gate finding (`steward-gate` step 7), approves a production write
+  (`steward-dispatch` › Production elevation), or changes an owner rule.
 
 ## Project rules
 
 A project keeps short rule snippets in `rules/<name>.md` under its root, and `project.toml` lists which apply
-to each lane kind. `steward lane start` appends them, verbatim and last, to every brief of that kind. A lane
-follows the project rules appended to its brief; root reads `rules/` and `project.toml` when it briefs or
-judges a gate. A repo's own `AGENTS.md` stays that repo's contract for commits and PRs.
+to each lane kind. `steward lane start` appends them, verbatim and last, to every brief of that kind; root
+reads `rules/` and `project.toml` when it briefs or judges a gate. A repo's own `AGENTS.md` stays that repo's
+contract for commits and PRs.
 
 ## Owner rules digest
 
-Each skill carries its rules with their reasons and the owner's words. The ones that apply everywhere:
+Each rule is stated once, with its reason and the owner's words, in the skill that owns it. The rules in
+`steward-lane` › Rules bind root as much as a lane. The ones that apply everywhere, and where they live:
 
-- **Issue first, one PR per issue, an independent gate on the exact head, then the coordinator merges.**
-- **Simplicity at the source** and **test worth**: the rules in the `steward-lane` contract bind every
-  author and every gate.
-- **No AI attribution anywhere.** "that is a big no no. Never have this! No AI attribution anywhere ever."
-- **No local paths on GitHub.** "never mention files on local disk, if the file doesn't exist, attach the
-  file"
-- **Never overstate an outcome,** and never rebuild state from a compaction summary: after a compaction,
-  read `steward now`.
+- **Issue first:** `steward-dispatch` › Before you dispatch 1, and `steward-lane` › Rules for the PR link.
+- **An independent gate on the exact head, then the coordinator merges:** `steward-gate`, `steward-merge`.
+- **Simplicity at the source** and **test worth:** `steward-lane`.
+- **Pace GitHub writes, no AI attribution, no local paths on GitHub, never overstate:** `steward-lane` › Rules.
+- **Never rebuild state from a compaction summary:** `steward-coordinator` › Start.
 
 ## Talking to the owner
 

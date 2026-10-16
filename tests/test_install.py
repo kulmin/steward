@@ -36,6 +36,17 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, existing)
     assert result.stdout == f"steward {__version__}\n"
 
 
+def test_install_keeps_skills_readable_when_claude_skills_links_to_the_shared_dir(isolated_env):
+    # A common setup that shares one skills folder between Codex and Claude.
+    (isolated_env / ".agents" / "skills").mkdir(parents=True)
+    (isolated_env / ".claude").mkdir()
+    (isolated_env / ".claude" / "skills").symlink_to(isolated_env / ".agents" / "skills")
+    for _ in range(2):
+        install()
+        for name in SKILLS:
+            assert (isolated_env / ".claude" / "skills" / name / "SKILL.md").read_text()
+
+
 def test_install_refuses_a_target_that_is_not_a_symlink(isolated_env):
     target = isolated_env / ".local" / "bin" / "steward"
     target.parent.mkdir(parents=True)

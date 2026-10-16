@@ -15,12 +15,12 @@ mechanism instead of a property, or an instruction nobody checked.
 2. **Simplify rather than file.** When the fix is to delete code with no future, the lane deletes it; never
    file an issue against code that should not exist. "move towards simplification always."
 3. **Check for a live lane on the PR or issue** with `steward lane list`. A second lane on the same branch
-   races the first; steer the live one with `steward lane send <lane> --body "<instruction>"` instead.
+   races the first; steer the live one instead (Instructions to a running lane).
 4. **One dispatch per new task.** A new task is a new lane, never a settled one reused: once a lane reports
    done, it is retired, and the next task gets a fresh `steward lane start`. "after worker_done you start
    new ones, never reuse lanes / workers"
-5. **Verify a relayed finding before amplifying it.** A finding from a gate, a lane or a bot goes into a
-   brief only once you have read its evidence; a wrong finding in a brief becomes a wrong fix.
+5. **Revalidate a relayed finding** (`steward-lane` › Rules) before it goes into a brief: a wrong finding in
+   a brief becomes a wrong fix.
 
 ## Launching
 
@@ -36,8 +36,8 @@ lane, repo, worktree, exact checkout), the lane contract (the `steward-lane` ski
 `steward-gate` skill too), your brief, and last the project's rule snippets for that lane kind, verbatim.
 So the brief never restates the contract (the simplicity and test-worth rules reach every lane through it),
 and never copies a project rule: the snippets are appended for you, and the brief only says "follow the
-project rules appended to your brief". A missing snippet refuses the start. Gates verify the snippets on
-the diff like any other rule. "yes adopt this rule now" (the owner, adopting the first project rule)
+project rules appended to your brief". A missing snippet refuses the start. "yes adopt this rule now" (the
+owner, adopting the first project rule)
 
 Every start records a default expectation that the lane reports done by its due time; pass `--due` when
 the default for its kind is wrong.
@@ -92,7 +92,7 @@ Follow the project rules appended to your brief.
 
 - Steer a live lane with `steward lane send <lane> --body "<instruction>"`; it reads the message at its next
   `steward lane check`, or on relaunch. Answer its asks with `steward lane reply <lane> --body "<answer>"`.
-- Every instruction gets an outcome check with a deadline:
+- Record each instruction's outcome check (Writing the brief) as an expectation:
   `steward expect add --what "<what you expect>" --due 90m --lane <lane>`, or `--check "<command>"` when a
   command can tell. `steward watch expectations` reports it MET or OVERDUE.
 - An inbox check is never chained with a push in one command: a failed push must not hide a delivery, nor a

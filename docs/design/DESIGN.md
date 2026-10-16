@@ -71,7 +71,7 @@ orchestration and orca-cli are today.
 | `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
-| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR> --comment` (Codex: `$code-review`). Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub returns 422. | Dispatching or running a gate; reading a verdict. |
+| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: `$code-review`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub refuses a paced write twice. | Dispatching or running a gate; reading a verdict. |
 | `steward-merge` | Merge readiness, `steward pregate`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
@@ -1085,7 +1085,8 @@ by if a specific test is even needed?"
 - Secrets only through `steward secret run`; never in argv.
 
 **steward-gate**
-- A gate is a fresh independent worker running `/code-review high <PR> --comment` on the exact head.
+- A gate is a fresh independent worker running `/code-review high <PR>` on the exact head, posting its
+  findings and verdict as one pull-request review (GitHub writes are paced: one per lane per 60 s).
 - Gates verify, not redo. "Why is pr1847-gate lane retesting the same shit the other idiot passed before"
 - Gates mutate, not read: delete each fix and name the test that fails. A surviving mutant needs a new
   test only when it changes behaviour under test-worth criterion 1, and the demanded test is the one at the

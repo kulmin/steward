@@ -37,11 +37,17 @@ def main() -> int:
     if not link(os.path.join(CHECKOUT, "bin", "steward"), os.path.join(bin_dir, "steward")):
         return 1
     # Codex reads ~/.agents/skills natively; Claude's ~/.claude/skills links point into it (DESIGN §1).
+    shared_dir, claude_dir = (os.path.join(home, d, "skills") for d in (".agents", ".claude"))
+    # A ~/.claude/skills that resolves to ~/.agents/skills already holds every skill; linking into it would
+    # replace each shared link with a link to itself.
+    claude_is_shared = os.path.realpath(claude_dir) == os.path.realpath(shared_dir)
     for name in sorted(os.listdir(os.path.join(CHECKOUT, "skills"))):
-        shared = os.path.join(home, ".agents", "skills", name)
+        shared = os.path.join(shared_dir, name)
         if not link(os.path.join(CHECKOUT, "skills", name), shared):
             return 1
-        if not link(shared, os.path.join(home, ".claude", "skills", name)):
+        if claude_is_shared:
+            print(f"ok: {os.path.join(claude_dir, name)} is {shared}")
+        elif not link(shared, os.path.join(claude_dir, name)):
             return 1
     if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {bin_dir} is not on PATH; add it to run steward by name")

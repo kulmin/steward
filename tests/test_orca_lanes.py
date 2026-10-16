@@ -12,7 +12,7 @@ import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, dispatch
+from steward import blobs, dispatch, lanes
 
 
 @pytest.fixture
@@ -192,6 +192,32 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
     acked = steward("inbox", "drain", "--ack", delivery.split()[1], cwd=lab.root)
     assert (acked.returncode, acked.stdout) == (0, "")
+
+
+def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
+    # worker-start has not returned yet: the lane's lane.started is written, its lane.dispatched is not.
+    lane = "lane_starting"
+    started = {"lane": lane, "kind": "investigate", "backend": "orca"}
+    lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
+    secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
+    elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
+    raw("orchestration", "send", *elsewhere)
+    ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
+    held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
+    assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
+    assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
+
+    dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+    lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by="root")
+    drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert drained[:3] == held  # the replayed message is not logged again
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", drained[3]) and drained[4:] == [
+        f"  {lane} escalation: early"
+    ]
+    assert secret not in "".join(path.read_text() for path in (lab.root / "state" / "log").rglob("*.jsonl"))
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
 def mailbox(lab, handle):

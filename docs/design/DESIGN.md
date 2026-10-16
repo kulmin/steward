@@ -325,7 +325,10 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
   report (and any other message in its mailbox as an `inbox.message`), and the lane's `ask` or `check` for a
   reply or message. The coordinator's inbox acknowledges an Orca batch only once every message in it is
-  logged, so its own acknowledgements, not Orca's, decide what is processed. The sender holds the lane lock from its
+  logged, so its own acknowledgements, not Orca's, decide what is processed; a message of a lane whose
+  `lane.dispatched` is not written yet (`worker-start` has not returned) holds its batch, which Orca replays
+  at the next pull. A message whose text holds a secret-shaped string is logged with the refusal in its
+  place, so it can never stall the inbox. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before

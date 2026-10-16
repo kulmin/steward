@@ -11,11 +11,12 @@ the Orca message id in `message`, so the log does not depend on the backend.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, config, events, lanes, orca, scrub
+from steward import blobs, cache, clock, config, events, lanes, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refused,
@@ -217,23 +218,24 @@ class OrcaBackend(DispatchBackend):
     def inbox(self) -> None:
         """Pull the coordinator's mailbox into the log, a batch at a time. Orca replays a batch until it is
         acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
-        as the lane's event, any other as an `inbox.message`."""
+        as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
+        not written yet holds its batch for a later pull, so it is never logged without its lane."""
         ack = None
         while True:
             delivery, messages = self._orca(orca.check, ack=ack)
-            if delivery is None:
+            if delivery is None or not all(self._log(message) for message in messages):
                 return
-            for message in messages:
-                self._log(message)
             ack = delivery
 
-    def _log(self, message: orca.Message) -> None:
-        """Log one mailbox message unless an event already records it."""
+    def _log(self, message: orca.Message) -> bool:
+        """Log one mailbox message unless an event already records it; False to hold its batch."""
         lane = self._lane_of(message)
         kind = INBOX_KINDS.get(message.type)
+        if lane is None and isinstance(message.payload.get("dispatchId"), str) and self._dispatching():
+            return False
         if lane and kind:
             self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
-            return
+            return True
         subject = f"orca:{message.id}"
         connection = cache.refresh(self.root, self.environ)
         try:
@@ -245,8 +247,28 @@ class OrcaBackend(DispatchBackend):
             data |= {"subject": message.subject, "body": message.body}
             by = lanes.actor(lane) if lane else "root"
             events.append(
-                self.root, "inbox.message", actor=by, subject=subject, data=data, environ=self.environ
+                self.root,
+                "inbox.message",
+                actor=by,
+                subject=subject,
+                data=_scrubbed(data),
+                environ=self.environ,
             )
+        return True
+
+    def _dispatching(self) -> bool:
+        """Whether an Orca lane started recently enough to be in `worker-start` still has no dispatch."""
+        since = clock.now(self.environ) - datetime.timedelta(seconds=orca.CALL_TIMEOUT)
+        connection = cache.refresh(self.root, self.environ)
+        try:
+            row = connection.execute(
+                "SELECT 1 FROM lanes WHERE backend = 'orca' AND dispatch_id IS NULL AND started_at >= ?"
+                f" AND status NOT IN ({','.join('?' * len(lanes.TERMINAL))})",
+                (clock.iso(since), *lanes.TERMINAL),
+            ).fetchone()
+        finally:
+            connection.close()
+        return row is not None
 
     def _lane_of(self, message: orca.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")
@@ -277,7 +299,7 @@ class OrcaBackend(DispatchBackend):
                 return
             if kind not in lanes.MESSAGE_KINDS and state.status in lanes.TERMINAL:
                 return  # a settled lane keeps its outcome
-            lanes.append(self.root, lane, kind, data, self.environ, by=by)
+            lanes.append(self.root, lane, kind, _scrubbed(data), self.environ, by=by)
 
     def alive(self, lane: str) -> bool:
         """Whether the lane's worker still owns its task; the worker list is read once per Run."""
@@ -369,3 +391,17 @@ class OrcaBackend(DispatchBackend):
             self._orca(orca.check, terminal=self._lane(lane).terminal, ack=self._delivery)
             self._delivery = None
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
+
+
+def _scrubbed(data: dict) -> dict:
+    """A read message's data with any text the scrubber refuses replaced by the refusal, so a message that
+    holds a secret is still logged, and its batch acknowledged, without the secret."""
+    clean = {}
+    for key, value in data.items():
+        texts = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+        try:
+            scrub.check("\n".join(text for text in texts if isinstance(text, str)))
+        except scrub.SecretError as error:
+            value = str(error) if isinstance(value, str) else [str(error)]
+        clean[key] = value
+    return clean

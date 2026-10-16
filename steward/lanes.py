@@ -62,6 +62,7 @@ class Lane:
     run: str | None = None
     terminal: str | None = None
     exited: bool = False  # the last supervisor wrote lane.exited: nothing runs the agent now
+    unfenced: bool = False  # a failed start may have left an agent that no recorded dispatch names
     phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
@@ -140,6 +141,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
         elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
             lane.dispatch = data["dispatch"]  # a failed start's dispatch that may still run its agent
+        elif kind == "lane.refused" and data.get("unfenced") is True:
+            lane.unfenced = True
         elif kind == "lane.ask":
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
@@ -170,13 +173,18 @@ def load(connection: sqlite3.Connection, lane: str) -> Lane | None:
     return fold(cache.query(connection, subject=subject(lane)))
 
 
-def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
-    """The lane as the logs hold it now."""
+def history(root: Path, lane: str, environ: Mapping[str, str]) -> list[sqlite3.Row]:
+    """The lane's events as the logs hold them now, in log order."""
     connection = cache.refresh(root, environ)
     try:
-        return load(connection, lane)
+        return cache.query(connection, subject=subject(lane))
     finally:
         connection.close()
+
+
+def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
+    """The lane as the logs hold it now."""
+    return fold(history(root, lane, environ))
 
 
 def resolve(root: Path, ident: str, environ: Mapping[str, str]) -> str:

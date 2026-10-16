@@ -201,24 +201,18 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     def write(kind: str, text: str, **data) -> None:
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
 
-    # The lane's last sign of life: the last event of the lane, its supervisor or root, but a message to it.
-    life = max(
-        (
-            index
-            for index, row in enumerate(rows)
-            if not (row["actor"] or "").startswith("monitor:") and row["kind"] != "lane.message"
-        ),
-        default=0,
-    )
-    since = {row["kind"] for row in rows[life + 1 :]}  # what this watcher said since then
     relaunched = state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
     if state.status in ("starting", "running") and not relaunched:
-        last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
-        quiet = now - datetime.datetime.fromisoformat(last).timestamp()
-        # Decided and written under the lane's lock, on the lane as it is now: `lane reply` appends and starts
-        # a relaunch under it, and `lane retire` settles the lane under it, so neither is taken for dead.
+        # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
+        # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
+        # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
+        # life, not a STALL.
         with lanes.locked(root, state.id, environ):
-            current = lanes.read(root, state.id, environ) or state
+            rows = lanes.history(root, state.id, environ)
+            current = lanes.fold(rows) or state
+            life, since = _life(rows)
+            last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
+            quiet = now - datetime.datetime.fromisoformat(last).timestamp()
             launched = current.dispatch if backend.name == "orca" else current.pid
             live = current.status in ("starting", "running")  # not settled since the snapshot
             if live and launched and not backend.alive(state.id):
@@ -233,10 +227,27 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     _unpushed(root, now, state, rows, write)
 
 
+def _life(rows: list) -> tuple[int, set[str]]:
+    """The index of the lane's last sign of life (the last event of the lane, its supervisor or root, but a
+    message to it), and the kinds this watcher wrote since then."""
+    life = max(
+        (
+            index
+            for index, row in enumerate(rows)
+            if not (row["actor"] or "").startswith("monitor:") and row["kind"] != "lane.message"
+        ),
+        default=0,
+    )
+    return life, {row["kind"] for row in rows[life + 1 :]}
+
+
 def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree."""
     if (state.started.get("backend") or "plain") != "plain":
+        return False
+    # Only a lane this host launched: it launches again from this host's own record, never the log's.
+    if not plain.launch_path(root, state.id, environ).exists():
         return False
     if not state.deliverable() or process.alive(state.pid, state.pid_start):
         return False
@@ -244,7 +255,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         state = lanes.read(root, state.id, environ)
         if (
             state.status in lanes.TERMINAL
-            or not state.session
+            or not plain.resumable(state.session)
             or not state.deliverable()
             or process.alive(state.pid, state.pid_start)
         ):

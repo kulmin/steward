@@ -120,9 +120,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
         "changes or unpushed commits is kept and the lane is stopped (exit 1); otherwise the worktree is "
-        "removed and the lane retired.",
+        "removed and the lane retired. A lane whose failed start may have left an agent that no dispatch "
+        "names is refused until you stop that agent yourself and pass --agent-stopped.",
     )
     retire.add_argument("lane", help=LANE_HELP)
+    retire.add_argument(
+        "--agent-stopped",
+        action="store_true",
+        help="you stopped the agent a failed start may have left, which no dispatch names",
+    )
 
     done = action("done", "report the lane's outcome, once, at the end (lane)")
     done.add_argument("--outcome", required=True, choices=("succeeded", "failed"))
@@ -260,6 +266,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             environ=environ,
             git_dirs=dispatch.git_dirs(worktree),
         )
+        try:  # the copy every launch reads: the log's may be a later lane.started a lane forged
+            plain.record_launch(root, lane, environ, agent=agent, argv=argv, worktree=worktree)
+        except OSError as error:
+            backend.remove(source, worktree, target.branch if created else None)
+            raise refuse("lane.refused", f"the launch record could not be written: {error}") from None
     preamble = dispatch.preamble(
         project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
     )
@@ -299,7 +310,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     try:
         backend.start(lane)
     except dispatch.WorkerLeft as error:  # never delete a tree an agent may still write
-        left = {"dispatch": error.dispatch} if error.dispatch else {}  # so `lane retire` can stop it
+        # So `lane retire` stops that dispatch first, or refuses while no dispatch names the agent.
+        left = {"dispatch": error.dispatch} if error.dispatch else {"unfenced": True}
         raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
         backend.remove(source, worktree, target.branch if created else None)
@@ -409,6 +421,11 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     source = root / "src" / str(state.started.get("repo"))
     worktree = Path(state.started["worktree"])
     with lanes.locked(root, lane, environ):
+        if state.unfenced and not state.dispatch and not args.agent_stopped:
+            raise Refused(
+                f"lane {lane}'s failed start may have left an agent that no dispatch names, so nothing here "
+                f"can stop it; stop it yourself, then `steward lane retire {lane} --agent-stopped`"
+            )
         backend.stop(lane)  # first, so nothing can write to the worktree after the check below
         reasons, head = [], None
         if worktree.exists():

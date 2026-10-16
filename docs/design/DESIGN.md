@@ -237,7 +237,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   terminal or branch behind. `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca
   answers with its dispatch rather than steward giving up first. When the stop or the release fails, or
   no answer names a dispatch the start may have left, the refusal keeps the worktree an agent may still
-  write; `lane.refused` records the dispatch, and `lane retire` stops and releases it first.
+  write; `lane.refused` records the dispatch, and `lane retire` stops and releases it first. When no
+  answer names one, `lane.refused` records the start as unfenced, and `lane retire` refuses until the owner
+  stopped that agent and says so (`--agent-stopped`), never taking a missing dispatch for nothing to stop.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
@@ -297,7 +299,11 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   again, at most three times. A lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`~/.local/state/steward/lanes/<project-id>/<lane>.lock`); the lane's own commands never take it, so it
-  needs no place in a Codex lane's writable roots. `watch lanes` repeats the check on every tick, so a
+  needs no place in a Codex lane's writable roots. The supervisor runs as the owner, outside the agent's
+  sandbox, so every launch of the agent reads only the lane's launch record (agent, argv, worktree), which
+  `lane start` writes beside the lock (`<lane>.launch.json`); the log's `lane.started` holds the same, but
+  a Codex lane may write the log, so a later `lane.started` it forged never steers a relaunch, and a session
+  id that could pass for an option is never resumed. `watch lanes` repeats the check on every tick, so a
   supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process is waiting for its reply, not dead.
 - **The agent's environment** (and `setup`'s) drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
@@ -419,7 +425,8 @@ and never repeats an unchanged state:
   (`inbox.delivery`) groups the entries no earlier one holds. `steward inbox drain [--ack <delivery>…]`
   acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
   entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that
-  arrived in between is drained again.
+  arrived in between is drained again. A long text is a blob, which syncs apart from its event, so a
+  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only
@@ -428,7 +435,9 @@ and never repeats an unchanged state:
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs, and `UNPUSHED` once per head when
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
-  reply and is neither. On every tick it also relaunches a plain lane no supervisor runs that has an unread
+  reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
+  again there, so a heartbeat that lands meanwhile counts as the sign of life it is. On every tick it also
+  relaunches a plain lane no supervisor runs that has an unread
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
   orphaned never writes beside the relaunched one.
 

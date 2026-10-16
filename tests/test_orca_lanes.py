@@ -366,6 +366,31 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
 
 
+def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent_is_stopped(lab, monkeypatch):
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_UNREADABLE", "1")  # the worker runs, but no answer names it
+    result = lab.start("--kind", "investigate")
+    assert result.returncode == 1 and "no dispatch names a worker" in result.stderr
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert data_of(lab, lane, "lane.refused").get("unfenced") is True and lab.status(lane) == "failed"
+    worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
+    assert worktree.is_dir() and worker_running(lab)
+
+    # A missing dispatch is not nothing to stop: the retire refuses, and removes nothing.
+    monkeypatch.delenv("FAKE_ORCA_START_UNREADABLE")
+    before = len(orca_calls(lab))
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
+    assert worktree.is_dir() and lab.status(lane) == "failed" and len(orca_calls(lab)) == before
+
+    (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]  # the owner finds and stops it
+    stop = ["orca-ide", "orchestration", "worker-stop", "--dispatch", left, "--json"]
+    assert subprocess.run(stop, capture_output=True).returncode == 0
+    lab.wait(lambda: not worker_running(lab), what="the worker to stop")
+    assert steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired" and not worktree.exists()
+
+
 def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
     secret = lab.tmp / "body"
     secret.write_text("done\n" + "ghp_" + "A1b2" * 9)  # the line break must not hide it from the scrub

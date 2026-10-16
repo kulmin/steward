@@ -5,12 +5,17 @@ Lane messages are events. The supervisor tees the agent's output to `<lane>.log`
 records the agent's session, and when the agent exits it relaunches the agent resumed in that session with
 every unread reply and message on stdin, or writes `lane.exited`. `lane reply` and `lane send` take the same
 lane lock, so a reply is never lost between the two; after `lane.exited` they start a new supervisor.
+
+The supervisor runs as the owner, outside the agent's sandbox, so it launches only this host's launch record,
+which `lane start` writes to machine-local state no lane may write. The log's `lane.started` names the same
+argv and worktree, but a Codex lane may write the log, so a later one it forged never steers a launch.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +41,7 @@ from steward.lanes import Lane
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
 
 
 def launch_args(
@@ -90,6 +96,36 @@ def launch_args(
         "sandbox_workspace_write.network_access=true",
     ]
     return argv + list(config.codex_args)
+
+
+def resumable(session: object) -> bool:
+    """Whether `session` (from a `lane.session` the lane may have written) can name the session to resume."""
+    return isinstance(session, str) and SESSION.fullmatch(session) is not None
+
+
+def launch_path(root: Path, lane: str, environ: Mapping[str, str]) -> Path:
+    """This host's launch record of a lane: beside the lane locks, outside every sandbox's writable roots."""
+    return lanes.state_dir(root, environ) / f"{lane}.launch.json"
+
+
+def record_launch(
+    root: Path, lane: str, environ: Mapping[str, str], *, agent: str, argv: list[str], worktree: Path
+) -> None:
+    """Write the lane's launch record once, at `lane start`; every launch of its agent reads only this."""
+    path = launch_path(root, lane, environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        json.dump({"agent": agent, "argv": argv, "worktree": str(worktree)}, file)
+
+
+def launch(root: Path, lane: str, environ: Mapping[str, str]) -> dict:
+    """The lane's launch record: its agent, argv and worktree, as `lane start` wrote them on this host."""
+    try:
+        record = json.loads(launch_path(root, lane, environ).read_text())
+    except (OSError, ValueError):
+        raise Refused(f"lane {lane} has no launch record on this host, so nothing launches it here") from None
+    return record
 
 
 def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
@@ -157,7 +193,7 @@ class PlainBackend(DispatchBackend):
                 )
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
-            if state.exited and not state.session:
+            if state.exited and not resumable(state.session):
                 raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
             if state.exited:
@@ -217,7 +253,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         "supervise",
     ]
     supervise += [lane, "--relaunch"] if relaunch else [lane]
-    worktree = Path(lanes.read(root, lane, environ).started["worktree"])
+    worktree = Path(launch(root, lane, environ)["worktree"])
     log = log_path(root, lane, environ)
     command = tmux(environ)
     if command:
@@ -274,8 +310,8 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
 def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool, output) -> int:
     by = lanes.actor(lane)
     state = lanes.read(root, lane, environ)
-    started = state.started
-    agent, argv = started["agent"], json.loads(blobs.get(root, started["argv"]))
+    started, record = state.started, launch(root, lane, environ)
+    agent, argv, worktree = record["agent"], record["argv"], record["worktree"]
     if relaunch:
         with lanes.locked(root, lane, environ):
             state = lanes.read(root, lane, environ)
@@ -288,13 +324,13 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
         if agent == "claude":
             lanes.append(root, lane, "lane.session", {"session": started["session"]}, environ, by=by)
     while True:
-        code = _run(root, lane, agent, argv, stdin, environ, output)
+        code = _run(root, lane, agent, argv, worktree, stdin, environ, output)
         with lanes.locked(root, lane, environ):
             state = lanes.read(root, lane, environ)
             stdin = _resume(root, state, environ, code=code)
         if stdin is None:
             return 0
-        argv = relaunch_args(agent, json.loads(blobs.get(root, started["argv"])), state.session)
+        argv = relaunch_args(agent, record["argv"], state.session)
 
 
 def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None) -> bytes | None:
@@ -309,7 +345,7 @@ def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | 
         reason = "nothing unread"
     elif not deliverable:
         reason = f"the agent did not act on its unread messages after {lanes.MAX_DELIVERIES} relaunches"
-    elif not state.session:
+    elif not resumable(state.session):
         reason = "no session to resume"
     if reason:
         lanes.append(root, state.id, "lane.exited", {"code": code, "reason": reason}, environ, by=by)
@@ -329,12 +365,12 @@ def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | 
     return ("\n\n".join(parts) + "\n").encode()
 
 
-def _run(root, lane, agent, argv, stdin: bytes, environ, output) -> int:
+def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) -> int:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
     a Codex session from its `thread.started` line."""
     child = subprocess.Popen(
         argv,
-        cwd=lanes.read(root, lane, environ).started["worktree"],
+        cwd=worktree,
         env=agent_env(root, lane, environ),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

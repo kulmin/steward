@@ -6,6 +6,9 @@ the coordinator's Orca mailbox that is none of these. The Orca backend first pul
 earlier delivery holds, and stays pending until `inbox drain --ack <delivery>` acknowledges it
 (`inbox.acked`): the coordinator acknowledges only what it processed, so a delivery that lands meanwhile is
 drained again. Delivery is at least once; the coordinator skips a delivery id it has already handled.
+
+A long text is a blob, which syncs apart from its event: a delivery naming one not here yet is held back, so
+the coordinator never acknowledges it unread, and printed by a later drain once it arrived.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, environment, events, lanecmd, lanes, plain, watch
+from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, plain, watch
 from steward.dispatch import Refused
 from steward.project import resolve
 
@@ -71,9 +74,15 @@ def run(args: argparse.Namespace) -> int:
         print(f"steward inbox {args.action}: {error}", file=sys.stderr)
         return 1
     for data, entries in pending:
+        try:
+            described = [_describe(root, row) for row in entries]
+        except (blobs.BlobError, OSError) as error:
+            held = f"{data['id']} held back until its blob syncs (drain again)"
+            print(f"steward inbox {args.action}: {held}: {error}", file=sys.stderr)
+            continue
         print(f"DELIVERY {data['id']} {data.get('text', '')}")
-        for row in entries:
-            print("  " + "\n    ".join(_describe(root, row).splitlines()))
+        for text in described:
+            print("  " + "\n    ".join(text.splitlines()))
     return 0
 
 

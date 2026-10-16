@@ -17,7 +17,7 @@ import sys
 import zoneinfo
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, plain
+from steward import blobs, cache, clock, config, events, lanecmd, lanes, log, plain
 from steward.dispatch import Refused
 from steward.lanes import as_text
 from steward.project import resolve
@@ -69,7 +69,10 @@ def run(args: argparse.Namespace) -> int:
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
-                question = " ".join(plain.text_of(root, data.get("question")).split())
+                try:
+                    question = " ".join(plain.text_of(root, data.get("question")).split())
+                except (blobs.BlobError, OSError):  # a blob syncs apart from its event
+                    question = "(its text is in a blob not readable here yet)"
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
     sections = {
         "Live lanes": live,

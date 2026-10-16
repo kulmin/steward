@@ -12,7 +12,8 @@ Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo n
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
 FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
-`--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without a `runId`.
+`--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without a `runId`, and
+FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
 FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
 """
 
@@ -218,6 +219,9 @@ def worker_start(argv, args):
         failed = fixture("worker-start-failed")["result"]
         failed |= {"runId": RUN, "taskId": args["task"], "dispatchId": dispatch}
         emit({"id": "fake", "ok": True, "result": failed}, 1)
+    if os.environ.get("FAKE_ORCA_START_UNREADABLE"):
+        print("orca-ide: lost the connection to the app")
+        sys.exit(1)
     if os.environ.get("FAKE_ORCA_START_MALFORMED"):
         ok({key: value for key, value in result.items() if key != "runId"})
     ok(result)

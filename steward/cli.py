@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from steward import __version__, blobs, cache, doctor, init, log
+from steward import __version__, blobs, cache, doctor, init, lanecmd, log
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,7 @@ COMMANDS: list[Command] = [
     Command("note", log.NOTE_HELP, log.configure_note, log.run_note),
     Command("cache", cache.HELP, cache.configure, cache.run),
     Command("blob", blobs.HELP, blobs.configure, blobs.run),
+    Command("lane", lanecmd.HELP, lanecmd.configure, lanecmd.run),
 ]
 
 

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
-from steward import environment, orca
+from steward import environment, lanes, orca
 from steward.config import ConfigError, load
 from steward.project import ProjectError, resolve
 
@@ -41,7 +43,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     git = _git_version()
     check("git", "OK" if git else "FAIL", git or "git is not on PATH")
 
-    project = config = None
+    project = config = lane = None
     try:
         resolution = resolve(flag, environ, cwd)
         project = {"root": str(resolution.root), "source": resolution.source}
@@ -49,6 +51,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("project", "OK", f"{resolution.root} (from {resolution.source})")
         for key in config.unknown_keys:
             check("project", "WARN", f"project.toml: unknown key {key}")
+        with contextlib.suppress(OSError, sqlite3.Error):  # an unreadable cache only hides the lane
+            lane = lanes.at(resolution.root, cwd, environ)
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 
@@ -62,7 +66,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("orca.in_terminal", "OK", "yes" if in_terminal else "no")
     agent = environment.agent(environ)
     check("agent", "OK", agent)
-    role, why = environment.role(environ, cwd, config.root if config else None)
+    role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
     check("backend", "OK", f"{chosen} ({reason})")
 

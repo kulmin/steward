@@ -1,0 +1,545 @@
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+from pathlib import Path
+
+import pytest
+from helpers import steward
+from lanefixtures import RULE, build, git
+
+from steward import blobs, dispatch, lanes, process
+
+HAS_TMUX = shutil.which("tmux") is not None
+
+
+@pytest.fixture
+def lab(project, tmp_path, fake_bin, monkeypatch):
+    lab = build(project, tmp_path, fake_bin, monkeypatch)
+    # A private tmux server per test, never the owner's; background lanes when STEWARD_TMUX names nothing.
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
+    yield lab
+    for event in lab.events():
+        if event["kind"] == "lane.supervisor":
+            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
+    if HAS_TMUX:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def use_tmux(monkeypatch, lab, server_env=None):
+    """Lanes go through tmux; the server starts first, with `server_env` in its global environment."""
+    if not HAS_TMUX:
+        pytest.skip("tmux is not on PATH")
+    monkeypatch.delenv("STEWARD_TMUX")
+    env = {**os.environ, **(server_env or {})}
+    subprocess.run(["tmux", "new-session", "-d", "-s", "keepalive"], check=True, env=env)
+
+
+@pytest.mark.parametrize("launch", ["background", "tmux"])
+def test_a_lane_round_trip(lab, monkeypatch, launch):
+    # Inherited Orca and agent variables never reach setup or the agent, whether steward or the tmux server
+    # has them, and a tmux server started with other XDG directories never splits the lane's paths.
+    setup_env = lab.tmp / "setup-env"
+    lab.configure(author=["touch-it-move-it", "second"], backend="plain", setup=f"env > {setup_env}")
+    (lab.root / "rules" / "second.md").write_text("Second rule, verbatim.\n  ")
+    if launch == "tmux":
+        stale = {name: str(lab.tmp / "stale" / name) for name in ("XDG_DATA_HOME", "XDG_STATE_HOME")}
+        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1", **stale})
+    go = lab.tmp / "go"
+    lab.set_behaviour(
+        f"""
+        while [ ! -e {go} ]; do sleep 0.05; done
+        steward lane heartbeat --phase implementing
+        steward lane ask --question "Which way?" --options left,right --wait 30 > {lab.tmp}/answer
+        steward lane done --outcome succeeded --body "did it"
+        """
+    )
+    orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1", "CLAUDECODE": "1"}
+    lane = lab.started("--kind", "author", "--issue", "4", spec="Build the thing.\n", env=orca)
+    assert lane.startswith("lane_")
+    assert lab.status(lane) == "starting"
+
+    go.touch()
+    lab.wait_kind(lane, "lane.ask")
+    assert lab.status(lane) == "asked"
+    reply = steward("lane", "reply", lane, "--body", "left", cwd=lab.root)
+    assert reply.returncode == 0, reply.stderr
+    lab.wait_kind(lane, "lane.done")
+    assert lab.status(lane) == "done"
+
+    kinds = [
+        kind
+        for kind in lab.kinds(lane)
+        if kind in ("lane.started", "lane.heartbeat", "lane.ask", "lane.reply", "lane.done")
+    ]
+    assert kinds == ["lane.started", "lane.heartbeat", "lane.ask", "lane.reply", "lane.done"]
+    ask_id = next(event["id"] for event in lab.events(lane) if event["kind"] == "lane.ask")
+    assert (lab.tmp / "answer").read_text() == f"{ask_id}\nleft\n"
+
+    call = lab.call(1)
+    assert not [name for name in call["env"] if name.startswith("ORCA_") or name == "CLAUDECODE"]
+    setup_names = [line.partition("=")[0] for line in setup_env.read_text().splitlines()]
+    assert "PATH" in setup_names and not [
+        name for name in setup_names if name.startswith(("ORCA_", "CLAUDECODE"))
+    ]
+    assert (call["env"]["STEWARD_LANE"], call["env"]["STEWARD_PROJECT"]) == (lane, str(lab.root))
+    started = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+    supervisor = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
+    assert supervisor["via"] == launch
+    worktree = started["worktree"]
+    assert call["cwd"] == worktree
+    argv = call["argv"]
+    assert argv[:3] == ["-p", "--permission-mode", "dontAsk"] and "bypassPermissions" not in argv
+    assert argv[argv.index("--setting-sources") + 1] == ""  # a checkout's .claude/settings.json never loads
+    assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep"
+    assert argv[argv.index("--session-id") + 1] == started["session"]
+    mcp = argv[argv.index("--mcp-config") + 1]
+    assert "--strict-mcp-config" in argv and json.loads(Path(mcp).read_text()) == {"mcpServers": {}}
+    assert git("status", "--porcelain", cwd=worktree) == ""  # the repo's own .steward/mcp.json untouched
+
+    # The brief: the preamble, the contract, the brief and the author's snippets, verbatim and in order.
+    stdin = call["stdin"]
+    assert stdin.startswith(f"# Steward lane {lane}\n")
+    parts = [dispatch.CONTRACT, "Build the thing.\n", RULE, "Second rule, verbatim.\n  "]
+    positions = [stdin.index(part) for part in parts]
+    assert positions == sorted(positions) and stdin.endswith(parts[-1])
+    assert [rule["name"] for rule in started["rules"]] == ["touch-it-move-it", "second"]
+    assert blobs.get(lab.root, started["rules"][0]["blob"]).decode() == RULE
+    assert blobs.get(lab.root, started["brief"]).decode() == stdin
+
+
+def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
+    lab.configure(author=["touch-it-move-it", "absent"])
+    result = lab.start("--kind", "author")
+    assert result.returncode == 1 and "absent" in result.stderr
+    assert lab.events() == []
+    assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+    assert lab.call(1) is None
+
+
+def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.exited")
+    asking = subprocess.Popen(
+        ["steward", "lane", "ask", "--question", "ok?", "--wait", "60"],
+        stdout=subprocess.PIPE,
+        text=True,
+        env=lab.agent_env(lane),
+    )
+    assert select.select([asking.stdout], [], [], 10)[0], "no ask id before the wait"
+    ask_id = asking.stdout.readline().strip()
+    asking.kill()  # the agent's harness kills the tool call during the wait
+    asking.wait()
+    assert [event["id"] for event in lab.events(lane) if event["kind"] == "lane.ask"] == [ask_id]
+
+    waited = steward("lane", "ask", "--resume", ask_id, "--wait", "0", env=lab.lane_env(lane))
+    assert (waited.returncode, waited.stdout) == (3, "")
+    assert steward("lane", "reply", lane, "--body", "yes", cwd=lab.root).returncode == 0
+    assert steward("lane", "check", env=lab.lane_env(lane)).stdout == f"reply to {ask_id}: yes\n"
+    assert steward("lane", "check", env=lab.lane_env(lane)).stdout == ""  # read once
+    resumed = steward("lane", "ask", "--resume", ask_id, env=lab.lane_env(lane))
+    assert (resumed.returncode, resumed.stdout) == (0, "yes\n")
+    assert lab.kinds(lane).count("lane.ask") == 1
+    again = steward("lane", "reply", lane, "--ask", ask_id, "--body", "no", cwd=lab.root)
+    assert again.returncode == 1 and lab.kinds(lane).count("lane.reply") == 1
+
+
+def test_the_default_wait_is_per_agent(lab):
+    # Below each agent's tool timeout: 5 s for Codex, 90 s for Claude (DESIGN §2).
+    codex, claude = (
+        lab.started("--kind", "investigate", "--agent", "codex"),
+        lab.started("--kind", "investigate"),
+    )
+    for lane in (codex, claude):
+        lab.wait_kind(lane, "lane.exited")
+    waiting = {
+        lane: subprocess.Popen(
+            ["steward", "lane", "ask", "--question", "q"],
+            stdout=subprocess.PIPE,
+            text=True,
+            env=lab.agent_env(lane),
+        )
+        for lane in (codex, claude)
+    }
+    assert waiting[codex].wait(timeout=20) == 3
+    assert waiting[claude].poll() is None  # still waiting, past Codex's 5 s
+    assert steward("lane", "reply", claude, "--body", "late", cwd=lab.root).returncode == 0
+    assert waiting[claude].wait(timeout=20) == 0
+    assert waiting[claude].stdout.read().splitlines()[1:] == ["late"]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab, monkeypatch, agent):
+    if agent == "codex":
+        use_tmux(monkeypatch, lab)  # only the supervisor sees Codex's thread id on the tmux path
+    lab.set_behaviour(
+        """
+        if [ "$1" = 1 ]; then
+            [ "$2" = codex ] && echo '{"type":"thread.started","thread_id":"thread-42"}'
+            steward lane ask --question "ok?" --wait 0
+            exit 0
+        fi
+        steward lane heartbeat --phase resumed
+        """
+    )
+    lane = lab.started("--kind", "author", "--agent", agent)
+    lab.wait_kind(lane, "lane.exited")
+    assert lab.status(lane) == "asked"
+    assert steward("lane", "reply", lane, "--body", "go ahead", cwd=lab.root).returncode == 0
+    lab.wait_kind(lane, "lane.heartbeat")
+
+    kinds = lab.kinds(lane)
+    assert kinds.count("lane.ask") == 1
+    tail = [kind for kind in kinds if kind in ("lane.ask", "lane.exited", "lane.reply", "lane.resumed")]
+    assert tail[:4] == ["lane.ask", "lane.exited", "lane.reply", "lane.resumed"]
+    session = [event["data"]["session"] for event in lab.events(lane) if event["kind"] == "lane.session"]
+    launch, relaunch = lab.call(1)["argv"], lab.call(2)["argv"]
+    if agent == "claude":
+        index = launch.index("--session-id")
+        assert session == [launch[index + 1]]
+        assert relaunch == launch[:index] + launch[index + 2 :] + ["--resume", session[0]]
+    else:
+        assert session == ["thread-42"]
+        assert "--ignore-user-config" in launch and not [arg for arg in launch if "mcp_servers" in arg]
+        # The shared repo's config and hooks are never writable to the lane, only what a commit writes.
+        writable = [launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"]
+        common = str(lab.source / ".git")
+        assert common not in writable and f"{common}/objects" in writable and f"{common}/refs" in writable
+        assert relaunch == [*launch, "resume", "thread-42", "-"]
+    assert "go ahead" in lab.call(2)["stdin"]
+
+
+def test_a_reply_written_while_the_agent_is_still_exiting_is_delivered_by_its_supervisor(lab):
+    release = lab.tmp / "release"
+    lab.set_behaviour(
+        f"""
+        if [ "$1" = 1 ]; then
+            steward lane ask --question "ok?" --wait 0
+            while [ ! -e {release} ]; do sleep 0.05; done
+            exit 0
+        fi
+        steward lane heartbeat --phase resumed
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.ask")
+    assert steward("lane", "reply", lane, "--body", "while exiting", cwd=lab.root).returncode == 0
+    release.touch()
+    lab.wait_kind(lane, "lane.heartbeat")
+    kinds = lab.kinds(lane)
+    assert "lane.exited" not in kinds[: kinds.index("lane.resumed")]
+    assert "while exiting" in lab.call(2)["stdin"]
+
+
+def test_a_message_to_an_exited_lane_relaunches_it_and_a_settled_lane_refuses_one(lab):
+    lab.set_behaviour(
+        """
+        [ "$1" = 2 ] && steward lane done --outcome succeeded --body "read it"
+        exit 0
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    sent = steward("lane", "send", lane, "--body", "also do this", cwd=lab.root)
+    assert sent.returncode == 0, sent.stderr
+    lab.wait_kind(lane, "lane.exited", count=2)
+    assert "also do this" in lab.call(2)["stdin"]
+    assert lab.status(lane) == "done"
+
+    late = steward("lane", "send", lane, "--body", "one more", cwd=lab.root)
+    assert late.returncode == 1 and "done" in late.stderr
+    assert lab.kinds(lane).count("lane.message") == 1
+    assert lab.call(3) is None
+    retried = steward("lane", "done", "--outcome", "failed", "--body", "retry", env=lab.lane_env(lane))
+    assert retried.returncode == 1 and lab.kinds(lane).count("lane.done") == 1
+
+
+def test_a_lane_that_reported_done_is_not_relaunched_for_a_message_it_left_unread(lab):
+    go = lab.tmp / "go"
+    lab.set_behaviour(
+        f"""
+        while [ ! -e {go} ]; do sleep 0.05; done
+        steward lane done --outcome succeeded --body "finished without checking"
+        """
+    )
+    lane = lab.started("--kind", "author")
+    assert steward("lane", "send", lane, "--body", "too late", cwd=lab.root).returncode == 0
+    go.touch()
+    lab.wait_kind(lane, "lane.exited")
+    assert lab.call(2) is None and "lane.resumed" not in lab.kinds(lane)
+
+
+def test_a_delivery_the_relaunched_agent_never_acted_on_is_delivered_again(lab):
+    # The relaunch crashes before any lane command, so the reply on its stdin may be lost: deliver it again.
+    lab.set_behaviour(
+        """
+        case "$1" in
+            1) steward lane ask --question "ok?" --wait 0 ;;
+            2) exit 1 ;;
+            *) steward lane heartbeat --phase resumed ;;
+        esac
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    assert steward("lane", "reply", lane, "--body", "again", cwd=lab.root).returncode == 0
+    lab.wait_kind(lane, "lane.heartbeat")
+    assert "again" in lab.call(2)["stdin"] and "again" in lab.call(3)["stdin"]
+    lab.wait_kind(lane, "lane.exited", count=2)
+    assert lab.call(4) is None
+
+
+def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_times(lab):
+    lab.set_behaviour(
+        """
+        [ "$1" = 1 ] && steward lane ask --question "ok?" --wait 0 && exit 0
+        exit 1
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    assert steward("lane", "reply", lane, "--body", "again", cwd=lab.root).returncode == 0
+    lab.wait_kind(lane, "lane.exited", count=2)
+    assert all("again" in lab.call(number)["stdin"] for number in (2, 3, 4)) and lab.call(5) is None
+    exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
+    assert exited["code"] == 1 and "did not act on its unread messages" in exited["reason"]
+
+
+def test_status_runs_on_a_heartbeat_and_a_new_supervisor_clears_exited():
+    # `lane list` shows a heartbeating lane as running, and a relaunched lane is not relaunched again.
+    kinds = ["lane.started", "lane.supervisor", "lane.heartbeat", "lane.exited", "lane.supervisor"]
+    rows = [{"id": f"e{index}", "kind": kind, "data": "{}"} for index, kind in enumerate(kinds)]
+    assert lanes.fold(rows[:3]).status == "running"
+    assert lanes.fold(rows[:4]).exited and not lanes.fold(rows).exited
+
+
+def worktree_of(lab, lane):
+    return next(event["data"]["worktree"] for event in lab.events(lane) if event["kind"] == "lane.started")
+
+
+def test_a_failing_setup_refuses_the_start_and_leaves_nothing_behind(lab):
+    lab.configure(setup="echo setup broke; exit 4")
+    result = lab.start("--kind", "author", "--branch", "fix-it")
+    assert result.returncode == 1
+    (event,) = lab.events()
+    lane = event["subject"].removeprefix("lane:")
+    assert lane.startswith("lane_") and lane in result.stderr
+    assert event["kind"] == "lane.setup_failed" and event["data"]["code"] == 4
+    assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
+    assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
+    assert git("branch", "--list", "fix-it", cwd=lab.source) == ""
+    assert lab.call(1) is None
+
+
+def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
+    head = git("rev-parse", "feature", cwd=lab.seed)
+    no_head = lab.start("--kind", "gate", "--pr", "7")
+    assert no_head.returncode == 2 and lab.events() == []
+
+    stale = git("rev-parse", "main", cwd=lab.seed)
+    wrong = lab.start("--kind", "gate", "--pr", "7", "--head", stale)
+    assert wrong.returncode == 1 and head in wrong.stderr
+    (refused,) = lab.events()
+    assert refused["kind"] == "lane.refused" and refused["subject"].startswith("lane:lane_")
+
+    lane = lab.started("--kind", "gate", "--pr", "7", "--head", head)
+    assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == head
+
+
+@pytest.mark.parametrize("setup", ["echo changed > README", "git checkout --quiet --detach HEAD^"])
+def test_a_gate_whose_setup_changes_its_checkout_refuses(lab, setup):
+    lab.configure(setup=setup)
+    head = git("rev-parse", "feature", cwd=lab.seed)
+    result = lab.start("--kind", "gate", "--pr", "7", "--head", head)
+    assert result.returncode == 1 and "setup changed the checkout" in result.stderr
+    assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
+
+
+def test_an_author_branches_from_the_remote_default_branch_not_the_stale_checkout(lab):
+    stale = git("rev-parse", "HEAD", cwd=lab.source)
+    git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)
+    git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    git("commit", "--quiet", "--allow-empty", "-m", "newer main", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    fresh = git("rev-parse", "main", cwd=lab.seed)
+    assert fresh != stale
+
+    lane = lab.started("--kind", "author", "--branch", "new-work")
+    worktree = worktree_of(lab, lane)
+    assert git("rev-parse", "HEAD", cwd=worktree) == fresh
+    assert git("branch", "--show-current", cwd=worktree) == "new-work"
+
+
+def test_an_author_never_resets_an_existing_branch(lab):
+    git("checkout", "--quiet", "-b", "taken", cwd=lab.source)
+    git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
+    local = git("rev-parse", "HEAD", cwd=lab.source)
+    git("checkout", "--quiet", "main", cwd=lab.source)
+    result = lab.start("--kind", "author", "--branch", "taken")
+    assert result.returncode == 1 and "taken" in result.stderr
+    assert git("rev-parse", "taken", cwd=lab.source) == local
+
+
+def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
+    before = git("rev-parse", "feature", cwd=lab.seed)
+    git("config", "remote.pushDefault", "elsewhere", cwd=lab.source)  # a bare `git push` still goes to origin
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m "fix round" && git push --quiet
+        steward lane done --outcome succeeded --body pushed
+        """
+    )
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.done")
+    worktree = worktree_of(lab, lane)
+    assert git("branch", "--show-current", cwd=worktree) == "feature"
+    after = git("rev-parse", "refs/heads/feature", cwd=lab.origin)
+    assert git("rev-parse", f"{after}^", cwd=lab.origin) == before
+
+    # GitHub moves the PR's ref to the pushed head. The branch is still checked out in that kept worktree, so
+    # a second fix round refuses and names it.
+    git("update-ref", "refs/pull/7/head", after, cwd=lab.origin)
+    again = lab.start("--kind", "author", "--pr", "7")
+    assert again.returncode == 1 and worktree in again.stderr
+
+
+@pytest.mark.parametrize("local", ["behind", "ahead"])
+def test_a_fix_round_fast_forwards_a_stale_local_pr_branch_and_never_resets_one_ahead(lab, local):
+    tip = git("rev-parse", "feature", cwd=lab.seed)
+    git("branch", "feature", "main", cwd=lab.source)  # an older local copy of the PR branch
+    if local == "ahead":
+        git("checkout", "--quiet", "feature", cwd=lab.source)
+        git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
+        git("checkout", "--quiet", "main", cwd=lab.source)
+    before = git("rev-parse", "feature", cwd=lab.source)
+    result = lab.start("--kind", "author", "--pr", "7")
+    if local == "behind":
+        assert result.returncode == 0, result.stderr
+        assert git("rev-parse", "HEAD", cwd=worktree_of(lab, result.stdout.strip())) == tip
+    else:
+        assert result.returncode == 1 and "feature" in result.stderr
+        assert git("rev-parse", "feature", cwd=lab.source) == before
+
+
+def test_without_agent_the_lane_uses_dispatch_agent_not_the_coordinators(lab):
+    lab.configure(agent="codex")
+    lane = lab.started("--kind", "investigate", env={"CLAUDECODE": "1"})
+    lab.wait_kind(lane, "lane.exited")
+    assert lab.call(1)["argv"][:3] == ["exec", "--json", "--ignore-user-config"]
+
+
+def test_the_expectation_is_due_after_due_or_the_kinds_default(lab):
+    clock = {"STEWARD_CLOCK": "2026-10-16T10:00:00Z"}
+    given = lab.started("--kind", "author", "--due", "30m", env=clock)
+    default = lab.started(
+        "--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed), env=clock
+    )
+    due = {
+        event["data"]["lane"]: event["data"]["due_at"]
+        for event in lab.events()
+        if event["kind"] == "expect.added"
+    }
+    assert due == {given: "2026-10-16T10:30:00.000Z", default: "2026-10-16T11:00:00.000Z"}
+
+
+def test_orca_chosen_by_auto_refuses_until_its_backend_lands(lab):
+    in_orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
+    result = lab.start("--kind", "author", env=in_orca)
+    assert result.returncode == 1 and 'dispatch.backend = "plain"' in result.stderr
+    assert lab.events() == []
+
+
+def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
+    lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
+    lane = lab.started("--kind", "author")
+    lab.wait(lambda: lab.call(1), what="the agent")
+    (supervisor,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
+    assert os.getpgid(supervisor["pid"]) != os.getpgrp()  # its own group: stopping it never hits ours
+    worktree = worktree_of(lab, lane)
+    lab.wait(lambda: os.path.exists(f"{worktree}/notes.txt"), what="the draft")
+
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and "uncommitted" in kept.stderr
+    assert not process.alive(supervisor["pid"], supervisor["pid_start"])
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree)
+
+    os.remove(f"{worktree}/notes.txt")
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired" and not os.path.exists(worktree)
+
+
+def test_retire_keeps_a_worktree_with_unpushed_commits(lab):
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and "1 commits are not pushed" in kept.stderr
+    assert os.path.isdir(worktree_of(lab, lane))
+
+
+@pytest.mark.parametrize("plant", ["pointer", "fsmonitor"])
+def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
+    # The coordinator's git runs as the owner, outside any agent sandbox: a redirected .git pointer is
+    # refused, and an fsmonitor (or a hook) set in the repo's config never runs.
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
+    planted = lab.tmp / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    if plant == "pointer":
+        fake = lab.tmp / "fake.git"
+        git("init", "--quiet", "--bare", str(fake), cwd=lab.tmp)
+        git("config", "core.fsmonitor", str(planted), cwd=fake)
+        Path(worktree, ".git").write_text(f"gitdir: {fake}\n")
+    else:
+        git("config", "core.fsmonitor", str(planted), cwd=lab.source)
+    result = steward("lane", "retire", lane, cwd=lab.root)
+    assert not marker.exists()
+    if plant == "pointer":
+        assert result.returncode == 1 and "inspect it by hand" in result.stderr
+        assert os.path.isdir(worktree)
+
+
+def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    lab.wait(lambda: lab.call(1), what="the agent")
+    (supervisor,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
+    os.kill(supervisor["pid"], signal.SIGKILL)  # the agent lives on, orphaned, in the supervisor's group
+    lab.wait(lambda: not process.alive(supervisor["pid"], supervisor["pid_start"]), what="the supervisor")
+    assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 0
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 1
+
+
+def test_a_message_to_a_lane_that_never_had_a_session_is_refused(lab):
+    lane = lab.started("--kind", "author", "--agent", "codex")  # exits before any thread.started
+    lab.wait_kind(lane, "lane.exited")
+    sent = steward("lane", "send", lane, "--body", "lost?", cwd=lab.root)
+    assert sent.returncode == 1 and "session" in sent.stderr and "lane.message" not in lab.kinds(lane)
+
+
+def test_a_recorded_pid_whose_start_time_differs_is_never_signalled(lab):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    stranger = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        forged = {"pid": stranger.pid, "pid_start": "1"}
+        lanes.append(lab.root, lane, "lane.supervisor", forged, os.environ, by="root")
+        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+        assert stranger.poll() is None
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def test_doctor_recognises_a_lane_by_its_worktree(lab):
+    lane = lab.started("--kind", "author")
+    result = steward("doctor", "--json", "--project", str(lab.root), cwd=worktree_of(lab, lane))
+    assert json.loads(result.stdout)["role"] == "lane"

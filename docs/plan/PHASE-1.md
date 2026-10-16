@@ -180,16 +180,16 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     starts, with the agent's scrubbed environment (no `ORCA_*`). A failure refuses the start, writes
     `lane.setup_failed` with the output as a blob, and removes the worktree;
   - the agent, with the narrowest permissions that still run headless: `claude -p --permission-mode dontAsk
-    --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>/.steward/mcp.json
-    --strict-mcp-config --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
+    --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>.mcp.json
+    --strict-mcp-config --setting-sources "" --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
     --ignore-user-config -m <model> -c model_reasoning_effort=<effort> -s workspace-write --add-dir
-    <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>
+    <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>/{objects,refs,logs} --add-dir <worktree git dir>
     -c sandbox_workspace_write.network_access=true` (`--ignore-user-config` skips `~/.codex/config.toml`,
     so neither its `[mcp_servers.*]` nor the MCP servers of the plugins it enables reach the lane; auth still
     comes from `CODEX_HOME`), with the brief on stdin, so the lane can run steward, git, the tests
     and `git push` unattended. `dontAsk` denies any tool outside the list instead of prompting; the default
     list (`Bash Read Edit Write Glob Grep`) lives in `project.toml` per lane kind. `lane start` generates the
-    per-role MCP config (`.steward/` goes into `.git/info/exclude`); in phase 1 it is empty for every role,
+    per-role MCP config next to the worktree, never in the checkout; in phase 1 it is empty for every role,
     and §7's renderer fills it in phase 1b without changing the flags (for Codex as `-c mcp_servers.…`
     overrides). The arguments are defaults that `project.toml` may override. `--agent` defaults to
     `dispatch.agent` in `project.toml` (default `claude`), never to the agent the coordinator runs in;
@@ -197,10 +197,11 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     `steward-<lane>` when tmux exists, else as a background process; either way it tees the agent's stdout to
     `<lane>.log` next to the worktree. Steward records the supervisor's PID with its start time and checks
     both before every liveness check or signal, so a reused PID is never taken for the lane.
-    `STEWARD_PROJECT` and `STEWARD_LANE` are passed to tmux with `-e`. Because
-    `-e` can only add variables and a new tmux session inherits the tmux server's global environment
-    (which holds `ORCA_*` when the first lane was started from an Orca terminal), the agent command itself
-    is wrapped in `env -u <name> …` for every `ORCA_*` name in steward's and the tmux server's environment;
+    The tmux session gets the background path's environment (the coordinator's, scrubbed, plus
+    `STEWARD_PROJECT` and `STEWARD_LANE`) with `-e`, so a tmux server started earlier with another `HOME`,
+    `XDG_*` or agent auth never splits the lane's lock, cache or log paths. Because the session still inherits
+    the rest of the server's global environment (which holds `ORCA_*` when the first lane was started from an
+    Orca terminal), the supervisor builds the agent's environment from its own minus every `ORCA_*` name;
   - the messages: events in steward's log;
   - the session: the supervisor writes `lane.session` with Claude's `--session-id` at launch, or with the
     `thread.started` id it reads from Codex's `--json` output on the tee, which `lane.started` cannot carry;
@@ -213,8 +214,8 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     supervisor that relaunches the lane the same way. A message is read once `lane ask`, `lane check` or a
     relaunch delivered it.
 - Coordinator commands: `steward lane start --kind author|gate|accept|investigate --repo <name>
-  [--issue N] [--pr N] [--head <sha>] [--base <ref>] [--due <duration>] [--agent claude|codex] [--model M]
-  --spec -` (`--pr` and `--head` are required with `--kind gate`), `lane list|show`, `lane send`, `lane reply`, `lane retire`.
+  [--issue N] [--pr N] [--head <sha>] [--base <ref>] [--branch <name>] [--due <duration>]
+  [--agent claude|codex] [--model M] [--effort E] --spec -` (`--pr` and `--head` are required with `--kind gate`), `lane list|show`, `lane send`, `lane reply`, `lane retire`.
 - Lane commands, run from inside the lane: `steward lane done --outcome succeeded|failed --body …`,
   `lane ask --question … [--options …] [--wait <s>]`, `lane ask --resume <id> [--wait <s>]`,
   `lane heartbeat --phase …`, `lane escalate`, `lane check`. `lane ask` prints the ask id first, flushed,
@@ -450,17 +451,10 @@ read-only cases, rendering against fixtures.
 ## Later
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
-- A fix-round author checks out the local PR branch, which may be stale after an earlier lane's push; use `git worktree add -B <b> <path> origin/<b>` after the fetch.
-- The environment scrub covers only `ORCA_*`; also unset `CLAUDECODE` and the Codex thread variables.
-- Codex writable roots lack `~/.local/state/steward` (heavy slots, possibly the lane lock); add it when `heavy` lands, and say where the lane lock lives.
+- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2).
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - A gate refused before dispatch can leave its Orca task and worktree behind; the worktree is removed only on a setup failure, so define the order of task creation and refusal cleanup.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
-- S4: the background (no tmux) supervisor inherits the coordinator's process group, so signalling its group on retire can kill the coordinator; start it in its own session and assert a different PGID.
-- S4: a reply or message piped to a relaunched agent is marked read on delivery and is lost if the agent crashes before acting on it; keep it unread until the agent acknowledges it, accepting duplicate delivery.
-- S4: a gate's `setup` that exits 0 after changing a tracked file leaves the agent reviewing a tree that differs from `<sha>`; refuse a gate whose worktree is dirty after setup.
 - S6: a killed supervisor can orphan a still-running agent, and the tick's relaunch then starts a second writer in the same worktree; end the whole process group or verify the agent is gone before relaunching.
 - S6: `STALL` applies only to `running` lanes, so a live agent that hangs before its first heartbeat stays `starting` forever; apply the threshold to `starting` lanes too.
-- S4: `--ignore-user-config` skips only `$CODEX_HOME/config.toml`, so a checkout's `.codex/config.toml` can still add MCP servers to a Codex lane; disable or isolate project config too, and test with a marker server declared in the repo.
 - S7: `dontAsk` denies `Skill`, which the default tool list omits, so after S7 a Claude lane cannot load `steward-lane` and a gate cannot run `/code-review`; add `Skill` to those lane kinds' lists (or inject the skill content) and cover the post-S7 gate path.
-- S4: a relaunch after `lane.exited` is unconditional, so a late `lane send` or unread message can resume a lane that already reported done; check the lane's status first and refuse terminal states (done, failed, stopped, retired).

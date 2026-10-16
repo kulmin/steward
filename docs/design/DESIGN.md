@@ -210,25 +210,42 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
   an author with `--pr N` (a fix round) checks out that PR's head branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
-  worktree); any other author fetches the remote's default branch (or `--base`) and puts the worktree on a
-  new `<branch>` at the fetched SHA, never at the local checkout's branch, which may be stale or on another
-  branch. Only the mechanism differs: plain creates the worktree there with `git worktree add -b <branch>
-  <path> <sha>`, and Orca, whose worktree already exists, runs `git checkout -b <branch> <sha>` inside it,
+  worktree). The branch is the one on `origin` whose tip is `refs/pull/N/head` (steward reads no GitHub API
+  for it); it is fetched, and a local branch of that name is fast-forwarded to it, or the start refuses when
+  the local branch has commits `origin` lacks. Any other author fetches the remote's default branch (or
+  `--base`) and puts the worktree on a new `<branch>` (`--branch`, default `steward/<lane id>`) at the
+  fetched SHA, never at the local checkout's branch, which may be stale or on another branch. Only the
+  mechanism differs: plain creates the worktree there with `git worktree add -b <branch> <path> <sha>`, and Orca, whose worktree already exists, runs `git checkout -b <branch> <sha>` inside it,
   so the lane never stays on Orca's own branch and base. Both refuse when `<branch>` already exists (it
   may hold a retired lane's or the owner's local commits), so neither backend ever resets a branch. Then
-  the repo's `setup` runs in the worktree, and a failure refuses the start and removes the worktree. Under
-  Orca the worktree is made with `orca-ide worktree create … --setup skip` and the agent is dispatched
-  into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked
+  the repo's `setup` runs in the worktree, and a failure refuses the start and removes the worktree (and
+  the branch the start created). A gate whose `setup` changed a tracked file or moved `HEAD` refuses the same
+  way, since its tree would no longer be `<sha>`. Under Orca the worktree is made with `orca-ide worktree create …
+  --setup skip` and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked
   tree.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
-  Claude launches with a generated per-role `--mcp-config <worktree>/.steward/mcp.json --strict-mcp-config`
-  and connectors off, and Codex with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
-  (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`. Disabling
-  servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
+  Claude launches with a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
+  the worktree, never in it, so it cannot change a tracked file or be committed),
+  connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
+  checked-out `.claude/settings.json` cannot add permissions or hooks (without the flag it loads, verified
+  with a marker `apiKeyHelper` on claude 2.1.296, 2026-10-16). Auth still comes from Claude's stored
+  credentials or `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, never from a settings file. Codex launches
+  with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
+  (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`; it also skips
+  a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
+  (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Because the user config is skipped, steward passes the model, the reasoning effort and the sandbox
+  Codex's writable roots are the worktree, `<project>/state`, `~/.cache/steward`, the repo's `.git/objects`,
+  `.git/refs` and `.git/logs` (what a commit and a push write), and the worktree's own git directory
+  (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
+  so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
+  Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
+  checkout or another lane. `lane retire` runs its git checks only after the lane stopped, only when the
+  worktree's `.git` pointer and `commondir` still lead into `src/<repo>`, and with fsmonitor and hooks off.
+  Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
+  `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
   it in phase 1b without changing the flags (Codex servers as `-c mcp_servers.<name>.…` overrides, which
   still load under `--ignore-user-config`, verified 2026-10-15).
@@ -259,12 +276,24 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   `lane reply` and `lane send` take the same lock: while the supervisor lives they only append, and the
   supervisor sees the event when the agent exits; once `lane.exited` is written they start a new
   supervisor that relaunches the lane the same way. A reply landing while the agent is still ending its
-  turn is therefore never lost. A message counts as read when `lane ask`, `lane check` or a relaunch's stdin
-  delivered it. `watch lanes` repeats the check on every tick, so a supervisor that was killed still leaves
-  no unread message behind. A plain lane in `asked` with no process is waiting for its reply, not dead.
+  turn is therefore never lost. A message counts as read when `lane ask` or `lane check` printed it, or when
+  a relaunch's stdin delivered it and the agent then ran a lane command of its own (`heartbeat`, `ask`,
+  `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
+  again, at most three times. A lane that is done, failed, stopped or retired is never relaunched, and
+  `lane reply` and `lane send` refuse it. The lane lock is machine-local
+  (`~/.local/state/steward/lanes/<project-id>/<lane>.lock`); the lane's own commands never take it, so it
+  needs no place in a Codex lane's writable roots. `watch lanes` repeats the check on every tick, so a
+  supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process is waiting for its reply, not dead.
+- **The agent's environment** (and `setup`'s) drops every `ORCA_*` variable and the agent markers
+  `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
+  inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
+  steward checkout's `bin/` first on `PATH`. A background supervisor starts in its own session, so stopping
+  its process group never reaches the coordinator.
 - **Process identity.** Steward records the supervisor's PID together with its start time
   (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
-  signal, so a reused PID is treated as gone and never signalled; stopping signals the supervisor's
+  signal, so a reused PID is treated as gone and never signalled. A supervisor that died while its group
+  lives on (an orphaned agent) is still stopped through the group, since a PID is never reused while a
+  process group of that number exists; stopping signals the supervisor's
   process group.
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
@@ -277,7 +306,7 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
 - **Known limits (phase 1).** These are the trust boundary of today's workflow, not new exposure, and the
   owner may tighten them later:
   - Lanes and the repo's `setup` run as the owner's user with no OS sandbox. A Claude lane's `Bash` entry is
-    unrestricted, and `setup` (for example `pnpm install`) runs the checked-out PR's lifecycle scripts. Today's
+    unrestricted (so, unlike a Codex lane, it can also change the repo's git config), and `setup` (for example `pnpm install`) runs the checked-out PR's lifecycle scripts. Today's
     Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's own lanes
     on private repos. Setup gets the same scrubbed environment as the agent (no `ORCA_*`); an OS sandbox is
     a later decision.
@@ -817,8 +846,8 @@ How to handle it flexible?"*
 4. **Agent configs are generated per launch** from catalog × project × role by
    `steward mcp render --agent claude|codex --role <r> --worktree <path>`. Lanes never inherit user-global
    servers:
-   - **Claude Code**: it writes `<worktree>/.steward/mcp.json` (listed in `.git/info/exclude`) and launches
-     with `--mcp-config <worktree>/.steward/mcp.json --strict-mcp-config`. It adds `--settings` carrying
+   - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
+     launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
      `allowedMcpServers` list equal to the role set, so nothing else can load.
    - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`

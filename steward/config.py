@@ -15,6 +15,9 @@ AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
 DEFAULT_ALLOWED_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep")
 DEFAULT_DUE = {"author": "4h", "gate": "1h", "accept": "2h", "investigate": "2h"}
+# Seconds `lane ask` waits for a reply, below each agent's default tool timeout (DESIGN §2).
+DEFAULT_ASK_WAIT = {"claude": 90, "codex": 5}
+DEFAULT_CODEX_EFFORT = "medium"
 
 # A repo or rule name becomes a path component (`src/<name>`, `rules/<name>.md`), so it can never climb out.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -45,6 +48,10 @@ class Config:
     agent: str
     claude_args: tuple[str, ...]
     codex_args: tuple[str, ...]
+    # Codex lanes skip the user config, so steward passes the model (empty: Codex's own default) and effort.
+    codex_model: str
+    codex_effort: str
+    ask_wait: dict[str, int]
     allowed_tools: dict[str, tuple[str, ...]]
     rules: dict[str, tuple[str, ...]]
     due: dict[str, int]
@@ -79,7 +86,7 @@ class _Table:
     def get(self, key: str, kind: type, default: object) -> object:
         self.seen.add(key)
         value = self.data.get(key, default)
-        if not isinstance(value, kind):
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
             raise self.error(key, f"must be a {kind.__name__}, not {type(value).__name__}")
         return value
 
@@ -154,6 +161,13 @@ def load(root: Path) -> Config:
     plain = top.table("plain")
     tables += [dispatch, plain]
     tools = plain.per_lane_kind("allowed_tools")
+    waits = plain.table("ask_wait")
+    tables.append(waits)
+    ask_wait = {}
+    for agent in AGENTS:
+        ask_wait[agent] = waits.get(agent, int, DEFAULT_ASK_WAIT[agent])
+        if ask_wait[agent] < 0:
+            raise waits.error(agent, f"must be 0 or more seconds, not {ask_wait[agent]}")
     rules = top.per_lane_kind("rules")
     for kind in LANE_KINDS:
         for name in rules.strings(kind):
@@ -175,6 +189,9 @@ def load(root: Path) -> Config:
         agent=dispatch.choice("agent", AGENTS, "claude"),
         claude_args=plain.strings("claude_args"),
         codex_args=plain.strings("codex_args"),
+        codex_model=plain.get("codex_model", str, ""),
+        codex_effort=plain.get("codex_effort", str, DEFAULT_CODEX_EFFORT),
+        ask_wait=ask_wait,
         allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
@@ -216,10 +233,16 @@ timezone = "{local_timezone()}"
 backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain
 agent = "claude"  # claude or codex, for lanes started without --agent
 
-# The plain backend's agent arguments.
+# The plain backend's agents. The *_args are appended to steward's own arguments for every lane.
 [plain]
 claude_args = []
 codex_args = []
+codex_model = ""  # Codex lanes skip ~/.codex/config.toml; empty uses Codex's built-in default model
+codex_effort = "{DEFAULT_CODEX_EFFORT}"
+
+[plain.ask_wait]  # seconds `steward lane ask` waits for a reply before it exits 3
+claude = {DEFAULT_ASK_WAIT["claude"]}
+codex = {DEFAULT_ASK_WAIT["codex"]}
 
 [plain.allowed_tools]  # Claude's --allowedTools per lane kind
 {per_kind["allowed_tools"]}

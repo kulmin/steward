@@ -86,12 +86,13 @@ def append(
     subject: str = "",
     data: dict | None = None,
     environ: Mapping[str, str],
+    inline: tuple[str, ...] = (),
 ) -> dict:
     """Append one event to this host's log and return it as written.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. String fields of `data` that would take the line past MAX_LINE
-    move to blobs, largest first, as `blob:<sha>`.
+    move to blobs, largest first, as `blob:<sha>`, except the `inline` ones, which readers use as they are.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")
@@ -110,7 +111,7 @@ def append(
         "data": dict(data or {}),
     }
     scrub.check("\n".join(_strings(event)))
-    _fit(root, event)
+    _fit(root, event, inline)
 
     directory = log_dir(root) / host
     directory.mkdir(parents=True, exist_ok=True)
@@ -171,10 +172,11 @@ def _encode(event: dict) -> bytes:
     return text.encode() + b"\n"
 
 
-def _fit(root: Path, event: dict) -> None:
+def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
     data = event["data"]
     movable = sorted(
-        (key for key, value in data.items() if isinstance(value, str)), key=lambda k: -len(data[k])
+        (key for key, value in data.items() if isinstance(value, str) and key not in inline),
+        key=lambda k: -len(data[k]),
     )
     for key in movable:
         if len(_encode(event)) <= MAX_LINE:

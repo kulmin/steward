@@ -1,0 +1,497 @@
+"""`steward lane …`: start, steer and retire lanes (the coordinator), and report from inside one (a lane)."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import time
+import uuid
+from collections.abc import Mapping
+from pathlib import Path
+
+from steward import blobs, cache, clock, config, dispatch, environment, events, lanes, plain, scrub
+from steward.config import ConfigError, parse_duration
+from steward.dispatch import Refused
+from steward.events import EventError
+from steward.project import ProjectError, resolve
+from steward.scrub import SecretError
+
+HELP = "start, steer and retire lanes, or report from inside one"
+ERRORS = (
+    Refused,
+    ProjectError,
+    ConfigError,
+    EventError,
+    SecretError,
+    blobs.BlobError,
+    OSError,
+    sqlite3.Error,
+)
+# Fields of lane.started that readers use as they are, so they never move to a blob.
+STARTED_INLINE = (
+    "lane",
+    "kind",
+    "repo",
+    "slug",
+    "head",
+    "base",
+    "branch",
+    "worktree",
+    "backend",
+    "agent",
+    "session",
+)
+NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
+
+
+class UsageError(ValueError):
+    """An argument is malformed or missing: exit 2, as argparse does."""
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+
+    def action(name: str, help: str, description: str | None = None) -> argparse.ArgumentParser:
+        return actions.add_parser(
+            name, parents=[global_options()], help=help, description=description or help[0].upper() + help[1:]
+        )
+
+    start = action(
+        "start",
+        "start a lane: worktree, setup, then the agent with the brief (coordinator)",
+        "Start a lane. Steward makes the lane id, prepares the worktree (a gate checks out exactly --head of "
+        "PR --pr; an author with --pr checks out the PR's branch; any other lane gets a new --branch at the "
+        "fetched --base), runs the repo's setup, and launches the agent with the project preamble, the lane "
+        "contract, the brief from --spec, and the rule snippets of the lane kind. It prints the lane id.",
+    )
+    start.add_argument("--kind", required=True, choices=config.LANE_KINDS)
+    start.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
+    start.add_argument("--issue", type=int, help="the issue the lane works on")
+    start.add_argument("--pr", type=int, help="the PR: a gate reviews it, an author fixes it on its branch")
+    start.add_argument("--head", help="a gate's exact PR head SHA (required with --kind gate)")
+    start.add_argument("--base", help="the remote branch a new branch starts from (default: the repo's)")
+    start.add_argument("--branch", help="the new branch of a lane without --pr (default: steward/<lane id>)")
+    start.add_argument(
+        "--due", help="when the lane's worker_done is due, as a duration (default: the kind's)"
+    )
+    start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
+    start.add_argument("--model", help="the agent's model")
+    start.add_argument("--effort", help="the agent's reasoning effort")
+    start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
+
+    listing = action("list", "list lanes that are not retired (coordinator)")
+    listing.add_argument("--all", action="store_true", help="retired lanes too")
+    listing.add_argument("--json", action="store_true", help="print one JSON array")
+    show = action("show", "show a lane and its events (coordinator)")
+    show.add_argument("lane")
+    show.add_argument("--json", action="store_true", help="print one JSON object")
+    send = action("send", "send a lane a message it reads at its next check, or on relaunch (coordinator)")
+    send.add_argument("lane")
+    send.add_argument("--body", required=True, metavar="<text>|-", help="the message, or - for stdin")
+    reply = action("reply", "answer a lane's ask (coordinator)")
+    reply.add_argument("lane")
+    reply.add_argument("--ask", help="the ask id (default: the lane's latest unanswered ask)")
+    reply.add_argument("--body", required=True, metavar="<text>|-", help="the reply, or - for stdin")
+    retire = action(
+        "retire",
+        "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
+        "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
+        "changes or unpushed commits is kept and the lane is stopped (exit 1); otherwise the worktree is "
+        "removed and the lane retired.",
+    )
+    retire.add_argument("lane")
+
+    done = action("done", "report the lane's outcome, once, at the end (lane)")
+    done.add_argument("--outcome", required=True, choices=("succeeded", "failed"))
+    done.add_argument("--body", required=True, metavar="<text>|-", help="what you did, found, and left")
+    ask = action(
+        "ask",
+        "ask the coordinator; prints the ask id, then the reply if it comes within --wait (lane)",
+        "Ask the coordinator. The ask id is printed first, at once; then the reply, if one arrives within "
+        "--wait seconds. Without a reply it exits 3: get it later with `lane ask --resume <id>` or "
+        "`lane check`, never by asking again.",
+    )
+    question = ask.add_mutually_exclusive_group(required=True)
+    question.add_argument("--question", help="the question")
+    question.add_argument("--resume", metavar="<id>", help="wait again for the reply to an earlier ask")
+    ask.add_argument("--options", help="comma-separated answers to choose from")
+    ask.add_argument(
+        "--wait", type=float, metavar="<s>", help="seconds to wait (default: 90 for Claude, 5 for Codex)"
+    )
+    heartbeat = action("heartbeat", "report that the lane is alive, and its phase (lane)")
+    heartbeat.add_argument("--phase", required=True, help="for example investigating, implementing, testing")
+    escalate = action("escalate", "tell the coordinator the lane is blocked and needs it to act (lane)")
+    escalate.add_argument("--body", required=True, metavar="<text>|-", help="what you need")
+    action("check", "print the coordinator's unread replies and messages (lane)")
+
+    supervise = actions.add_parser("supervise", parents=[global_options()])  # internal: no help, so unlisted
+    supervise.add_argument("lane")
+    supervise.add_argument("--relaunch", action="store_true")
+
+
+def run(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        return ACTIONS[args.action](root, args, environ)
+    except UsageError as error:
+        print(f"steward lane {args.action}: {error}", file=sys.stderr)
+        return 2
+    except (*ERRORS, ValueError) as error:
+        print(f"steward lane {args.action}: {error}", file=sys.stderr)
+        return 1
+
+
+def _body(text: str) -> str:
+    return sys.stdin.read() if text == "-" else text
+
+
+def _backend(root: Path, environ: Mapping[str, str]) -> plain.PlainBackend:
+    return plain.PlainBackend(root, environ)
+
+
+def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    project = config.load(root)
+    if args.kind == "gate" and (args.pr is None or args.head is None):
+        raise UsageError("a gate needs both --pr and --head, so it reviews an exact head")
+    if args.head is not None and not dispatch.SHA.fullmatch(args.head):
+        raise UsageError(f"--head must be a full commit SHA, not {args.head!r}")
+    if args.head is not None and args.kind != "gate":
+        raise UsageError("--head is for gates; an author with --pr checks out the PR's branch")
+    if args.branch is not None and args.pr is not None:
+        raise UsageError("--branch is for a new branch; a lane with --pr works on the PR's own")
+    try:
+        due = parse_duration(args.due) if args.due else project.due[args.kind]
+    except ValueError as error:
+        raise UsageError(f"--due: {error}") from None
+    repo = _repo(project, args.repo)
+    chosen, reason = environment.backend(project.backend, environ)
+    if chosen != "plain":
+        raise Refused(
+            f"the {chosen} backend is chosen ({reason}) and arrives in S5; until then set "
+            'dispatch.backend = "plain" in project.toml'
+        )
+    agent = args.agent or project.agent
+    executable = shutil.which(agent, path=environ.get("PATH"))
+    if executable is None:
+        raise Refused(f"{agent} is not on PATH")
+    spec = sys.stdin.read() if args.spec == "-" else Path(args.spec).read_text()
+    if not spec.strip():
+        raise Refused("the brief (--spec) is empty")
+    rules = dispatch.snippets(project, args.kind)
+    for text in [spec, *(text for _, text in rules)]:
+        scrub.check(text)
+    source = root / "src" / repo.name
+    if not (source / ".git").exists():
+        raise Refused(f"{source} is not a checkout of {repo.slug}")
+
+    # The lane id comes first: every event from here on, refusals included, names it.
+    lane = lanes.new_id(environ)
+    worktree = dispatch.worktrees_dir(root, environ) / lane
+    branch = args.branch or f"steward/{lane.lower()}"
+    refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
+
+    def refuse(kind: str, reason: str, **data) -> Refused:
+        lanes.append(root, lane, kind, {**refs, "reason": reason, **data}, environ, by="root")
+        return Refused(f"{lane}: {reason}")
+
+    try:
+        target = dispatch.resolve_target(
+            source, repo, kind=args.kind, pr=args.pr, head=args.head, base=args.base, branch=branch
+        )
+        created = dispatch.add_worktree(source, worktree, target)
+    except Refused as error:
+        raise refuse("lane.refused", str(error)) from None
+    code, output = dispatch.run_setup(repo, worktree, environ)
+    if code != 0:
+        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        raise refuse(
+            "lane.setup_failed", f"setup exited {code}", code=code, output=dispatch.output_ref(root, output)
+        )
+    if args.kind == "gate" and (
+        dispatch.git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
+        or dispatch.git("rev-parse", "HEAD", cwd=worktree) != target.sha
+    ):
+        dispatch.remove_worktree(source, worktree, None)
+        raise refuse("lane.refused", f"setup changed the checkout, so the tree is no longer {target.sha}")
+
+    mcp = dispatch.write_mcp_config(worktree)
+    session = str(uuid.uuid4()) if agent == "claude" else None
+    argv = plain.launch_args(
+        agent,
+        executable=executable,
+        config=project,
+        kind=args.kind,
+        session=session,
+        mcp=mcp,
+        model=args.model,
+        effort=args.effort,
+        environ=environ,
+        git_dirs=dispatch.git_dirs(worktree),
+    )
+    preamble = dispatch.preamble(
+        project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
+    )
+    brief = dispatch.compose(preamble, dispatch.CONTRACT, spec, *(text for _, text in rules))
+    due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
+    try:
+        lanes.append(
+            root,
+            lane,
+            "lane.started",
+            {
+                "lane": lane,
+                **refs,
+                "slug": repo.slug,
+                "head": target.sha,
+                "base": target.base,
+                "branch": target.branch,
+                "worktree": str(worktree),
+                "backend": chosen,
+                "agent": agent,
+                "model": args.model,
+                "effort": args.effort,
+                "session": session,
+                "argv": blobs.put(root, json.dumps(argv).encode()),
+                "spec": blobs.put(root, spec.encode()),
+                "brief": blobs.put(root, brief.encode()),
+                "rules": [{"name": name, "blob": blobs.put(root, text.encode())} for name, text in rules],
+                "due_at": due_at,
+            },
+            environ,
+            by="root",
+            inline=STARTED_INLINE,
+        )
+    except EventError as error:  # too long even with its text in blobs: nothing may run without its record
+        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        raise refuse("lane.refused", str(error)) from None
+    try:
+        _backend(root, environ).start(lane)
+    except Refused as error:
+        dispatch.remove_worktree(source, worktree, target.branch if created else None)
+        raise refuse("lane.refused", str(error)) from None
+    expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
+    expectation |= {"what": "worker_done by due", "due_at": due_at}
+    lanes.append(root, lane, "expect.added", expectation, environ, by="root")
+    print(lane)
+    return 0
+
+
+def _repo(project: config.Config, name: str | None) -> config.Repo:
+    if name is None:
+        if len(project.repos) != 1:
+            raise UsageError(f"pass --repo: the project has {len(project.repos)} repos")
+        return project.repos[0]
+    for repo in project.repos:
+        if repo.name == name:
+            return repo
+    raise UsageError(f"no repo {name!r} in project.toml ({', '.join(repo.name for repo in project.repos)})")
+
+
+def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
+    found = lanes.read(root, lane, environ)
+    if found is None:
+        raise Refused(f"no lane {lane} in {root}")
+    return found
+
+
+def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
+    """Inside a lane: `$STEWARD_LANE`, else the lane whose worktree holds the cwd."""
+    lane = environ.get("STEWARD_LANE") or lanes.at(root, Path.cwd(), environ)
+    if not lane:
+        raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
+    return lane
+
+
+def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    connection = cache.refresh(root, environ)
+    try:
+        where = "" if args.all else "WHERE status != 'retired'"
+        rows = [
+            dict(row) for row in connection.execute(f"SELECT * FROM lanes {where} ORDER BY started_at, id")
+        ]
+    finally:
+        connection.close()
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    for row in rows:
+        where = f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
+        print(
+            f"{row['id']}  {row['kind']:<11}  {row['status']:<8}  {row['repo_id']}  {where}  {row['agent']}"
+        )
+    return 0
+
+
+def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    connection = cache.refresh(root, environ)
+    try:
+        row = connection.execute("SELECT * FROM lanes WHERE id = ?", (args.lane,)).fetchone()
+        history = [dict(event) for event in cache.query(connection, subject=lanes.subject(args.lane))]
+    finally:
+        connection.close()
+    if row is None and not history:
+        raise Refused(f"no lane {args.lane} in {root}")
+    lane = dict(row) if row else {"id": args.lane}
+    if args.json:
+        print(
+            json.dumps({"lane": lane, "events": [json.loads(event["line"]) for event in history]}, indent=2)
+        )
+        return 0
+    for key, value in lane.items():
+        if value is not None:
+            print(f"{key}: {value}")
+    for event in history:
+        print(f"{event['ts']}  {event['actor']}  {event['kind']}  {event['data']}")
+    return 0
+
+
+def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    _lane(root, args.lane, environ)
+    print(_backend(root, environ).send(args.lane, _body(args.body)))
+    return 0
+
+
+def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    state = _lane(root, args.lane, environ)
+    ask = args.ask or state.open_ask()
+    if ask is None:
+        raise Refused(f"lane {args.lane} has no unanswered ask")
+    if ask not in state.asks:
+        raise Refused(f"lane {args.lane} has no ask {ask}")
+    print(_backend(root, environ).reply(args.lane, ask, _body(args.body)))
+    return 0
+
+
+def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    state = _lane(root, args.lane, environ)
+    if state.status == "retired":
+        print(f"{args.lane} is already retired")
+        return 0
+    backend = _backend(root, environ)
+    source = root / "src" / str(state.started.get("repo"))
+    worktree = Path(state.started["worktree"])
+    with lanes.locked(root, args.lane, environ):
+        backend.stop(args.lane)  # first, so nothing can write to the worktree after the check below
+        reasons, head = [], None
+        if worktree.exists():
+            try:
+                if dispatch.lane_git(source, worktree, "status", "--porcelain"):
+                    reasons.append("the worktree has uncommitted changes")
+                unpushed = dispatch.lane_git(
+                    source, worktree, "rev-list", "--count", "HEAD", "--not", "--remotes"
+                )
+                if unpushed != "0":
+                    reasons.append(f"{unpushed} commits are not pushed")
+                head = dispatch.lane_git(source, worktree, "rev-parse", "HEAD")
+            except Refused as error:
+                reasons.append(str(error))
+        if reasons:
+            reason = "; ".join(reasons)
+            lanes.append(
+                root,
+                args.lane,
+                "lane.stopped",
+                {"reason": reason, "worktree": str(worktree)},
+                environ,
+                by="root",
+            )
+            print(f"steward lane retire: stopped {args.lane} and kept {worktree}: {reason}", file=sys.stderr)
+            return 1
+        dispatch.remove_worktree(source, worktree, None)
+        receipt = {"worktree": str(worktree), "head": head, "branch": state.started.get("branch")}
+        lanes.append(root, args.lane, "lane.retired", receipt, environ, by="root")
+    print(f"retired {args.lane}")
+    return 0
+
+
+def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    lane = _own_lane(root, environ)
+    print(
+        _backend(root, environ).report(lane, "lane.done", {"outcome": args.outcome, "body": _body(args.body)})
+    )
+    return 0
+
+
+def heartbeat(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    lane = _own_lane(root, environ)
+    print(_backend(root, environ).report(lane, "lane.heartbeat", {"phase": args.phase}))
+    return 0
+
+
+def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    lane = _own_lane(root, environ)
+    print(_backend(root, environ).report(lane, "lane.escalation", {"body": _body(args.body)}))
+    return 0
+
+
+def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    lane = _own_lane(root, environ)
+    backend = _backend(root, environ)
+    state = _lane(root, lane, environ)
+    if args.resume:
+        if args.resume not in state.asks:
+            raise Refused(f"lane {lane} has no ask {args.resume}")
+        ask_id = args.resume
+    else:
+        options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
+        ask_id = backend.ask(lane, args.question, options)
+        print(ask_id, flush=True)  # before any wait: a kill during the wait never loses the id
+    wait = args.wait if args.wait is not None else config.load(root).ask_wait[state.started["agent"]]
+    deadline = time.monotonic() + wait
+    while True:
+        reply = backend.answer(lane, ask_id)
+        if reply is not None:
+            print(reply["text"], flush=True)
+            backend.mark_read(lane, [reply["id"]], "ask")  # only once printed: a kill before keeps it unread
+            return 0
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print(
+                f"steward lane ask: no reply yet; get it with `steward lane ask --resume {ask_id}` "
+                "or `steward lane check`",
+                file=sys.stderr,
+            )
+            return NO_REPLY
+        time.sleep(min(0.2, remaining))
+
+
+def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    lane = _own_lane(root, environ)
+    backend = _backend(root, environ)
+    unread = backend.check(lane)
+    for message in unread:
+        if message["kind"] == "lane.reply":
+            print(f"reply to {message['data'].get('ask')}: {message['text']}")
+        else:
+            print(f"message {message['id']}: {message['text']}")
+    sys.stdout.flush()
+    backend.mark_read(lane, [message["id"] for message in unread], "check")  # only once printed
+    return 0
+
+
+def supervise(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    return plain.supervise(root, args.lane, environ, relaunch=args.relaunch)
+
+
+ACTIONS = {
+    "start": start,
+    "list": list_lanes,
+    "show": show,
+    "send": send,
+    "reply": reply,
+    "retire": retire,
+    "done": done,
+    "heartbeat": heartbeat,
+    "escalate": escalate,
+    "ask": ask,
+    "check": check,
+    "supervise": supervise,
+}

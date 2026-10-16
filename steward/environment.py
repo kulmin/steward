@@ -19,10 +19,15 @@ def agent(environ: Mapping[str, str]) -> str:
     return "none"
 
 
-def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str]:
-    """`lane`, `coordinator` or `unknown`, and why. Inherited `ORCA_*` variables alone never make a lane."""
+def role(
+    environ: Mapping[str, str], cwd: Path, root: Path | None, lane: str | None = None
+) -> tuple[str, str]:
+    """`lane`, `coordinator` or `unknown`, and why. `lane` is the lane whose recorded worktree holds the cwd.
+    Inherited `ORCA_*` variables alone never make a lane."""
     if environ.get("STEWARD_LANE"):
         return "lane", f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    if lane:
+        return "lane", f"the cwd is the worktree of {lane}"
     if root is not None and cwd.is_relative_to(root):
         return "coordinator", "the cwd is at or below the project root"
     return "unknown", "not a lane, and the cwd is outside the project root"

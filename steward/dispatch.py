@@ -33,6 +33,10 @@ class Refused(Exception):
     """`lane start` (or another lane command) refuses; the message says why."""
 
 
+class WorkerLeft(Refused):
+    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays."""
+
+
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
     `start`, `send`, `inbox`, `ack`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer`

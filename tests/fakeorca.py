@@ -10,8 +10,8 @@ Like the real CLI, it answers in text without `--json`, and refuses a `worker_do
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
-FAKE_ORCA_START_FAILS starts the worker but answers that it is not ready; FAKE_ORCA_RM_FAILS fails
-`worktree rm`.
+FAKE_ORCA_START_FAILS starts the worker but answers that it is not ready; FAKE_ORCA_STOP_FAILS and
+FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
 """
 
 import contextlib
@@ -233,6 +233,8 @@ def worker_list(args):
 
 
 def worker_stop(args):
+    if os.environ.get("FAKE_ORCA_STOP_FAILS"):
+        emit(fixture("error"), 1)
     with state() as data:
         dispatch = data["dispatches"].get(args["dispatch"])
         if dispatch is None:

@@ -230,7 +230,8 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   through Orca (`worktree rm`), Orca's branch in the clone Orca used, and the branch the start created; a
   `worker-start` that fails also marks its task failed (`task-update --status failed --result cancelled`),
   after stopping the dispatch a not-ready answer names (`worker-stop`), so a refused start leaves no
-  worktree, task, running worker or branch behind.
+  worktree, task, running worker or branch behind. When that `worker-stop` fails too, the refusal keeps the
+  worktree an agent may still write, and names the dispatch to stop before `lane retire`.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:

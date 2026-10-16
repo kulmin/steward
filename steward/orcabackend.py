@@ -11,13 +11,21 @@ the Orca message id in `message`, so the log does not depend on the backend.
 from __future__ import annotations
 
 import contextlib
-import json
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, config, lanes, orca, scrub
-from steward.dispatch import DispatchBackend, Refused, Target, checkout, git, git_common_dir, remove_worktree
+from steward.dispatch import (
+    DispatchBackend,
+    Refused,
+    Target,
+    WorkerLeft,
+    checkout,
+    git,
+    git_common_dir,
+    remove_worktree,
+)
 from steward.lanes import Lane
 
 # Orca message type → the steward event a lane's message of that type is.
@@ -138,12 +146,22 @@ class OrcaBackend(DispatchBackend):
                 started.get("effort"),
             )
         except orca.OrcaError as error:
-            # A worker that is not ready may still run (`outcome_unknown`); stop it before its worktree goes.
+            # A worker that is not ready may still run (`outcome_unknown`); stop it before its worktree goes,
+            # and keep the worktree when that fails too.
+            left = None
             if isinstance(error, orca.StartFailed) and error.dispatch:
-                with contextlib.suppress(orca.OrcaError):
+                try:
                     orca.stop_worker(self.environ, error.dispatch)
+                except orca.OrcaError as stop:
+                    left = stop
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
+            if left is not None:
+                raise WorkerLeft(
+                    f"Orca: {error}, and stopping its dispatch {error.dispatch} failed ({left}); "
+                    "the worktree stays: stop it with `orca-ide orchestration worker-stop`, "
+                    f"then `steward lane retire {lane}`"
+                ) from None
             raise Refused(f"Orca: {error}") from None
         data = {
             "task": worker.task,
@@ -269,7 +287,7 @@ class OrcaBackend(DispatchBackend):
         state = self._lane(lane)
         if state.status in lanes.TERMINAL:
             raise Refused(f"lane {lane} is already {state.status}")
-        scrub.check(json.dumps(data, ensure_ascii=False))
+        scrub.check("\n".join(value for value in data.values() if isinstance(value, str)))  # as written
         ids = {"task": state.task, "dispatch": state.dispatch, "sender": state.terminal}
         if kind == "lane.done":
             body, outcome = data["body"], data["outcome"]

@@ -316,6 +316,45 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch
     assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == ""
 
 
+def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    monkeypatch.setenv("FAKE_ORCA_STOP_FAILS", "1")
+    result = lab.start("--kind", "investigate")
+    assert result.returncode == 1 and "the worktree stays" in result.stderr
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert lab.kinds(lane)[-1] == "lane.refused" and lab.status(lane) == "failed"
+    worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
+    assert worktree.is_dir() and "worktree rm" not in commands(lab)  # the agent may still write there
+    update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
+    assert flag(update, "--status") == "failed"
+
+    # Once the worker is stopped by hand, the lane retires like any other.
+    (worker,) = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
+    os.killpg(worker["pid"], signal.SIGKILL)
+    monkeypatch.delenv("FAKE_ORCA_START_FAILS")
+    monkeypatch.delenv("FAKE_ORCA_STOP_FAILS")
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired" and not worktree.exists()
+
+
+def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
+    secret = lab.tmp / "body"
+    secret.write_text("done\n" + "ghp_" + "A1b2" * 9)  # the line break must not hide it from the scrub
+    lab.set_behaviour(
+        f"""
+        steward lane done --outcome succeeded --body "$(cat {secret})"; echo $? > {lab.tmp}/code.tmp
+        mv {lab.tmp}/code.tmp {lab.tmp}/code
+        exec sleep 60
+        """
+    )
+    lane = lab.started("--kind", "investigate")
+    code = lab.tmp / "code"
+    assert lab.wait(code.exists, what="the lane's done") and code.read_text() != "0\n"
+    assert not [call for call in orca_calls(lab) if "worker_done" in call["argv"]]
+    assert "lane.done" not in lab.kinds(lane)
+
+
 def test_an_orca_repo_of_another_clone_refuses_and_leaves_nothing_there(lab, monkeypatch):
     other = lab.tmp / "other-clone"  # the same GitHub repo, cloned again and registered in Orca
     git("clone", "--quiet", str(lab.origin), str(other), cwd=lab.tmp)

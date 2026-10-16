@@ -3,6 +3,10 @@
 An expectation is met when its lane reports done or its check command succeeds, and overdue once its due time
 passes before that; `lane start` opens one per lane ("worker_done by due"). The `expectations` table is their
 projection.
+
+A check command runs as the owner, outside any lane's sandbox, so the watcher runs only this host's copy of
+it, which `expect add` writes to machine-local state no lane may write. The log and the cache record it too,
+but a Codex lane may write both, so a command found only there never runs.
 """
 
 from __future__ import annotations
@@ -78,6 +82,12 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = lanes.resolve(root, args.lane, environ) if args.lane else None
     if lane and lanes.read(root, lane, environ) is None:
         raise Refused(f"no lane {args.lane} in {root}")
+    if args.check:
+        path = _check_path(root, environ, ident)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as file:
+            file.write(args.check)
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
     data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
     subject = lanes.subject(lane) if lane else f"expect:{ident}"
@@ -139,7 +149,7 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
         met = None
         if row["lane"] and lanes.subject(row["lane"]) in done:
             met = "its lane reported done"
-        elif row["check_cmd"] and _passes(root, row["check_cmd"], environ):
+        elif row["check_cmd"] and _passes(root, _check_path(root, environ, row["id"]), environ):
             met = "its check passed"
         if met:
             _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
@@ -147,7 +157,17 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             _write(root, environ, "expect.overdue", row["id"], f'"{row["what"]}" was due {row["due_at"]}')
 
 
-def _passes(root: Path, command: str, environ: Mapping[str, str]) -> bool:
+def _check_path(root: Path, environ: Mapping[str, str], ident: str) -> Path:
+    """This host's copy of an expectation's check command, beside the watchers' cursors."""
+    return cache.monitors_dir(root, environ) / "checks" / ident
+
+
+def _passes(root: Path, check: Path, environ: Mapping[str, str]) -> bool:
+    """Whether this host's copy of the check exits 0; one recorded only in the log or the cache never runs."""
+    try:
+        command = check.read_text()
+    except FileNotFoundError:
+        return False
     try:
         result = subprocess.run(
             ["sh", "-c", command],

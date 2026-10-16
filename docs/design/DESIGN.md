@@ -422,7 +422,9 @@ and never repeats an unchanged state:
   arrived in between is drained again.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
-  one prints nothing more.
+  one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only
+  the copy `expect add` wrote to this host's machine-local monitor state, never a command it finds in the
+  log or the cache, which a Codex lane may write.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs, and `UNPUSHED` once per head when
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its

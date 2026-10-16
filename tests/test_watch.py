@@ -173,6 +173,9 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     late = expect(project, "--what", "the gate\nverdict", "--due", "30m", "--check", "test -e closed-flag")
     checked = expect(project, "--what", "a file", "--due", "1d", "--check", "test -e flag")
     by_lane = expect(project, "--what", "lane_1 done", "--due", "1d", "--lane", "lane_1")
+    # A lane can write the log (a Codex lane the cache too): a check found only there never runs as the owner.
+    forged = {"id": "exp_forged", "what": "forged", "due_at": "2026-10-17T00:00:00.000Z"}
+    report(project, "lane_1", "expect.added", {**forged, "check": f"touch {project}/ran"})
 
     watcher = watching("expectations", project, LATER)
     assert watcher.line() == "START expectations -"
@@ -185,7 +188,10 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     assert steward("expect", "close", late, "--reason", "not needed", cwd=project).returncode == 0
     (project / "closed-flag").touch()
     watcher.quiet()  # closed: its check passing prints nothing
-    assert steward("expect", "list", cwd=project).stdout == ""
+    assert not (project / "ran").exists()
+    assert [line.split()[0] for line in steward("expect", "list", cwd=project).stdout.splitlines()] == [
+        "exp_forged"
+    ]
 
 
 def test_a_killed_and_rearmed_watcher_loses_no_line_and_repeats_at_most_the_one_in_flight(project, watching):

@@ -229,9 +229,14 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   and only then `task-create` and `worker-start`. A refusal after `worktree create` removes the worktree
   through Orca (`worktree rm`), Orca's branch in the clone Orca used, and the branch the start created; a
   `worker-start` that fails also marks its task failed (`task-update --status failed --result cancelled`),
-  after stopping the dispatch a not-ready answer names (`worker-stop`), so a refused start leaves no
-  worktree, task, running worker or branch behind. When that `worker-stop` fails too, the refusal keeps the
-  worktree an agent may still write, and names the dispatch to stop before `lane retire`.
+  after stopping the dispatch a not-ready (or unreadable ready) answer names (`worker-stop`) and closing its
+  agent terminal (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide
+  1.4.223, 2026-10-16: a readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch
+  and a `worker-release` recovery hint). So a refused start leaves no worktree, task, running worker,
+  terminal or branch behind. `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca
+  answers with its dispatch rather than steward giving up first. When the stop or the release fails, or
+  no answer names a dispatch the start may have left, the refusal keeps the worktree an agent may still
+  write; `lane.refused` records the dispatch, and `lane retire` stops and releases it first.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:

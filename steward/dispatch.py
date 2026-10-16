@@ -34,7 +34,12 @@ class Refused(Exception):
 
 
 class WorkerLeft(Refused):
-    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays."""
+    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays.
+    `dispatch` is the Orca dispatch that may run it, when one is known; `lane retire` stops it."""
+
+    def __init__(self, message: str, dispatch: str | None = None):
+        super().__init__(message)
+        self.dispatch = dispatch
 
 
 class DispatchBackend(abc.ABC):

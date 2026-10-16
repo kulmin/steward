@@ -288,12 +288,25 @@ def test_an_orca_fix_round_is_on_the_pr_branch(lab):
     assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "feature", cwd=lab.seed)
 
 
-@pytest.mark.parametrize("failure", ["setup", "worker-start"])
+def worker_running(lab):
+    """Whether any worker process the fake started (its agent terminal) still runs."""
+    running = False
+    for worker in json.loads((lab.orca / "state.json").read_text())["dispatches"].values():
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(worker["pid"], 0)
+            running = True
+    return running
+
+
+@pytest.mark.parametrize("failure", ["setup", "worker-start", "malformed"])
 def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch, failure):
+    lab.set_behaviour("exec sleep 60")
     if failure == "setup":
         lab.configure(setup="exit 4")
-    else:
+    elif failure == "worker-start":  # as recorded: Orca's own readiness wait timed out, and it says so
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    else:
+        monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
     result = lab.start("--kind", "author", "--branch", "fix-it")
     assert result.returncode == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -304,12 +317,15 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch
     assert "worktree rm" in order and order.index("worktree create") < order.index("worktree rm")
     if failure == "setup":
         assert "orchestration task-create" not in order and "orchestration worker-start" not in order
-    else:  # Orca answered, but the worker is not ready: its dispatch is stopped before its worktree goes
-        assert "the worker is failed (stage turn_started)" in result.stderr
+    else:  # no usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes
+        expected = "the worker is failed (stage agent_readiness)" if failure == "worker-start" else "runId"
+        assert expected in result.stderr
         (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
-        stop = next(call["argv"] for call in orca_calls(lab) if "worker-stop" in call["argv"])
-        assert flag(stop, "--dispatch") == left
-        assert order.index("orchestration worker-stop") < order.index("worktree rm")
+        for verb in ("worker-stop", "worker-release"):
+            argv = next(call["argv"] for call in orca_calls(lab) if verb in call["argv"])
+            assert flag(argv, "--dispatch") == left
+            assert order.index(f"orchestration {verb}") < order.index("worktree rm")
+        assert not worker_running(lab)
         update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
         assert flag(update, "--status") == "failed"
     assert not list((lab.orca / "workspaces").iterdir())
@@ -329,13 +345,15 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
     assert flag(update, "--status") == "failed"
 
-    # Once the worker is stopped by hand, the lane retires like any other.
-    (worker,) = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
-    os.killpg(worker["pid"], signal.SIGKILL)
+    # The refusal recorded the dispatch, so once Orca answers again the retire stops it first, like any other.
+    assert worker_running(lab)
     monkeypatch.delenv("FAKE_ORCA_START_FAILS")
     monkeypatch.delenv("FAKE_ORCA_STOP_FAILS")
+    before = len(orca_calls(lab))
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert lab.status(lane) == "retired" and not worktree.exists()
+    assert lab.status(lane) == "retired" and not worktree.exists() and not worker_running(lab)
+    retire = commands(lab)[before:]
+    assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
 
 
 def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):

@@ -298,9 +298,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise refuse("lane.refused", str(error)) from None
     try:
         backend.start(lane)
+    except dispatch.WorkerLeft as error:  # never delete a tree an agent may still write
+        left = {"dispatch": error.dispatch} if error.dispatch else {}  # so `lane retire` can stop it
+        raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
-        if not isinstance(error, dispatch.WorkerLeft):  # never delete a tree an agent may still write
-            backend.remove(source, worktree, target.branch if created else None)
+        backend.remove(source, worktree, target.branch if created else None)
         raise refuse("lane.refused", str(error)) from None
     expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
     expectation |= {"what": "worker_done by due", "due_at": due_at}

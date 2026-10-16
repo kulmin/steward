@@ -126,7 +126,7 @@ class OrcaBackend(DispatchBackend):
         """A retire refuses while Orca keeps the worktree, so it is retried rather than left in Orca."""
         if worktree.exists():
             self._orca(orca.remove_worktree, worktree)
-        self.remove(source, worktree, None)
+        remove_worktree(source, worktree, None)  # whatever Orca left
 
     # The coordinator's side.
 
@@ -146,21 +146,15 @@ class OrcaBackend(DispatchBackend):
                 started.get("effort"),
             )
         except orca.OrcaError as error:
-            # A worker that is not ready may still run (`outcome_unknown`); stop it before its worktree goes,
-            # and keep the worktree when that fails too.
-            left = None
-            if isinstance(error, orca.StartFailed) and error.dispatch:
-                try:
-                    orca.stop_worker(self.environ, error.dispatch)
-                except orca.OrcaError as stop:
-                    left = stop
+            dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
+            left = self._fence(error, dispatch)
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
             if left is not None:
                 raise WorkerLeft(
-                    f"Orca: {error}, and stopping its dispatch {error.dispatch} failed ({left}); "
-                    "the worktree stays: stop it with `orca-ide orchestration worker-stop`, "
-                    f"then `steward lane retire {lane}`"
+                    f"Orca: {error}, and {left}; the worktree stays: stop the worker, "
+                    f"then `steward lane retire {lane}`",
+                    dispatch,
                 ) from None
             raise Refused(f"Orca: {error}") from None
         data = {
@@ -170,6 +164,22 @@ class OrcaBackend(DispatchBackend):
             "terminal": worker.terminal,
         }
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
+
+    def _fence(self, error: orca.OrcaError, dispatch: str | None) -> str | None:
+        """After a failed `worker-start`: stop the dispatch it left and close its agent terminal, which Orca
+        keeps even for a failed start. None when nothing can still write to the worktree, else why not."""
+        if dispatch is None:
+            return (
+                "no dispatch names a worker it may have started"
+                if isinstance(error, orca.Unanswered)
+                else None
+            )
+        try:
+            orca.stop_worker(self.environ, dispatch)
+            released = orca.release_worker(self.environ, dispatch)
+        except orca.OrcaError as failure:
+            return f"stopping its dispatch {dispatch} failed ({failure})"
+        return None if released in RELEASED else f"Orca kept its agent terminal (worker-release: {released})"
 
     def _deliverable(self, lane: str, kind: str) -> Lane:
         state = self._lane(lane)

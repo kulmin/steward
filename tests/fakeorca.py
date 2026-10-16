@@ -10,8 +10,10 @@ Like the real CLI, it answers in text without `--json`, and refuses a `worker_do
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
-FAKE_ORCA_START_FAILS starts the worker but answers that it is not ready; FAKE_ORCA_STOP_FAILS and
-FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
+FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
+timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
+`--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without a `runId`.
+FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
 """
 
 import contextlib
@@ -208,11 +210,16 @@ def worker_start(argv, args):
             effect["id"] = terminal
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
-    if os.environ.get("FAKE_ORCA_START_FAILS"):  # `--help`: exits 1 with the stage it failed at
-        emit(
-            {"id": "fake", "ok": True, "result": result | {"state": "failed", "failedStage": "turn_started"}},
-            1,
-        )
+    if os.environ.get("FAKE_ORCA_START_FAILS"):
+        if "timeout-ms" not in args:
+            time.sleep(3600)
+        with state() as data:  # the terminal stays, idle, until worker-release closes it
+            data["dispatches"][dispatch]["status"] = "failed"
+        failed = fixture("worker-start-failed")["result"]
+        failed |= {"runId": RUN, "taskId": args["task"], "dispatchId": dispatch}
+        emit({"id": "fake", "ok": True, "result": failed}, 1)
+    if os.environ.get("FAKE_ORCA_START_MALFORMED"):
+        ok({key: value for key, value in result.items() if key != "runId"})
     ok(result)
 
 

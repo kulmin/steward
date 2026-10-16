@@ -129,6 +129,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         elif kind == "lane.dispatched":
             lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
+        elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
+            lane.dispatch = data["dispatch"]  # a failed start's dispatch that may still run its agent
         elif kind == "lane.ask":
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
@@ -282,6 +284,8 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
                 lane,
             ),
         )
+    elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
+        connection.execute("UPDATE lanes SET dispatch_id = ? WHERE id = ?", (data["dispatch"], lane))
     elif kind == "lane.done":
         connection.execute(
             "UPDATE lanes SET outcome = ?, summary = ?, done_at = ? WHERE id = ?",

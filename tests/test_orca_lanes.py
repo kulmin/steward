@@ -416,9 +416,10 @@ def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
 
 
 def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
-    # Through each entry point: heartbeats whose phase is not text (Orca's raw --payload, which a lane may
-    # send itself), asks whose options pass one event line (`steward lane ask` and `orca-ide`), a message of
-    # no lane kind, and a synced log line whose event id is far longer than a ULID.
+    # Through each entry point: heartbeats whose phase is not text and a question whose options are not a list
+    # (Orca's raw --payload, which a lane may send itself), asks whose options pass one event line (`steward
+    # lane ask` and `orca-ide`), a message of no lane kind, and a synced log line whose event id is far longer
+    # than a ULID.
     options = ",".join(f"option {n} {'x' * 200}" for n in range(25))
     ids, sent = lab.tmp / "ids", lab.tmp / "sent"
     lab.set_behaviour(
@@ -429,6 +430,8 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
         done
         orca-ide orchestration send --type status --subject "$(cat {lab.tmp}/long)" --body long \\
           --payload "$(cat {lab.tmp}/payload-0.json)" --json
+        orca-ide orchestration send --type question --subject odd --body "Odd options?" \\
+          --payload "$(cat {lab.tmp}/question.json)" --json
         steward lane ask --question "Which way?" --options "{options}" --wait 0
         orca-ide orchestration ask --question "Which other way?" --options "{options}" --timeout-ms 1 --json
         touch {sent}
@@ -440,6 +443,7 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     for number, phase in enumerate([["x" * 200] * 25, {"k": "ghp_" + "A1b2" * 9}]):
         payload = {"taskId": dispatched["task"], "dispatchId": dispatched["dispatch"], "phase": phase}
         (lab.tmp / f"payload-{number}.json").write_text(json.dumps(payload))
+    (lab.tmp / "question.json").write_text(json.dumps({**payload, "question": ["not text"], "options": 5}))
     (lab.tmp / "long").write_text("s" * 5000)
     ids.touch()
     lab.wait(sent.exists, what="the lane's messages")
@@ -455,7 +459,8 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     assert drained.stdout.count(listed) == 2
     assert "lane_forged worker_done succeeded: forged" in drained.stdout
     assert "s" * 5000 in drained.stdout
-    assert lab.kinds(lane).count("lane.heartbeat") == 2
+    assert re.search(r"question msg_\d+: Odd options\?\n", drained.stdout)
+    assert lab.kinds(lane).count("lane.heartbeat") == 2 and lab.kinds(lane).count("lane.ask") == 3
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 

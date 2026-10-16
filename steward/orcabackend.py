@@ -320,8 +320,7 @@ class OrcaBackend(DispatchBackend):
             return {"outcome": payload.get("outcome"), "body": message.body, "message": message.id}
         if kind == "lane.ask":
             question = payload.get("question") if isinstance(payload.get("question"), str) else message.body
-            options = [option for option in payload.get("options") or [] if isinstance(option, str)]
-            return {"question": question, "options": options, "message": message.id}
+            return {"question": question, "options": payload.get("options"), "message": message.id}
         if kind == "lane.heartbeat":
             return {"phase": payload.get("phase"), "message": message.id}
         return {"body": message.body, "message": message.id}

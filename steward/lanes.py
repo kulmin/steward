@@ -57,10 +57,16 @@ class Lane:
     pid_start: str | None = None
     tmux: str | None = None
     session: str | None = None
+    dispatch: str | None = None  # Orca: lane.dispatched's task, dispatch, Run and the worker's terminal
+    task: str | None = None
+    run: str | None = None
+    terminal: str | None = None
     exited: bool = False  # the last supervisor wrote lane.exited: nothing runs the agent now
+    # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
     messages: dict[str, dict] = field(default_factory=dict)  # lane.reply / lane.message id → event
     read: set[str] = field(default_factory=set)
+    seen: set[str] = field(default_factory=set)  # Orca message ids some event of the lane already records
     deliveries: dict[str, int] = field(default_factory=dict)  # message id → relaunches that delivered it
 
     def unread(self) -> list[dict]:
@@ -107,6 +113,9 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             continue
         if lane is None:
             continue
+        key = data["message"] if isinstance(data.get("message"), str) else row["id"]
+        if isinstance(data.get("message"), str):
+            lane.seen.add(key)
         lane.status = next_status(lane.status, kind, data)
         if kind == "lane.done" and lane.outcome is None:
             lane.outcome = data.get("outcome")
@@ -117,10 +126,13 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.exited = True
         elif kind == "lane.session":
             lane.session = data.get("session")
+        elif kind == "lane.dispatched":
+            lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
+            lane.run, lane.terminal = data.get("run"), data.get("terminal")
         elif kind == "lane.ask":
-            lane.asks[row["id"]] = data
+            lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
-            lane.messages[row["id"]] = {"id": row["id"], "kind": kind, "data": data}
+            lane.messages[key] = {"id": key, "kind": kind, "data": data}
         elif kind == "lane.resumed":
             delivered = [key for key in data.get("delivered", []) if isinstance(key, str)]
             for key in delivered:
@@ -153,6 +165,26 @@ def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
         return load(connection, lane)
     finally:
         connection.close()
+
+
+def resolve(root: Path, ident: str, environ: Mapping[str, str]) -> str:
+    """The lane id `ident` names: a lane id as it is, or an Orca dispatch id recorded on a lane.dispatched."""
+    connection = cache.refresh(root, environ)
+    try:
+        row = connection.execute(
+            "SELECT id FROM lanes WHERE id = ? OR dispatch_id = ? ORDER BY id = ? DESC", (ident, ident, ident)
+        ).fetchone()
+    finally:
+        connection.close()
+    return row["id"] if row else ident
+
+
+def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:
+    """Record that the lane printed these replies or messages: `lane.read`, in bounded batches."""
+    unread = [key for key in ids if key not in lane.read]
+    for start in range(0, len(unread), BATCH):  # bounded, so each event stays under 4 KB
+        data = {"ids": unread[start : start + BATCH], "via": via}
+        append(root, lane.id, "lane.read", data, environ, by=actor(lane.id))
 
 
 def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:
@@ -238,6 +270,17 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         )
     elif kind == "lane.session":
         connection.execute("UPDATE lanes SET session_id = ? WHERE id = ?", (_text(data.get("session")), lane))
+    elif kind == "lane.dispatched":
+        connection.execute(
+            "UPDATE lanes SET task_id = ?, dispatch_id = ?, run_id = ?, terminal_handle = ? WHERE id = ?",
+            (
+                _text(data.get("task")),
+                _text(data.get("dispatch")),
+                _text(data.get("run")),
+                _text(data.get("terminal")),
+                lane,
+            ),
+        )
     elif kind == "lane.done":
         connection.execute(
             "UPDATE lanes SET outcome = ?, summary = ?, done_at = ? WHERE id = ?",
@@ -283,6 +326,7 @@ for _kind in (
     "lane.started",
     "lane.supervisor",
     "lane.session",
+    "lane.dispatched",
     "lane.heartbeat",
     "lane.ask",
     "lane.reply",

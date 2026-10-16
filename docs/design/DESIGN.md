@@ -222,7 +222,13 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   the branch the start created). A gate whose `setup` changed a tracked file or moved `HEAD` refuses the same
   way, since its tree would no longer be `<sha>`. Under Orca the worktree is made with `orca-ide worktree create …
   --setup skip` and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked
-  tree.
+  tree. The order under Orca: the fetch and every checkout refusal first (so a gate whose head moved never
+  creates a worktree), then `worktree create` (refused unless its repo is `src/<repo>`), the checkout, the
+  deletion of Orca's own branch for the worktree (only while it still points where Orca made it), `setup`,
+  and only then `task-create` and `worker-start`. A refusal after `worktree create` removes the worktree
+  through Orca (`worktree rm`) and the branch the start created; a `worker-start` that fails also marks its
+  task failed (`task-update --status failed --result cancelled`), so a refused start leaves no worktree,
+  task or branch behind.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
@@ -298,6 +304,23 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.
+- **Orca lanes talk through Orca, and the log records it.** A lane's `done`, `heartbeat` and `escalate` are
+  `orchestration send --type worker_done|heartbeat|escalation` with `--task-id`, `--dispatch-id` and
+  `--from` the worker's terminal (all three from `lane.dispatched`); `lane ask` is `orchestration ask` with a
+  100 ms timeout, which returns the question's message id at once (Orca stamps both ids on it), and then
+  `ask --resume <id>` waits up to `--wait`. `lane check` reads the worker's mailbox with a consuming
+  `check` and acknowledges that batch once it printed it. The coordinator's `lane send` is
+  `send --to dispatch:<id>`, and `lane reply` is `reply --id <ask>`. Each of these is also written as the
+  same steward event as under the plain backend, with the Orca message id in `message`; that id is the
+  ask's or message's id in steward too. The coordinator's inbox reads its Run's mailbox the same way and
+  writes the event of a lane message no event records yet (a worker that reported with `orca-ide`
+  directly, as Orca's own preamble says); a lane holds its lane lock from its Orca send to its own event,
+  so the two never both write it. An Orca lane resolves its project from the worktree's GitHub remote and
+  its lane from the worktree, since Orca, not steward, sets the worker's environment. `lane retire` stops
+  the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
+  idle agent terminal), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca. `doctor` checks the
+  installed CLI's `worker-list` (and, in an Orca terminal, `check --peek`) output against the fields
+  steward reads and names a missing one.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a
   worktree, so the checkout refusal, `lane.setup_failed`, the snippet blobs on `lane.started` and the default
   expectation all name the lane. Under Orca the task id and dispatch id exist only after `worker-start`;

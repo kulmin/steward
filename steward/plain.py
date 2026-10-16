@@ -22,7 +22,16 @@ from pathlib import Path
 
 from steward import blobs, cache, events, lanes, process
 from steward.config import Config
-from steward.dispatch import CHECKOUT, DispatchBackend, Refused, scrubbed, worktrees_dir
+from steward.dispatch import (
+    CHECKOUT,
+    DispatchBackend,
+    Refused,
+    Target,
+    add_worktree,
+    remove_worktree,
+    scrubbed,
+    worktrees_dir,
+)
 from steward.lanes import Lane
 
 INBOX_KINDS = ("lane.done", "lane.ask", "lane.escalation")
@@ -128,6 +137,13 @@ class PlainBackend(DispatchBackend):
             raise Refused(f"no lane {lane} in {self.root}")
         return found
 
+    def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
+        worktree = worktrees_dir(self.root, self.environ) / lane
+        return worktree, add_worktree(source, worktree, target)
+
+    def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
+        remove_worktree(source, worktree, branch)
+
     def start(self, lane: str) -> None:
         with lanes.locked(self.root, lane, self.environ):
             spawn(self.root, lane, self.environ, relaunch=False)
@@ -183,7 +199,7 @@ class PlainBackend(DispatchBackend):
     def ask(self, lane: str, question: str, options: list[str]) -> str:
         return self.report(lane, "lane.ask", {"question": question, "options": options})
 
-    def answer(self, lane: str, ask: str) -> dict | None:
+    def answer(self, lane: str, ask: str, wait: float) -> dict | None:
         reply = self._lane(lane).reply_to(ask)
         return None if reply is None else {**reply, "text": text_of(self.root, reply["data"].get("text"))}
 
@@ -192,11 +208,7 @@ class PlainBackend(DispatchBackend):
         return [{**message, "text": text_of(self.root, message["data"].get("text"))} for message in unread]
 
     def mark_read(self, lane: str, ids: list[str], via: str) -> None:
-        state = self._lane(lane)
-        unread = [key for key in ids if key not in state.read]
-        for start in range(0, len(unread), lanes.BATCH):  # bounded, so each event stays under 4 KB
-            data = {"ids": unread[start : start + lanes.BATCH], "via": via}
-            lanes.append(self.root, lane, "lane.read", data, self.environ, by=lanes.actor(lane))
+        lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
 
     def alive(self, lane: str) -> bool:
         state = self._lane(lane)

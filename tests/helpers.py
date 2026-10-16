@@ -4,8 +4,14 @@ from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 
-# The fake Orca CLI's behaviours: answer the worker-list probe, fail it, or hang until killed.
-ORCA_FAKES = {"answers": 'echo "[]"', "fails": "exit 1", "hangs": "exec sleep 60"}
+FIXTURES = CHECKOUT / "tests" / "fixtures"
+# The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, or hang.
+ORCA_FAKES = {
+    "answers": f'case "$*" in *check*) cat "{FIXTURES}/orca/check-peek.json";; '
+    f'*) cat "{FIXTURES}/orca/worker-list.json";; esac',
+    "fails": "exit 1",
+    "hangs": "exec sleep 60",
+}
 
 
 def write_script(path, body):

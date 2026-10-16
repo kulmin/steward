@@ -59,16 +59,28 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     chosen, reason = environment.backend(config.backend if config else "auto", environ)
     needs_orca = chosen == "orca"
     cli = orca.cli(environ)
-    reachable = cli is not None and orca.reachable(cli, environ)
+    workers = orca.probe(environ)
+    reachable = workers is not None
     in_terminal = orca.in_terminal(environ)
     check("orca.cli", "FAIL" if needs_orca and not cli else "OK", cli or "not found")
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
     check("orca.in_terminal", "OK", "yes" if in_terminal else "no")
+    if reachable:
+        broken = _contract(workers, environ if in_terminal else None)
+        check(
+            "orca.contract",
+            ("FAIL" if needs_orca else "WARN") if broken else "OK",
+            broken or "worker-list, check",
+        )
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
-    check("backend", "OK", f"{chosen} ({reason})")
+    if needs_orca:
+        then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
+    else:
+        then = "Orca is not needed" + (", though it answers" if reachable else "")
+    check("backend", "FAIL" if needs_orca and not reachable else "OK", f"{chosen} ({reason}); {then}")
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -81,6 +93,18 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "role": role,
         "backend": {"chosen": chosen, "reason": reason},
     }
+
+
+def _contract(workers: dict, environ: dict[str, str] | None) -> str | None:
+    """Why the installed Orca's output no longer fits what steward reads, or None: the `worker-list` the probe
+    returned, and in an Orca terminal a non-consuming `check --peek` of the caller's mailbox."""
+    try:
+        orca.read_workers(workers)
+        if environ is not None:
+            orca.peek(environ)
+    except orca.OrcaError as error:
+        return str(error)
+    return None
 
 
 def _git_version() -> str | None:

@@ -1,45 +1,370 @@
-"""The one module that calls the Orca CLI (DESIGN §2), so Orca's version drift can break only here."""
+"""The one module that calls the Orca CLI (DESIGN §2), so Orca's version drift can break only here.
+
+Every call runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`, and reads Orca's
+envelope `{"ok": …, "result": …, "error": …}`. The readers below take only the fields steward uses and name
+the one that is missing, so `doctor` can check the installed CLI's real output against them (the contract).
+The shapes were recorded from orca-ide 1.4.223 (`tests/fixtures/orca/`).
+"""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
 
 REACH_TIMEOUT = 5.0
+CALL_TIMEOUT = 120.0
+ASK_TIMEOUT_MS = 100  # the first `ask` returns its message id at once, timed out; `ask --resume` then waits
+
+
+class OrcaError(Exception):
+    """An Orca call failed; the message names the command and Orca's reason."""
+
+
+class ContractError(OrcaError):
+    """Orca answered in a shape steward does not read; the message names the field."""
 
 
 def cli(environ: Mapping[str, str]) -> str | None:
     """The Orca CLI's path: `$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` (Linux screen reader)."""
-    return shutil.which(environ.get("ORCA_CLI_COMMAND") or "orca-ide", path=environ.get("PATH"))
+    return shutil.which(_name(environ), path=environ.get("PATH"))
+
+
+def _name(environ: Mapping[str, str]) -> str:
+    return environ.get("ORCA_CLI_COMMAND") or "orca-ide"
 
 
 def in_terminal(environ: Mapping[str, str]) -> bool:
     return bool(environ.get("ORCA_TERMINAL_HANDLE") and environ.get("ORCA_PANE_KEY"))
 
 
-def reachable(command: str, environ: Mapping[str, str]) -> bool:
-    """Whether a read-only `worker-list` answers within the timeout; a hanging CLI is killed with its group.
+def _run(command: str, args: list[str], environ: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+    """Run the CLI in its own process group, which a timeout kills whole."""
+    process = subprocess.Popen(
+        [command, *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(environ),
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise
+    return process.returncode, out, err
+
+
+def probe(environ: Mapping[str, str]) -> dict | None:
+    """The result of a read-only `worker-list`, or None when Orca does not answer within the timeout.
 
     `STEWARD_ORCA_TIMEOUT` (seconds) shortens the timeout for tests.
     """
+    command = cli(environ)
+    if command is None:
+        return None
     timeout = float(environ.get("STEWARD_ORCA_TIMEOUT") or REACH_TIMEOUT)
     try:
-        process = subprocess.Popen(
-            [command, "orchestration", "worker-list", "--json", "--limit", "1"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=dict(environ),
-            start_new_session=True,
+        code, out, _ = _run(
+            command, ["orchestration", "worker-list", "--limit", "1", "--json"], environ, timeout
         )
-    except OSError:
-        return False
+        return _result("worker-list", code, out, "") if code == 0 else None
+    except (OSError, subprocess.TimeoutExpired, OrcaError):
+        return None
+
+
+def call(environ: Mapping[str, str], *args: str, timeout: float = CALL_TIMEOUT) -> dict:
+    """Run one Orca command with `--json` and return its `result`; OrcaError when it failed."""
+    command = cli(environ)
+    verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
+    if command is None:
+        raise OrcaError(f"the Orca CLI {_name(environ)} is not on PATH")
     try:
-        return process.wait(timeout) == 0
+        code, out, err = _run(command, [*args, "--json"], environ, timeout)
+    except OSError as error:
+        raise OrcaError(f"{verb}: {error}") from None
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-        return False
+        raise OrcaError(f"{verb} did not answer within {timeout:g} s") from None
+    return _result(verb, code, out, err)
+
+
+def _result(verb: str, code: int, out: str, err: str) -> dict:
+    try:
+        document = json.loads(out)
+    except ValueError:
+        raise OrcaError(f"{verb} exited {code}: {(err or out).strip()[-500:] or 'no output'}") from None
+    if not isinstance(document, dict):
+        raise ContractError(f"{verb}: the output is not a JSON object")
+    if document.get("ok") is not True:
+        error = document.get("error") if isinstance(document.get("error"), dict) else {}
+        raise OrcaError(f"{verb}: {error.get('code', 'error')}: {error.get('message', 'no message')}")
+    result = document.get("result")
+    if not isinstance(result, dict):
+        raise ContractError(f"{verb}: result is missing or not an object")
+    return result
+
+
+def _get(value: object, path: str, kind: type | tuple, verb: str, optional: bool = False):
+    """`value` at the dotted `path` (from `result`), checked to be `kind`; ContractError names the field."""
+    for part in path.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    if value is None and optional:
+        return None
+    if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool):
+        names = " or ".join(k.__name__ for k in (kind if isinstance(kind, tuple) else (kind,)))
+        raise ContractError(f"{verb}: result.{path} is missing or not a {names}")
+    return value
+
+
+# Readers: the fields of real output that steward reads.
+
+
+@dataclass(frozen=True)
+class Worker:
+    dispatch: str
+    task: str
+    status: str  # the Dispatch's status: `dispatched` while the worker owns its task
+
+
+@dataclass(frozen=True)
+class Message:
+    id: str
+    type: str  # worker_done, question, heartbeat, escalation, status, …
+    subject: str
+    body: str
+    thread: str | None  # a reply's thread is the question it answers
+    payload: dict  # a lane message's carries `taskId` and `dispatchId`
+
+
+def read_workers(result: dict, verb: str = "worker-list") -> list[Worker]:
+    rows = _get(result, "workers", list, verb)
+    return [
+        Worker(
+            _get(row, "dispatchId", str, f"{verb}: workers[{index}]"),
+            _get(row, "taskId", str, f"{verb}: workers[{index}]"),
+            _get(row, "dispatchStatus", str, f"{verb}: workers[{index}]"),
+        )
+        for index, row in enumerate(rows)
+    ]
+
+
+def read_messages(result: dict, verb: str = "check") -> list[Message]:
+    messages = []
+    for index, row in enumerate(_get(result, "messages", list, verb)):
+        where = f"{verb}: messages[{index}]"
+        payload = _get(row, "payload", (str, dict), where, optional=True) or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                raise ContractError(f"{where}: result.payload is not JSON") from None
+        messages.append(
+            Message(
+                _get(row, "id", str, where),
+                _get(row, "type", str, where),
+                _get(row, "subject", str, where),
+                _get(row, "body", str, where),
+                _get(row, "thread_id", str, where, optional=True),
+                payload if isinstance(payload, dict) else {},
+            )
+        )
+    return messages
+
+
+def read_delivery(result: dict, verb: str = "check") -> str | None:
+    """The batch id a consuming `check` returned (None when nothing is pending)."""
+    if "deliveryId" not in result:
+        raise ContractError(f"{verb}: result.deliveryId is missing")
+    return _get(result, "deliveryId", str, verb, optional=True)
+
+
+# Worktrees.
+
+
+@dataclass(frozen=True)
+class Worktree:
+    path: Path
+    branch: str | None  # Orca's own branch for it, `refs/heads/…`
+    head: str | None
+
+
+def create_worktree(environ: Mapping[str, str], repo: str, name: str) -> Worktree:
+    """A new Orca-managed worktree of the Orca repo `repo`, with no agent and no setup (steward runs both)."""
+    verb = "worktree create"
+    result = call(environ, "worktree", "create", "--repo", f"name:{repo}", "--name", name, "--setup", "skip")
+    return Worktree(
+        Path(_get(result, "worktree.path", str, verb)),
+        _get(result, "worktree.branch", str, verb, optional=True),
+        _get(result, "worktree.head", str, verb, optional=True),
+    )
+
+
+def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
+    call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
+
+
+# Tasks and workers (the coordinator's side).
+
+
+@dataclass(frozen=True)
+class Dispatched:
+    run: str
+    task: str
+    dispatch: str
+    terminal: str | None  # the worker's agent terminal, the `--from` of the lane's messages
+
+
+def create_task(environ: Mapping[str, str], spec: str, title: str) -> str:
+    result = call(environ, "orchestration", "task-create", "--spec", spec, "--task-title", title)
+    return _get(result, "task.id", str, "task-create")
+
+
+def fail_task(environ: Mapping[str, str], task: str) -> None:
+    call(environ, "orchestration", "task-update", "--id", task, "--status", "failed", "--result", "cancelled")
+
+
+def start_worker(
+    environ: Mapping[str, str],
+    task: str,
+    worktree: Path,
+    agent: str,
+    model: str | None,
+    effort: str | None,
+) -> Dispatched:
+    """Dispatch `task` to a new agent in the existing worktree; it never reruns setup there."""
+    verb = "worker-start"
+    args = ["orchestration", "worker-start", "--task", task, "--worktree", f"path:{worktree}"]
+    args += [
+        "--agent",
+        agent,
+        *(["--model", model] if model else []),
+        *(["--effort", effort] if effort else []),
+    ]
+    result = call(environ, *args)
+    state = _get(result, "state", str, verb)
+    if state != "ready":
+        raise OrcaError(
+            f"{verb}: the worker is {state} (stage {result.get('failedStage') or result.get('stage')})"
+        )
+    terminal = next(
+        (
+            effect.get("id")
+            for effect in _get(result, "effects", list, verb)
+            if isinstance(effect, dict) and effect.get("kind") == "terminal" and effect.get("role") == "agent"
+        ),
+        None,
+    )
+    return Dispatched(
+        _get(result, "runId", str, verb),
+        _get(result, "taskId", str, verb),
+        _get(result, "dispatchId", str, verb),
+        terminal if isinstance(terminal, str) else None,
+    )
+
+
+def workers(environ: Mapping[str, str], run: str) -> list[Worker]:
+    found, cursor = [], None
+    while True:
+        args = ["orchestration", "worker-list", "--run", run, "--limit", "100"]
+        result = call(environ, *args, *(["--cursor", cursor] if cursor else []))
+        found += read_workers(result)
+        cursor = _get(result, "page.nextCursor", str, "worker-list", optional=True)
+        if not cursor:
+            return found
+
+
+def stop_worker(environ: Mapping[str, str], dispatch: str) -> None:
+    """Fence the Dispatch and stop its worker; a settled one is left as it is."""
+    call(environ, "orchestration", "worker-stop", "--dispatch", dispatch)
+
+
+def release_worker(environ: Mapping[str, str], dispatch: str) -> None:
+    """Close a settled worker's agent terminal, after Orca archived its output."""
+    call(environ, "orchestration", "worker-release", "--dispatch", dispatch)
+
+
+# Messages.
+
+
+def send(
+    environ: Mapping[str, str],
+    kind: str,
+    *,
+    subject: str,
+    body: str,
+    task: str,
+    dispatch: str,
+    sender: str | None,
+    outcome: str | None = None,
+    phase: str | None = None,
+) -> str:
+    """A lane's `worker_done`, `heartbeat` or `escalation` to its Run, with both its task and dispatch id."""
+    args = ["orchestration", "send", "--type", kind, "--subject", subject, "--body", body]
+    args += ["--task-id", task, "--dispatch-id", dispatch, *(["--from", sender] if sender else [])]
+    args += [*(["--outcome", outcome] if outcome else []), *(["--phase", phase] if phase else [])]
+    return _get(call(environ, *args), "message.id", str, "send")
+
+
+def message(environ: Mapping[str, str], *, run: str, dispatch: str, subject: str, body: str) -> str:
+    """The coordinator's message to one dispatched lane."""
+    args = ["orchestration", "send", "--to", f"dispatch:{dispatch}", "--run", run, "--type", "status"]
+    return _get(call(environ, *args, "--subject", subject, "--body", body), "message.id", str, "send")
+
+
+@dataclass(frozen=True)
+class Asked:
+    id: str
+    answer: str | None
+    answer_id: str | None
+
+
+def ask(
+    environ: Mapping[str, str], question: str, options: list[str], sender: str | None, timeout_ms: int
+) -> Asked:
+    """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id."""
+    args = ["orchestration", "ask", "--question", question, "--timeout-ms", str(timeout_ms)]
+    args += [*(["--options", ",".join(options)] if options else []), *(["--from", sender] if sender else [])]
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + CALL_TIMEOUT), "ask")
+
+
+def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
+    """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again."""
+    args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
+    args += ["--from", sender] if sender else []
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + CALL_TIMEOUT), "ask")
+
+
+def _asked(result: dict, verb: str) -> Asked:
+    return Asked(
+        _get(result, "messageId", str, verb),
+        _get(result, "answer", str, verb, optional=True),
+        _get(result, "answerMessageId", str, verb, optional=True),
+    )
+
+
+def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> str:
+    result = call(environ, "orchestration", "reply", "--id", ask_id, "--body", body, "--run", run)
+    return _get(result, "message.id", str, "reply")
+
+
+def check(
+    environ: Mapping[str, str], *, terminal: str | None = None, ack: str | None = None
+) -> tuple[str | None, list[Message]]:
+    """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
+    acknowledging `ack`. A batch is returned again until it is acknowledged."""
+    args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
+    result = call(environ, *args, *(["--ack", ack] if ack else []))
+    return read_delivery(result), read_messages(result)
+
+
+def peek(environ: Mapping[str, str]) -> list[Message]:
+    """The caller's unread messages, without marking them read."""
+    return read_messages(call(environ, "orchestration", "check", "--peek"), "check --peek")

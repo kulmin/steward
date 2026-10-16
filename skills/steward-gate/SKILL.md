@@ -79,13 +79,9 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 ## Rules
 
 - **Gates verify, not redo.** On a later round, review the delta since the last gated head and verify that
-  each earlier finding is fixed; do not repeat checks the last round passed on unchanged code. "Why is
+  each earlier finding is fixed and no thread is left open (`steward-lane` › Rules); do not repeat checks the
+  last round passed on unchanged code. "Why is
   pr1847-gate lane retesting the same shit the other idiot passed before"
-- **Reply, then resolve, every thread.** Each review thread gets a reply (the fixing commit for a REAL
-  finding, the reason for a THEORETICAL one) and is then resolved; the author lane does this in its fix
-  round, paced (lane contract), and the next gate verifies that none is left open. A reply and its resolve
-  sent as two mutations in one GraphQL request are one write. "comment on ALL review threads and always keep
-  them resolved"
 - **Read a verdict's evidence and the diff, not its severity.** A coordinator reading a verdict checks that
   its evidence supports it. "gate it up to the point where you can merge it theoretically. but don't merge
   even if ready."

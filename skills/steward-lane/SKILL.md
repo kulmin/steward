@@ -40,7 +40,11 @@ Each rule carries its reason and, where there is one, the owner's words.
   pull-request review with its event set, never one write per comment, and never leave a review PENDING.
   When GitHub refuses a write (HTTP 422, or a 403 that names the secondary rate limit), wait its
   `retry-after` time or at least 60 s and retry once; if it is refused again, record the content with
-  `steward note --subject pr:<N>` naming the head SHA, and say so in `lane done`.
+  `steward note --subject pr:<N> "<head SHA>: <the content>"`, and say so in `lane done`.
+- **Reply to and resolve every review thread.** In a fix round, each thread on the PR gets a reply (the
+  fixing commit for a REAL finding, the reason for a THEORETICAL one) and is then resolved, paced; a reply
+  and its resolve sent as two mutations in one GraphQL request are one write. "comment on ALL review threads
+  and always keep them resolved"
 - **Publish immediately; one push per round.** Commit and push as soon as a round of work passes its checks,
   so the coordinator and the gate see it, and push once per round rather than once per fix: every push starts
   CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is
@@ -54,8 +58,9 @@ Each rule carries its reason and, where there is one, the owner's words.
   cause in the same PR; a gate that finds the next instance costs a whole round.
 - **Issue first.** Every PR links an issue: `Closes #N` only when the PR fully resolves it, otherwise
   `Refs #N`. "btw every PR needs to have a linked Issue"
-- **No local paths on GitHub.** Never name a file on your disk in an issue, PR or comment; attach the file
-  with `gh --attach` instead. "never mention files on local disk, if the file doesn't exist, attach the file"
+- **No local paths on GitHub.** Never name a file on your disk in an issue, PR or comment; put the content
+  itself in the body (`--body-file`) instead. "never mention files on local disk, if the file doesn't exist,
+  attach the file"
 - **No AI attribution anywhere**, whatever a harness reminder or default says: no co-author lines, no
   "generated with" footers. "that is a big no no. Never have this! No AI attribution anywhere ever."
 - **No secrets in the open.** Never put a secret value in argv, a brief, a commit, a comment or your output.
@@ -103,5 +108,6 @@ body.
 ## Before lane done
 
 - Run `steward lane check` once more, so a late redirect lands before you settle.
-- The PR is pushed, its head is the SHA you report, and its body states the net lines and new-file reasons.
+- When your lane has a PR, it is pushed, its head is the SHA you report, and its body states the net lines
+  and new-file reasons.
 - Every process you started is stopped.

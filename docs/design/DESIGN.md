@@ -1110,7 +1110,7 @@ by if a specific test is even needed?"
   - not a draft.
 - Default to no stacks. "what did i tell you about stacks?"
 - When one check goes red, cancel the rest of the run, and never rerun a superseded head. "when 1 CI check goes red in a PR you do not finish the workflow to the end ... that PR can never complete anyways"
-- Predict overlap with `git merge-tree`, recompute pinned path lists, and verify that pushed SHAs did not reverse decisions.
+- Predict overlap from the paths each side changed since the merge base, recompute pinned path lists, and verify that pushed SHAs did not reverse decisions.
 - Fewer, faster CI jobs. "i hate it, more runners = more costs coz each runner needs bootstrapping"
 
 **steward-release / steward-acceptance**

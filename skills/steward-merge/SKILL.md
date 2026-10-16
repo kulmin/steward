@@ -13,19 +13,21 @@ and a clean conflict check on three different heads prove nothing about the head
 Read the PR once, then check each item against its head SHA:
 
 ```sh
-gh pr view <N> --json headRefOid,isDraft,state,mergeStateStatus,body
+gh pr view <N> --json headRefOid,baseRefName,isDraft,state,mergeStateStatus,body
 ```
 
-1. **A gate at the current head:** a gate review whose first line is exactly
+1. **A gate at the current head:** a gate review attached to `headRefOid` whose first line is exactly
    `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8), found with
-   `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[].body | split("\n")[0]'`. A verdict
-   on an earlier head does not count, however small the delta.
+   `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[] | select(.commit_id == "<headRefOid>")
+   | .body | split("\n")[0]'`. A verdict on an earlier head does not count, however small the delta.
 2. **CI green on that head**, per the latest check run for `headRefOid` (`gh pr checks <N>`), not an earlier
    run and not a rerun of a superseded head.
-3. **No conflict:** the PR is up to date with the base, or proven disjoint. Predict overlap with
-   `git merge-tree --write-tree origin/<base> <head>` after a fetch; a disjoint PR behind the base may merge
-   without a rebase, and an overlapping one is updated and gated again. Recompute any path list pinned to
-   the old base.
+3. **No conflict:** the PR is up to date with `baseRefName`, or proven disjoint from it. After a fetch, with
+   `<mb>` from `git merge-base origin/<base> <head>`, the paths both sides changed are
+   `comm -12 <(git diff --name-only <mb> origin/<base> | sort) <(git diff --name-only <mb> <head> | sort)`.
+   An empty list is disjoint, and the PR may merge behind the base without a rebase; any shared path means
+   the PR is updated and gated again, because a clean textual merge proves nothing about the combined
+   behaviour. Recompute any path list pinned to the old base.
 4. **0 unresolved review threads,** recounted with pagination (`gh api graphql --paginate` over
    `reviewThreads`), never from the first page alone.
 5. **Signed:** every commit on the PR is verified

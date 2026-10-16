@@ -77,13 +77,14 @@ The template, filled in and passed with `--spec`:
 ## Done when
 - <outcome 1>, seen in <where>
 - <outcome 2>, seen in <where>
-- PR open with `Closes #N` (or `Refs #N`), CI green on its head, net lines and new-file reasons in the body
+- (author) PR open with `Closes #N` (or `Refs #N`), CI green on its head, net lines and new-file reasons in
+  the body
 
 ## Out of scope
 - <what belongs to a later issue>
 
 ## Report
-`steward lane done` with the PR, its head SHA and what is left.
+`steward lane done` with what you found, the PR and its head SHA when there is one, and what is left.
 
 Follow the project rules appended to your brief.
 ```

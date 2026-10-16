@@ -189,6 +189,8 @@ def worker_start(argv, args):
             "status": "dispatched",
             "pid": worker.pid,
         }
+    # Orca returns only once the worker took its input, so the worker may already run lane commands.
+    time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
     result = fixture("worker-start")["result"] | {
         "runId": RUN,
         "taskId": args["task"],
@@ -237,8 +239,8 @@ def worker_stop(args):
 def worker_release(args):
     with state() as data:
         dispatch = data["dispatches"][args["dispatch"]]
-        if dispatch["status"] == "dispatched":
-            ok({"dispatchId": args["dispatch"], "state": "retained"})  # only a settled worker is released
+        if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
+            ok({"dispatchId": args["dispatch"], "state": "retained"})  # the terminal stays
         stop(dispatch)  # Orca closes the settled worker's agent terminal
     ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
 

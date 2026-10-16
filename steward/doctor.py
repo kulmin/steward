@@ -66,12 +66,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
     check("orca.in_terminal", "OK", "yes" if in_terminal else "no")
     if reachable:
-        broken = _contract(workers, environ if in_terminal else None)
-        check(
-            "orca.contract",
-            ("FAIL" if needs_orca else "WARN") if broken else "OK",
-            broken or "worker-list, check",
-        )
+        status, detail = _contract(workers, environ if in_terminal else None)
+        check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
@@ -95,16 +91,19 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     }
 
 
-def _contract(workers: dict, environ: dict[str, str] | None) -> str | None:
-    """Why the installed Orca's output no longer fits what steward reads, or None: the `worker-list` the probe
-    returned, and in an Orca terminal a non-consuming `check --peek` of the caller's mailbox."""
+def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
+    """Whether the installed Orca's output still has the fields steward reads: the `worker-list` the probe
+    returned, and in an Orca terminal every message of the caller's mailbox (`check --all`, which marks
+    none read). An empty sample proves nothing about its fields, so it warns."""
     try:
-        orca.read_workers(workers)
-        if environ is not None:
-            orca.peek(environ)
+        unchecked = [] if orca.read_workers(workers) else ["worker-list has no workers"]
+        if environ is not None and not orca.messages(environ):
+            unchecked.append("check --all has no messages")
     except orca.OrcaError as error:
-        return str(error)
-    return None
+        return "FAIL", str(error)
+    if unchecked:
+        return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
+    return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
 def _git_version() -> str | None:

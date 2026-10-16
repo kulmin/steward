@@ -20,6 +20,9 @@ from pathlib import Path
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
 ASK_TIMEOUT_MS = 100  # the first `ask` returns its message id at once, timed out; `ask --resume` then waits
+# Seconds an `ask` may take beyond its own timeout: the CLI's start and the round trip, never the general
+# timeout, so a hanging Orca cannot hold the ask id past the agent's tool timeout.
+ASK_MARGIN = 10.0
 
 
 class OrcaError(Exception):
@@ -286,9 +289,11 @@ def stop_worker(environ: Mapping[str, str], dispatch: str) -> None:
     call(environ, "orchestration", "worker-stop", "--dispatch", dispatch)
 
 
-def release_worker(environ: Mapping[str, str], dispatch: str) -> None:
-    """Close a settled worker's agent terminal, after Orca archived its output."""
-    call(environ, "orchestration", "worker-release", "--dispatch", dispatch)
+def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
+    """Close a settled worker's agent terminal, after Orca archived its output; returns the release state
+    (`released`, `already_released`, or `retained` and `release_pending` when the terminal stays)."""
+    result = call(environ, "orchestration", "worker-release", "--dispatch", dispatch)
+    return _get(result, "state", str, "worker-release")
 
 
 # Messages.
@@ -332,14 +337,14 @@ def ask(
     """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id."""
     args = ["orchestration", "ask", "--question", question, "--timeout-ms", str(timeout_ms)]
     args += [*(["--options", ",".join(options)] if options else []), *(["--from", sender] if sender else [])]
-    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + CALL_TIMEOUT), "ask")
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN), "ask")
 
 
 def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
     """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again."""
     args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
     args += ["--from", sender] if sender else []
-    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + CALL_TIMEOUT), "ask")
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN), "ask")
 
 
 def _asked(result: dict, verb: str) -> Asked:
@@ -365,6 +370,6 @@ def check(
     return read_delivery(result), read_messages(result)
 
 
-def peek(environ: Mapping[str, str]) -> list[Message]:
-    """The caller's unread messages, without marking them read."""
-    return read_messages(call(environ, "orchestration", "check", "--peek"), "check --peek")
+def messages(environ: Mapping[str, str]) -> list[Message]:
+    """Every message of the caller's mailbox, without marking any read."""
+    return read_messages(call(environ, "orchestration", "check", "--all"), "check --all")

@@ -89,18 +89,26 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert report["backend"]["reason"] in checks["backend"]["detail"]
 
 
-@pytest.mark.parametrize(("command", "field"), [("worker-list", "dispatchStatus"), ("check-peek", "type")])
+@pytest.mark.parametrize(
+    ("command", "field", "status"),
+    [("worker-list", "dispatchStatus", "FAIL"), ("check-all", "type", "FAIL"), ("worker-list", None, "WARN")],
+    ids=["worker-list", "check", "no-rows"],
+)
 def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
-    project, fake_bin, tmp_path, command, field
+    project, fake_bin, tmp_path, command, field, status
 ):
     good = FIXTURES / "orca"
     broken = json.loads((good / f"{command}.json").read_text())
     rows = broken["result"]["workers" if command == "worker-list" else "messages"]
-    del rows[0][field]
+    if field:
+        del rows[0][field]
+    else:
+        rows.clear()  # nothing to read the fields from: unchecked, never OK
     (tmp_path / f"{command}.json").write_text(json.dumps(broken))
-    peek = tmp_path / "check-peek.json" if command == "check-peek" else good / "check-peek.json"
+    messages = tmp_path / "check-all.json" if command == "check-all" else good / "check-all.json"
     workers = tmp_path / "worker-list.json" if command == "worker-list" else good / "worker-list.json"
-    write_script(fake_bin / "orca-ide", f'case "$*" in *check*) cat "{peek}";; *) cat "{workers}";; esac')
+    write_script(fake_bin / "orca-ide", f'case "$*" in *check*) cat "{messages}";; *) cat "{workers}";; esac')
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
     (contract,) = [check for check in report["checks"] if check["name"] == "orca.contract"]
-    assert contract["status"] == "FAIL" and f".{field} is missing" in contract["detail"]
+    assert contract["status"] == status
+    assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]

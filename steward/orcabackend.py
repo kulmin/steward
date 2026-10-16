@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -28,6 +29,8 @@ INBOX_KINDS = {
 }
 ORCA_TYPES = {kind: orca_type for orca_type, kind in INBOX_KINDS.items()}
 SUBJECT = 80  # characters of a body's first line that make a message's subject
+DISPATCH_WAIT = 30.0  # seconds a lane command waits for the coordinator to record lane.dispatched
+RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
 
 
 def require(environ: Mapping[str, str], reason: str) -> None:
@@ -52,12 +55,18 @@ class OrcaBackend(DispatchBackend):
         self._inbox: dict[str, str] = {}  # message id → its batch, for `ack`
 
     def _lane(self, lane: str, *, dispatched: bool = True) -> Lane:
-        found = lanes.read(self.root, lane, self.environ)
-        if found is None:
-            raise Refused(f"no lane {lane} in {self.root}")
-        if dispatched and not found.dispatch:
-            raise Refused(f"lane {lane} was never dispatched to an Orca worker")
-        return found
+        """The lane; with `dispatched`, once its lane.dispatched is written. The worker may run its first
+        lane command before `worker-start` returned to the coordinator, so that waits a while for it."""
+        deadline = time.monotonic() + DISPATCH_WAIT
+        while True:
+            found = lanes.read(self.root, lane, self.environ)
+            if found is None:
+                raise Refused(f"no lane {lane} in {self.root}")
+            if not dispatched or found.dispatch:
+                return found
+            if found.status in lanes.TERMINAL or time.monotonic() > deadline:
+                raise Refused(f"lane {lane} was never dispatched to an Orca worker")
+            time.sleep(0.2)
 
     def _orca(self, call, *args, **kwargs):
         try:
@@ -138,24 +147,31 @@ class OrcaBackend(DispatchBackend):
             raise Refused(f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now")
         return state
 
+    # `send` and `reply` hold the lane's lock from the check through the Orca send to the event, so two
+    # coordinators never both answer an ask, and a lane that sees the message first records it only if this
+    # did not.
+
     def send(self, lane: str, text: str) -> str:
-        state = self._deliverable(lane, "lane.message")
         scrub.check(text)
-        subject = _subject("steward lane send", text)
-        message = self._orca(orca.message, run=state.run, dispatch=state.dispatch, subject=subject, body=text)
-        lanes.append(
-            self.root, lane, "lane.message", {"text": text, "message": message}, self.environ, by="root"
-        )
+        with lanes.locked(self.root, lane, self.environ):
+            state = self._deliverable(lane, "lane.message")
+            subject = _subject("steward lane send", text)
+            message = self._orca(
+                orca.message, run=state.run, dispatch=state.dispatch, subject=subject, body=text
+            )
+            data = {"text": text, "message": message}
+            lanes.append(self.root, lane, "lane.message", data, self.environ, by="root")
         return message
 
     def reply(self, lane: str, ask: str, text: str) -> str:
-        state = self._deliverable(lane, "lane.reply")
-        if state.reply_to(ask) is not None:
-            raise Refused(f"ask {ask} of lane {lane} already has a reply")
         scrub.check(text)
-        message = self._orca(orca.reply, run=state.run, ask_id=ask, body=text)
-        data = {"ask": ask, "text": text, "message": message}
-        lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
+        with lanes.locked(self.root, lane, self.environ):
+            state = self._deliverable(lane, "lane.reply")
+            if state.reply_to(ask) is not None:
+                raise Refused(f"ask {ask} of lane {lane} already has a reply")
+            message = self._orca(orca.reply, run=state.run, ask_id=ask, body=text)
+            data = {"ask": ask, "text": text, "message": message}
+            lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
     def inbox(self) -> list[dict]:
@@ -205,8 +221,10 @@ class OrcaBackend(DispatchBackend):
         lock, which a lane holds from its Orca send to its own event, so the two are never both written."""
         with lanes.locked(self.root, lane, self.environ):
             state = lanes.read(self.root, lane, self.environ)
-            if state is None or data["message"] in state.seen or state.status in lanes.TERMINAL:
-                return  # recorded, or settled: a settled lane keeps its outcome
+            if state is None or data["message"] in state.seen:
+                return
+            if kind not in lanes.MESSAGE_KINDS and state.status in lanes.TERMINAL:
+                return  # a settled lane keeps its outcome
             lanes.append(self.root, lane, kind, data, self.environ, by=by)
 
     def ack(self, ids: list[str]) -> None:
@@ -224,8 +242,14 @@ class OrcaBackend(DispatchBackend):
         state = self._lane(lane, dispatched=False)
         if state.dispatch:
             self._orca(orca.stop_worker, state.dispatch)
-            with contextlib.suppress(orca.OrcaError):  # a terminal Orca cannot prove is the worker's stays
-                orca.release_worker(self.environ, state.dispatch)
+            # A settled worker's agent still idles in its terminal, which only the release closes; one Orca
+            # did not close (retained, pending or unknown) could still write, so the retire refuses.
+            released = self._orca(orca.release_worker, state.dispatch)
+            if released not in RELEASED:
+                raise Refused(
+                    f"Orca did not close the worker's terminal of lane {lane} (worker-release: {released}); "
+                    "close it, then retire again"
+                )
 
     # The lane's side, run in the worker's terminal: messages go out as that terminal (`--from`).
 
@@ -267,11 +291,14 @@ class OrcaBackend(DispatchBackend):
         if asked.answer is None or asked.answer_id is None:
             return None
         data = {"ask": ask, "text": asked.answer, "message": asked.answer_id}
+        # Recorded unless `lane reply` did (it holds the lock until its event is written): a reply sent with
+        # `orca-ide` directly still settles the ask in the log.
+        self._record(lane, "lane.reply", data, lanes.actor(lane))
         return {"id": asked.answer_id, "kind": "lane.reply", "data": data, "text": asked.answer}
 
     def check(self, lane: str) -> list[dict]:
         """The lane's mailbox batch; a reply already printed (by `lane ask`) is acked but not shown again.
-        The coordinator's `lane reply` and `lane send` wrote their events when they sent them."""
+        A message no event records yet (sent with `orca-ide` directly) is written as its event."""
         state = self._lane(lane)
         self._delivery, messages = self._orca(orca.check, terminal=state.terminal)
         unread = []
@@ -280,6 +307,7 @@ class OrcaBackend(DispatchBackend):
             kind = "lane.reply" if message.thread in state.asks else "lane.message"
             if kind == "lane.reply":
                 data["ask"] = message.thread
+            self._record(lane, kind, data, lanes.actor(lane))  # unless the coordinator's command did
             if message.id not in state.read:
                 unread.append({"id": message.id, "kind": kind, "data": data, "text": message.body})
         return unread

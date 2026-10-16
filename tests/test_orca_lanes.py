@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -146,53 +147,70 @@ def test_an_orca_lane_round_trip(lab):
     assert call["stdin"].startswith(f"# Steward lane {lane}\n") and positions == sorted(positions)
 
 
-def test_the_coordinator_writes_each_lane_message_it_reads_as_its_event_once(lab):
-    lab.set_behaviour("steward lane heartbeat --phase reading; exec sleep 60")
+def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab, monkeypatch):
+    # Orca's own preamble tells a worker (and a coordinator) to use `orca-ide` directly, which steward does
+    # not see: the side that reads such a message writes its event, once. The worker also starts before
+    # worker-start returns, so its first lane command waits for lane.dispatched.
+    monkeypatch.setenv("FAKE_ORCA_START_DELAY", "1.5")
+    checked = lab.tmp / "checked"
+    lab.set_behaviour(
+        f"""
+        steward lane heartbeat --phase reading
+        steward lane ask --question "Which way?" --wait 30 > {lab.tmp}/answer
+        steward lane check > {checked}.tmp && mv {checked}.tmp {checked}
+        exec sleep 60
+        """
+    )
     lane = lab.started("--kind", "investigate")
-    lab.wait_kind(lane, "lane.heartbeat")
+    lab.wait_kind(lane, "lane.ask")
     dispatched = data_of(lab, lane, "lane.dispatched")
-    # A worker that reports with Orca's own CLI, as Orca's preamble tells it to, bypasses steward.
-    raw = [
+    ask_id = data_of(lab, lane, "lane.ask")["message"]
+    to = f"dispatch:{dispatched['dispatch']}"
+    raw("orchestration", "send", "--to", to, "--type", "status", "--subject", "s", "--body", "steer")
+    raw("orchestration", "reply", "--id", ask_id, "--body", "yes")
+    lab.wait(checked.exists, what="the lane's check")
+    assert (lab.tmp / "answer").read_text() == f"{ask_id}\nyes\n"
+    assert checked.read_text().startswith("message ") and checked.read_text().endswith(": steer\n")
+    assert data_of(lab, lane, "lane.reply")["text"] == "yes" and lab.status(lane) == "running"
+    assert data_of(lab, lane, "lane.message")["text"] == "steer"
+
+    ids = [
+        "--task-id",
+        dispatched["task"],
+        "--dispatch-id",
+        dispatched["dispatch"],
+        "--from",
+        dispatched["terminal"],
+    ]
+    raw(
         "orchestration",
         "send",
         "--type",
         "worker_done",
         "--subject",
-        "done",
+        "d",
         "--body",
         "raw report",
-        "--task-id",
-        dispatched["task"],
-        "--dispatch-id",
-        dispatched["dispatch"],
+        *ids,
         "--outcome",
         "failed",
-        "--from",
-        dispatched["terminal"],
-    ]
-    assert steward_orca(raw).returncode == 0
-
+    )
     backend = orcabackend.OrcaBackend(lab.root, os.environ)
     inbox = backend.inbox()
-    assert [(entry["lane"], entry["kind"]) for entry in inbox] == [
-        (lane, "lane.heartbeat"),
-        (lane, "lane.done"),
-    ]
-    assert lab.kinds(lane).count("lane.heartbeat") == 1  # the lane's own event, not a second one
-    assert data_of(lab, lane, "lane.done") | {"message": None} == {
-        "outcome": "failed",
-        "body": "raw report",
-        "message": None,
-    }
-    assert lab.status(lane) == "failed"
+    assert [entry["kind"] for entry in inbox] == ["lane.heartbeat", "lane.ask", "lane.done"]
+    assert {entry["lane"] for entry in inbox} == {lane}
+    kinds = lab.kinds(lane)
+    assert [kinds.count(kind) for kind in ("lane.heartbeat", "lane.ask", "lane.reply", "lane.message")] == [
+        1
+    ] * 4
+    assert data_of(lab, lane, "lane.done")["body"] == "raw report" and lab.status(lane) == "failed"
     backend.ack([entry["id"] for entry in inbox])
     assert orcabackend.OrcaBackend(lab.root, os.environ).inbox() == []
 
 
-def steward_orca(argv):
-    import subprocess
-
-    return subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
+def raw(*argv):
+    result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_dispatch(lab):
@@ -278,13 +296,24 @@ def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab):
     assert lab.status(lane) == "retired" and not worktree.exists()
 
 
-def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_first(lab):
-    # A settled worker's agent still idles in its terminal; worker-stop leaves it, worker-release closes it.
+@pytest.mark.parametrize("release", ["released", "retained"])
+def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_first(
+    lab, monkeypatch, release
+):
+    # A settled worker's agent still idles in its terminal: worker-stop leaves it and worker-release closes
+    # it. When Orca keeps the terminal, the agent could still write, so the retire refuses and keeps all.
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.done")
-    worker = json.loads((lab.orca / "state.json").read_text())["dispatches"]
-    (pid,) = [entry["pid"] for entry in worker.values()]
+    (pid,) = [
+        entry["pid"] for entry in json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
+    ]
+    if release == "retained":
+        monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "1")
+        refused = steward("lane", "retire", lane, cwd=lab.root)
+        assert refused.returncode == 1 and "retained" in refused.stderr
+        assert lab.status(lane) == "done" and "worktree rm" not in commands(lab)
+        return
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     with pytest.raises(ProcessLookupError):
         os.killpg(pid, 0)

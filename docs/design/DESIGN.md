@@ -312,15 +312,17 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   `check` and acknowledges that batch once it printed it. The coordinator's `lane send` is
   `send --to dispatch:<id>`, and `lane reply` is `reply --id <ask>`. Each of these is also written as the
   same steward event as under the plain backend, with the Orca message id in `message`; that id is the
-  ask's or message's id in steward too. The coordinator's inbox reads its Run's mailbox the same way and
-  writes the event of a lane message no event records yet (a worker that reported with `orca-ide`
-  directly, as Orca's own preamble says); a lane holds its lane lock from its Orca send to its own event,
-  so the two never both write it. An Orca lane resolves its project from the worktree's GitHub remote and
+  ask's or message's id in steward too. Whichever side reads a message no event records yet (one sent with
+  `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
+  report, and the lane's `ask` or `check` for a reply or message. The sender holds the lane lock from its
+  Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
+  two coordinators never both answer one ask. A worker can run its first lane command before
+  `worker-start` returned to the coordinator, so lane commands wait up to 30 s for `lane.dispatched`. An Orca lane resolves its project from the worktree's GitHub remote and
   its lane from the worktree, since Orca, not steward, sets the worker's environment. `lane retire` stops
   the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
-  idle agent terminal), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca. `doctor` checks the
-  installed CLI's `worker-list` (and, in an Orca terminal, `check --peek`) output against the fields
-  steward reads and names a missing one.
+  idle agent terminal; when Orca keeps that terminal, the retire refuses and keeps everything), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca. `doctor` checks the
+  installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
+  against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a
   worktree, so the checkout refusal, `lane.setup_failed`, the snippet blobs on `lane.started` and the default
   expectation all name the lane. Under Orca the task id and dispatch id exist only after `worker-start`;

@@ -194,6 +194,21 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     ]
 
 
+def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watching):
+    checking, go = project / "checking", project / "go"
+    check = f"touch {checking}; while [ ! -e {go} ]; do sleep 0.05; done"
+    ident = expect(project, "--what", "slow", "--due", "1d", "--check", check)
+    watcher = watching("expectations", project)
+    assert watcher.line() == "START expectations -"
+    while not checking.exists():
+        time.sleep(0.05)
+    assert steward("expect", "close", ident, cwd=project).returncode == 0
+    go.touch()  # the check passes, after the close
+    watcher.quiet()
+    too_long = steward("expect", "add", "--what", "x" * 5000, "--due", "1h", cwd=project)
+    assert too_long.returncode == 1 and "4096" in too_long.stderr  # refused, never shown as a blob ref
+
+
 def test_a_killed_and_rearmed_watcher_loses_no_line_and_repeats_at_most_the_one_in_flight(project, watching):
     ids = [expect(project, "--what", f"thing {number}", "--due", "1m") for number in range(3)]
     watcher = watching("expectations", project, LATER)

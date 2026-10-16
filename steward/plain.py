@@ -231,7 +231,10 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         argv += ["--", *supervise]
         deadline = time.monotonic() + SESSION_RETRY
         while True:
-            result = subprocess.run(argv, capture_output=True, text=True, env=dict(environ))
+            try:
+                result = subprocess.run(argv, capture_output=True, text=True, env=dict(environ))
+            except OSError as error:  # nothing started: a refusal, so the lane is never left starting
+                raise Refused(f"tmux new-session failed: {error}") from None
             if result.returncode == 0 or time.monotonic() > deadline:
                 break
             time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
@@ -239,16 +242,19 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
             raise Refused(f"tmux new-session failed: {result.stderr.strip()}")
         pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
     else:
-        with log.open("ab") as stderr:
-            child = subprocess.Popen(
-                supervise,
-                cwd=worktree,
-                env=agent_env(root, lane, environ),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=stderr,
-                start_new_session=True,  # its own process group, so stopping it never reaches the coordinator
-            )
+        try:
+            with log.open("ab") as stderr:
+                child = subprocess.Popen(
+                    supervise,
+                    cwd=worktree,
+                    env=agent_env(root, lane, environ),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr,
+                    start_new_session=True,  # its own group: stopping it never reaches the coordinator
+                )
+        except OSError as error:  # nothing started: a refusal, so the lane is never left starting
+            raise Refused(f"the lane's supervisor could not start: {error}") from None
         pid, via = child.pid, {"via": "background"}
     data = {"pid": pid, "pid_start": process.start_time(pid), **via}
     lanes.append(root, lane, "lane.supervisor", data, environ, by="root")

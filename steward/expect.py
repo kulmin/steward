@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -91,25 +92,39 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
     data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
     subject = lanes.subject(lane) if lane else f"expect:{ident}"
-    events.append(root, "expect.added", actor="root", subject=subject, data=data, environ=environ)
+    # Inline, so a label too long for one event is refused rather than shown as a blob reference.
+    inline = ("id", "lane", "what", "due_at")
+    events.append(
+        root, "expect.added", actor="root", subject=subject, data=data, environ=environ, inline=inline
+    )
     print(ident)
     return 0
 
 
 def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    with watch.locked(_lock_path(root, environ)):  # never between the watcher's look and its MET or OVERDUE
+        state = _state(root, environ, args.id)
+        if state is None:
+            raise Refused(f"no expectation {args.id}")
+        if state != "closed":
+            data = {"id": args.id, "reason": args.reason}
+            events.append(
+                root, "expect.closed", actor="root", subject=f"expect:{args.id}", data=data, environ=environ
+            )
+    return 0
+
+
+def _state(root: Path, environ: Mapping[str, str], ident: str) -> str | None:
     connection = cache.refresh(root, environ)
     try:
-        row = connection.execute("SELECT state FROM expectations WHERE id = ?", (args.id,)).fetchone()
+        row = connection.execute("SELECT state FROM expectations WHERE id = ?", (ident,)).fetchone()
     finally:
         connection.close()
-    if row is None:
-        raise Refused(f"no expectation {args.id}")
-    if row["state"] != "closed":
-        data = {"id": args.id, "reason": args.reason}
-        events.append(
-            root, "expect.closed", actor="root", subject=f"expect:{args.id}", data=data, environ=environ
-        )
-    return 0
+    return row["state"] if row else None
+
+
+def _lock_path(root: Path, environ: Mapping[str, str]) -> Path:
+    return cache.monitors_dir(root, environ) / "expectations.state.lock"
 
 
 def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -151,10 +166,14 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             met = "its lane reported done"
         elif row["check_cmd"] and _passes(root, _check_path(root, environ, row["id"]), environ):
             met = "its check passed"
-        if met:
-            _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
-        elif row["state"] == "open" and row["due_at"] and row["due_at"] <= now:
-            _write(root, environ, "expect.overdue", row["id"], f'"{row["what"]}" was due {row["due_at"]}')
+        # Decided on the state as it is now, under the lock `expect close` takes: a check may run a minute.
+        with watch.locked(_lock_path(root, environ)):
+            state = _state(root, environ, row["id"])
+            if met and state in ("open", "overdue"):
+                _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
+            elif not met and state == "open" and row["due_at"] and row["due_at"] <= now:
+                text = f'"{row["what"]}" was due {row["due_at"]}'
+                _write(root, environ, "expect.overdue", row["id"], text)
 
 
 def _check_path(root: Path, environ: Mapping[str, str], ident: str) -> Path:
@@ -168,18 +187,20 @@ def _passes(root: Path, check: Path, environ: Mapping[str, str]) -> bool:
         command = check.read_text()
     except FileNotFoundError:
         return False
+    check = subprocess.Popen(
+        ["sh", "-c", command],
+        cwd=root,
+        env=dict(environ),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
+        start_new_session=True,  # its own group, which a timeout ends whole
+    )
     try:
-        result = subprocess.run(
-            ["sh", "-c", command],
-            cwd=root,
-            env=dict(environ),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
-            timeout=CHECK_TIMEOUT,
-        )
+        return check.wait(timeout=CHECK_TIMEOUT) == 0
     except subprocess.TimeoutExpired:
+        os.killpg(check.pid, signal.SIGKILL)
+        check.wait()
         return False
-    return result.returncode == 0
 
 
 def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: str) -> None:

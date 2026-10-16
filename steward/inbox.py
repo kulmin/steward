@@ -63,7 +63,9 @@ def run(args: argparse.Namespace) -> int:
             unknown = [delivery for delivery in args.ack if delivery not in known]
             if unknown:
                 raise Refused(f"no delivery {', '.join(unknown)}")
-            events.append(root, "inbox.acked", actor="root", data={"deliveries": args.ack}, environ=environ)
+            for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
+                acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
+                events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
         deliver(root, environ, actor="root")
         connection = cache.refresh(root, environ)
         try:

@@ -70,7 +70,6 @@ class Lane:
     run: str | None = None
     terminal: str | None = None
     exited: bool = False  # the last supervisor wrote lane.exited: nothing runs the agent now
-    unfenced: bool = False  # a failed start may have left an agent that no recorded dispatch names
     phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
@@ -149,8 +148,6 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
         elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
             lane.dispatch = data["dispatch"]  # a failed start's dispatch that may still run its agent
-        elif kind == "lane.refused" and data.get("unfenced") is True:
-            lane.unfenced = True
         elif kind == "lane.ask":
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:

@@ -255,9 +255,12 @@ def test_a_lane_that_reported_done_is_not_relaunched_for_a_message_it_left_unrea
         """
     )
     lane = lab.started("--kind", "author")
+    # Nor while its supervisor runs, though the lane wrote a lane.exited: never two agents in one tree.
+    lanes.append(lab.root, lane, "lane.exited", {}, os.environ, by=lanes.actor(lane))
     assert steward("lane", "send", lane, "--body", "too late", cwd=lab.root).returncode == 0
+    assert lab.kinds(lane).count("lane.supervisor") == 1
     go.touch()
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_kind(lane, "lane.exited", count=2)
     assert lab.call(2) is None and "lane.resumed" not in lab.kinds(lane)
 
 
@@ -578,7 +581,8 @@ def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
     for lane in (first, second):
         lab.wait_kind(lane, "lane.exited")
     started, theirs = started_data(lab, first), Path(started_data(lab, second)["worktree"])
-    forged = {**started, "worktree": str(theirs)}  # another lane's tree, clean and pushed
+    # Another lane's tree, clean and pushed, and another repo for the owner's git.
+    forged = {**started, "worktree": str(theirs), "repo": "elsewhere"}
     lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
     lanes.append(lab.root, first, "lane.retired", {}, os.environ, by=lanes.actor(first))  # "nothing to stop"
 

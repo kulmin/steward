@@ -452,7 +452,7 @@ read-only cases, rendering against fixtures.
 ## Later
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
-- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2). Grant only the heavy slots, never the whole directory: `monitors/<id>/checks/` and the cursors must stay outside every lane-writable root, or a lane could rewrite a real expectation's check copy and run it on the host.
+- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2). Grant only the heavy slots, never the whole directory: `monitors/<id>/checks/`, the cursors and `lanes/<id>/` must stay outside every lane-writable root, or a lane could rewrite a real expectation's check copy and run it on the host, or its own launch record, which every owner-side action reads.
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
 - S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.

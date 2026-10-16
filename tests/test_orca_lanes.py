@@ -491,10 +491,15 @@ def test_an_unreachable_orca_refuses_the_start_and_never_falls_back_to_plain(lab
 def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
     # A lane may write the log: it names another lane's dispatch as its own, for the coordinator's messages,
     # its stop and the inbox's mapping to go there.
-    lab.set_behaviour("exec sleep 60")
+    lab.set_behaviour('steward lane ask --question "ok?" --wait 0; exec sleep 60')
     first, second = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    lab.wait_kind(first, "lane.ask")
     mine, theirs = data_of(lab, first, "lane.dispatched"), data_of(lab, second, "lane.dispatched")
+    theirs = {**theirs, "run": "run_theirs"}  # and the Run the coordinator's reply goes to
     lanes.append(lab.root, first, "lane.dispatched", theirs, os.environ, by=lanes.actor(first))
+    assert steward("lane", "reply", first, "--body", "yes", cwd=lab.root).returncode == 0
+    (replied,) = [call["argv"] for call in orca_calls(lab) if "reply" in call["argv"]]
+    assert flag(replied, "--run") == mine["run"]
     forged = {**data_of(lab, first, "lane.started"), "backend": "plain"}  # and its own backend
     lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
 

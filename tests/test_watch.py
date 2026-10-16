@@ -146,6 +146,16 @@ def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_dra
     assert steward("inbox", "drain", "--ack", after_ack.split()[1], cwd=project).stdout == ""
 
 
+def test_one_drain_acknowledges_more_deliveries_than_one_event_holds(project):
+    acked = [f"d_{events.ulid(number)}" for number in range(3 * lanes.BATCH)]  # about 4.6 KB of ids
+    for ident in acked:
+        data = {"id": ident, "entries": [], "text": "0"}
+        subject = f"delivery:{ident}"
+        events.append(project, "inbox.delivery", actor="root", subject=subject, data=data, environ=os.environ)
+    drained = steward("inbox", "drain", *(arg for ident in acked for arg in ("--ack", ident)), cwd=project)
+    assert drained.returncode == 0 and drained.stdout == "", drained.stderr
+
+
 def test_a_delivery_whose_blob_has_not_synced_is_held_back_until_it_has(project):
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
     report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
@@ -411,6 +421,12 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     lanes.append(lab.root, "lane_bad", "lane.started", malformed, {**os.environ, **old}, by="lane:lane_bad")
     nameless = {"kind": "author", "backend": "plain"}
     lanes.append(lab.root, "lane_none", "lane.started", nameless, {**os.environ, **old}, by="lane:lane_none")
+    # A lane may name another tree and repo for the owner's git (and settle again): UNPUSHED reads the
+    # launch record's.
+    started = next(event["data"] for event in lab.events(commits) if event["kind"] == "lane.started")
+    forged = {**started, "worktree": str(lab.tmp / "elsewhere"), "repo": "elsewhere"}
+    for kind, data in (("lane.started", forged), ("lane.done", {"outcome": "succeeded", "body": "ok"})):
+        lanes.append(lab.root, commits, kind, data, {**os.environ, **old}, by=lanes.actor(commits))
 
     watcher = watching("lanes", lab.root, LATER)
     assert watcher.line() == "START lanes -"

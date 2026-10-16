@@ -415,6 +415,29 @@ def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
     assert "lane.done" not in lab.kinds(lane)
 
 
+def test_an_ask_whose_options_exceed_one_event_line_is_logged_and_never_stalls_the_inbox(lab):
+    # From `steward lane ask`, and from `orca-ide` directly, which a lane may run itself.
+    options = ",".join(f"option {n} {'x' * 200}" for n in range(25))
+    asked = lab.tmp / "asked"
+    lab.set_behaviour(
+        f"""
+        steward lane ask --question "Which way?" --options "{options}" --wait 0 > {lab.tmp}/ask
+        orca-ide orchestration ask --question "Which other way?" --options "{options}" --timeout-ms 1 --json
+        touch {asked}
+        exec sleep 60
+        """
+    )
+    lane = lab.started("--kind", "investigate")
+    lab.wait(asked.exists, what="the lane's asks")
+    assert (lab.tmp / "ask").read_text() == f"{data_of(lab, lane, 'lane.ask')['message']}\n"
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    listed = f"Options: {options.replace(',', ', ')}"
+    assert [line.strip() for line in drained.stdout.splitlines() if "Options:" in line] == [listed, listed]
+    assert lab.kinds(lane).count("lane.ask") == 2
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
 def test_an_orca_repo_of_another_clone_refuses_and_leaves_nothing_there(lab, monkeypatch):
     other = lab.tmp / "other-clone"  # the same GitHub repo, cloned again and registered in Orca
     git("clone", "--quiet", str(lab.origin), str(other), cwd=lab.tmp)

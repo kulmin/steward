@@ -31,6 +31,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
+OPTIONS = 1024  # bytes an ask's options may take as a list in its event, so it stays under 4 KB
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
 
 
@@ -219,6 +220,14 @@ def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping
     for start in range(0, len(unread), BATCH):  # bounded, so each event stays under 4 KB
         data = {"ids": unread[start : start + BATCH], "via": via}
         append(root, lane.id, "lane.read", data, environ, by=actor(lane.id))
+
+
+def ask_data(question: str, options: list[str], **data: str) -> dict:
+    """A lane.ask's data. Options too long to stay a list join the question, whose text moves to a blob, so
+    an ask of any size is logged, and never stalls the inbox that pulls it."""
+    if len(json.dumps(options)) > OPTIONS:  # ASCII JSON: never fewer bytes than the event's UTF-8
+        question, options = f"{question}\nOptions: {', '.join(options)}", []
+    return {"question": question, "options": options, **data}
 
 
 def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:

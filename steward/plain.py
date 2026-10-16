@@ -200,7 +200,7 @@ class PlainBackend(DispatchBackend):
         return lanes.append(self.root, lane, kind, data, self.environ, by=lanes.actor(lane))["id"]
 
     def ask(self, lane: str, question: str, options: list[str]) -> str:
-        return self.report(lane, "lane.ask", {"question": question, "options": options})
+        return self.report(lane, "lane.ask", lanes.ask_data(question, options))
 
     def answer(self, lane: str, ask: str, wait: float) -> dict | None:
         reply = self._lane(lane).reply_to(ask)

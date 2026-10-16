@@ -17,6 +17,7 @@ from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, events, lanes, process, watch
 from steward.expect import tick as expectations_tick
+from steward.orcabackend import OrcaBackend
 from steward.plain import PlainBackend
 
 T0 = "2026-10-16T10:00:00Z"
@@ -591,3 +592,12 @@ def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(or
     assert watcher.line() == "START lanes -"
     assert watcher.line() == f"DEAD {stopped} its Orca worker no longer runs (running)"
     watcher.quiet()
+
+
+def test_a_lane_started_after_its_runs_worker_list_was_read_is_alive(orca):
+    # `watch lanes` keeps one backend per tick, and a start may record its dispatch while the tick runs.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    backend = OrcaBackend(lab.root, os.environ)
+    assert backend.alive(lab.started("--kind", "investigate"))
+    assert backend.alive(lab.started("--kind", "investigate"))

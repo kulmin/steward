@@ -58,8 +58,10 @@ def state():
         data.setdefault("seq", 0)
         try:
             yield data
-        finally:  # also when a handler exits inside, having answered
-            path.write_text(json.dumps(data))
+        finally:  # also when a handler exits inside, having answered; whole, as test readers take no lock
+            staging = STATE / f".state.{os.getpid()}.json"
+            staging.write_text(json.dumps(data))
+            os.replace(staging, path)
 
 
 def new_id(data, prefix):

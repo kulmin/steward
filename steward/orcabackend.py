@@ -321,7 +321,7 @@ class OrcaBackend(DispatchBackend):
         if kind == "lane.ask":
             question = payload.get("question") if isinstance(payload.get("question"), str) else message.body
             options = [option for option in payload.get("options") or [] if isinstance(option, str)]
-            return {"question": question, "options": options, "message": message.id}
+            return lanes.ask_data(question, options, message=message.id)
         if kind == "lane.heartbeat":
             return {"phase": payload.get("phase"), "message": message.id}
         return {"body": message.body, "message": message.id}
@@ -338,10 +338,11 @@ class OrcaBackend(DispatchBackend):
             lanes.append(self.root, lane, kind, _scrubbed(data), self.environ, by=by)
 
     def alive(self, lane: str) -> bool:
-        """Whether the lane's worker still owns its task; the worker list is read once per Run."""
+        """Whether the lane's worker still owns its task. The worker list is read once per Run, and again for
+        a dispatch it does not name yet: one a start recorded after the read."""
         record = self._dispatched(lane)
         run = record.get("run")
-        if run not in self._workers:
+        if not any(worker.dispatch == record["dispatch"] for worker in self._workers.get(run, [])):
             self._workers[run] = self._orca(orca.workers, run)
         return any(
             worker.dispatch == record["dispatch"] and worker.status == "dispatched"
@@ -392,7 +393,7 @@ class OrcaBackend(DispatchBackend):
         scrub.check("\n".join([question, *options]))
         with lanes.locked(self.root, lane, self.environ):
             asked = self._orca(orca.ask, question, options, state.terminal, orca.ASK_TIMEOUT_MS)
-            data = {"question": question, "options": options, "message": asked.id}
+            data = lanes.ask_data(question, options, message=asked.id)
             lanes.append(self.root, lane, "lane.ask", data, self.environ, by=lanes.actor(lane))
         return asked.id
 

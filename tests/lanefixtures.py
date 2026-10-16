@@ -37,8 +37,12 @@ os.makedirs(calls, exist_ok=True)
 stdin = sys.stdin.read()
 number = len(os.listdir(calls)) + 1
 record = {{"argv": sys.argv[1:], "stdin": stdin, "cwd": os.getcwd(), "env": dict(os.environ)}}
-with open(os.path.join(calls, f"{{number}}.json"), "x") as file:
+# Written aside, then linked in whole, so a reader never sees a partial call (and never over another one).
+staging = os.path.join(os.path.dirname(calls), f".call-{{os.getpid()}}.json")
+with open(staging, "w") as file:
     json.dump(record, file)
+os.link(staging, os.path.join(calls, f"{{number}}.json"))
+os.unlink(staging)
 sys.stdout.flush()
 sys.exit(subprocess.run(["sh", {behaviour!r}, str(number), {agent!r}]).returncode)
 """

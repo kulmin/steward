@@ -174,7 +174,10 @@ def worker_start(argv, args):
         env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
         env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
         record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
-        (calls / f"{number}.json").write_text(json.dumps(record))
+        staging = calls.parent / f".call-{os.getpid()}.json"  # linked in whole, as the fake agents do
+        staging.write_text(json.dumps(record))
+        os.link(staging, calls / f"{number}.json")
+        staging.unlink()
         behaviour = os.environ["FAKE_ORCA_BEHAVIOUR"]
         log = open(STATE / f"{terminal}.log", "wb")  # noqa: SIM115 - the worker owns it
         worker = subprocess.Popen(

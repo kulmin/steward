@@ -58,7 +58,7 @@ def run(args: argparse.Namespace) -> int:
     for row in rows:
         state = states[row["id"]]
         if row["status"] in LIVE:
-            age = clock.span((now - datetime.datetime.fromisoformat(row["started_at"])).total_seconds())
+            age = _age(now, row["started_at"])
             phase = state.phase if state and state.phase else "-"
             live.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}  {age}  {phase}")
         elif row["status"] == "stopped":
@@ -93,6 +93,15 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _age(now: datetime.datetime, started_at: object) -> str:
+    """How long ago a lane started, or `-` for a time a synced line left missing, malformed or naive."""
+    try:
+        started = datetime.datetime.fromisoformat(str(started_at))
+    except ValueError:
+        return "-"
+    return clock.span((now - started).total_seconds()) if started.tzinfo else "-"
+
+
 def configure_pin(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("text", nargs="+", help="the priority; several words are joined with spaces")
 
@@ -103,7 +112,11 @@ def run_pin(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         ident = "pin_" + events.ulid(clock.millis(clock.now(environ)))
         data = {"id": ident, "text": " ".join(args.text)}
-        events.append(root, "pin.added", actor="root", subject=f"pin:{ident}", data=data, environ=environ)
+        # Inline, so a pin too long for one event is refused rather than shown as a blob reference.
+        inline = ("id", "text")
+        events.append(
+            root, "pin.added", actor="root", subject=f"pin:{ident}", data=data, environ=environ, inline=inline
+        )
     except (*lanecmd.ERRORS, ValueError) as error:
         print(f"steward pin: {error}", file=sys.stderr)
         return 1

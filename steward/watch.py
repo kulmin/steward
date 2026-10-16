@@ -14,6 +14,7 @@ import contextlib
 import datetime
 import fcntl
 import json
+import math
 import os
 import signal
 import sys
@@ -54,11 +55,21 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--interval",
-        type=float,
+        type=_interval,
         default=INTERVAL,
         metavar="<s>",
         help=f"seconds between ticks ({INTERVAL:g})",
     )
+
+
+def _interval(text: str) -> float:
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):  # 0, a negative or NaN would never sleep
+        raise argparse.ArgumentTypeError(f"not a number of seconds above 0: {text}")
+    return seconds
 
 
 def run(args: argparse.Namespace) -> int:
@@ -126,8 +137,9 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                     time.sleep(min(0.1, interval))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        data = {"watcher": name, "cursor": monitor["last_event"]}
-        events.append(root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ)
+        finally:  # however the watcher ends, so `steward now` never shows a stopped one as running
+            data = {"watcher": name, "cursor": monitor["last_event"]}
+            events.append(root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ)
         return 0
 
 
@@ -171,16 +183,18 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         connection.close()
     backends: dict[str, dispatch.DispatchBackend] = {}  # one per tick, so Orca's worker list is read once
     for lane, rows in histories.items():
-        state = lanes.fold(rows)
-        if state is None:
-            continue
-        name = state.started.get("backend") or "plain"
-        if name not in backends:
-            backends[name] = lanecmd.BACKENDS[name](root, environ)
+        # Any error is the lane's alone: a synced line is foreign input, and one malformed lane must not stop
+        # the watcher judging the others.
         try:
+            state = lanes.fold(rows)
+            if state is None:
+                continue
+            name = state.started.get("backend") or "plain"
+            if name not in backends:
+                backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
-        except ERRORS as error:
-            print(f"steward watch lanes: {lane}: {error}", file=sys.stderr, flush=True)
+        except Exception as error:
+            print(f"steward watch lanes: {lane}: {error!r}", file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:
@@ -199,20 +213,23 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     since = {row["kind"] for row in rows[life + 1 :]}  # what this watcher said since then
     relaunched = state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
     if state.status in ("starting", "running") and not relaunched:
-        launched = state.dispatch if backend.name == "orca" else state.pid
         last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
         quiet = now - datetime.datetime.fromisoformat(last).timestamp()
-        # A plain lane's under its lock: `lane reply` appends and starts the relaunch under it, so a lane it
-        # is relaunching is never taken for dead in between.
-        with lanes.locked(root, state.id, environ) if backend.name == "plain" else contextlib.nullcontext():
-            dead = launched and not backend.alive(state.id)
-        if dead:
-            if "lane.dead" not in since:
-                gone = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
-                write("lane.dead", f"{gone} ({state.status})")
-        elif quiet >= STALL and "lane.stall" not in since:
-            phase = state.phase or "-"
-            write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
+        # Decided and written under the lane's lock, on the lane as it is now: `lane reply` appends and starts
+        # a relaunch under it, and `lane retire` settles the lane under it, so neither is taken for dead.
+        with lanes.locked(root, state.id, environ):
+            current = lanes.read(root, state.id, environ) or state
+            launched = current.dispatch if backend.name == "orca" else current.pid
+            live = current.status in ("starting", "running")  # not settled since the snapshot
+            if live and launched and not backend.alive(state.id):
+                if "lane.dead" not in since:
+                    gone = (
+                        "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
+                    )
+                    write("lane.dead", f"{gone} ({current.status})")
+            elif live and quiet >= STALL and "lane.stall" not in since:
+                phase = current.phase or "-"
+                write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
     _unpushed(root, now, state, rows, write)
 
 
@@ -239,9 +256,10 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
 
 def _unpushed(root: Path, now: float, state: Lane, rows: list, write) -> None:
     """UNPUSHED once per head: commits on the lane's HEAD that no remote has, the oldest past UNPUSHED."""
-    worktree = Path(state.started["worktree"])
-    if not worktree.is_dir():
+    worktree = state.started.get("worktree")
+    if not isinstance(worktree, str) or not Path(worktree).is_dir():
         return
+    worktree = Path(worktree)
     source = root / "src" / str(state.started.get("repo"))
     try:
         log = dispatch.lane_git(source, worktree, "log", "--format=%H %ct", "HEAD", "--not", "--remotes")

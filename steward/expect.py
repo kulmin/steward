@@ -6,7 +6,8 @@ projection.
 
 A check command runs as the owner, outside any lane's sandbox, so the watcher runs only this host's copy of
 it, which `expect add` writes to machine-local state no lane may write. The log and the cache record it too,
-but a Codex lane may write both, so a command found only there never runs.
+but a Codex lane may write both, so a command found only there never runs. Nor may an id found there name
+another file: only an id `expect add` could have made leads to a check.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -30,6 +32,7 @@ from steward.project import resolve
 
 HELP = "record what you expect by when, close an expectation, or list the open ones"
 CHECK_TIMEOUT = 60  # seconds a check command may run
+IDENT = re.compile(f"exp_[{events.CROCKFORD}]{{26}}")  # as `expect add` makes them: never a path
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -176,13 +179,18 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
                 _write(root, environ, "expect.overdue", row["id"], text)
 
 
-def _check_path(root: Path, environ: Mapping[str, str], ident: str) -> Path:
-    """This host's copy of an expectation's check command, beside the watchers' cursors."""
+def _check_path(root: Path, environ: Mapping[str, str], ident: str) -> Path | None:
+    """This host's copy of an expectation's check command, beside the watchers' cursors. None for an id that
+    `expect add` never makes, such as `/abs/file` or `../x` in a forged line: it would name a lane's file."""
+    if not IDENT.fullmatch(ident):
+        return None
     return cache.monitors_dir(root, environ) / "checks" / ident
 
 
-def _passes(root: Path, check: Path, environ: Mapping[str, str]) -> bool:
+def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
     """Whether this host's copy of the check exits 0; one recorded only in the log or the cache never runs."""
+    if check is None:
+        return False
     try:
         command = check.read_text()
     except FileNotFoundError:

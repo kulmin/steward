@@ -131,6 +131,7 @@ def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_dra
         r"DELIVERY d_\w+ 1 question\n  lane_1 question \S+: Which way\? \[left, right\]\n", first
     )
     report(project, "lane_1", "lane.done", {"outcome": "failed", "body": "gave up\nafter two tries"})
+    steward("inbox", "drain", cwd=project)  # its delivery exists before the ack of the first
     after_ack = steward("inbox", "drain", "--ack", first.split()[1], cwd=project).stdout
     assert re.fullmatch(
         r"DELIVERY d_\w+ 1 worker_done\n  lane_1 worker_done failed: gave up\n    after two tries\n",
@@ -176,6 +177,10 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     # A lane can write the log (a Codex lane the cache too): a check found only there never runs as the owner.
     forged = {"id": "exp_forged", "what": "forged", "due_at": "2026-10-17T00:00:00.000Z"}
     report(project, "lane_1", "expect.added", {**forged, "check": f"touch {project}/ran"})
+    # Nor may its id name the file to run: here one the lane wrote, by its absolute path.
+    planted = project / "planted.sh"
+    planted.write_text(f"touch {project}/ran\n")
+    report(project, "lane_1", "expect.added", {**forged, "id": str(planted), "check": "x"})
 
     watcher = watching("expectations", project, LATER)
     assert watcher.line() == "START expectations -"
@@ -190,7 +195,8 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     watcher.quiet()  # closed: its check passing prints nothing
     assert not (project / "ran").exists()
     assert [line.split()[0] for line in steward("expect", "list", cwd=project).stdout.splitlines()] == [
-        "exp_forged"
+        str(planted),
+        "exp_forged",
     ]
 
 
@@ -243,6 +249,13 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
     report(project, "lane_done", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    # A synced line's time is foreign input: a naive one shows no age rather than ending `now`.
+    other = project / "state" / "log" / "otherhost-0badc0de"
+    other.mkdir()
+    naive = {"v": 1, "id": events.ulid(0), "ts": "2026-10-16T10:00:00", "hlc": "1789999999999-0000"}
+    naive |= {"host": other.name, "epoch": 0, "actor": "lane:lane_naive", "kind": "lane.started"}
+    naive |= {"subject": "lane:lane_naive", "data": {"lane": "lane_naive", **started}}
+    (other / "2026-10-16.jsonl").write_text(json.dumps(naive) + "\n")
     overdue = expect(project, "--what", "the verdict", "--due", "1h")
     pin = steward("pin", "ship", "S6", "first", cwd=project).stdout.strip()
     dropped = steward("pin", "dropped", cwd=project).stdout.strip()
@@ -256,6 +269,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     assert now.returncode == 0, now.stderr
     assert now.stdout == (
         "Live lanes\n"
+        "  lane_naive  author  starting  steward/x  -  -\n"
         "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id
         "  lane_live  author  running  PR #12  2h00m  testing\n"
         "Settled, not retired\n"
@@ -335,10 +349,15 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     os.kill(orphaned["pid"], signal.SIGKILL)  # its agent lives on, orphaned, while the lane waits
     lab.wait(lambda: not process.alive(orphaned["pid"], orphaned["pid_start"]), what="the supervisor")
 
+    # A synced line is foreign input: a lane started without a worktree is judged, and ends nothing.
+    malformed = {"lane": "lane_bad", "kind": "author", "backend": "plain"}
+    lanes.append(lab.root, "lane_bad", "lane.started", malformed, {**os.environ, **old}, by="lane:lane_bad")
+
     watcher = watching("lanes", lab.root, LATER)
     assert watcher.line() == "START lanes -"
-    lines = {watcher.line() for _ in range(4)}
+    lines = {watcher.line() for _ in range(5)}
     assert lines == {
+        "STALL lane_bad no heartbeat or phase change for 1h00m (phase -)",
         f"STALL {stalls} no heartbeat or phase change for 1h00m (phase working)",
         f"STALL {hangs} no heartbeat or phase change for 1h00m (phase -)",
         f"DEAD {dies} no process runs it (running)",

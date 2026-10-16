@@ -157,7 +157,8 @@ the tool looks for the project in this order:
 1. `--project`.
 2. `$STEWARD_PROJECT`.
 3. Walking up from the cwd to a `project.toml` (the coordinator's case).
-4. The git remote of the cwd, matched against `~/.config/steward/projects.toml` (slug → project root).
+4. The git remote of the cwd, matched against `~/.config/steward/projects.toml` (slug → project root). When
+   several projects register the slug, the one whose `src/<repo>` clone the cwd is a worktree of wins.
 
 **Configuration.** `project.toml` holds the static project config:
 - repos: GitHub slug, role, remote, Orca repo name (`orca_repo`), default branch, setup command;
@@ -226,9 +227,10 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   creates a worktree), then `worktree create` (refused unless its repo is `src/<repo>`), the checkout, the
   deletion of Orca's own branch for the worktree (only while it still points where Orca made it), `setup`,
   and only then `task-create` and `worker-start`. A refusal after `worktree create` removes the worktree
-  through Orca (`worktree rm`) and the branch the start created; a `worker-start` that fails also marks its
-  task failed (`task-update --status failed --result cancelled`), so a refused start leaves no worktree,
-  task or branch behind.
+  through Orca (`worktree rm`), Orca's branch in the clone Orca used, and the branch the start created; a
+  `worker-start` that fails also marks its task failed (`task-update --status failed --result cancelled`),
+  after stopping the dispatch a not-ready answer names (`worker-stop`), so a refused start leaves no
+  worktree, task, running worker or branch behind.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted), and Codex gets the `workspace-write` sandbox. Neither inherits the user-global MCP servers:
@@ -316,11 +318,12 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
   report, and the lane's `ask` or `check` for a reply or message. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
-  two coordinators never both answer one ask. A worker can run its first lane command before
+  two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
+  ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before
   `worker-start` returned to the coordinator, so lane commands wait up to 30 s for `lane.dispatched`. An Orca lane resolves its project from the worktree's GitHub remote and
   its lane from the worktree, since Orca, not steward, sets the worker's environment. `lane retire` stops
   the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
-  idle agent terminal; when Orca keeps that terminal, the retire refuses and keeps everything), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca. `doctor` checks the
+  idle agent terminal; when Orca keeps that terminal, the retire refuses and keeps everything), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` fails, the retire refuses, so it is retried rather than leaving the worktree registered in Orca. `doctor` checks the
   installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
   against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a

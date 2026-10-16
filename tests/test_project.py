@@ -4,7 +4,7 @@ import subprocess
 import pytest
 from helpers import steward
 
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, Resolution, resolve
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
@@ -64,8 +64,30 @@ def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_pat
         resolve(None, {**os.environ, "STEWARD_PROJECT": str(tmp_path / "typo")}, root)
 
 
-def test_a_remote_registered_by_two_projects_is_ambiguous(tmp_path):
+def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone(tmp_path):
     make_project(tmp_path / "one", slug="o/app")
-    make_project(tmp_path / "two", slug="o/app")
+    two = make_project(tmp_path / "two", slug="o/app")
     with pytest.raises(ProjectError, match="pass --project"):
         resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git"))
+
+    # An Orca worker's worktree, made from one project's clone, carries no STEWARD_PROJECT.
+    source = clone(two / "src" / "app", "git@github.com:o/app.git")
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+        check=True,
+    )
+    worktree = tmp_path / "lane"
+    subprocess.run(["git", "-C", str(source), "worktree", "add", "-q", str(worktree)], check=True)
+    assert resolve(None, os.environ, worktree) == Resolution(two, "git remote")

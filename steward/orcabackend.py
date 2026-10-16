@@ -79,25 +79,27 @@ class OrcaBackend(DispatchBackend):
     def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
         repo = self._repo(source)
         made = self._orca(orca.create_worktree, repo, lane.lower())
+        clone = source
         try:
-            if git_common_dir(made.path) != git_common_dir(source):
+            clone = git_common_dir(made.path)  # where Orca made it, and so its branch
+            if clone != git_common_dir(source):
                 raise Refused(
                     f"the Orca repo {repo} is not the checkout {source}; fix orca_repo in project.toml"
                 )
             created = checkout(source, made.path, target)
         except Refused:
             self.remove(source, made.path, None)
-            self._drop_branch(source, made)
+            self._drop_branch(clone, made)
             raise
-        self._drop_branch(source, made)
+        self._drop_branch(clone, made)
         return made.path, created
 
     @staticmethod
-    def _drop_branch(source: Path, made: orca.Worktree) -> None:
+    def _drop_branch(clone: Path, made: orca.Worktree) -> None:
         """Delete Orca's own branch for the worktree, checked out nowhere now, only while it still points
         where Orca made it, so it never takes a commit with it."""
         if made.branch and made.head:
-            git("update-ref", "-d", made.branch, made.head, cwd=source, check=False)
+            git("update-ref", "-d", made.branch, made.head, cwd=clone, check=False)
 
     def _repo(self, source: Path) -> str:
         for repo in config.load(self.root).repos:
@@ -108,9 +110,15 @@ class OrcaBackend(DispatchBackend):
         raise Refused(f"{source} is no repo of {self.root}")
 
     def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
-        with contextlib.suppress(orca.OrcaError):
+        with contextlib.suppress(orca.OrcaError):  # a refused start removes what it can
             orca.remove_worktree(self.environ, worktree)
         remove_worktree(source, worktree, branch)  # whatever Orca left, and the branch the start created
+
+    def retire(self, source: Path, worktree: Path) -> None:
+        """A retire refuses while Orca keeps the worktree, so it is retried rather than left in Orca."""
+        if worktree.exists():
+            self._orca(orca.remove_worktree, worktree)
+        self.remove(source, worktree, None)
 
     # The coordinator's side.
 
@@ -130,6 +138,10 @@ class OrcaBackend(DispatchBackend):
                 started.get("effort"),
             )
         except orca.OrcaError as error:
+            # A worker that is not ready may still run (`outcome_unknown`); stop it before its worktree goes.
+            if isinstance(error, orca.StartFailed) and error.dispatch:
+                with contextlib.suppress(orca.OrcaError):
+                    orca.stop_worker(self.environ, error.dispatch)
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
             raise Refused(f"Orca: {error}") from None

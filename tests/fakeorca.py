@@ -6,8 +6,12 @@ answers each command with its recorded fixture, ids and fields replaced. Every i
 the clone's `origin/main`; `worker-start` records the worker like the fake agents do (`calls/<n>.json`, the
 task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the worker's terminal.
 
+Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
+
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
+FAKE_ORCA_START_FAILS starts the worker but answers that it is not ready; FAKE_ORCA_RM_FAILS fails
+`worktree rm`.
 """
 
 import contextlib
@@ -125,6 +129,8 @@ def worktree_create(args):
 
 
 def worktree_rm(args):
+    if os.environ.get("FAKE_ORCA_RM_FAILS"):
+        emit(fixture("error"), 1)
     path = Path(args["worktree"].removeprefix("path:"))
     with state() as data:
         for dispatch in data["dispatches"].values():
@@ -156,8 +162,6 @@ def task_update(args):
 
 
 def worker_start(argv, args):
-    if os.environ.get("FAKE_ORCA_START_FAILS"):
-        emit(fixture("error"), 1)
     worktree = args["worktree"].removeprefix("path:")
     with state() as data:
         dispatch, terminal = new_id(data, "ctx_"), new_id(data, "term_worker_")
@@ -201,6 +205,11 @@ def worker_start(argv, args):
             effect["id"] = terminal
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
+    if os.environ.get("FAKE_ORCA_START_FAILS"):  # `--help`: exits 1 with the stage it failed at
+        emit(
+            {"id": "fake", "ok": True, "result": result | {"state": "failed", "failedStage": "turn_started"}},
+            1,
+        )
     ok(result)
 
 
@@ -246,6 +255,9 @@ def worker_release(args):
 
 
 def send(args):
+    if args["type"] == "worker_done" and args.get("outcome") not in ("succeeded", "failed"):
+        error = {"code": "invalid_argument", "message": "worker_done requires --outcome succeeded or failed"}
+        emit({"id": "fake", "ok": False, "error": error}, 1)
     with state() as data:
         if "to" in args:  # the coordinator to one dispatch
             entry = message(
@@ -324,6 +336,9 @@ def ask(args):
 def reply(args):
     with state() as data:
         asked = data["questions"][args["id"]]
+        if asked["answer"] is not None:  # Orca keeps the first answer and returns it
+            earlier = public(data["messages"][asked["answer_id"]])
+            ok(fixture("reply")["result"] | {"message": earlier, "duplicate": True})
         entry = message(
             data,
             sender=f"run:{RUN}",
@@ -369,6 +384,9 @@ def main():
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / "calls.jsonl", "a") as calls:
         calls.write(json.dumps({"argv": argv, "handle": os.environ.get("ORCA_TERMINAL_HANDLE")}) + "\n")
+    if "--json" not in argv:
+        print(f"orca {' '.join(argv[:2])}: (text output; pass --json for JSON)")
+        sys.exit(0)
     args = flags(argv)
     command = " ".join(part for part in argv[:2] if not part.startswith("--"))
     handlers = {

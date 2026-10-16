@@ -91,10 +91,28 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
         for root, slugs in registered(environ).items()
         if slug.lower() in map(str.lower, slugs) and (root / "project.toml").is_file()
     ]
+    if len(roots) > 1:  # one GitHub repo in several projects: the one whose clone this checkout belongs to
+        common = _common_dir(cwd)
+        owners = [root for root in roots if common and common in map(_common_dir, (root / "src").glob("*"))]
+        roots = owners if len(owners) == 1 else roots
     if len(roots) != 1:
         where = f"is registered for {', '.join(map(str, roots))}" if roots else "is in no registered project"
         raise ProjectError(f"the origin remote's repo {slug} {where}; pass --project")
     return Resolution(roots[0], "git remote")
+
+
+def _common_dir(path: Path) -> Path | None:
+    """The git directory shared by every worktree of the clone at `path`, or None outside a git checkout."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
 def remote_slug(cwd: Path) -> str | None:

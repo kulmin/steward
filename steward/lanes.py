@@ -214,7 +214,8 @@ def state_dir(root: Path, environ: Mapping[str, str]) -> Path:
 def locked(root: Path, lane: str, environ: Mapping[str, str]) -> Iterator[None]:
     """Hold the lane's lock. The supervisor, `lane reply` and `lane send` take it, so a reply never lands
     between the supervisor's last look for unread messages and its `lane.exited`. It lives outside the
-    lane's sandbox: the lane's own commands never take it."""
+    worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
+    its event, so the coordinator's inbox never writes that event a second time."""
     directory = state_dir(root, environ)
     directory.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(directory / f"{lane}.lock", os.O_RDWR | os.O_CREAT, 0o644)

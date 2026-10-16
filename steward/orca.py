@@ -33,6 +33,14 @@ class ContractError(OrcaError):
     """Orca answered in a shape steward does not read; the message names the field."""
 
 
+class StartFailed(OrcaError):
+    """`worker-start` answered, but the worker is not ready; `dispatch` names the Dispatch it may leave."""
+
+    def __init__(self, message: str, dispatch: str | None):
+        super().__init__(message)
+        self.dispatch = dispatch
+
+
 def cli(environ: Mapping[str, str]) -> str | None:
     """The Orca CLI's path: `$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` (Linux screen reader)."""
     return shutil.which(_name(environ), path=environ.get("PATH"))
@@ -254,8 +262,10 @@ def start_worker(
     result = call(environ, *args)
     state = _get(result, "state", str, verb)
     if state != "ready":
-        raise OrcaError(
-            f"{verb}: the worker is {state} (stage {result.get('failedStage') or result.get('stage')})"
+        dispatch = result.get("dispatchId")
+        raise StartFailed(
+            f"{verb}: the worker is {state} (stage {result.get('failedStage') or result.get('stage')})",
+            dispatch if isinstance(dispatch, str) else None,
         )
     terminal = next(
         (
@@ -356,7 +366,11 @@ def _asked(result: dict, verb: str) -> Asked:
 
 
 def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> str:
+    """Answer an ask; OrcaError when Orca already holds an answer (one sent with `orca-ide` directly, or from
+    another machine), which the lane gets instead of this one."""
     result = call(environ, "orchestration", "reply", "--id", ask_id, "--body", body, "--run", run)
+    if _get(result, "duplicate", bool, "reply"):
+        raise OrcaError(f"reply: ask {ask_id} already has an answer, which the lane gets instead")
     return _get(result, "message.id", str, "reply")
 
 

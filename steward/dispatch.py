@@ -50,6 +50,10 @@ class DispatchBackend(abc.ABC):
     def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
         """Remove a lane's worktree, and `branch` when given (one the start created, holding nothing new)."""
 
+    def retire(self, source: Path, worktree: Path) -> None:
+        """Remove a retired lane's worktree; Refused when it could not, and the lane is not retired."""
+        self.remove(source, worktree, None)
+
     @abc.abstractmethod
     def start(self, lane: str) -> None:
         """Launch the agent of a lane whose `lane.started` is written; Refused leaves nothing running."""

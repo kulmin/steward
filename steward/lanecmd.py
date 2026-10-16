@@ -432,7 +432,7 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             )
             print(f"steward lane retire: stopped {lane} and kept {worktree}: {reason}", file=sys.stderr)
             return 1
-        backend.remove(source, worktree, None)
+        backend.retire(source, worktree)
         receipt = {"worktree": str(worktree), "head": head, "branch": state.started.get("branch")}
         lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
     print(f"retired {lane}")

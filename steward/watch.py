@@ -32,7 +32,6 @@ ERRORS = (*lanecmd.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
-STOPS = {signal.SIGTERM, signal.SIGINT}
 
 
 @dataclass(frozen=True)
@@ -107,10 +106,14 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         _save(file, monitor)
         data = {"watcher": name, "pid": os.getpid(), "cursor": monitor["last_event"]}
         events.append(root, "monitor.started", actor=actor, subject=actor, data=data, environ=environ)
-        signal.signal(signal.SIGTERM, _terminate)
+        # A stop only sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
+        # write or a cache transaction, or be taken for a failed tick and swallowed.
+        stops: list[int] = []
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, lambda signum, frame: stops.append(signum))
         try:
             print(f"START {name} {monitor['last_event'] or '-'}", flush=True)
-            while True:
+            while not stops:
                 try:
                     watcher.tick(root, environ)
                 except ERRORS as error:  # the next tick tries again; stderr stays visible
@@ -118,17 +121,14 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                 _emit(root, environ, watcher, actor, monitor, file)
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
-                time.sleep(interval)
-        except (KeyboardInterrupt, SystemExit, BrokenPipeError) as stop:
-            if isinstance(stop, BrokenPipeError):  # the reader is gone: nothing more can be printed
-                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-            data = {"watcher": name, "cursor": monitor["last_event"]}
-            events.append(root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ)
-            return 0
-
-
-def _terminate(signum, frame) -> None:
-    raise SystemExit(0)
+                deadline = time.monotonic() + interval
+                while not stops and time.monotonic() < deadline:
+                    time.sleep(min(0.1, interval))
+        except BrokenPipeError:  # the reader is gone: nothing more can be printed
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        data = {"watcher": name, "cursor": monitor["last_event"]}
+        events.append(root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ)
+        return 0
 
 
 def _emit(
@@ -147,16 +147,9 @@ def _emit(
         connection.close()
     for row in rows:
         text = " ".join((row["text"] or "").split())  # one line, whatever the text holds
-        # A stop waits until the printed line's cursor is saved, so only a kill can repeat a line.
-        signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
-        try:
-            print(
-                f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {text}".rstrip(), flush=True
-            )
-            monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
-            _save(file, monitor)
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
+        print(f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {text}".rstrip(), flush=True)
+        monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
+        _save(file, monitor)
 
 
 def _save(file: Path, monitor: dict) -> None:
@@ -209,7 +202,11 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
         launched = state.dispatch if backend.name == "orca" else state.pid
         last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
         quiet = now - datetime.datetime.fromisoformat(last).timestamp()
-        if launched and not backend.alive(state.id):
+        # A plain lane's under its lock: `lane reply` appends and starts the relaunch under it, so a lane it
+        # is relaunching is never taken for dead in between.
+        with lanes.locked(root, state.id, environ) if backend.name == "plain" else contextlib.nullcontext():
+            dead = launched and not backend.alive(state.id)
+        if dead:
             if "lane.dead" not in since:
                 gone = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
                 write("lane.dead", f"{gone} ({state.status})")

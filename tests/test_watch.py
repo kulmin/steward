@@ -59,7 +59,7 @@ class Watching:
 
     def stop(self):
         self.process.send_signal(signal.SIGTERM)
-        assert self.process.wait(timeout=20) == 0
+        assert self.process.wait(timeout=20) == 0, self.process.stderr.read().decode()
 
 
 @pytest.fixture

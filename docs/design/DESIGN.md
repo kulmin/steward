@@ -399,7 +399,8 @@ and never repeats an unchanged state:
   not in the disposable cache, so a re-arm resumes where it stopped even after a cache rebuild; the cache's
   `monitors` table is read from these files. This is required because Codex monitors end at 30 minutes and
   Claude Monitors are re-armed on expiry. A watcher killed between printing a line and saving its cursor
-  prints that one line again when re-armed, with the same subject; a SIGTERM waits for the save.
+  prints that one line again when re-armed, with the same subject; a SIGTERM or SIGINT stops it between
+  ticks, so a stop repeats nothing.
 - Stderr stays visible, and a tick that fails is retried on the next.
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.

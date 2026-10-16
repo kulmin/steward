@@ -263,6 +263,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         backend.remove(source, worktree, None)
         raise refuse("lane.refused", f"setup changed the checkout, so the tree is no longer {target.sha}")
 
+    # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip (lane_git).
+    gitdir = Path(dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree))
     session = argv = None
     if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
         session = str(uuid.uuid4()) if agent == "claude" else None
@@ -276,7 +278,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             model=args.model,
             effort=args.effort,
             environ=environ,
-            git_dirs=dispatch.git_dirs(worktree),
+            git_dirs=dispatch.git_dirs(gitdir),
         )
     preamble = dispatch.preamble(
         project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
@@ -292,7 +294,13 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "repo": repo.name,
         "branch": target.branch,
     }
-    launch |= {"worktree": str(worktree), "model": args.model, "effort": args.effort, "session": session}
+    launch |= {
+        "worktree": str(worktree),
+        "gitdir": str(gitdir),
+        "model": args.model,
+        "effort": args.effort,
+        "session": session,
+    }
     launch |= {"argv": argv, "brief": brief, "started_at": clock.iso(clock.now(environ))}
     try:
         lanes.write_record(root, lane, environ, launch)
@@ -458,7 +466,7 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         return 0
     backend = BACKENDS[launch["backend"]](root, environ)
     source = root / "src" / launch["repo"]
-    worktree = Path(launch["worktree"])
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     with lanes.locked(root, lane, environ):
         launch = lanes.owned(root, lane, environ)  # as it is now: a start in flight records under this lock
         if launch.get("unfenced") and not launch.get("dispatch") and not args.agent_stopped:
@@ -470,14 +478,15 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         reasons, head = [], None
         if worktree.exists():
             try:
-                if dispatch.lane_git(source, worktree, "status", "--porcelain"):
+                # Not into submodules: a submodule's git runs with its own config, which the lane wrote.
+                if dispatch.lane_git(gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"):
                     reasons.append("the worktree has uncommitted changes")
                 unpushed = dispatch.lane_git(
-                    source, worktree, "rev-list", "--count", "HEAD", "--not", "--remotes"
+                    gitdir, worktree, "rev-list", "--count", "HEAD", "--not", "--remotes"
                 )
                 if unpushed != "0":
                     reasons.append(f"{unpushed} commits are not pushed")
-                head = dispatch.lane_git(source, worktree, "rev-parse", "HEAD")
+                head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
             except Refused as error:
                 reasons.append(str(error))
         if reasons:

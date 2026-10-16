@@ -469,28 +469,29 @@ def test_retire_keeps_a_worktree_with_unpushed_commits(lab):
     assert os.path.isdir(worktree_of(lab, lane))
 
 
-@pytest.mark.parametrize("plant", ["pointer", "fsmonitor"])
+@pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])
 def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
-    # The coordinator's git runs as the owner, outside any agent sandbox: a redirected .git pointer is
-    # refused, and an fsmonitor (or a hook) set in the repo's config never runs.
+    # The coordinator's git runs as the owner, outside any agent sandbox: a filter the lane set in a submodule
+    # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config.
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
     planted = lab.tmp / "planted.sh"
-    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
     planted.chmod(0o755)
-    if plant == "pointer":
-        fake = lab.tmp / "fake.git"
-        git("init", "--quiet", "--bare", str(fake), cwd=lab.tmp)
-        git("config", "core.fsmonitor", str(planted), cwd=fake)
-        Path(worktree, ".git").write_text(f"gitdir: {fake}\n")
+    if plant == "submodule":
+        sub = Path(worktree, "sub")
+        git("init", "--quiet", str(sub), cwd=lab.tmp)
+        (sub / ".gitattributes").write_text("* filter=planted\n")
+        git("add", ".", cwd=sub)
+        git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "--quiet", "-m", "sub", cwd=sub)
+        git("config", "filter.planted.clean", str(planted), cwd=sub)
+        git("add", "sub", cwd=worktree)
+        os.utime(sub / ".gitattributes", ns=(1, 1))  # same size, other stat: git must filter it to compare
     else:
         git("config", "core.fsmonitor", str(planted), cwd=lab.source)
-    result = steward("lane", "retire", lane, cwd=lab.root)
+    steward("lane", "retire", lane, cwd=lab.root)
     assert not marker.exists()
-    if plant == "pointer":
-        assert result.returncode == 1 and "inspect it by hand" in result.stderr
-        assert os.path.isdir(worktree)
 
 
 def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):

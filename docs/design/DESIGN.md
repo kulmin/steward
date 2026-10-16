@@ -259,8 +259,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
-  checkout or another lane. `lane retire` runs its git checks only after the lane stopped, only when the
-  worktree's `.git` pointer and `commondir` still lead into `src/<repo>`, and with fsmonitor and hooks off.
+  checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
+  and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and the
+  repo's own, never what the worktree's `.git` pointer or its `commondir` name, which a lane may flip at any
+  moment. It refuses a repo whose worktrees read their own config (`extensions.worktreeConfig`), which the
+  lane's git directory holds; it never checks a submodule's content, whose git reads the submodule's own
+  config; and fsmonitor and hooks are off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

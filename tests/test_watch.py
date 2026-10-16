@@ -9,10 +9,11 @@ import select
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, steward
-from lanefixtures import orca_lab, plain_lab
+from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, events, lanes, process, watch
 from steward.expect import tick as expectations_tick
@@ -448,6 +449,55 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     runs = [call for call in calls if call and call["env"]["STEWARD_LANE"] == asks]
     assert len(runs) == 2 and "yes" in runs[1]["stdin"]  # relaunched once, with the reply
     watcher.quiet()
+
+
+@pytest.mark.parametrize("plant", ["pointer", "worktree config"])
+def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch, plant):
+    # A live lane may flip its worktree's .git and its git dir's commondir at any moment (here between every
+    # check and the owner's git) to a git dir of its own, or write its git dir's own config when the repo
+    # reads one: a config that verifies a signed commit with the lane's program, which would run as the owner.
+    lab = plain
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    record = lanes.record(lab.root, lane, os.environ)
+    worktree, gitdir, marker = Path(record["worktree"]), Path(record["gitdir"]), lab.tmp / "planted-ran"
+    planted = worktree / "gpg.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    fake = worktree / "fake.git"
+    repo = fake if plant == "pointer" else worktree
+    if plant == "pointer":
+        git("init", "--quiet", "--bare", str(fake), cwd=lab.tmp)
+    tree = git("hash-object", "-t", "tree", "-w", "/dev/null", cwd=repo)
+    signed = f"tree {tree}\nauthor a <a> 1 +0000\ncommitter a <a> 1 +0000\n"
+    signed += "gpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\nsigned\n"
+    commit = subprocess.run(
+        ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+        cwd=repo,
+        input=signed,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    git("update-ref", "HEAD", commit, cwd=repo)
+    git("update-ref", f"refs/heads/{record['branch']}", commit, cwd=repo)
+    config = fake / "config" if plant == "pointer" else gitdir / "config.worktree"
+    for key, value in (("log.showSignature", "true"), ("gpg.program", str(planted))):
+        git("config", "--file", str(config), key, value, cwd=lab.tmp)
+    if plant == "worktree config":
+        git("config", "extensions.worktreeConfig", "true", cwd=lab.source)
+    run = subprocess.run
+
+    def flipping(argv, *args, **kwargs):
+        if plant == "pointer" and "log" in argv:
+            (worktree / ".git").write_text(f"gitdir: {fake}\n")
+            (gitdir / "commondir").write_text(f"{fake}\n")
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", flipping)
+    written = []
+    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data))
+    assert not marker.exists()
 
 
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):

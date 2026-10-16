@@ -279,11 +279,12 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
-    source = root / "src" / record["repo"]
     try:
-        log = dispatch.lane_git(source, worktree, "log", "--format=%H %ct", "HEAD", "--not", "--remotes")
+        log = dispatch.lane_git(
+            Path(record["gitdir"]), worktree, "log", "--format=%H %ct", "HEAD", "--not", "--remotes"
+        )
     except Refused:
-        return  # a .git that no longer leads into the repo; `lane retire` names it
+        return  # a git directory git cannot read, or one with its own config; `lane retire` names it
     commits = [line.split() for line in log.splitlines()]
     if not commits:
         return

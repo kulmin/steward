@@ -93,7 +93,7 @@ def append(
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
     blobs, largest first, as `blob:<sha>` of a text's text or any other value's JSON, except the `inline`
-    ones, which readers use as they are: so no field, of any type or size, from any source, stalls a write.
+    ones, which readers use as they are: so no field's size, from any source, stalls a write.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")

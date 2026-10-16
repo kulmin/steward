@@ -320,9 +320,12 @@ class OrcaBackend(DispatchBackend):
             return {"outcome": payload.get("outcome"), "body": message.body, "message": message.id}
         if kind == "lane.ask":
             question = payload.get("question") if isinstance(payload.get("question"), str) else message.body
-            return {"question": question, "options": payload.get("options"), "message": message.id}
+            options = payload.get("options") if isinstance(payload.get("options"), list) else []
+            options = [option for option in options if isinstance(option, str)]
+            return {"question": question, "options": options, "message": message.id}
         if kind == "lane.heartbeat":
-            return {"phase": payload.get("phase"), "message": message.id}
+            phase = payload.get("phase")
+            return {"phase": phase if isinstance(phase, str) else None, "message": message.id}
         return {"body": message.body, "message": message.id}
 
     def _record(self, lane: str, kind: str, data: dict, by: str) -> None:

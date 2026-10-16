@@ -106,7 +106,7 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
         "body": body,
         "type": kind,
         "thread_id": thread,
-        "payload": json.dumps(payload) if payload is not None else None,
+        "payload": json.dumps(payload) if isinstance(payload, dict) else payload,
         "read": False,
     }
     data["messages"][entry["id"]] = entry
@@ -290,7 +290,7 @@ def send(args):
         else:  # a worker to its Run, as `--from` the dispatched terminal; Orca stores a raw --payload as sent
             payload = {"taskId": args.get("task-id"), "dispatchId": args.get("dispatch-id")}
             payload |= {key: args[key] for key in ("outcome", "phase") if key in args}
-            payload = json.loads(args["payload"]) if "payload" in args else payload
+            payload = args.get("payload", payload)
             entry = message(
                 data,
                 sender=caller(args),

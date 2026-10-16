@@ -183,8 +183,8 @@ def read_messages(result: dict, verb: str = "check") -> list[Message]:
         if isinstance(payload, str):
             try:
                 payload = json.loads(payload)
-            except ValueError:
-                raise ContractError(f"{where}: result.payload is not JSON") from None
+            except (ValueError, RecursionError):  # not JSON, or nested too deep to read: none steward reads
+                payload = {}
         messages.append(
             Message(
                 _get(row, "id", str, where),

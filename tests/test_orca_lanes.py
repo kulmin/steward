@@ -416,10 +416,10 @@ def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
 
 
 def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
-    # Through each entry point: heartbeats whose phase is not text and a question whose options are not a list
-    # (Orca's raw --payload, which a lane may send itself), asks whose options pass one event line (`steward
-    # lane ask` and `orca-ide`), a message of no lane kind, and a synced log line whose event id is far longer
-    # than a ULID.
+    # Through each entry point: heartbeats whose phase is not text or is nested past Python's recursion limit,
+    # and a question whose options are not a list (Orca's raw --payload, which a lane may send itself), asks
+    # whose options pass one event line (`steward lane ask` and `orca-ide`), a message of no lane kind, and a
+    # synced log line whose event id is far longer than a ULID.
     options = ",".join(f"option {n} {'x' * 200}" for n in range(25))
     ids, sent = lab.tmp / "ids", lab.tmp / "sent"
     lab.set_behaviour(
@@ -440,9 +440,10 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     )
     lane = lab.started("--kind", "investigate")
     dispatched = data_of(lab, lane, "lane.dispatched")
-    for number, phase in enumerate([["x" * 200] * 25, {"k": "ghp_" + "A1b2" * 9}]):
-        payload = {"taskId": dispatched["task"], "dispatchId": dispatched["dispatch"], "phase": phase}
-        (lab.tmp / f"payload-{number}.json").write_text(json.dumps(payload))
+    payload = {"taskId": dispatched["task"], "dispatchId": dispatched["dispatch"]}
+    phases = [json.dumps(["x" * 200] * 25), json.dumps({"k": "ghp_" + "A1b2" * 9}), "[" * 1500 + "]" * 1500]
+    for number, phase in enumerate(phases):  # as JSON text, which is how the nested one can be written at all
+        (lab.tmp / f"payload-{number}.json").write_text(json.dumps(payload)[:-1] + f', "phase": {phase}}}')
     (lab.tmp / "question.json").write_text(json.dumps({**payload, "question": ["not text"], "options": 5}))
     (lab.tmp / "long").write_text("s" * 5000)
     ids.touch()
@@ -460,7 +461,9 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     assert "lane_forged worker_done succeeded: forged" in drained.stdout
     assert "s" * 5000 in drained.stdout
     assert re.search(r"question msg_\d+: Odd options\?\n", drained.stdout)
-    assert lab.kinds(lane).count("lane.heartbeat") == 2 and lab.kinds(lane).count("lane.ask") == 3
+    # Python 3.11's json cannot read the nested payload, so steward logs that one as a message of no lane.
+    heartbeats = [e for e in lab.events() if "lane.heartbeat" in (e["kind"], f"lane.{e['data'].get('type')}")]
+    assert len(heartbeats) == 3 and lab.kinds(lane).count("lane.ask") == 3
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 

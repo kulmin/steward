@@ -1,33 +1,20 @@
 import json
 import os
 import select
-import shutil
 import signal
 import subprocess
 from pathlib import Path
 
 import pytest
 from helpers import steward
-from lanefixtures import RULE, build, git
+from lanefixtures import HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, dispatch, lanes, process
-
-HAS_TMUX = shutil.which("tmux") is not None
 
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch):
-    lab = build(project, tmp_path, fake_bin, monkeypatch)
-    # A private tmux server per test, never the owner's; background lanes when STEWARD_TMUX names nothing.
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
-    monkeypatch.delenv("TMUX", raising=False)
-    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
-    yield lab
-    for event in lab.events():
-        if event["kind"] == "lane.supervisor":
-            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
-    if HAS_TMUX:
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch)
 
 
 def use_tmux(monkeypatch, lab, server_env=None):

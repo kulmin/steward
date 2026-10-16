@@ -34,6 +34,19 @@ def now(environ: Mapping[str, str]) -> datetime.datetime:
     return moment
 
 
+def span(seconds: float) -> str:
+    """A duration as people read it, to its two largest units: `45s`, `25m`, `1h05m`, `2d03h`."""
+    seconds = max(0, int(seconds))
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if days:
+        return f"{days}d{hours:02d}h"
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    return f"{minutes}m" if minutes else f"{seconds}s"
+
+
 def millis(moment: datetime.datetime) -> int:
     return int(moment.timestamp() * 1000)
 

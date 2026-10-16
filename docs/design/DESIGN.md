@@ -190,8 +190,9 @@ Orca fails only when the chosen backend is Orca; an unknown role and a `project.
 not know (a newer steward may have written it) warn.
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
-They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` and
-`ack` (coordinator side), `report` and `ask` (lane side), `reply`, `alive` and `stop`.
+They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` (bring
+what reached the coordinator into the log; coordinator side), `report` and `ask` (lane side), `reply`, `alive`
+and `stop`. The coordinator's deliveries and acknowledgements are steward events on both backends (below).
 
 | | Orca backend | Plain backend |
 | --- | --- | --- |
@@ -322,7 +323,9 @@ They go through `DispatchBackend`, which has the operations `start`, `send` (ste
   same steward event as under the plain backend, with the Orca message id in `message`; that id is the
   ask's or message's id in steward too. Whichever side reads a message no event records yet (one sent with
   `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
-  report, and the lane's `ask` or `check` for a reply or message. The sender holds the lane lock from its
+  report (and any other message in its mailbox as an `inbox.message`), and the lane's `ask` or `check` for a
+  reply or message. The coordinator's inbox acknowledges an Orca batch only once every message in it is
+  logged, so its own acknowledgements, not Orca's, decide what is processed. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before
@@ -383,21 +386,45 @@ scripts move to the project skill and plugins.
 `steward watch …` is a long-running process that prints **one flushed line per event**, edge-triggered,
 and never repeats an unchanged state:
 - The line format is `<TAG> <subject> <short text>`, for example `DELIVERY d_123 2 worker_done,question`,
-  `ALERT CI-FAILED #1979 …` or `OVERDUE exp_… "#1966 gate verdict"`.
-- Every line is also an event.
-- Each watcher keeps a heartbeat and a cursor in a machine-local state file
+  `ALERT CI-FAILED #1979 …` or `OVERDUE exp_… "#1966 gate verdict"`. The subject is a stable id, so a reader
+  skips one it has already handled: delivery is at least once.
+- Every line is also an event: a tick first writes each change it finds as an event of the watcher
+  (`monitor:<name>`), and then prints every such event of this host after the watcher's cursor, moving the
+  cursor past each line as it prints it.
+- Each watcher keeps a heartbeat and that cursor in a machine-local state file
   (`~/.local/state/steward/monitors/<project-id>/<watcher>.json`, written by temporary file and rename),
   not in the disposable cache, so a re-arm resumes where it stopped even after a cache rebuild; the cache's
   `monitors` table is read from these files. This is required because Codex monitors end at 30 minutes and
-  Claude Monitors are re-armed on expiry.
-- Stderr stays visible.
-- The first line on start is `START <watcher> <cursor>`, which proves the watcher emits.
+  Claude Monitors are re-armed on expiry. A watcher killed between printing a line and saving its cursor
+  prints that one line again when re-armed, with the same subject; a SIGTERM waits for the save.
+- Stderr stays visible, and a tick that fails is retried on the next.
+- The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
+  proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
+- A second copy of a watcher for the project on the same host refuses to start.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
   **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
   phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host
   (`~/Projects` is not synced to a second machine before phase 4b), and the inbox watcher instead refuses
   when another inbox watcher for the project runs on this host (a lock) or the log shows an unstopped one
   on another host.
+
+**The phase 1 watchers.**
+- `steward watch inbox` prints `DELIVERY <id> <count> <types>`. An inbox entry is a lane's `lane.done`,
+  `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca the watcher first pulls the
+  coordinator's mailbox into the log (above), so both backends deliver the same lines. A delivery
+  (`inbox.delivery`) groups the entries no earlier one holds. `steward inbox drain [--ack <delivery>…]`
+  acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
+  entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that
+  arrived in between is drained again.
+- `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
+  `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
+  one prints nothing more.
+- `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
+  minutes, `DEAD` when its supervisor or its Orca worker no longer runs, and `UNPUSHED` once per head when
+  its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
+  reply and is neither. On every tick it also relaunches a plain lane no supervisor runs that has an unread
+  reply or message, after ending the process group of the supervisor that was killed, so an agent it
+  orphaned never writes beside the relaunched one.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 

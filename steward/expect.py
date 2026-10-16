@@ -1,0 +1,215 @@
+"""`steward expect add|close|list` and `steward watch expectations`: what root expects, and by when.
+
+An expectation is met when its lane reports done or its check command succeeds, and overdue once its due time
+passes before that; `lane start` opens one per lane ("worker_done by due"). The `expectations` table is their
+projection.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import sqlite3
+import subprocess
+import sys
+import zoneinfo
+from collections.abc import Mapping
+from pathlib import Path
+
+from steward import cache, clock, config, events, lanecmd, lanes, log, watch
+from steward.config import parse_duration
+from steward.dispatch import Refused
+from steward.lanes import as_text
+from steward.project import resolve
+
+HELP = "record what you expect by when, close an expectation, or list the open ones"
+CHECK_TIMEOUT = 60  # seconds a check command may run
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+
+    def action(name: str, help: str, description: str) -> argparse.ArgumentParser:
+        return actions.add_parser(name, parents=[global_options()], help=help, description=description)
+
+    add = action(
+        "add",
+        "expect something by a due time; prints its id",
+        "Expect something by a due time. `steward watch expectations` prints MET once its lane reports done "
+        "or its --check command exits 0, and OVERDUE once the due time passes first.",
+    )
+    add.add_argument("--what", required=True, help='what you expect, for example "#12\'s gate verdict"')
+    add.add_argument(
+        "--due", required=True, type=_duration, metavar="<duration>", help="when, from now: 90m, 2h, 1d"
+    )
+    add.add_argument("--lane", help="the lane (or Orca dispatch) whose done meets it")
+    add.add_argument(
+        "--check", metavar="<command>", help="a shell command, run in the project root, that meets it"
+    )
+    close = action("close", "close an expectation; it prints nothing more", "Close an expectation.")
+    close.add_argument("id")
+    close.add_argument("--reason", default="", help="why, for the log")
+    action("list", "list the open and overdue expectations", "List the open and overdue expectations.")
+
+
+def run(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        return ACTIONS[args.action](root, args, environ)
+    except (*lanecmd.ERRORS, ValueError) as error:
+        print(f"steward expect {args.action}: {error}", file=sys.stderr)
+        return 1
+
+
+def _duration(text: str) -> int:
+    try:
+        return parse_duration(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    now = clock.now(environ)
+    ident = "exp_" + events.ulid(clock.millis(now))
+    lane = lanes.resolve(root, args.lane, environ) if args.lane else None
+    if lane and lanes.read(root, lane, environ) is None:
+        raise Refused(f"no lane {args.lane} in {root}")
+    data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
+    data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
+    subject = lanes.subject(lane) if lane else f"expect:{ident}"
+    events.append(root, "expect.added", actor="root", subject=subject, data=data, environ=environ)
+    print(ident)
+    return 0
+
+
+def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    connection = cache.refresh(root, environ)
+    try:
+        row = connection.execute("SELECT state FROM expectations WHERE id = ?", (args.id,)).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        raise Refused(f"no expectation {args.id}")
+    if row["state"] != "closed":
+        data = {"id": args.id, "reason": args.reason}
+        events.append(
+            root, "expect.closed", actor="root", subject=f"expect:{args.id}", data=data, environ=environ
+        )
+    return 0
+
+
+def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    zone = zoneinfo.ZoneInfo(config.load(root).timezone)
+    connection = cache.refresh(root, environ)
+    try:
+        rows = connection.execute(
+            "SELECT * FROM expectations WHERE state IN ('open', 'overdue') ORDER BY due_at, id"
+        ).fetchall()
+    finally:
+        connection.close()
+    for row in rows:
+        due = log.local(row["due_at"], zone)
+        print(f"{row['id']}  {row['state']:<7}  due {due}  {row['lane'] or '-'}  {row['what']}")
+    return 0
+
+
+ACTIONS = {"add": add, "close": close, "list": list_open}
+
+
+def tick(root: Path, environ: Mapping[str, str]) -> None:
+    """MET for an open or overdue expectation whose lane reported done or whose check passes, else OVERDUE
+    once for an open one past its due time."""
+    now = clock.iso(clock.now(environ))
+    connection = cache.refresh(root, environ)
+    try:
+        rows = connection.execute(
+            "SELECT * FROM expectations WHERE state IN ('open', 'overdue') ORDER BY created_at, id"
+        ).fetchall()
+        done = {
+            row["subject"]
+            for row in connection.execute("SELECT subject FROM events WHERE kind = 'lane.done'")
+        }
+    finally:
+        connection.close()
+    for row in rows:
+        met = None
+        if row["lane"] and lanes.subject(row["lane"]) in done:
+            met = "its lane reported done"
+        elif row["check_cmd"] and _passes(root, row["check_cmd"], environ):
+            met = "its check passed"
+        if met:
+            _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
+        elif row["state"] == "open" and row["due_at"] and row["due_at"] <= now:
+            _write(root, environ, "expect.overdue", row["id"], f'"{row["what"]}" was due {row["due_at"]}')
+
+
+def _passes(root: Path, command: str, environ: Mapping[str, str]) -> bool:
+    try:
+        result = subprocess.run(
+            ["sh", "-c", command],
+            cwd=root,
+            env=dict(environ),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
+            timeout=CHECK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: str) -> None:
+    data = {"id": ident, "text": text}
+    events.append(
+        root, kind, actor="monitor:expectations", subject=f"expect:{ident}", data=data, environ=environ
+    )
+
+
+watch.WATCHERS["expectations"] = watch.Watcher(
+    "OVERDUE once past the due time, MET when the lane reports done or the check passes",
+    {"expect.overdue": "OVERDUE", "expect.met": "MET"},
+    tick,
+)
+
+
+# The `expectations` table, projected from the events (DESIGN §3).
+def _project(connection: sqlite3.Connection, event: dict) -> None:
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    ident, kind, at = data.get("id"), event["kind"], as_text(event.get("ts"))
+    if not isinstance(ident, str):
+        return
+    if kind == "expect.added":
+        connection.execute(
+            "INSERT OR REPLACE INTO expectations(id, lane, what, check_cmd, created_at, due_at, state)"
+            " VALUES (?,?,?,?,?,?,'open')",
+            (
+                ident,
+                as_text(data.get("lane")),
+                as_text(data.get("what")),
+                as_text(data.get("check")),
+                at,
+                as_text(data.get("due_at")),
+            ),
+        )
+    elif kind == "expect.met":
+        connection.execute(
+            "UPDATE expectations SET state = 'met', met_at = ? WHERE id = ? AND state IN ('open', 'overdue')",
+            (at, ident),
+        )
+    elif kind == "expect.overdue":
+        connection.execute(
+            "UPDATE expectations SET state = 'overdue' WHERE id = ? AND state = 'open'", (ident,)
+        )
+    else:
+        connection.execute(
+            "UPDATE expectations SET state = 'closed', closed_reason = ? WHERE id = ?",
+            (as_text(data.get("reason")), ident),
+        )
+
+
+for _kind in ("expect.added", "expect.met", "expect.overdue", "expect.closed"):
+    cache.PROJECTIONS[_kind] = _project

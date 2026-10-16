@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, config, lanes, orca, scrub
+from steward import blobs, cache, config, events, lanes, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refused,
@@ -60,7 +60,7 @@ class OrcaBackend(DispatchBackend):
     def __init__(self, root: Path, environ: Mapping[str, str]):
         self.root, self.environ = root, environ
         self._delivery: str | None = None  # the mailbox batch the last `check` returned, acked by mark_read
-        self._inbox: dict[str, str] = {}  # message id → its batch, for `ack`
+        self._workers: dict[str, list[orca.Worker]] = {}  # Run → its worker list, read once per backend
 
     def _lane(self, lane: str, *, dispatched: bool = True) -> Lane:
         """The lane; with `dispatched`, once its lane.dispatched is written. The worker may run its first
@@ -214,27 +214,39 @@ class OrcaBackend(DispatchBackend):
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
-    def inbox(self) -> list[dict]:
-        """The coordinator's oldest unacknowledged batch, each lane message also written as its event."""
-        delivery, messages = self._orca(orca.check)
-        entries = []
-        for message in messages:
-            lane = self._lane_of(message)
-            kind = INBOX_KINDS.get(message.type)
-            if lane and kind:
-                self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
-            self._inbox[message.id] = delivery
-            entries.append(
-                {
-                    "id": message.id,
-                    "lane": lane,
-                    "kind": kind,
-                    "type": message.type,
-                    "subject": message.subject,
-                }
-                | {"body": message.body, "payload": message.payload}
+    def inbox(self) -> None:
+        """Pull the coordinator's mailbox into the log, a batch at a time. Orca replays a batch until it is
+        acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
+        as the lane's event, any other as an `inbox.message`."""
+        ack = None
+        while True:
+            delivery, messages = self._orca(orca.check, ack=ack)
+            if delivery is None:
+                return
+            for message in messages:
+                self._log(message)
+            ack = delivery
+
+    def _log(self, message: orca.Message) -> None:
+        """Log one mailbox message unless an event already records it."""
+        lane = self._lane_of(message)
+        kind = INBOX_KINDS.get(message.type)
+        if lane and kind:
+            self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
+            return
+        subject = f"orca:{message.id}"
+        connection = cache.refresh(self.root, self.environ)
+        try:
+            logged = bool(cache.query(connection, subject=subject))
+        finally:
+            connection.close()
+        if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile
+            data = {"message": message.id, "type": message.type, "lane": lane}
+            data |= {"subject": message.subject, "body": message.body}
+            by = lanes.actor(lane) if lane else "root"
+            events.append(
+                self.root, "inbox.message", actor=by, subject=subject, data=data, environ=self.environ
             )
-        return entries
 
     def _lane_of(self, message: orca.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")
@@ -267,15 +279,15 @@ class OrcaBackend(DispatchBackend):
                 return  # a settled lane keeps its outcome
             lanes.append(self.root, lane, kind, data, self.environ, by=by)
 
-    def ack(self, ids: list[str]) -> None:
-        for delivery in dict.fromkeys(self._inbox.get(key) for key in ids):
-            if delivery:
-                self._orca(orca.check, ack=delivery)
-
     def alive(self, lane: str) -> bool:
+        """Whether the lane's worker still owns its task; the worker list is read once per Run."""
         state = self._lane(lane)
-        workers = self._orca(orca.workers, state.run)
-        return any(worker.dispatch == state.dispatch and worker.status == "dispatched" for worker in workers)
+        if state.run not in self._workers:
+            self._workers[state.run] = self._orca(orca.workers, state.run)
+        return any(
+            worker.dispatch == state.dispatch and worker.status == "dispatched"
+            for worker in self._workers[state.run]
+        )
 
     def stop(self, lane: str) -> None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more."""

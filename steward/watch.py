@@ -1,0 +1,270 @@
+"""`steward watch inbox|expectations|lanes`: monitors that print one flushed line per change (DESIGN §2).
+
+A tick writes each change it finds as an event of the watcher (`monitor:<name>`), and then every such event
+after the watcher's cursor is printed as `<TAG> <subject> <text>`, the cursor moving past it. The cursor and
+a heartbeat live in a machine-local monitor file, written by temporary file and rename, which the cache's
+`monitors` table reads. So a watcher killed and re-armed prints at most the line in flight again, with the
+same subject, and never loses one, even after `steward cache rebuild`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import signal
+import sys
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from steward import cache, clock, dispatch, events, lanecmd, lanes, plain, process
+from steward.dispatch import Refused
+from steward.lanes import Lane
+from steward.project import resolve
+
+HELP = "watch the project: print one line per change, for a Monitor to wake on"
+ERRORS = (*lanecmd.ERRORS, ValueError)
+INTERVAL = 10.0  # seconds between ticks
+STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
+UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
+STOPS = {signal.SIGTERM, signal.SIGINT}
+
+
+@dataclass(frozen=True)
+class Watcher:
+    help: str
+    tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
+    tick: Callable[[Path, dict[str, str]], None]  # write the events of what changed
+    # Why the watcher must not start, or None.
+    refuse: Callable[[Path, dict[str, str]], str | None] | None = None
+
+
+WATCHERS: dict[str, Watcher] = {}  # `inbox` and `expectations` register theirs; `lanes` is below
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "watcher",
+        choices=sorted(WATCHERS),
+        help="; ".join(f"{name}: {watcher.help}" for name, watcher in sorted(WATCHERS.items())),
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=INTERVAL,
+        metavar="<s>",
+        help=f"seconds between ticks ({INTERVAL:g})",
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        return _watch(root, args.watcher, args.interval, environ)
+    except ERRORS as error:
+        print(f"steward watch {args.watcher}: {error}", file=sys.stderr)
+        return 1
+
+
+@contextlib.contextmanager
+def locked(path: Path, *, wait: bool = True) -> Iterator[bool]:
+    """Hold an exclusive lock on `path`; with `wait=False`, yields False at once when another holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+    finally:
+        os.close(descriptor)
+
+
+def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
+    watcher, directory = WATCHERS[name], cache.monitors_dir(root, environ)
+    with locked(directory / f"{name}.lock", wait=False) as alone:
+        if not alone:
+            raise Refused(f"another `steward watch {name}` runs for this project on this host")
+        reason = watcher.refuse(root, environ) if watcher.refuse else None
+        if reason:
+            raise Refused(reason)
+        file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
+        try:
+            earlier = json.loads(file.read_text())
+        except FileNotFoundError:
+            earlier = {}
+        beat = clock.iso(clock.now(environ))
+        monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
+        monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
+        _save(file, monitor)
+        data = {"watcher": name, "pid": os.getpid(), "cursor": monitor["last_event"]}
+        events.append(root, "monitor.started", actor=actor, subject=actor, data=data, environ=environ)
+        signal.signal(signal.SIGTERM, _terminate)
+        try:
+            print(f"START {name} {monitor['last_event'] or '-'}", flush=True)
+            while True:
+                try:
+                    watcher.tick(root, environ)
+                except ERRORS as error:  # the next tick tries again; stderr stays visible
+                    print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
+                _emit(root, environ, watcher, actor, monitor, file)
+                monitor["last_beat"] = clock.iso(clock.now(environ))
+                _save(file, monitor)
+                time.sleep(interval)
+        except (KeyboardInterrupt, SystemExit, BrokenPipeError) as stop:
+            if isinstance(stop, BrokenPipeError):  # the reader is gone: nothing more can be printed
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            data = {"watcher": name, "cursor": monitor["last_event"]}
+            events.append(root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ)
+            return 0
+
+
+def _terminate(signum, frame) -> None:
+    raise SystemExit(0)
+
+
+def _emit(
+    root: Path, environ: dict[str, str], watcher: Watcher, actor: str, monitor: dict, file: Path
+) -> None:
+    """Print the watcher's events after its cursor, moving the cursor past each once it is printed."""
+    kinds = list(watcher.tags)
+    connection = cache.refresh(root, environ)
+    try:
+        rows = connection.execute(
+            f"SELECT * FROM events WHERE actor = ? AND host = ? AND kind IN ({','.join('?' * len(kinds))})"
+            " AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
+            (actor, monitor["host"], *kinds, *(monitor["cursor"] or ("", "", ""))),
+        ).fetchall()
+    finally:
+        connection.close()
+    for row in rows:
+        text = " ".join((row["text"] or "").split())  # one line, whatever the text holds
+        # A stop waits until the printed line's cursor is saved, so only a kill can repeat a line.
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        try:
+            print(
+                f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {text}".rstrip(), flush=True
+            )
+            monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
+            _save(file, monitor)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
+
+
+def _save(file: Path, monitor: dict) -> None:
+    staging = file.with_name(f".{file.name}.{os.getpid()}")
+    staging.write_text(json.dumps(monitor))
+    os.replace(staging, file)
+
+
+# `steward watch lanes`: STALL, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
+
+
+def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
+    now = clock.now(environ)
+    connection = cache.refresh(root, environ)
+    try:
+        ids = [row["id"] for row in connection.execute("SELECT id FROM lanes WHERE status != 'retired'")]
+        histories = {lane: cache.query(connection, subject=lanes.subject(lane)) for lane in ids}
+    finally:
+        connection.close()
+    backends: dict[str, dispatch.DispatchBackend] = {}  # one per tick, so Orca's worker list is read once
+    for lane, rows in histories.items():
+        state = lanes.fold(rows)
+        if state is None:
+            continue
+        name = state.started.get("backend") or "plain"
+        if name not in backends:
+            backends[name] = lanecmd.BACKENDS[name](root, environ)
+        try:
+            _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
+        except ERRORS as error:
+            print(f"steward watch lanes: {lane}: {error}", file=sys.stderr, flush=True)
+
+
+def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:
+    def write(kind: str, text: str, **data) -> None:
+        lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
+
+    # The lane's last sign of life: the last event of the lane, its supervisor or root, but a message to it.
+    life = max(
+        (
+            index
+            for index, row in enumerate(rows)
+            if not (row["actor"] or "").startswith("monitor:") and row["kind"] != "lane.message"
+        ),
+        default=0,
+    )
+    since = {row["kind"] for row in rows[life + 1 :]}  # what this watcher said since then
+    relaunched = state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
+    if state.status in ("starting", "running") and not relaunched:
+        launched = state.dispatch if backend.name == "orca" else state.pid
+        last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
+        quiet = now - datetime.datetime.fromisoformat(last).timestamp()
+        if launched and not backend.alive(state.id):
+            if "lane.dead" not in since:
+                gone = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
+                write("lane.dead", f"{gone} ({state.status})")
+        elif quiet >= STALL and "lane.stall" not in since:
+            phase = state.phase or "-"
+            write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
+    _unpushed(root, now, state, rows, write)
+
+
+def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
+    """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
+    supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree."""
+    if (state.started.get("backend") or "plain") != "plain":
+        return False
+    if not state.deliverable() or process.alive(state.pid, state.pid_start):
+        return False
+    with lanes.locked(root, state.id, environ):  # as `lane reply`: decided on the state under the lock
+        state = lanes.read(root, state.id, environ)
+        if (
+            state.status in lanes.TERMINAL
+            or not state.session
+            or not state.deliverable()
+            or process.alive(state.pid, state.pid_start)
+        ):
+            return False
+        process.stop_group(state.pid, state.pid_start)
+        plain.spawn(root, state.id, environ, relaunch=True)
+    return True
+
+
+def _unpushed(root: Path, now: float, state: Lane, rows: list, write) -> None:
+    """UNPUSHED once per head: commits on the lane's HEAD that no remote has, the oldest past UNPUSHED."""
+    worktree = Path(state.started["worktree"])
+    if not worktree.is_dir():
+        return
+    source = root / "src" / str(state.started.get("repo"))
+    try:
+        log = dispatch.lane_git(source, worktree, "log", "--format=%H %ct", "HEAD", "--not", "--remotes")
+    except Refused:
+        return  # a .git that no longer leads into the repo; `lane retire` names it
+    commits = [line.split() for line in log.splitlines()]
+    if not commits:
+        return
+    head, oldest = commits[0][0], min(int(seconds) for _, seconds in commits)
+    flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
+    if now - oldest >= UNPUSHED and head not in flagged:
+        write(
+            "lane.unpushed",
+            f"{len(commits)} commits not pushed, the oldest for {clock.span(now - oldest)}",
+            head=head,
+        )
+
+
+WATCHERS["lanes"] = Watcher(
+    "STALL, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
+    {"lane.stall": "STALL", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
+    _tick_lanes,
+)

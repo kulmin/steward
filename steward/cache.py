@@ -22,7 +22,9 @@ from steward import events
 from steward.project import ProjectError, resolve
 
 HELP = "manage the machine-local cache of the event logs"
-SCHEMA_VERSION = 2  # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt
+# 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
+# overdue and closed, and pins projected
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -39,6 +41,7 @@ CREATE TABLE lanes(id TEXT PRIMARY KEY, dispatch_id TEXT, task_id TEXT, run_id T
     redispatched_as TEXT);
 CREATE TABLE expectations(id TEXT PRIMARY KEY, lane TEXT, what TEXT, check_cmd TEXT, created_at TEXT,
     due_at TEXT, msg_id TEXT, state TEXT, met_at TEXT, closed_reason TEXT);
+-- Read from this host's monitor files on every refresh, never from the logs: a cursor is machine-local.
 CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at TEXT, last_beat TEXT,
     last_event TEXT, cursor TEXT);
 CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
@@ -62,8 +65,18 @@ def path(root: Path, environ: Mapping[str, str]) -> Path:
     return Path(cache_home) / "steward" / f"{project_id(root)}.db"
 
 
+def monitors_dir(root: Path, environ: Mapping[str, str]) -> Path:
+    """Machine-local watcher state, outside the disposable cache: `~/.local/state/steward/monitors/<id>/`."""
+    state_home = environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return Path(state_home) / "steward" / "monitors" / project_id(root)
+
+
 def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) -> sqlite3.Connection:
     """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch."""
+    # The modules that register projections, imported here so that every refresh, whatever imported the
+    # cache, projects every kind: an event ingested once is never projected later.
+    from steward import expect, lanes, now  # noqa: F401
+
     database = path(root, environ)
     database.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(database, isolation_level=None, timeout=30)
@@ -75,6 +88,7 @@ def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) ->
         if rebuild or not current or not _ingest(connection, root):
             _reset(connection)
             _ingest(connection, root)
+        _read_monitors(connection, monitors_dir(root, environ))
         connection.execute("COMMIT")
     except BaseException:
         connection.execute("ROLLBACK")
@@ -101,6 +115,25 @@ def _reset(connection: sqlite3.Connection) -> None:
     with contextlib.suppress(sqlite3.OperationalError):
         connection.execute(SEARCH)
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _read_monitors(connection: sqlite3.Connection, directory: Path) -> None:
+    """The `monitors` table: one row per watcher file of this host (DESIGN §2)."""
+    connection.execute("DELETE FROM monitors")
+    for file in sorted(directory.glob("*.json")):
+        try:
+            monitor = json.loads(file.read_text())
+        except (OSError, ValueError):
+            continue  # removed since the listing, or written by hand: it has no row
+        if isinstance(monitor, dict):
+            connection.execute(
+                "INSERT OR REPLACE INTO monitors VALUES (?,?,?,?,?,?,?)",
+                (
+                    file.stem,
+                    *(monitor.get(key) for key in ("host", "pid", "started_at", "last_beat", "last_event")),
+                    json.dumps(monitor.get("cursor")),
+                ),
+            )
 
 
 def has_search(connection: sqlite3.Connection) -> bool:

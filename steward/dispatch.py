@@ -44,9 +44,9 @@ class WorkerLeft(Refused):
 
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
-    `start`, `send`, `inbox`, `ack`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer`
-    (the reply to an ask, once it landed), `check` (unread replies and messages) and `mark_read` (after
-    printing them)."""
+    `start`, `send`, `inbox`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the
+    reply to an ask, once it landed), `check` (unread replies and messages) and `mark_read` (after printing
+    them)."""
 
     name: str
 
@@ -76,12 +76,9 @@ class DispatchBackend(abc.ABC):
         """Answer a lane's ask; returns the reply id."""
 
     @abc.abstractmethod
-    def inbox(self) -> list[dict]:
-        """Lane reports the coordinator has not acknowledged, oldest first."""
-
-    @abc.abstractmethod
-    def ack(self, ids: list[str]) -> None:
-        """Acknowledge inbox entries by id."""
+    def inbox(self) -> None:
+        """Bring the lane reports that reached the coordinator into the log, where `steward inbox` reads
+        them."""
 
     @abc.abstractmethod
     def report(self, lane: str, kind: str, data: dict) -> str:

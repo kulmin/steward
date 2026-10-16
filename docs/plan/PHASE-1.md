@@ -162,7 +162,8 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
 (DESIGN §2, decisions 20 and 21).
 
 **Scope:**
-- `DispatchBackend` with `start`, `send`, `inbox`, `ack`, `report`, `ask`, `reply`, `alive` and `stop`, and
+- `DispatchBackend` with `start`, `send`, `inbox`, `report`, `ask`, `reply`, `alive` and `stop` (S6 moved
+  the inbox's acknowledgement into steward's own events), and
   the plain implementation:
   - the lane id: `lane start` makes `lane_<ulid>` first, before any worktree, on both backends (DESIGN §2),
     and every event of the lane, refusals included, names it;
@@ -454,6 +455,4 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2).
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
-- S6: a killed supervisor can orphan a still-running agent, and the tick's relaunch then starts a second writer in the same worktree; end the whole process group or verify the agent is gone before relaunching.
-- S6: `STALL` applies only to `running` lanes, so a live agent that hangs before its first heartbeat stays `starting` forever; apply the threshold to `starting` lanes too.
 - S7: `dontAsk` denies `Skill`, which the default tool list omits, so after S7 a Claude lane cannot load `steward-lane` and a gate cannot run `/code-review`; add `Skill` to those lane kinds' lists (or inject the skill content) and cover the post-S7 gate path.

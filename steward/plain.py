@@ -20,7 +20,7 @@ import traceback
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, events, lanes, process
+from steward import blobs, cache, lanes, process
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -34,7 +34,6 @@ from steward.dispatch import (
 )
 from steward.lanes import Lane
 
-INBOX_KINDS = ("lane.done", "lane.ask", "lane.escalation")
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
 
@@ -171,24 +170,8 @@ class PlainBackend(DispatchBackend):
     def reply(self, lane: str, ask: str, text: str) -> str:
         return self._deliver(lane, "lane.reply", {"ask": ask, "text": text})
 
-    def inbox(self) -> list[dict]:
-        connection = cache.refresh(self.root, self.environ)
-        try:
-            acked = {
-                key
-                for row in cache.query(connection, kind="inbox.acked")
-                for key in json.loads(row["data"]).get("ids", [])
-            }
-            return [
-                dict(row)
-                for row in cache.query(connection)
-                if row["kind"] in INBOX_KINDS and row["id"] not in acked
-            ]
-        finally:
-            connection.close()
-
-    def ack(self, ids: list[str]) -> None:
-        events.append(self.root, "inbox.acked", actor="root", data={"ids": ids}, environ=self.environ)
+    def inbox(self) -> None:
+        """A plain lane's reports are events already."""
 
     def report(self, lane: str, kind: str, data: dict) -> str:
         state = self._lane(lane)
@@ -312,10 +295,7 @@ def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | 
     """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch, or write
     `lane.exited` and return None when there is nothing to deliver (or the lane is settled)."""
     by = lanes.actor(state.id)
-    unread = state.unread()
-    deliverable = [
-        message for message in unread if state.deliveries.get(message["id"], 0) < lanes.MAX_DELIVERIES
-    ]
+    unread, deliverable = state.unread(), state.deliverable()
     reason = None
     if state.status in lanes.TERMINAL:
         reason = f"the lane is {state.status}"

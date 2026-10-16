@@ -4,16 +4,23 @@ The bare remote has `main`, a PR branch `feature` and `refs/pull/7/head` at its 
 its arguments, stdin, environment and cwd as `calls/<n>.json`, then runs `behaviour.sh <n> <agent>`.
 """
 
+import contextlib
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import time
 
-from helpers import steward, write_script
+from helpers import CHECKOUT, steward, write_script
 
-from steward import cache, dispatch, lanes
+from steward import cache, dispatch, lanes, process
+
+HAS_TMUX = shutil.which("tmux") is not None
+COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
+REMOTE = "git@github.com:kulmin/app.git"
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -37,11 +44,17 @@ os.makedirs(calls, exist_ok=True)
 stdin = sys.stdin.read()
 number = len(os.listdir(calls)) + 1
 record = {{"argv": sys.argv[1:], "stdin": stdin, "cwd": os.getcwd(), "env": dict(os.environ)}}
-# Written aside, then linked in whole, so a reader never sees a partial call (and never over another one).
+# Written aside, then linked in whole, so a reader never sees a partial call, and never over another
+# agent's that took the same number.
 staging = os.path.join(os.path.dirname(calls), f".call-{{os.getpid()}}.json")
 with open(staging, "w") as file:
     json.dump(record, file)
-os.link(staging, os.path.join(calls, f"{{number}}.json"))
+while True:
+    try:
+        os.link(staging, os.path.join(calls, f"{{number}}.json"))
+        break
+    except FileExistsError:
+        number += 1
 os.unlink(staging)
 sys.stdout.flush()
 sys.exit(subprocess.run(["sh", {behaviour!r}, str(number), {agent!r}]).returncode)
@@ -154,3 +167,48 @@ def build(root, tmp_path, fake_bin, monkeypatch):
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
     return lab
+
+
+def plain_lab(project, tmp_path, fake_bin, monkeypatch):
+    """The lab with lanes on the plain backend (a generator for a fixture: it stops what the lanes left)."""
+    lab = build(project, tmp_path, fake_bin, monkeypatch)
+    # A private tmux server per test, never the owner's; background lanes when STEWARD_TMUX names nothing.
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
+    yield lab
+    for event in lab.events():
+        if event["kind"] == "lane.supervisor":
+            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
+    if HAS_TMUX:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
+
+
+def orca_lab(project, tmp_path, fake_bin, monkeypatch):
+    """The lab with lanes on the Orca backend, through the fake `orca-ide` (`fakeorca.py`), the coordinator
+    in an Orca terminal so that `auto` picks Orca (a generator for a fixture: it stops the fake's workers)."""
+    lab = build(project, tmp_path, fake_bin, monkeypatch)
+    lab.orca = tmp_path / "orca"
+    write_script(
+        fake_bin / "orca-ide", f'exec "{sys.executable}" "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"'
+    )
+    for name, value in {
+        "FAKE_ORCA_STATE": lab.orca,
+        "FAKE_ORCA_REPOS": json.dumps({"app-src": str(lab.source)}),
+        "FAKE_ORCA_CALLS": lab.calls,
+        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
+        "FAKE_ORCA_PATH": dispatch.CHECKOUT / "bin",
+        **COORDINATOR,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable.
+    git("config", "remote.origin.url", REMOTE, cwd=lab.source)
+    git("config", f"url.{lab.origin}.insteadOf", REMOTE, cwd=lab.source)
+    lab.orca_repo = "app-src"
+    lab.configure()
+    assert steward("init", str(project)).returncode == 0  # registers kulmin/app
+    yield lab
+    state = lab.orca / "state.json"
+    for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(worker["pid"], signal.SIGKILL)

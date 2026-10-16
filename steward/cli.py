@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from steward import __version__, blobs, cache, doctor, init, lanecmd, log
+from steward import __version__, blobs, cache, doctor, expect, inbox, init, lanecmd, log, now, watch
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,12 @@ COMMANDS: list[Command] = [
     Command("cache", cache.HELP, cache.configure, cache.run),
     Command("blob", blobs.HELP, blobs.configure, blobs.run),
     Command("lane", lanecmd.HELP, lanecmd.configure, lanecmd.run),
+    Command("watch", watch.HELP, watch.configure, watch.run),
+    Command("inbox", inbox.HELP, inbox.configure, inbox.run),
+    Command("expect", expect.HELP, expect.configure, expect.run),
+    Command("now", now.HELP, lambda parser: None, now.run),
+    Command("pin", now.PIN_HELP, now.configure_pin, now.run_pin),
+    Command("unpin", now.UNPIN_HELP, now.configure_unpin, now.run_unpin),
 ]
 
 

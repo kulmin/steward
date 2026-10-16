@@ -3,49 +3,21 @@
 import contextlib
 import json
 import os
-import signal
+import re
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
-from lanefixtures import RULE, build, git
+from helpers import ORCA_FAKES, steward, write_script
+from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, dispatch, orcabackend
-
-COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
-REMOTE = "git@github.com:kulmin/app.git"
+from steward import blobs, dispatch
 
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch):
-    lab = build(project, tmp_path, fake_bin, monkeypatch)
-    lab.orca = tmp_path / "orca"
-    write_script(
-        fake_bin / "orca-ide", f'exec "{sys.executable}" "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"'
-    )
-    for name, value in {
-        "FAKE_ORCA_STATE": lab.orca,
-        "FAKE_ORCA_REPOS": json.dumps({"app-src": str(lab.source)}),
-        "FAKE_ORCA_CALLS": lab.calls,
-        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
-        "FAKE_ORCA_PATH": dispatch.CHECKOUT / "bin",
-        **COORDINATOR,  # the coordinator runs in an Orca terminal, so `auto` picks Orca
-    }.items():
-        monkeypatch.setenv(name, str(value))
-    # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable.
-    git("config", "remote.origin.url", REMOTE, cwd=lab.source)
-    git("config", f"url.{lab.origin}.insteadOf", REMOTE, cwd=lab.source)
-    lab.orca_repo = "app-src"
-    lab.configure()
-    assert steward("init", str(project)).returncode == 0  # registers kulmin/app
-    yield lab
-    state = lab.orca / "state.json"
-    for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(worker["pid"], signal.SIGKILL)
+    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch)
 
 
 def orca_calls(lab):
@@ -205,17 +177,29 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
         "--outcome",
         "failed",
     )
-    backend = orcabackend.OrcaBackend(lab.root, os.environ)
-    inbox = backend.inbox()
-    assert [entry["kind"] for entry in inbox] == ["lane.heartbeat", "lane.ask", "lane.done"]
-    assert {entry["lane"] for entry in inbox} == {lane}
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    delivery, *entries = drained.stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 2 question,worker_done", delivery)
+    assert [entry.split()[:2] for entry in entries] == [[lane, "question"], [lane, "worker_done"]]
     kinds = lab.kinds(lane)
     assert [kinds.count(kind) for kind in ("lane.heartbeat", "lane.ask", "lane.reply", "lane.message")] == [
         1
     ] * 4
     assert data_of(lab, lane, "lane.done")["body"] == "raw report" and lab.status(lane) == "failed"
-    backend.ack([entry["id"] for entry in inbox])
-    assert orcabackend.OrcaBackend(lab.root, os.environ).inbox() == []
+    # Every message of the coordinator's mailbox is logged, so its batches are acknowledged to Orca; the
+    # delivery stays pending until the coordinator acknowledges it.
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+    acked = steward("inbox", "drain", "--ack", delivery.split()[1], cwd=lab.root)
+    assert (acked.returncode, acked.stdout) == (0, "")
+
+
+def mailbox(lab, handle):
+    return [
+        entry
+        for entry in json.loads((lab.orca / "state.json").read_text())["messages"].values()
+        if entry["to_handle"] == handle
+    ]
 
 
 def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(lab):

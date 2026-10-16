@@ -62,6 +62,7 @@ class Lane:
     run: str | None = None
     terminal: str | None = None
     exited: bool = False  # the last supervisor wrote lane.exited: nothing runs the agent now
+    phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
     messages: dict[str, dict] = field(default_factory=dict)  # lane.reply / lane.message id → event
@@ -72,6 +73,12 @@ class Lane:
     def unread(self) -> list[dict]:
         """Replies and messages the agent has not read yet, oldest first."""
         return [event for key, event in self.messages.items() if key not in self.read]
+
+    def deliverable(self) -> list[dict]:
+        """The unread ones a relaunch may still deliver: each at most MAX_DELIVERIES times."""
+        return [
+            message for message in self.unread() if self.deliveries.get(message["id"], 0) < MAX_DELIVERIES
+        ]
 
     def reply_to(self, ask: str) -> dict | None:
         return next(
@@ -107,7 +114,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
     """The lane described by its events in log order, or None before its `lane.started`."""
     lane, pending = None, []
     for row in rows:
-        kind, data = row["kind"], _data(row)
+        kind, data = row["kind"], event_data(row)
         if kind == "lane.started":
             lane = Lane(id=str(data.get("lane")), started=data)
             continue
@@ -126,6 +133,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.exited = True
         elif kind == "lane.session":
             lane.session = data.get("session")
+        elif kind == "lane.heartbeat":
+            lane.phase = as_text(data.get("phase"))
         elif kind == "lane.dispatched":
             lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
@@ -148,7 +157,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
     return lane
 
 
-def _data(row: sqlite3.Row) -> dict:
+def event_data(row: sqlite3.Row) -> dict:
+    """An event row's `data`, or {} when a synced line's is not an object."""
     try:
         data = json.loads(row["data"])
     except (TypeError, ValueError):
@@ -240,22 +250,22 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'starting',?)",
             (
                 lane,
-                _text(event.get("host")),
-                _text(data.get("kind")),
-                _text(data.get("repo")),
-                _int(data.get("pr")),
-                _int(data.get("issue")),
-                _text(data.get("spec")),
+                as_text(event.get("host")),
+                as_text(data.get("kind")),
+                as_text(data.get("repo")),
+                as_int(data.get("pr")),
+                as_int(data.get("issue")),
+                as_text(data.get("spec")),
                 json.dumps(data.get("rules", [])),
-                _text(data.get("base")),
-                _text(data.get("branch")),
-                _text(data.get("worktree")),
-                _text(data.get("backend")),
-                _text(data.get("agent")),
-                _text(data.get("model")),
-                _text(data.get("effort")),
-                _text(data.get("session")),
-                _text(event.get("ts")),
+                as_text(data.get("base")),
+                as_text(data.get("branch")),
+                as_text(data.get("worktree")),
+                as_text(data.get("backend")),
+                as_text(data.get("agent")),
+                as_text(data.get("model")),
+                as_text(data.get("effort")),
+                as_text(data.get("session")),
+                as_text(event.get("ts")),
             ),
         )
         return
@@ -269,18 +279,20 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     if kind == "lane.supervisor":
         connection.execute(
             "UPDATE lanes SET pid = ?, pid_start = ? WHERE id = ?",
-            (_int(data.get("pid")), _text(data.get("pid_start")), lane),
+            (as_int(data.get("pid")), as_text(data.get("pid_start")), lane),
         )
     elif kind == "lane.session":
-        connection.execute("UPDATE lanes SET session_id = ? WHERE id = ?", (_text(data.get("session")), lane))
+        connection.execute(
+            "UPDATE lanes SET session_id = ? WHERE id = ?", (as_text(data.get("session")), lane)
+        )
     elif kind == "lane.dispatched":
         connection.execute(
             "UPDATE lanes SET task_id = ?, dispatch_id = ?, run_id = ?, terminal_handle = ? WHERE id = ?",
             (
-                _text(data.get("task")),
-                _text(data.get("dispatch")),
-                _text(data.get("run")),
-                _text(data.get("terminal")),
+                as_text(data.get("task")),
+                as_text(data.get("dispatch")),
+                as_text(data.get("run")),
+                as_text(data.get("terminal")),
                 lane,
             ),
         )
@@ -289,41 +301,24 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     elif kind == "lane.done":
         connection.execute(
             "UPDATE lanes SET outcome = ?, summary = ?, done_at = ? WHERE id = ?",
-            (_text(data.get("outcome")), _text(data.get("body")), _text(event.get("ts")), lane),
+            (as_text(data.get("outcome")), as_text(data.get("body")), as_text(event.get("ts")), lane),
         )
     elif kind in ("lane.stopped", "lane.retired"):
         connection.execute(
             "UPDATE lanes SET retire_receipt = ?, retired_at = ? WHERE id = ?",
             (
                 json.dumps(data),
-                _text(event.get("ts")) if kind == "lane.retired" else None,
+                as_text(event.get("ts")) if kind == "lane.retired" else None,
                 lane,
             ),
         )
 
 
-def _project_expectation(connection: sqlite3.Connection, event: dict) -> None:
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    if not isinstance(data.get("id"), str):
-        return
-    connection.execute(
-        "INSERT OR REPLACE INTO expectations(id, lane, what, created_at, due_at, state)"
-        " VALUES (?,?,?,?,?,'open')",
-        (
-            data["id"],
-            _text(data.get("lane")),
-            _text(data.get("what")),
-            _text(event.get("ts")),
-            _text(data.get("due_at")),
-        ),
-    )
-
-
-def _text(value: object) -> str | None:
+def as_text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _int(value: object) -> int | None:
+def as_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2**63 else None
 
 
@@ -342,4 +337,3 @@ for _kind in (
     "lane.refused",
 ):
     cache.PROJECTIONS[_kind] = _project
-cache.PROJECTIONS["expect.added"] = _project_expectation

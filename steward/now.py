@@ -1,0 +1,151 @@
+"""`steward now`, the current state generated from the cache (DESIGN §3), and `steward pin|unpin`.
+
+After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
+kind, PR, age and phase; settled lanes not yet retired; stopped lanes with the reason their worktree was kept;
+open lane questions, marking the lanes that wait for them; overdue expectations; the watchers with their last
+beat; and root's pins.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import sqlite3
+import sys
+import zoneinfo
+from pathlib import Path
+
+from steward import cache, clock, config, events, lanecmd, lanes, log, plain
+from steward.dispatch import Refused
+from steward.lanes import as_text
+from steward.project import resolve
+
+HELP = "show the current state: lanes, questions, expectations, watchers and pins"
+PIN_HELP = "pin a current priority, shown by `steward now`; prints its id"
+UNPIN_HELP = "remove a pin"
+LIVE = ("starting", "running", "asked")
+
+
+def run(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        zone = zoneinfo.ZoneInfo(config.load(root).timezone)
+        now = clock.now(environ)
+        connection = cache.refresh(root, environ)
+        try:
+            rows = connection.execute(
+                "SELECT * FROM lanes WHERE status != 'retired' ORDER BY started_at, id"
+            ).fetchall()
+            states = {row["id"]: lanes.load(connection, row["id"]) for row in rows}
+            overdue = connection.execute(
+                "SELECT * FROM expectations WHERE state = 'overdue' ORDER BY due_at, id"
+            ).fetchall()
+            monitors = connection.execute("SELECT * FROM monitors ORDER BY name").fetchall()
+            pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
+        finally:
+            connection.close()
+    except (*lanecmd.ERRORS, ValueError) as error:
+        print(f"steward now: {error}", file=sys.stderr)
+        return 1
+
+    def where(row: sqlite3.Row) -> str:
+        return f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
+
+    live, settled, stopped, questions = [], [], [], []
+    for row in rows:
+        state = states[row["id"]]
+        if row["status"] in LIVE:
+            age = clock.span((now - datetime.datetime.fromisoformat(row["started_at"])).total_seconds())
+            phase = state.phase if state and state.phase else "-"
+            live.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}  {age}  {phase}")
+        elif row["status"] == "stopped":
+            reason = json.loads(row["retire_receipt"] or "{}").get("reason")
+            stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
+        else:
+            settled.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}")
+        for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
+            if state.reply_to(ask) is None:
+                waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
+                question = " ".join(plain.text_of(root, data.get("question")).split())
+                questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
+    sections = {
+        "Live lanes": live,
+        "Settled, not retired": settled,
+        "Stopped, worktree kept": stopped,
+        "Open lane questions": questions,
+        "Overdue expectations": [
+            f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"
+            for row in overdue
+        ],
+        "Watchers": [
+            f"{row['name']}  last beat {log.local(row['last_beat'], zone)}  pid {row['pid']}"
+            for row in monitors
+        ],
+        "Pins": [f"{row['id']}  {row['text']}" for row in pins],
+    }
+    for title, lines in sections.items():
+        print(title)
+        for line in lines or ["none"]:
+            print(f"  {line}")
+    return 0
+
+
+def configure_pin(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("text", nargs="+", help="the priority; several words are joined with spaces")
+
+
+def run_pin(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        ident = "pin_" + events.ulid(clock.millis(clock.now(environ)))
+        data = {"id": ident, "text": " ".join(args.text)}
+        events.append(root, "pin.added", actor="root", subject=f"pin:{ident}", data=data, environ=environ)
+    except (*lanecmd.ERRORS, ValueError) as error:
+        print(f"steward pin: {error}", file=sys.stderr)
+        return 1
+    print(ident)
+    return 0
+
+
+def configure_unpin(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("id", help="the pin's id, as `steward pin` printed it")
+
+
+def run_unpin(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        connection = cache.refresh(root, environ)
+        try:
+            known = connection.execute("SELECT 1 FROM pins WHERE id = ?", (args.id,)).fetchone()
+        finally:
+            connection.close()
+        if known is None:
+            raise Refused(f"no pin {args.id}")
+        data = {"id": args.id}
+        events.append(root, "pin.removed", actor="root", subject=f"pin:{args.id}", data=data, environ=environ)
+    except (*lanecmd.ERRORS, ValueError) as error:
+        print(f"steward unpin: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+# The `pins` table, projected from the events (DESIGN §3).
+def _project(connection: sqlite3.Connection, event: dict) -> None:
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    if not isinstance(data.get("id"), str):
+        return
+    if event["kind"] == "pin.added":
+        connection.execute(
+            "INSERT OR REPLACE INTO pins(id, text) VALUES (?, ?)", (data["id"], as_text(data.get("text")))
+        )
+    else:
+        connection.execute("DELETE FROM pins WHERE id = ?", (data["id"],))
+
+
+cache.PROJECTIONS["pin.added"] = _project
+cache.PROJECTIONS["pin.removed"] = _project

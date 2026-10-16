@@ -166,6 +166,34 @@ def test_a_delivery_whose_blob_has_not_synced_is_held_back_until_it_has(project)
     assert drained.startswith(first) and f"  lane_1 worker_done succeeded: {long.strip()}\n" in drained
 
 
+def test_a_delivery_whose_entries_have_not_all_synced_is_held_back_until_they_have(project, tmp_path):
+    def host(name):
+        return {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / name), "XDG_CACHE_HOME": str(tmp_path / name)}
+
+    lane, theirs = host("lane-host"), host("drain-host")
+    lanes.append(project, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, lane, by="root")
+    ask = {"question": "Which way?", "options": ["left"]}
+    lanes.append(project, "lane_1", "lane.ask", ask, lane, by="lane:lane_1")
+    drained = steward("inbox", "drain", cwd=project, env=theirs)
+    expected = r"DELIVERY d_\w+ 1 question\n  lane_1 question \S+: Which way\? \[left\]\n"
+    assert re.fullmatch(expected, drained.stdout)
+
+    # Here the delivery synced, the lane host's log, with its ask, not yet.
+    log = project / "state" / "log" / events.host_id(lane)
+    log.rename(tmp_path / "unsynced")
+    held = steward("inbox", "drain", cwd=project, env=host("here"))
+    assert held.returncode == 0 and held.stdout == ""
+    assert "held back until all its entries sync" in held.stderr
+    (tmp_path / "unsynced").rename(log)
+    assert steward("inbox", "drain", cwd=project, env=host("here")).stdout == drained.stdout
+
+    # A synced ask's `options` may be anything: one that is no list is no crash.
+    odd = {"question": "And now?", "options": 5}
+    lanes.append(project, "lane_1", "lane.ask", odd, lane, by="lane:lane_1")
+    last = steward("inbox", "drain", cwd=project, env=theirs)
+    assert last.returncode == 0 and last.stdout.endswith(": And now?\n"), last.stderr
+
+
 def logged(root, kind):
     lines = steward("log", "--json", "--kind", kind, cwd=root).stdout.splitlines()
     return [json.loads(line) for line in lines]

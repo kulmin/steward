@@ -83,7 +83,7 @@ def _duration(text: str) -> int:
 def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     now = clock.now(environ)
     ident = "exp_" + events.ulid(clock.millis(now))
-    lane = lanes.resolve(root, args.lane, environ) if args.lane else None
+    lane = lanes.resolve(root, args.lane, environ, owner=False) if args.lane else None  # only for MET
     if lane and lanes.read(root, lane, environ) is None:
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:

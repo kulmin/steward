@@ -137,7 +137,15 @@ class OrcaBackend(DispatchBackend):
     # The coordinator's side.
 
     def start(self, lane: str) -> None:
+        """Under the lane's lock from `worker-start` until its dispatch is recorded, so a `lane retire` in
+        between waits for the dispatch it must stop, never finding none and removing a tree a worker uses."""
+        with lanes.locked(self.root, lane, self.environ):
+            self._start(lane)
+
+    def _start(self, lane: str) -> None:
         record = lanes.owned(self.root, lane, self.environ)
+        if record.get("retired"):
+            raise Refused(f"lane {lane} was retired before its worker started")
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         task = self._orca(orca.create_task, brief, title)
@@ -156,6 +164,9 @@ class OrcaBackend(DispatchBackend):
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
             if left is not None:
+                # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
+                fence = {"dispatch": dispatch} if dispatch else {"unfenced": True}
+                lanes.update_record(self.root, lane, self.environ, **fence)
                 raise WorkerLeft(
                     f"Orca: {error}, and {left}; the worktree stays: stop the worker, "
                     f"then `steward lane retire {lane}`",

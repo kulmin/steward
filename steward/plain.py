@@ -162,6 +162,8 @@ class PlainBackend(DispatchBackend):
 
     def start(self, lane: str) -> None:
         with lanes.locked(self.root, lane, self.environ):
+            if lanes.owned(self.root, lane, self.environ).get("retired"):
+                raise Refused(f"lane {lane} was retired before its supervisor started")
             spawn(self.root, lane, self.environ, relaunch=False)
 
     def _deliver(self, lane: str, kind: str, data: dict) -> str:

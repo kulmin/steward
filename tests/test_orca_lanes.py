@@ -507,3 +507,42 @@ def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
     assert stops == [mine["dispatch"]]
     state = json.loads((lab.orca / "state.json").read_text())["dispatches"]
     os.killpg(state[theirs["dispatch"]]["pid"], 0)  # the second lane's worker still runs
+
+
+def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monkeypatch):
+    # worker-start has started the worker but not answered yet: a retire in between must not find no dispatch
+    # and remove the tree the worker already writes.
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_DELAY", "3")
+    start = subprocess.Popen(
+        [dispatch.CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "investigate"],
+        cwd=lab.root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    start.stdin.write("Do the thing.")
+    start.stdin.close()
+    state = lab.orca / "state.json"
+    lab.wait(lambda: state.exists() and json.loads(state.read_text())["dispatches"], what="the worker")
+    (lane,) = {
+        event["subject"].removeprefix("lane:") for event in lab.events() if event["kind"] == "lane.started"
+    }
+
+    retire = steward("lane", "retire", lane, cwd=lab.root)
+    assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
+    assert retire.returncode == 0, retire.stderr
+    (dispatch_id,) = json.loads(state.read_text())["dispatches"]
+    stops = [flag(call["argv"], "--dispatch") for call in orca_calls(lab) if "worker-stop" in call["argv"]]
+    assert stops == [dispatch_id] and not worker_running(lab)
+    assert lab.status(lane) == "retired"
+
+
+def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    dispatch_id = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    lanes.record_path(lab.root, lane, os.environ).unlink()  # as on a host this lane's events synced to
+    shown = steward("lane", "show", dispatch_id, "--json", cwd=lab.root)
+    assert shown.returncode == 0 and json.loads(shown.stdout)["lane"]["id"] == lane
+    assert lanes.resolve(lab.root, dispatch_id, os.environ) == dispatch_id  # but no owner action takes it

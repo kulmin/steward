@@ -336,7 +336,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     except dispatch.WorkerLeft as error:  # never delete a tree an agent may still write
         # So `lane retire` stops that dispatch first, or refuses while no dispatch names the agent.
         left = {"dispatch": error.dispatch} if error.dispatch else {"unfenced": True}
-        lanes.update_record(root, lane, environ, **left)
         raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
         backend.remove(source, worktree, target.branch if created else None)
@@ -395,7 +394,7 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
 
 
 def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    ident = lanes.resolve(root, args.lane, environ)
+    ident = lanes.resolve(root, args.lane, environ, owner=False)
     connection = cache.refresh(root, environ)
     try:
         row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
@@ -461,6 +460,7 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     source = root / "src" / launch["repo"]
     worktree = Path(launch["worktree"])
     with lanes.locked(root, lane, environ):
+        launch = lanes.owned(root, lane, environ)  # as it is now: a start in flight records under this lock
         if launch.get("unfenced") and not launch.get("dispatch") and not args.agent_stopped:
             raise Refused(
                 f"lane {lane}'s failed start may have left an agent that no dispatch names, so nothing here "

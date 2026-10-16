@@ -195,14 +195,24 @@ def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
     return fold(history(root, lane, environ))
 
 
-def resolve(root: Path, ident: str, environ: Mapping[str, str]) -> str:
+def resolve(root: Path, ident: str, environ: Mapping[str, str], *, owner: bool = True) -> str:
     """The lane id `ident` names: a lane id as it is, or the Orca dispatch this host's launch record of a lane
-    names. Never a `lane.dispatched` of the log: a lane could claim another lane's dispatch there."""
+    names. For an owner-side action never a `lane.dispatched` of the log, where a lane could claim another
+    lane's dispatch; a read (`owner=False`) also takes the log's, so another host's lane resolves too."""
     if NAME.fullmatch(ident) and record_path(root, ident, environ).exists():
         return ident
-    return next(
-        (lane for lane, found in records(root, environ).items() if found.get("dispatch") == ident), ident
-    )
+    launches = records(root, environ).items()
+    found = next((lane for lane, launch in launches if launch.get("dispatch") == ident), None)
+    if found or owner:
+        return found or ident
+    connection = cache.refresh(root, environ)
+    try:
+        row = connection.execute(
+            "SELECT id FROM lanes WHERE id = ? OR dispatch_id = ? ORDER BY id = ? DESC", (ident, ident, ident)
+        ).fetchone()
+    finally:
+        connection.close()
+    return row["id"] if row else ident
 
 
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:

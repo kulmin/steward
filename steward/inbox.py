@@ -74,6 +74,10 @@ def run(args: argparse.Namespace) -> int:
         print(f"steward inbox {args.action}: {error}", file=sys.stderr)
         return 1
     for data, entries in pending:
+        if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
+            held = f"{data['id']} held back until all its entries sync (drain again)"
+            print(f"steward inbox {args.action}: {held}", file=sys.stderr)
+            continue
         try:
             described = [_describe(root, row) for row in entries]
         except (blobs.BlobError, OSError) as error:
@@ -118,8 +122,11 @@ def _entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def _deliveries(connection: sqlite3.Connection, *, pending: bool) -> list[tuple[dict, list[sqlite3.Row]]]:
-    """Each delivery's data and entries, in log order; with `pending`, only those not acknowledged."""
+def _deliveries(
+    connection: sqlite3.Connection, *, pending: bool
+) -> list[tuple[dict, list[sqlite3.Row | None]]]:
+    """Each delivery's data and entries, in log order, None for an entry not synced here yet; with
+    `pending`, only those not acknowledged."""
     acked = {key for row in cache.query(connection, kind="inbox.acked") for key in _ids(row, "deliveries")}
     entries = {row["id"]: row for row in _entries(connection)}
     found = []
@@ -127,7 +134,7 @@ def _deliveries(connection: sqlite3.Connection, *, pending: bool) -> list[tuple[
         data = lanes.event_data(row)
         if isinstance(data.get("id"), str) and not (pending and data["id"] in acked):
             data["entries"] = _ids(row, "entries")
-            found.append((data, [entries[key] for key in data["entries"] if key in entries]))
+            found.append((data, [entries.get(key) for key in data["entries"]]))
     return found
 
 
@@ -153,7 +160,8 @@ def _describe(root: Path, row: sqlite3.Row) -> str:
         return f"{lane} worker_done {data.get('outcome')}: {_text(root, data.get('body'))}"
     if kind == "lane.ask":
         ask = data["message"] if isinstance(data.get("message"), str) else row["id"]
-        options = [option for option in data.get("options") or [] if isinstance(option, str)]
+        options = data.get("options") if isinstance(data.get("options"), list) else []  # a synced line's
+        options = [option for option in options if isinstance(option, str)]
         choose = f" [{', '.join(options)}]" if options else ""
         return f"{lane} question {ask}: {_text(root, data.get('question'))}{choose}"
     return f"{lane} escalation: {_text(root, data.get('body'))}"

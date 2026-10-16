@@ -2,6 +2,11 @@
 
 Every event of a lane has the subject `lane:<lane id>`. The cache projects them into the `lanes` table for
 listing; decisions (relaunch, refuse, wait for a reply) fold the lane's events directly, in log order.
+
+A Codex lane may write the log, so no owner-side action takes its target from a lane's events: what runs and
+where, which process is stopped, which Orca dispatch is stopped or messaged, which worktree is removed and
+which session is resumed all come from this host's launch record of the lane (`record`), which only steward
+writes, to machine-local state no lane may write. A lane with no record here is refused, never guessed at.
 """
 
 from __future__ import annotations
@@ -10,12 +15,14 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from steward import cache, clock, events
+from steward.dispatch import Refused
 
 TERMINAL = ("done", "failed", "stopped", "retired")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -24,6 +31,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
 
 
 def new_id(environ: Mapping[str, str]) -> str:
@@ -188,15 +196,13 @@ def read(root: Path, lane: str, environ: Mapping[str, str]) -> Lane | None:
 
 
 def resolve(root: Path, ident: str, environ: Mapping[str, str]) -> str:
-    """The lane id `ident` names: a lane id as it is, or an Orca dispatch id recorded on a lane.dispatched."""
-    connection = cache.refresh(root, environ)
-    try:
-        row = connection.execute(
-            "SELECT id FROM lanes WHERE id = ? OR dispatch_id = ? ORDER BY id = ? DESC", (ident, ident, ident)
-        ).fetchone()
-    finally:
-        connection.close()
-    return row["id"] if row else ident
+    """The lane id `ident` names: a lane id as it is, or the Orca dispatch this host's launch record of a lane
+    names. Never a `lane.dispatched` of the log: a lane could claim another lane's dispatch there."""
+    if NAME.fullmatch(ident) and record_path(root, ident, environ).exists():
+        return ident
+    return next(
+        (lane for lane, found in records(root, environ).items() if found.get("dispatch") == ident), ident
+    )
 
 
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:
@@ -236,14 +242,89 @@ def locked(root: Path, lane: str, environ: Mapping[str, str]) -> Iterator[None]:
     between the supervisor's last look for unread messages and its `lane.exited`. It lives outside the
     worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
     its event, so the coordinator's inbox never writes that event a second time."""
-    directory = state_dir(root, environ)
-    directory.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(directory / f"{lane}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    path = _local(root, lane, environ, ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
     finally:
         os.close(descriptor)
+
+
+def _local(root: Path, lane: str, environ: Mapping[str, str], suffix: str) -> Path:
+    """A machine-local file of the lane; a lane id of a forged event could otherwise be `../../x`."""
+    if not NAME.fullmatch(lane):
+        raise Refused(f"not a lane id: {lane!r}")
+    return state_dir(root, environ) / f"{lane}{suffix}"
+
+
+# This host's launch record of a lane: written by `lane start`; the supervisor steward spawned, the Orca
+# worker it dispatched and the agent's session are each added by the steward process that made them. The only
+# source of an owner-side action on the lane (the module docstring).
+
+LEGACY = (
+    "lane {lane} has no launch record on this host: it was started on another host, or before steward kept "
+    "one, and its events may be a lane's own, so steward does not act on it from them"
+)
+
+
+def record_path(root: Path, lane: str, environ: Mapping[str, str]) -> Path:
+    return _local(root, lane, environ, ".launch.json")
+
+
+def write_record(root: Path, lane: str, environ: Mapping[str, str], record: dict) -> None:
+    """Write the lane's launch record once, at `lane start`."""
+    path = record_path(root, lane, environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        json.dump(record, file)
+
+
+def update_record(root: Path, lane: str, environ: Mapping[str, str], **changes) -> dict:
+    """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
+    (callers may hold the lane's lock, which is not reentrant)."""
+    path = record_path(root, lane, environ)
+    descriptor = os.open(path.with_name(f"{lane}.launch.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        updated = {**owned(root, lane, environ), **changes}
+        staging = path.with_name(f".{path.name}.{os.getpid()}")
+        staging.write_text(json.dumps(updated))
+        os.chmod(staging, 0o600)
+        os.replace(staging, path)
+    finally:
+        os.close(descriptor)
+    return updated
+
+
+def record(root: Path, lane: str, environ: Mapping[str, str]) -> dict | None:
+    """The lane's launch record on this host, or None when it has none (or only an older steward's, which
+    named the agent, argv and worktree alone)."""
+    try:
+        found = json.loads(record_path(root, lane, environ).read_text())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and found.get("backend") in ("plain", "orca") else None
+
+
+def owned(root: Path, lane: str, environ: Mapping[str, str]) -> dict:
+    """The lane's launch record on this host; refused for a lane that has none."""
+    found = record(root, lane, environ)
+    if found is None:
+        raise Refused(LEGACY.format(lane=lane))
+    return found
+
+
+def records(root: Path, environ: Mapping[str, str]) -> dict[str, dict]:
+    """Lane id → launch record, for every lane this host has one of."""
+    directory, found = state_dir(root, environ), {}
+    for path in sorted(directory.glob("*.launch.json")) if directory.is_dir() else ():
+        lane = path.name.removesuffix(".launch.json")
+        if NAME.fullmatch(lane) and (launch := record(root, lane, environ)) is not None:
+            found[lane] = launch
+    return found
 
 
 # The `lanes` table, projected from the events (DESIGN §3).

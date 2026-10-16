@@ -15,6 +15,7 @@ from helpers import CHECKOUT, steward
 from lanefixtures import orca_lab, plain_lab
 
 from steward import blobs, events, lanes, process, watch
+from steward.expect import tick as expectations_tick
 from steward.plain import PlainBackend
 
 T0 = "2026-10-16T10:00:00Z"
@@ -440,7 +441,7 @@ def test_a_forged_later_lane_started_never_steers_the_relaunch(plain, watching):
     forged = {**started, "argv": argv, "worktree": str(elsewhere), "agent": "codex"}
     for kind, data in (
         ("lane.started", forged),
-        ("lane.session", {"session": session}),
+        ("lane.session", {"session": "another-lanes-session"}),  # the relaunch resumes the recorded one
         ("lane.message", {"text": "the nudge"}),
     ):
         lanes.append(lab.root, lane, kind, data, os.environ, by=lanes.actor(lane))
@@ -453,6 +454,24 @@ def test_a_forged_later_lane_started_never_steers_the_relaunch(plain, watching):
     assert relaunch["argv"] == [*launch["argv"][:index], *launch["argv"][index + 2 :], "--resume", session]
     assert relaunch["cwd"] == launch["cwd"] == started["worktree"] and "the nudge" in relaunch["stdin"]
     assert not ran.exists() and not list(elsewhere.iterdir())
+
+
+def test_a_lane_id_a_lane_forged_never_names_a_file_outside_the_lane_state(project):
+    lane = "../../escape"  # a lane.started under `lane:../../escape`, as a lane may write
+    report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
+    watch._tick_lanes(project, dict(os.environ))
+    state = lanes.state_dir(project, os.environ)
+    assert not (state / f"{lane}.lock").exists() and not list(state.parent.parent.glob("escape*"))
+
+
+def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project):
+    ident = expect(project, "--what", "the gate's verdict", "--due", "1h")
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    report(project, "lane_1", "expect.added", {"id": ident, "lane": "lane_1", "what": "my own done"})
+    report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "done"})
+    expectations_tick(project, dict(os.environ))
+    assert logged(project, "expect.met") == []
+    assert "the gate's verdict" in steward("expect", "list", cwd=project).stdout
 
 
 @pytest.fixture

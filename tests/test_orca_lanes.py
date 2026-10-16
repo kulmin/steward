@@ -12,7 +12,7 @@ import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, dispatch, lanes
+from steward import blobs, clock, dispatch, lanes
 
 
 @pytest.fixture
@@ -195,9 +195,13 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
 
 
 def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
-    # worker-start has not returned yet: the lane's lane.started is written, its lane.dispatched is not.
+    # worker-start has not returned yet: the lane's launch record and lane.started are written, its dispatch
+    # is not.
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
+    launch = {"backend": "orca", "started_at": clock.iso(clock.now(os.environ))}
+    lanes.state_dir(lab.root, os.environ).mkdir(parents=True)
+    (lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
@@ -209,8 +213,11 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
     assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
 
+    # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
     dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
-    lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by="root")
+    lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
+    assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
+    lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
     assert drained[:3] == held  # the replayed message is not logged again
     assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", drained[3]) and drained[4:] == [
@@ -479,3 +486,24 @@ def test_an_unreachable_orca_refuses_the_start_and_never_falls_back_to_plain(lab
     assert result.returncode == 1 and "Orca does not answer" in result.stderr
     assert lab.events() == [] and lab.call(1) is None
     assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+
+
+def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
+    # A lane may write the log: it names another lane's dispatch as its own, for the coordinator's messages,
+    # its stop and the inbox's mapping to go there.
+    lab.set_behaviour("exec sleep 60")
+    first, second = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    mine, theirs = data_of(lab, first, "lane.dispatched"), data_of(lab, second, "lane.dispatched")
+    lanes.append(lab.root, first, "lane.dispatched", theirs, os.environ, by=lanes.actor(first))
+    forged = {**data_of(lab, first, "lane.started"), "backend": "plain"}  # and its own backend
+    lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
+
+    assert lanes.resolve(lab.root, theirs["dispatch"], os.environ) == second
+    assert steward("lane", "send", first, "--body", "for the first", cwd=lab.root).returncode == 0
+    (sent,) = [call["argv"] for call in orca_calls(lab) if "--to" in call["argv"]]
+    assert flag(sent, "--to") == f"dispatch:{mine['dispatch']}"
+    assert steward("lane", "retire", first, cwd=lab.root).returncode == 0
+    stops = [flag(call["argv"], "--dispatch") for call in orca_calls(lab) if "worker-stop" in call["argv"]]
+    assert stops == [mine["dispatch"]]
+    state = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    os.killpg(state[theirs["dispatch"]]["pid"], 0)  # the second lane's worker still runs

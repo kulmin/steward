@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import select
@@ -9,7 +10,7 @@ import pytest
 from helpers import steward
 from lanefixtures import HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, dispatch, lanes, process
+from steward import blobs, dispatch, lanes, process, watch
 
 
 @pytest.fixture
@@ -523,3 +524,81 @@ def test_doctor_recognises_a_lane_by_its_worktree(lab):
     lane = lab.started("--kind", "author")
     result = steward("doctor", "--json", "--project", str(lab.root), cwd=worktree_of(lab, lane))
     assert json.loads(result.stdout)["role"] == "lane"
+
+
+# A Codex lane may write the log, so each owner-side action takes its target from this host's launch record of
+# the lane, never from the lane's events: these forge the events and check the action ignores them.
+
+
+def started_data(lab, lane):
+    return next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+
+
+def test_a_supervisor_pid_a_lane_forged_is_never_signalled_by_the_relaunch_or_retire(lab):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    supervisor = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
+    lab.wait(lambda: not process.alive(supervisor["pid"], supervisor["pid_start"]), what="the exit")
+    owner = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    # A group whose leader is gone, as an orphaned agent's is: the relaunch ends such a group first.
+    group = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!; read x"],
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        orphan = int(group.stdout.readline())
+        leader = {"pid": group.pid, "pid_start": process.start_time(group.pid)}
+        group.stdin.close()
+        group.wait()
+        forged = [("lane.supervisor", leader), ("lane.message", {"text": "the nudge"})]
+        for kind, data in forged:
+            lanes.append(lab.root, lane, kind, data, os.environ, by=lanes.actor(lane))
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane, os.environ))
+        assert process.start_time(orphan) is not None  # relaunched, and the forged group left alone
+        lab.wait_kind(lane, "lane.exited", 2)
+
+        victim = {"pid": owner.pid, "pid_start": process.start_time(owner.pid)}
+        lanes.append(lab.root, lane, "lane.supervisor", victim, os.environ, by=lanes.actor(lane))
+        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+        assert owner.poll() is None
+        # Even a PID and start time that match are signalled only while they run a lane's supervisor.
+        assert not process.stop_group(owner.pid, victim["pid_start"], runs=("lane supervise", lane))
+        assert owner.poll() is None
+    finally:
+        owner.kill()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(orphan, signal.SIGKILL)
+
+
+def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
+    first, second = lab.started("--kind", "author"), lab.started("--kind", "author")
+    for lane in (first, second):
+        lab.wait_kind(lane, "lane.exited")
+    started, theirs = started_data(lab, first), Path(started_data(lab, second)["worktree"])
+    forged = {**started, "worktree": str(theirs)}  # another lane's tree, clean and pushed
+    lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
+    lanes.append(lab.root, first, "lane.retired", {}, os.environ, by=lanes.actor(first))  # "nothing to stop"
+
+    assert steward("lane", "retire", first, cwd=lab.root).returncode == 0
+    assert theirs.is_dir() and not Path(started["worktree"]).exists()
+
+
+def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(started_data(lab, lane)["worktree"])
+    record = lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json"
+    record.unlink()  # started by an older steward, or on another host
+
+    for action in (["retire", lane], ["send", lane, "--body", "hello"]):
+        refused = steward("lane", *action, cwd=lab.root)
+        assert refused.returncode == 1 and "has no launch record on this host" in refused.stderr
+    assert "--by-hand" in steward("lane", "retire", lane, cwd=lab.root).stderr
+    assert worktree.is_dir() and lab.status(lane) != "retired"
+
+    by_hand = steward("lane", "retire", lane, "--by-hand", cwd=lab.root)
+    assert by_hand.returncode == 0 and "nothing stopped or removed" in by_hand.stdout
+    assert lab.status(lane) == "retired" and worktree.is_dir()

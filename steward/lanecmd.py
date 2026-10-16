@@ -121,13 +121,20 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
         "changes or unpushed commits is kept and the lane is stopped (exit 1); otherwise the worktree is "
         "removed and the lane retired. A lane whose failed start may have left an agent that no dispatch "
-        "names is refused until you stop that agent yourself and pass --agent-stopped.",
+        "names is refused until you stop that agent yourself and pass --agent-stopped. A lane with no launch "
+        "record on this host (started elsewhere, or by an older steward) is refused: steward never acts on "
+        "a lane from its events alone. Stop its agent and remove its worktree yourself, then pass --by-hand.",
     )
     retire.add_argument("lane", help=LANE_HELP)
     retire.add_argument(
         "--agent-stopped",
         action="store_true",
         help="you stopped the agent a failed start may have left, which no dispatch names",
+    )
+    retire.add_argument(
+        "--by-hand",
+        action="store_true",
+        help="for a lane with no launch record here: you stopped it and removed its worktree; only record it",
     )
 
     done = action("done", "report the lane's outcome, once, at the end (lane)")
@@ -179,8 +186,13 @@ BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}
 
 
 def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
-    """The backend recorded on the lane's `lane.started`, which it keeps for its whole life."""
+    """The lane's own side: the backend recorded on its `lane.started`, which it keeps for its whole life."""
     return BACKENDS[_lane(root, lane, environ).started.get("backend") or "plain"](root, environ)
+
+
+def _owner_backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
+    """The coordinator's side: the backend of this host's launch record, never one a lane's event names."""
+    return BACKENDS[lanes.owned(root, lane, environ)["backend"]](root, environ)
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -266,15 +278,27 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             environ=environ,
             git_dirs=dispatch.git_dirs(worktree),
         )
-        try:  # the copy every launch reads: the log's may be a later lane.started a lane forged
-            plain.record_launch(root, lane, environ, agent=agent, argv=argv, worktree=worktree)
-        except OSError as error:
-            backend.remove(source, worktree, target.branch if created else None)
-            raise refuse("lane.refused", f"the launch record could not be written: {error}") from None
     preamble = dispatch.preamble(
         project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
     )
-    brief = dispatch.compose(preamble, dispatch.CONTRACT, spec, *(text for _, text in rules))
+    brief = blobs.put(
+        root, dispatch.compose(preamble, dispatch.CONTRACT, spec, *(text for _, text in rules)).encode()
+    )
+    # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
+    launch = {
+        "backend": chosen,
+        "agent": agent,
+        "kind": args.kind,
+        "repo": repo.name,
+        "branch": target.branch,
+    }
+    launch |= {"worktree": str(worktree), "model": args.model, "effort": args.effort, "session": session}
+    launch |= {"argv": argv, "brief": brief, "started_at": clock.iso(clock.now(environ))}
+    try:
+        lanes.write_record(root, lane, environ, launch)
+    except OSError as error:
+        backend.remove(source, worktree, target.branch if created else None)
+        raise refuse("lane.refused", f"the launch record could not be written: {error}") from None
     due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
     try:
         lanes.append(
@@ -296,7 +320,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 "session": session,
                 **({"argv": blobs.put(root, json.dumps(argv).encode())} if argv else {}),
                 "spec": blobs.put(root, spec.encode()),
-                "brief": blobs.put(root, brief.encode()),
+                "brief": brief,
                 "rules": [{"name": name, "blob": blobs.put(root, text.encode())} for name, text in rules],
                 "due_at": due_at,
             },
@@ -312,6 +336,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     except dispatch.WorkerLeft as error:  # never delete a tree an agent may still write
         # So `lane retire` stops that dispatch first, or refuses while no dispatch names the agent.
         left = {"dispatch": error.dispatch} if error.dispatch else {"unfenced": True}
+        lanes.update_record(root, lane, environ, **left)
         raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
         backend.remove(source, worktree, target.branch if created else None)
@@ -395,7 +420,7 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = lanes.resolve(root, args.lane, environ)
-    print(_backend(root, lane, environ).send(lane, _body(args.body)))
+    print(_owner_backend(root, lane, environ).send(lane, _body(args.body)))
     return 0
 
 
@@ -407,21 +432,36 @@ def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:
         raise Refused(f"lane {args.lane} has no ask {ask}")
-    print(_backend(root, lane, environ).reply(lane, ask, _body(args.body)))
+    print(_owner_backend(root, lane, environ).reply(lane, ask, _body(args.body)))
     return 0
 
 
 def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = lanes.resolve(root, args.lane, environ)
     state = _lane(root, lane, environ)
-    if state.status == "retired":
+    # What is stopped and removed is this host's launch record's: a lane may forge its lane.started's worktree
+    # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
+    launch = lanes.record(root, lane, environ)
+    if launch is None and state.status == "retired":
         print(f"{lane} is already retired")
         return 0
-    backend = _backend(root, lane, environ)
-    source = root / "src" / str(state.started.get("repo"))
-    worktree = Path(state.started["worktree"])
+    if launch is None:
+        if not args.by_hand:
+            raise Refused(
+                lanes.LEGACY.format(lane=lane) + f"; stop its agent and remove its worktree yourself, then "
+                f"`steward lane retire {lane} --by-hand`"
+            )
+        lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
+        print(f"retired {lane} (by hand: nothing stopped or removed)")
+        return 0
+    if launch.get("retired"):
+        print(f"{lane} is already retired")
+        return 0
+    backend = BACKENDS[launch["backend"]](root, environ)
+    source = root / "src" / launch["repo"]
+    worktree = Path(launch["worktree"])
     with lanes.locked(root, lane, environ):
-        if state.unfenced and not state.dispatch and not args.agent_stopped:
+        if launch.get("unfenced") and not launch.get("dispatch") and not args.agent_stopped:
             raise Refused(
                 f"lane {lane}'s failed start may have left an agent that no dispatch names, so nothing here "
                 f"can stop it; stop it yourself, then `steward lane retire {lane} --agent-stopped`"
@@ -453,7 +493,8 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             print(f"steward lane retire: stopped {lane} and kept {worktree}: {reason}", file=sys.stderr)
             return 1
         backend.retire(source, worktree)
-        receipt = {"worktree": str(worktree), "head": head, "branch": state.started.get("branch")}
+        lanes.update_record(root, lane, environ, retired=True)
+        receipt = {"worktree": str(worktree), "head": head, "branch": launch.get("branch")}
         lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
     print(f"retired {lane}")
     return 0

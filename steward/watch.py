@@ -187,9 +187,10 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         # the watcher judging the others.
         try:
             state = lanes.fold(rows)
-            if state is None or state.id != lane:  # a lane.started naming no lane, or another
+            if state is None or state.id != lane or not lanes.NAME.fullmatch(lane):  # a forged lane.started
                 continue
-            name = state.started.get("backend") or "plain"
+            record = lanes.record(root, lane, environ)  # a lane's own backend may be a forged one too
+            name = record["backend"] if record else state.started.get("backend") or "plain"
             if name not in backends:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
@@ -201,7 +202,10 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     def write(kind: str, text: str, **data) -> None:
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
 
-    relaunched = state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
+    # DEAD, the relaunch and UNPUSHED act on what steward launched here: a lane with no launch record on this
+    # host is only judged STALL, from its events.
+    record = lanes.record(root, state.id, environ)
+    relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
     if state.status in ("starting", "running") and not relaunched:
         # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
@@ -213,7 +217,8 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             life, since = _life(rows)
             last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
             quiet = now - datetime.datetime.fromisoformat(last).timestamp()
-            launched = current.dispatch if backend.name == "orca" else current.pid
+            record = lanes.record(root, state.id, environ)
+            launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running")  # not settled since the snapshot
             if live and launched and not backend.alive(state.id):
                 if "lane.dead" not in since:
@@ -224,7 +229,8 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             elif live and quiet >= STALL and "lane.stall" not in since:
                 phase = current.phase or "-"
                 write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
-    _unpushed(root, now, state, rows, write)
+    if record is not None:
+        _unpushed(root, now, record, rows, write)
 
 
 def _life(rows: list) -> tuple[int, set[str]]:
@@ -243,35 +249,37 @@ def _life(rows: list) -> tuple[int, set[str]]:
 
 def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
-    supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree."""
-    if (state.started.get("backend") or "plain") != "plain":
-        return False
-    # Only a lane this host launched: it launches again from this host's own record, never the log's.
-    if not plain.launch_path(root, state.id, environ).exists():
-        return False
-    if not state.deliverable() or process.alive(state.pid, state.pid_start):
+    supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
+    What runs, what is stopped and which session resumes are this host's launch record's, never the log's."""
+
+    def running(record: dict) -> bool:
+        started = record.get("supervisor") or {}
+        return process.alive(started.get("pid"), started.get("pid_start"))
+
+    record = lanes.record(root, state.id, environ)
+    if record is None or record.get("backend") != "plain" or not state.deliverable() or running(record):
         return False
     with lanes.locked(root, state.id, environ):  # as `lane reply`: decided on the state under the lock
-        state = lanes.read(root, state.id, environ)
+        state, record = lanes.read(root, state.id, environ), lanes.owned(root, state.id, environ)
         if (
             state.status in lanes.TERMINAL
-            or not plain.resumable(state.session)
+            or not plain.resumable(record.get("session"))
             or not state.deliverable()
-            or process.alive(state.pid, state.pid_start)
+            or running(record)
         ):
             return False
-        process.stop_group(state.pid, state.pid_start)
+        started = record.get("supervisor") or {}
+        process.stop_group(started.get("pid"), started.get("pid_start"), runs=plain.supervisor(state.id))
         plain.spawn(root, state.id, environ, relaunch=True)
     return True
 
 
-def _unpushed(root: Path, now: float, state: Lane, rows: list, write) -> None:
+def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     """UNPUSHED once per head: commits on the lane's HEAD that no remote has, the oldest past UNPUSHED."""
-    worktree = state.started.get("worktree")
-    if not isinstance(worktree, str) or not Path(worktree).is_dir():
+    worktree = Path(record["worktree"])
+    if not worktree.is_dir():
         return
-    worktree = Path(worktree)
-    source = root / "src" / str(state.started.get("repo"))
+    source = root / "src" / record["repo"]
     try:
         log = dispatch.lane_git(source, worktree, "log", "--format=%H %ct", "HEAD", "--not", "--remotes")
     except Refused:

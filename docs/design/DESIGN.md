@@ -299,12 +299,24 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   again, at most three times. A lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`~/.local/state/steward/lanes/<project-id>/<lane>.lock`); the lane's own commands never take it, so it
-  needs no place in a Codex lane's writable roots. The supervisor runs as the owner, outside the agent's
-  sandbox, so every launch of the agent reads only the lane's launch record (agent, argv, worktree), which
-  `lane start` writes beside the lock (`<lane>.launch.json`); the log's `lane.started` holds the same, but
-  a Codex lane may write the log, so a later `lane.started` it forged never steers a relaunch, and a session
-  id that could pass for an option is never resumed. `watch lanes` repeats the check on every tick, so a
-  supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process is waiting for its reply, not dead.
+  needs no place in a Codex lane's writable roots. `watch lanes` repeats the check on every tick, so a
+  supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process
+  is waiting for its reply, not dead.
+- **Owner-side actions read only the launch record.** A Codex lane may write the log, the cache and the
+  blobs, so no action steward takes as the owner gets its target from a lane's events. `lane start` writes
+  the lane's launch record beside the lock (`<lane>.launch.json`, machine-local, outside every sandbox's
+  writable roots): backend, agent, kind, repo, branch, worktree, model, effort, argv, brief and session.
+  The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
+  tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
+  terminal (before `lane.dispatched`), a failed start its dispatch or that it is unfenced, and `lane retire`
+  that it retired. What runs and where, what is stopped (the supervisor, only while its start time and
+  command line still match), which dispatch is messaged, judged and stopped, which worktree and repo are
+  checked and removed, which session is resumed, and which lane a mailbox message or dispatch id names all
+  come from it. The log says the same, but a lane's forged `lane.started`, `lane.supervisor`,
+  `lane.session`, `lane.dispatched` or `lane.retired` steers none of them. A lane with no record on this
+  host (started elsewhere, or by an older steward) is refused every owner action with a message that says
+  so; `lane retire --by-hand` records it retired once the owner stopped it and removed its tree. A blob
+  whose content is not its hash's is refused, and a lane id that is not a plain name never names a file.
 - **The agent's environment** (and `setup`'s) drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -312,7 +324,8 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   its process group never reaches the coordinator.
 - **Process identity.** Steward records the supervisor's PID together with its start time
   (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
-  signal, so a reused PID is treated as gone and never signalled. A supervisor that died while its group
+  signal, so a reused PID is treated as gone and never signalled; before a signal the leader's command line
+  must still be `lane supervise <lane>`. A supervisor that died while its group
   lives on (an orphaned agent) is still stopped through the group, since a PID is never reused while a
   process group of that number exists; stopping signals the supervisor's
   process group.
@@ -436,7 +449,9 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs, and `UNPUSHED` once per head when
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
   reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
-  again there, so a heartbeat that lands meanwhile counts as the sign of life it is. On every tick it also
+  again there, so a heartbeat that lands meanwhile counts as the sign of life it is. `DEAD`, `UNPUSHED` and
+  the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
+  On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
   orphaned never writes beside the relaunched one.

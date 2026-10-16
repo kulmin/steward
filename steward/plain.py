@@ -6,9 +6,10 @@ records the agent's session, and when the agent exits it relaunches the agent re
 every unread reply and message on stdin, or writes `lane.exited`. `lane reply` and `lane send` take the same
 lane lock, so a reply is never lost between the two; after `lane.exited` they start a new supervisor.
 
-The supervisor runs as the owner, outside the agent's sandbox, so it launches only this host's launch record,
-which `lane start` writes to machine-local state no lane may write. The log's `lane.started` names the same
-argv and worktree, but a Codex lane may write the log, so a later one it forged never steers a launch.
+The supervisor runs as the owner, outside the agent's sandbox, so it launches only this host's launch record
+of the lane (`lanes.record`), which no lane may write: its argv, worktree, brief and session. `spawn` adds the
+supervisor it started, and the supervisor adds a Codex session and its own exit, so every stop, relaunch and
+resume acts on what steward itself recorded here. The log says the same, but a Codex lane may write it.
 """
 
 from __future__ import annotations
@@ -103,29 +104,9 @@ def resumable(session: object) -> bool:
     return isinstance(session, str) and SESSION.fullmatch(session) is not None
 
 
-def launch_path(root: Path, lane: str, environ: Mapping[str, str]) -> Path:
-    """This host's launch record of a lane: beside the lane locks, outside every sandbox's writable roots."""
-    return lanes.state_dir(root, environ) / f"{lane}.launch.json"
-
-
-def record_launch(
-    root: Path, lane: str, environ: Mapping[str, str], *, agent: str, argv: list[str], worktree: Path
-) -> None:
-    """Write the lane's launch record once, at `lane start`; every launch of its agent reads only this."""
-    path = launch_path(root, lane, environ)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as file:
-        json.dump({"agent": agent, "argv": argv, "worktree": str(worktree)}, file)
-
-
-def launch(root: Path, lane: str, environ: Mapping[str, str]) -> dict:
-    """The lane's launch record: its agent, argv and worktree, as `lane start` wrote them on this host."""
-    try:
-        record = json.loads(launch_path(root, lane, environ).read_text())
-    except (OSError, ValueError):
-        raise Refused(f"lane {lane} has no launch record on this host, so nothing launches it here") from None
-    return record
+def supervisor(lane: str) -> tuple[str, ...]:
+    """What a lane's supervisor's command line holds, checked before any signal to it."""
+    return ("lane supervise", lane)
 
 
 def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
@@ -193,10 +174,11 @@ class PlainBackend(DispatchBackend):
                 )
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
-            if state.exited and not resumable(state.session):
+            record = lanes.owned(self.root, lane, self.environ)
+            if record.get("exited") and not resumable(record.get("session")):
                 raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
-            if state.exited:
+            if record.get("exited"):
                 spawn(self.root, lane, self.environ, relaunch=True)
         return event["id"]
 
@@ -230,15 +212,16 @@ class PlainBackend(DispatchBackend):
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
 
     def alive(self, lane: str) -> bool:
-        state = self._lane(lane)
-        return not state.exited and process.alive(state.pid, state.pid_start)
+        record = lanes.owned(self.root, lane, self.environ)
+        started = record.get("supervisor") or {}
+        return not record.get("exited") and process.alive(started.get("pid"), started.get("pid_start"))
 
     def stop(self, lane: str) -> None:
-        state = self._lane(lane)
-        process.stop_group(state.pid, state.pid_start)
+        started = lanes.owned(self.root, lane, self.environ).get("supervisor") or {}
+        process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
         command = tmux(self.environ)
-        if state.tmux and command:
-            subprocess.run([command, "kill-session", "-t", f"={state.tmux}"], capture_output=True)
+        if started.get("tmux") and command:
+            subprocess.run([command, "kill-session", "-t", f"={started['tmux']}"], capture_output=True)
 
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
@@ -253,7 +236,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         "supervise",
     ]
     supervise += [lane, "--relaunch"] if relaunch else [lane]
-    worktree = Path(launch(root, lane, environ)["worktree"])
+    worktree = Path(lanes.owned(root, lane, environ)["worktree"])
     log = log_path(root, lane, environ)
     command = tmux(environ)
     if command:
@@ -293,6 +276,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
             raise Refused(f"the lane's supervisor could not start: {error}") from None
         pid, via = child.pid, {"via": "background"}
     data = {"pid": pid, "pid_start": process.start_time(pid), **via}
+    lanes.update_record(root, lane, environ, supervisor=data, exited=False)  # what a stop may end
     lanes.append(root, lane, "lane.supervisor", data, environ, by="root")
 
 
@@ -309,34 +293,35 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
 
 def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool, output) -> int:
     by = lanes.actor(lane)
-    state = lanes.read(root, lane, environ)
-    started, record = state.started, launch(root, lane, environ)
+    record = lanes.owned(root, lane, environ)
     agent, argv, worktree = record["agent"], record["argv"], record["worktree"]
     if relaunch:
         with lanes.locked(root, lane, environ):
-            state = lanes.read(root, lane, environ)
-            stdin = _resume(root, state, environ, code=None)
+            stdin, session = _resume(root, lanes.read(root, lane, environ), environ, code=None)
         if stdin is None:
             return 0
-        argv = relaunch_args(agent, argv, state.session)
+        argv = relaunch_args(agent, argv, session)
     else:
-        stdin = blobs.get(root, started["brief"])
+        stdin = blobs.get(root, record["brief"])
         if agent == "claude":
-            lanes.append(root, lane, "lane.session", {"session": started["session"]}, environ, by=by)
+            lanes.append(root, lane, "lane.session", {"session": record["session"]}, environ, by=by)
     while True:
         code = _run(root, lane, agent, argv, worktree, stdin, environ, output)
         with lanes.locked(root, lane, environ):
-            state = lanes.read(root, lane, environ)
-            stdin = _resume(root, state, environ, code=code)
+            stdin, session = _resume(root, lanes.read(root, lane, environ), environ, code=code)
         if stdin is None:
             return 0
-        argv = relaunch_args(agent, record["argv"], state.session)
+        argv = relaunch_args(agent, record["argv"], session)
 
 
-def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None) -> bytes | None:
-    """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch, or write
-    `lane.exited` and return None when there is nothing to deliver (or the lane is settled)."""
+def _resume(
+    root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None
+) -> tuple[bytes | None, str | None]:
+    """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch and the session it
+    resumes (the launch record's), or write `lane.exited` and return None when there is nothing to deliver
+    (or the lane is settled)."""
     by = lanes.actor(state.id)
+    session = lanes.owned(root, state.id, environ).get("session")
     unread, deliverable = state.unread(), state.deliverable()
     reason = None
     if state.status in lanes.TERMINAL:
@@ -345,16 +330,15 @@ def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | 
         reason = "nothing unread"
     elif not deliverable:
         reason = f"the agent did not act on its unread messages after {lanes.MAX_DELIVERIES} relaunches"
-    elif not resumable(state.session):
+    elif not resumable(session):
         reason = "no session to resume"
     if reason:
+        lanes.update_record(root, state.id, environ, exited=True)  # so a reply starts a new supervisor
         lanes.append(root, state.id, "lane.exited", {"code": code, "reason": reason}, environ, by=by)
-        return None
+        return None, None
     unread = deliverable[: lanes.BATCH]  # the rest follow on the next relaunch
     delivered = [message["id"] for message in unread]
-    lanes.append(
-        root, state.id, "lane.resumed", {"session": state.session, "delivered": delivered}, environ, by=by
-    )
+    lanes.append(root, state.id, "lane.resumed", {"session": session, "delivered": delivered}, environ, by=by)
     parts = []
     for message in unread:
         text = text_of(root, message["data"].get("text"))
@@ -362,7 +346,7 @@ def _resume(root: Path, state: Lane, environ: Mapping[str, str], *, code: int | 
             parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
         else:
             parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
-    return ("\n\n".join(parts) + "\n").encode()
+    return ("\n\n".join(parts) + "\n").encode(), session
 
 
 def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) -> int:
@@ -397,12 +381,9 @@ def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) 
             pane.flush()
         if agent == "codex" and session is None:
             session = _thread_started(line)
-            if session:
-                known = lanes.read(root, lane, environ).session
-                if session != known:
-                    lanes.append(
-                        root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane)
-                    )
+            if session and session != lanes.owned(root, lane, environ).get("session"):
+                lanes.update_record(root, lane, environ, session=session)  # the one a relaunch resumes
+                lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
     return child.wait()
 

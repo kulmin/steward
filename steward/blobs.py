@@ -72,7 +72,7 @@ def get(root: Path, ref: str) -> bytes:
 
     The blob tree is synced, so foreign input: a symlink in it (the store, its fan-out directory or the blob
     itself) is refused rather than followed, and so is anything but a regular file, so a read never leaves
-    the store.
+    the store. A Codex lane may write the store, so content that is not its hash's is refused too.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
@@ -88,7 +88,10 @@ def get(root: Path, ref: str) -> bytes:
         if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
             raise refused
         with os.fdopen(descriptors.pop(), "rb") as file:
-            return file.read()
+            content = file.read()
+        if hashlib.sha256(content).hexdigest() != sha:
+            raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
+        return content
     except FileNotFoundError:
         raise BlobError(f"no blob {sha} in {store}") from None
     except OSError as error:

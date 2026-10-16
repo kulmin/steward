@@ -6,6 +6,11 @@ repo's `setup`, and only then creates the task and dispatches the worker into th
 starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca message a lane
 sends, and every one the coordinator reads, is also the same steward event as under the plain backend, with
 the Orca message id in `message`, so the log does not depend on the backend.
+
+The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
+worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
+before it logs `lane.dispatched`. A lane may write the log, so a dispatch named only there is never stopped or
+messaged, and never maps a mailbox message to a lane.
 """
 
 from __future__ import annotations
@@ -132,19 +137,18 @@ class OrcaBackend(DispatchBackend):
     # The coordinator's side.
 
     def start(self, lane: str) -> None:
-        state = self._lane(lane, dispatched=False)
-        started = state.started
-        brief = blobs.get(self.root, started["brief"]).decode()
-        title = f"{lane} {started['kind']} {started['repo']}"
+        record = lanes.owned(self.root, lane, self.environ)
+        brief = blobs.get(self.root, record["brief"]).decode()
+        title = f"{lane} {record['kind']} {record['repo']}"
         task = self._orca(orca.create_task, brief, title)
         try:
             worker = orca.start_worker(
                 self.environ,
                 task,
-                Path(started["worktree"]),
-                started["agent"],
-                started.get("model"),
-                started.get("effort"),
+                Path(record["worktree"]),
+                record["agent"],
+                record.get("model"),
+                record.get("effort"),
             )
         except orca.OrcaError as error:
             dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
@@ -164,6 +168,7 @@ class OrcaBackend(DispatchBackend):
             "run": worker.run,
             "terminal": worker.terminal,
         }
+        lanes.update_record(self.root, lane, self.environ, **data)  # first: what the coordinator acts on
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
     def _fence(self, error: orca.OrcaError, dispatch: str | None) -> str | None:
@@ -182,8 +187,15 @@ class OrcaBackend(DispatchBackend):
             return f"stopping its dispatch {dispatch} failed ({failure})"
         return None if released in RELEASED else f"Orca kept its agent terminal (worker-release: {released})"
 
+    def _dispatched(self, lane: str) -> dict:
+        """The lane's launch record, once `start` added the dispatch it made."""
+        record = lanes.owned(self.root, lane, self.environ)
+        if not record.get("dispatch"):
+            raise Refused(f"lane {lane} was never dispatched to an Orca worker from this host")
+        return record
+
     def _deliverable(self, lane: str, kind: str) -> Lane:
-        state = self._lane(lane)
+        state = self._lane(lane, dispatched=False)  # the dispatch is the launch record's (`_dispatched`)
         if state.status in lanes.TERMINAL:
             raise Refused(f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now")
         return state
@@ -195,10 +207,11 @@ class OrcaBackend(DispatchBackend):
     def send(self, lane: str, text: str) -> str:
         scrub.check(text)
         with lanes.locked(self.root, lane, self.environ):
-            state = self._deliverable(lane, "lane.message")
+            self._deliverable(lane, "lane.message")
+            record = self._dispatched(lane)
             subject = _subject("steward lane send", text)
             message = self._orca(
-                orca.message, run=state.run, dispatch=state.dispatch, subject=subject, body=text
+                orca.message, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
             )
             data = {"text": text, "message": message}
             lanes.append(self.root, lane, "lane.message", data, self.environ, by="root")
@@ -210,7 +223,7 @@ class OrcaBackend(DispatchBackend):
             state = self._deliverable(lane, "lane.reply")
             if state.reply_to(ask) is not None:
                 raise Refused(f"ask {ask} of lane {lane} already has a reply")
-            message = self._orca(orca.reply, run=state.run, ask_id=ask, body=text)
+            message = self._orca(orca.reply, run=self._dispatched(lane)["run"], ask_id=ask, body=text)
             data = {"ask": ask, "text": text, "message": message}
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
@@ -257,18 +270,30 @@ class OrcaBackend(DispatchBackend):
         return True
 
     def _dispatching(self) -> bool:
-        """Whether an Orca lane started recently enough to be in `worker-start` still has no dispatch."""
-        since = clock.now(self.environ) - datetime.timedelta(seconds=orca.CALL_TIMEOUT)
+        """Whether an Orca lane this host started recently enough to be in `worker-start` still has no
+        dispatch: by its launch record, whose start time no lane can push into the future."""
+        since = clock.iso(clock.now(self.environ) - datetime.timedelta(seconds=orca.CALL_TIMEOUT))
+        starting = [
+            lane
+            for lane, record in lanes.records(self.root, self.environ).items()
+            if record.get("backend") == "orca"
+            and not record.get("dispatch")
+            and str(record.get("started_at")) >= since
+        ]
+        if not starting:
+            return False
         connection = cache.refresh(self.root, self.environ)
         try:
-            row = connection.execute(
-                "SELECT 1 FROM lanes WHERE backend = 'orca' AND dispatch_id IS NULL AND started_at >= ?"
-                f" AND status NOT IN ({','.join('?' * len(lanes.TERMINAL))})",
-                (clock.iso(since), *lanes.TERMINAL),
-            ).fetchone()
+            settled = {
+                row["id"]
+                for row in connection.execute(
+                    f"SELECT id FROM lanes WHERE status IN ({','.join('?' * len(lanes.TERMINAL))})",
+                    lanes.TERMINAL,
+                )
+            }
         finally:
             connection.close()
-        return row is not None
+        return any(lane not in settled for lane in starting)
 
     def _lane_of(self, message: orca.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")
@@ -303,22 +328,23 @@ class OrcaBackend(DispatchBackend):
 
     def alive(self, lane: str) -> bool:
         """Whether the lane's worker still owns its task; the worker list is read once per Run."""
-        state = self._lane(lane)
-        if state.run not in self._workers:
-            self._workers[state.run] = self._orca(orca.workers, state.run)
+        record = self._dispatched(lane)
+        run = record.get("run")
+        if run not in self._workers:
+            self._workers[run] = self._orca(orca.workers, run)
         return any(
-            worker.dispatch == state.dispatch and worker.status == "dispatched"
-            for worker in self._workers[state.run]
+            worker.dispatch == record["dispatch"] and worker.status == "dispatched"
+            for worker in self._workers[run]
         )
 
     def stop(self, lane: str) -> None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more."""
-        state = self._lane(lane, dispatched=False)
-        if state.dispatch:
-            self._orca(orca.stop_worker, state.dispatch)
+        dispatch = lanes.owned(self.root, lane, self.environ).get("dispatch")
+        if dispatch:
+            self._orca(orca.stop_worker, dispatch)
             # A settled worker's agent still idles in its terminal, which only the release closes; one Orca
             # did not close (retained, pending or unknown) could still write, so the retire refuses.
-            released = self._orca(orca.release_worker, state.dispatch)
+            released = self._orca(orca.release_worker, dispatch)
             if released not in RELEASED:
                 raise Refused(
                     f"Orca did not close the worker's terminal of lane {lane} (worker-release: {released}); "

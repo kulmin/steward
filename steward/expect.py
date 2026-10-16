@@ -231,9 +231,9 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     ident, kind, at = data.get("id"), event["kind"], as_text(event.get("ts"))
     if not isinstance(ident, str):
         return
-    if kind == "expect.added":
+    if kind == "expect.added":  # the first: a lane's later one under the same id never rewrites it
         connection.execute(
-            "INSERT OR REPLACE INTO expectations(id, lane, what, check_cmd, created_at, due_at, state)"
+            "INSERT OR IGNORE INTO expectations(id, lane, what, check_cmd, created_at, due_at, state)"
             " VALUES (?,?,?,?,?,?,'open')",
             (
                 ident,

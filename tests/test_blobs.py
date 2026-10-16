@@ -92,3 +92,12 @@ def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
     result = steward("blob", "cat", sha, "--project", str(project))
     assert (result.returncode, result.stdout) == (1, "")
     assert "refused" in result.stderr
+
+
+def test_a_blob_whose_content_is_not_its_hashs_is_refused(project):
+    # A Codex lane may write the store: bytes swapped under a hash must never pass for the blob's.
+    ref = blobs.put(project, b"the brief")
+    blobs.path(project, ref.removeprefix(blobs.PREFIX)).write_bytes(b"another brief")
+    with pytest.raises(blobs.BlobError, match="other content"):
+        blobs.get(project, ref)
+    assert blobs.put(project, b"the brief") == ref and blobs.get(project, ref) == b"the brief"

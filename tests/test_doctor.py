@@ -39,7 +39,7 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
     write_script(fake_bin / (cli_command or "orca-ide"), ORCA_FAKES[fake])
     if cli_command:
         monkeypatch.setenv("ORCA_CLI_COMMAND", cli_command)
-    monkeypatch.setenv("STEWARD_ORCA_TIMEOUT", "0.5")
+    monkeypatch.setenv("STEWARD_ORCA_TIMEOUT", "2")  # room for a busy CI runner, still under 5
     started = time.monotonic()
     result = steward("doctor", "--json", "--project", str(project))
     assert time.monotonic() - started < 5

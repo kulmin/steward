@@ -19,7 +19,9 @@ FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
 `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without a `runId`, and
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
-FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
+FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. FAKE_ORCA_RELEASE_RETAINS
+answers `worker-release` `retained` and leaves the terminal, as Orca does for one it counts as taken over:
+`terminal show` answers it until `terminal close` closes it, and then `terminal_handle_stale`.
 """
 
 import contextlib
@@ -170,7 +172,7 @@ def worktree_rm(args):
     with state() as data:
         for dispatch in data["dispatches"].values():
             if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
-                stop(dispatch)
+                close(dispatch)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
     git("worktree", "remove", "--force", str(path), cwd=common)
     ok(fixture("worktree-rm")["result"])
@@ -179,6 +181,11 @@ def worktree_rm(args):
 def stop(dispatch):
     with contextlib.suppress(ProcessLookupError):
         os.killpg(dispatch["pid"], signal.SIGKILL)
+
+
+def close(dispatch):
+    stop(dispatch)
+    dispatch["closed"] = True
 
 
 def task_create(args):
@@ -238,7 +245,8 @@ def worker_start(argv, args):
         "taskId": args["task"],
         "dispatchId": dispatch,
     }
-    for effect in result["effects"]:
+    failed = fixture("worker-start-failed")["result"]
+    for effect in result["effects"] + failed["effects"]:
         if effect["kind"] in ("terminal", "dispatch_input"):
             effect["id"] = terminal
         elif effect["kind"] == "worktree":
@@ -248,7 +256,6 @@ def worker_start(argv, args):
             time.sleep(3600)
         with state() as data:  # the terminal stays, idle, until worker-release closes it
             data["dispatches"][dispatch]["status"] = "failed"
-        failed = fixture("worker-start-failed")["result"]
         failed |= {"runId": RUN, "taskId": args["task"], "dispatchId": dispatch}
         emit({"id": "fake", "ok": True, "result": failed}, 1)
     if os.environ.get("FAKE_ORCA_START_UNREADABLE"):
@@ -298,8 +305,24 @@ def worker_release(args):
         dispatch = data["dispatches"][args["dispatch"]]
         if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
             ok({"dispatchId": args["dispatch"], "state": "retained"})  # the terminal stays
-        stop(dispatch)  # Orca closes the settled worker's agent terminal
+        close(dispatch)  # Orca closes the settled worker's agent terminal
     ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
+
+
+def terminal_show(args):
+    with state() as data:
+        dispatch = data["dispatches"].get(lane_dispatch(data, args["terminal"]))
+    if dispatch is None or dispatch.get("closed"):
+        emit(fixture("terminal-show-stale"), 1)
+    result = fixture("terminal-show")["result"]
+    result["terminal"] |= {"handle": args["terminal"], "worktreePath": dispatch["worktree"]}
+    ok(result)
+
+
+def terminal_close(args):
+    with state() as data:
+        close(data["dispatches"][lane_dispatch(data, args["terminal"])])
+    ok({"handle": args["terminal"]})  # steward never closes a terminal, so reads no field of this
 
 
 def send(args):
@@ -468,6 +491,8 @@ def main():
         "orchestration worker-list": worker_list,
         "orchestration worker-stop": worker_stop,
         "orchestration worker-release": worker_release,
+        "terminal show": terminal_show,
+        "terminal close": terminal_close,
         "orchestration send": send,
         "orchestration ask": ask,
         "orchestration reply": reply,

@@ -375,7 +375,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   `worker-start` returned to the coordinator, so lane commands wait up to 30 s for `lane.dispatched`. An Orca lane resolves its project from the worktree's GitHub remote and
   its lane from the worktree, since Orca, not steward, sets the worker's environment. `lane retire` stops
   the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
-  idle agent terminal; when Orca keeps that terminal, the retire refuses and keeps everything), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` fails, the retire refuses, so it is retried rather than leaving the worktree registered in Orca. `doctor` checks the
+  idle agent terminal; Orca keeps one it counts as taken over by the user, and answers `retained` for it even
+  once it is closed, so the retire then asks Orca for that terminal (`terminal show`), and while Orca still has
+  it, refuses, naming it, and keeps everything; a failed start records its terminal with its dispatch for this), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` fails, the retire refuses, so it is retried rather than leaving the worktree registered in Orca. `doctor` checks the
   installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
   against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a

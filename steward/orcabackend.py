@@ -168,7 +168,7 @@ class OrcaBackend(DispatchBackend):
                 orca.fail_task(self.environ, task)
             if left is not None:
                 # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
-                fence = {"dispatch": dispatch} if dispatch else {"unfenced": True}
+                fence = {"dispatch": dispatch, "terminal": error.terminal} if dispatch else {"unfenced": True}
                 lanes.update_record(self.root, lane, self.environ, **fence)
                 raise WorkerLeft(
                     f"Orca: {error}, and {left}; the worktree stays: stop the worker, "
@@ -370,16 +370,18 @@ class OrcaBackend(DispatchBackend):
 
     def stop(self, lane: str) -> None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more."""
-        dispatch = lanes.owned(self.root, lane, self.environ).get("dispatch")
+        record = lanes.owned(self.root, lane, self.environ)
+        dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if dispatch:
             self._orca(orca.stop_worker, dispatch)
-            # A settled worker's agent still idles in its terminal, which only the release closes; one Orca
-            # did not close (retained, pending or unknown) could still write, so the retire refuses.
+            # A settled worker's agent still idles in its terminal, which only the release closes. Orca keeps
+            # one it does not close (retained, pending) as such even once it is gone, so the retire refuses
+            # only while Orca still has that terminal, whose agent could still write.
             released = self._orca(orca.release_worker, dispatch)
-            if released not in RELEASED:
+            if released not in RELEASED and (terminal is None or self._orca(orca.terminal_live, terminal)):
                 raise Refused(
-                    f"Orca did not close the worker's terminal of lane {lane} (worker-release: {released}); "
-                    "close it, then retire again"
+                    f"Orca did not close the worker's terminal {terminal} of lane {lane} "
+                    f"(worker-release: {released}); close it, then retire again"
                 )
 
     # The lane's side, run in the worker's terminal: messages go out as that terminal (`--from`).

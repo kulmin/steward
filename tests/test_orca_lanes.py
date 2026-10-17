@@ -373,6 +373,21 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
 
 
+def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_closed(lab, monkeypatch):
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "1")
+    assert "Orca kept its agent terminal" in lab.start("--kind", "investigate").stderr
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    (terminal,) = [entry["terminal"] for entry in dispatches.values()]
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    assert refused.returncode == 1 and f"terminal {terminal} " in refused.stderr
+    assert subprocess.run(["orca-ide", "terminal", "close", "--terminal", terminal, "--json"]).returncode == 0
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired"
+
+
 def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent_is_stopped(lab, monkeypatch):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_UNREADABLE", "1")  # the worker runs, but no answer names it
@@ -517,7 +532,8 @@ def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_fi
     lab, monkeypatch, release
 ):
     # A settled worker's agent still idles in its terminal: worker-stop leaves it and worker-release closes
-    # it. When Orca keeps the terminal, the agent could still write, so the retire refuses and keeps all.
+    # it. While Orca keeps the terminal, the agent could still write, so the retire refuses, names it and
+    # keeps all; Orca still answers `retained` once it is closed, and the retire then goes on (#26).
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.done")
@@ -526,9 +542,18 @@ def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_fi
     ]
     if release == "retained":
         monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "1")
+        terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
         refused = steward("lane", "retire", lane, cwd=lab.root)
-        assert refused.returncode == 1 and "retained" in refused.stderr
+        assert refused.returncode == 1 and f"terminal {terminal} " in refused.stderr
         assert lab.status(lane) == "done" and "worktree rm" not in commands(lab)
+        # As the coordinator did in #26: it closed the terminal and removed the worktree by hand.
+        worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
+        closed = subprocess.run(["orca-ide", "terminal", "close", "--terminal", terminal, "--json"])
+        assert closed.returncode == 0
+        git("worktree", "remove", str(worktree), cwd=lab.source)
+        retired = steward("lane", "retire", lane, cwd=lab.root)
+        assert retired.returncode == 0, retired.stderr
+        assert lab.status(lane) == "retired"
         return
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     with pytest.raises(ProcessLookupError):

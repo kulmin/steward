@@ -678,11 +678,12 @@ demand"*. So:
   `state/`, and every code and reference repo under `src/`, legacy reference code such as FreightClaims' C#
   sources included. Syncing that one folder is enough to resume on another machine (§6.3).
 - **The root is a local git repository that holds no code.** `steward init` creates it when the root has no
-  commit yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, which ignores `src/` (the code
-  repos are their own clones) and `state/` (the log and blobs sync by Syncthing). It gets one commit so that
-  Orca has a HEAD to check out, it never gets a remote and is never pushed, and its `.git` stays on each
-  machine (§6.3). A second `init` changes nothing. The coordinator still never works in it as code: it reads
-  and writes the project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
+  commit yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, an allow-list that ignores
+  everything else in the root: `src/` (the code repos are their own clones), `state/` (the log and blobs sync
+  by Syncthing), `memory/`, `local/` and `archive/`. It gets one commit so that Orca has a HEAD to check out,
+  it never gets a remote and is never pushed, and its `.git` stays on each machine (§6.3). A second `init`
+  changes nothing. The coordinator still never works in it as code: it reads and writes the project files,
+  and every code change happens in a lane's worktree of a `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and `steward doctor` when it finds it missing, register the
   root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and never touch another
   Orca repo or project. Each `src/<repo>` is to be registered the same way, by `init`, `doctor` and

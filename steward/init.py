@@ -13,8 +13,9 @@ from steward.project import ProjectError, register
 
 HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
-# The code repos are their own clones and the state syncs by Syncthing, so the root's repository has neither.
-GITIGNORE = "/src/\n/state/\n"
+# An allow-list: the code repos are their own clones, the state syncs by Syncthing and the rest (memory/,
+# local/, archive/) is no config, so the root's repository has none of them.
+GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
 
 

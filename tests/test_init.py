@@ -35,7 +35,8 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert git("rev-list", "--count", "HEAD", cwd=root) == "1"
     assert git("remote", cwd=root) == ""
     assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml"]
-    assert git("check-ignore", "src/app", "state/log", cwd=root).split() == ["src/app", "state/log"]
+    rest = ["src/app", "state/log", "memory/MEMORY.md", "local/dumps/prod.sql", "archive/x.md"]
+    assert git("check-ignore", *rest, cwd=root).split() == rest  # an allow-list: all but the config
 
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
@@ -92,11 +93,11 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
 def test_init_gives_an_existing_root_a_repository_that_tracks_only_its_config(tmp_path):
     # A second machine's root: the synced files have arrived, the other machine's .gitignore among them.
     root = tmp_path / "project"
-    for path in ("rules/review.md", "state/log/host/1.jsonl", "src/app/main.py", "local/dump.sql"):
+    for path in ("rules/review.md", "rules/drafts/new.md", "state/log/host/1.jsonl", "src/app/main.py"):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text("x\n")
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
-    (root / ".gitignore").write_text("/src/\n/state/\n/local/\n")
+    (root / ".gitignore").write_text("/*\n!/.gitignore\n!/project.toml\n!/rules/\n/rules/drafts/\n")
     assert steward("init", str(root)).returncode == 0
     assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml", "rules/review.md"]
     assert git("status", "--porcelain", cwd=root) == ""  # src/ and state/ are ignored, not merely untracked

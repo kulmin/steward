@@ -268,10 +268,6 @@ def remove_worktree(source: Path, path: Path, branch: str | None) -> None:
         git("branch", "-D", branch, cwd=source, check=False)
 
 
-def git_common_dir(path: Path) -> Path:
-    return (path / git("rev-parse", "--git-common-dir", cwd=path)).resolve()
-
-
 def git_dirs(gitdir: Path) -> list[Path]:
     """The git directories a commit or push in the worktree of `gitdir` writes, and no more: the repo's
     objects, refs and reflogs, and the worktree's own git directory `gitdir` (which Codex's sandbox otherwise

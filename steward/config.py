@@ -38,7 +38,6 @@ class Repo:
     name: str
     slug: str
     role: str
-    orca_repo: str | None
     default_branch: str
     setup: str
 
@@ -155,7 +154,6 @@ def load(root: Path) -> Config:
                 name=name,
                 slug=slug,
                 role=table.choice("role", REPO_ROLES, "primary"),
-                orca_repo=table.get("orca_repo", str, "") or None,
                 default_branch=table.get("default_branch", str, "main"),
                 setup=table.get("setup", str, ""),
             )
@@ -229,7 +227,6 @@ timezone = "{local_timezone()}"
 # name = "steward"              # the checkout at src/<name>, and the name `--repo` takes
 # slug = "kulmin/steward"       # the GitHub owner/name
 # role = "primary"              # primary, submodule, ops or reference
-# orca_repo = "steward-src"     # the Orca repo registered for src/<name>
 # default_branch = "main"
 # setup = ""                    # runs in every new lane worktree before the agent starts
 

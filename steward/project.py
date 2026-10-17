@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from steward.config import ConfigError, load
+
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
 GITHUB_REMOTE = re.compile(
     r"(?:git@github\.com:|(?:ssh|https)://(?:[^@/]+@)?github\.com/)([^/]+/[^/]+?)(?:\.git)?/?"
@@ -31,31 +33,29 @@ def registry_path(environ: Mapping[str, str]) -> Path:
     return Path(config_home) / "steward" / "projects.toml"
 
 
-def registered(environ: Mapping[str, str]) -> dict[Path, tuple[str, ...]]:
-    """Project root → the GitHub slugs of its repos, as `steward init` registered them on this machine."""
+def registered(environ: Mapping[str, str]) -> list[Path]:
+    """The project roots `steward init` registered on this machine."""
     path = registry_path(environ)
     try:
         with path.open("rb") as file:
             data = tomllib.load(file)
     except FileNotFoundError:
-        return {}
+        return []
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
-    return {Path(entry["root"]): tuple(entry.get("slugs", ())) for entry in data.get("projects", [])}
+    return [Path(entry["root"]) for entry in data.get("projects", [])]
 
 
-def register(root: Path, slugs: tuple[str, ...], environ: Mapping[str, str]) -> bool:
-    """Record `root` and its slugs in the registry; False when it was already recorded exactly so."""
+def register(root: Path, environ: Mapping[str, str]) -> bool:
+    """Record `root` in the registry; False when it was already recorded."""
     projects = registered(environ)
-    if projects.get(root) == slugs:
+    if root in projects:
         return False
-    projects[root] = slugs
     path = registry_path(environ)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# Machine-local: the projects `steward init` registered here and their repos' GitHub slugs.\n"]
-    for project_root, project_slugs in sorted(projects.items()):
+    lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
+    for project_root in sorted({*projects, root}):
         lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
-        lines.append(f"slugs = [{', '.join(_string(slug) for slug in project_slugs)}]\n")
     staging = path.with_name(f"{path.name}.{os.getpid()}")
     staging.write_text("".join(lines))
     os.replace(staging, path)
@@ -85,20 +85,25 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
             f"no project: no --project or STEWARD_PROJECT, no project.toml at or above {cwd}, "
             "and no GitHub origin remote here"
         )
-    # A root whose project.toml is gone moved away; its stale entry never shadows where it went.
-    roots = [
-        root
-        for root, slugs in registered(environ).items()
-        if slug.lower() in map(str.lower, slugs) and (root / "project.toml").is_file()
-    ]
+    roots = [root for root in registered(environ) if slug.lower() in _slugs(root)]
     if len(roots) > 1:  # one GitHub repo in several projects: the one whose clone this checkout belongs to
         common = _common_dir(cwd)
         owners = [root for root in roots if common and common in map(_common_dir, (root / "src").glob("*"))]
         roots = owners if len(owners) == 1 else roots
     if len(roots) != 1:
-        where = f"is registered for {', '.join(map(str, roots))}" if roots else "is in no registered project"
+        where = f"is a repo of {', '.join(map(str, roots))}" if roots else "is in no registered project"
         raise ProjectError(f"the origin remote's repo {slug} {where}; pass --project")
     return Resolution(roots[0], "git remote")
+
+
+def _slugs(root: Path) -> set[str]:
+    """The lowercased GitHub slugs of the project's repos, read from its project.toml at every lookup, so a
+    repo added there after `steward init` resolves too. A root whose project.toml is gone moved away, and one
+    whose project.toml does not load names none, so neither shadows the project the remote belongs to."""
+    try:
+        return {repo.slug.lower() for repo in load(root).repos}
+    except ConfigError:
+        return set()
 
 
 def _common_dir(path: Path) -> Path | None:

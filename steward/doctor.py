@@ -14,6 +14,7 @@ from pathlib import Path
 
 from steward import environment, lanes, orca
 from steward.config import ConfigError, load
+from steward.init import clones
 from steward.project import ProjectError, resolve
 
 HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
@@ -72,6 +73,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
+    for source in clones(config) if config and reachable else []:
+        check("orca.repo", *_orca_repo(source, environ))
     if needs_orca:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
     else:
@@ -104,6 +107,16 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
     if unchecked:
         return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
     return "OK", "worker-list" + (" and check" if environ is not None else "")
+
+
+def _orca_repo(source: Path, environ: dict[str, str]) -> tuple[str, str]:
+    """Whether Orca has the clone as a lane-source repo; a missing one is registered here, as `init` and
+    `lane start` do."""
+    try:
+        added = orca.ensure_repo(environ, source)
+    except orca.OrcaError as error:
+        return "WARN", f"{error}; once that is fixed, `steward doctor` registers it"
+    return "OK", f"{source}, registered now" if added else str(source)
 
 
 def _git_version() -> str | None:

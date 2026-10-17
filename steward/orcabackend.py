@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, events, lanes, orca, scrub
+from steward import blobs, cache, clock, events, lanes, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refused,
@@ -29,7 +29,6 @@ from steward.dispatch import (
     WorkerLeft,
     checkout,
     git,
-    git_common_dir,
     remove_worktree,
 )
 from steward.lanes import Lane
@@ -95,21 +94,15 @@ class OrcaBackend(DispatchBackend):
     # The worktree.
 
     def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
-        repo = self._repo(source)
-        made = self._orca(orca.create_worktree, repo, lane.lower())
-        clone = source
+        self._orca(orca.ensure_repo, source)  # a repo added to project.toml since Orca last saw it
+        made = self._orca(orca.create_worktree, source, lane.lower())
         try:
-            clone = git_common_dir(made.path)  # where Orca made it, and so its branch
-            if clone != git_common_dir(source):
-                raise Refused(
-                    f"the Orca repo {repo} is not the checkout {source}; fix orca_repo in project.toml"
-                )
             created = checkout(source, made.path, target)
         except Refused:
             self.remove(source, made.path, None)
-            self._drop_branch(clone, made)
+            self._drop_branch(source, made)
             raise
-        self._drop_branch(clone, made)
+        self._drop_branch(source, made)
         return made.path, created
 
     @staticmethod
@@ -118,14 +111,6 @@ class OrcaBackend(DispatchBackend):
         where Orca made it, so it never takes a commit with it."""
         if made.branch and made.head:
             git("update-ref", "-d", made.branch, made.head, cwd=clone, check=False)
-
-    def _repo(self, source: Path) -> str:
-        for repo in config.load(self.root).repos:
-            if self.root / "src" / repo.name == source:
-                if not repo.orca_repo:
-                    raise Refused(f"repo {repo.name} has no orca_repo in project.toml for Orca's worktree")
-                return repo.orca_repo
-        raise Refused(f"{source} is no repo of {self.root}")
 
     def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
         with contextlib.suppress(orca.OrcaError):  # a refused start removes what it can

@@ -1,4 +1,8 @@
+import json
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -44,3 +48,66 @@ def test_a_skill_names_orca_only_in_an_orca_paragraph_and_no_project_term(path):
     for paragraph in re.split(r"\n\s*\n", text):
         if not re.match(r"(\*\*)?Orca:", paragraph.lstrip()):
             assert not ORCA.search(paragraph), paragraph
+
+
+# The merge skill's own snippets, run against a fake gh and git that serve one PR.
+FAKES = {
+    "gh": """#!/bin/sh
+case "$1 $2" in
+  "api --paginate") jq -r "$5" reviews.json ;;
+  "pr view") printf '%s\\n' "$TITLE" ;;
+  "pr merge") printf '%s\\n' "$@" > merged ;;
+esac
+""",
+    "git": """#!/bin/sh
+printf '%s\\trefs/heads/main\\n' "$BASE"
+""",
+}
+SHELL = re.compile(r"^ *```sh\n(.*?)^ *```", re.MULTILINE | re.DOTALL)  # indented under a list item too
+HEAD, BASE = "a" * 40, "b" * 40
+TITLE = 'fix $(touch pwned) `touch pwned` "quoted" $HOME'  # also <title>, so a skill typing it in fails
+VALUES = {"N": "18", "owner": "o", "repo": "r", "headRefOid": HEAD, "sha": HEAD, "login": "steward-bot",
+          "base": "main", "base-sha": BASE, "record": "record.md", "title": TITLE}  # fmt: skip
+
+
+def run_merge_snippet(tmp_path, containing, **env):
+    blocks = SHELL.findall((SKILLS / "steward-merge" / "SKILL.md").read_text())
+    (block,) = [block for block in blocks if containing in block]
+    script = re.sub(r"<([a-zA-Z-]+)>", lambda m: VALUES[m[1]], textwrap.dedent(block))
+    for name, body in FAKES.items():
+        (tmp_path / name).write_text(body)
+        (tmp_path / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "BASE": BASE, **env}
+    return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+def review(login, verdict, commit=HEAD):
+    body = f"Gate verdict for {commit}: {verdict}\n\n## REAL"
+    return {"user": {"login": login}, "commit_id": commit, "body": body}
+
+
+@pytest.mark.parametrize(
+    "reviews, verdict",
+    [
+        ([review("steward-bot", "CLEAN")], "CLEAN"),
+        ([review("steward-bot", "CLEAN"), review("steward-bot", "CHANGES REQUESTED")], "CHANGES REQUESTED"),
+        ([review("steward-bot", "CHANGES REQUESTED"), review("someone-else", "CLEAN")], "CHANGES REQUESTED"),
+        ([review("steward-bot", "CLEAN", commit="c" * 40)], ""),
+    ],
+)
+def test_the_merge_skill_reads_the_last_verdict_on_the_head_by_the_lane_account(tmp_path, reviews, verdict):
+    (tmp_path / "reviews.json").write_text(json.dumps(reviews))
+    result = run_merge_snippet(tmp_path, "/reviews")
+    assert result.stdout == (f"Gate verdict for {HEAD}: {verdict}\n" if verdict else "")
+
+
+def test_the_merge_skill_passes_a_hostile_title_to_gh_without_running_it(tmp_path):
+    run_merge_snippet(tmp_path, "gh pr merge", TITLE=TITLE)
+    argv = (tmp_path / "merged").read_text().splitlines()
+    assert not (tmp_path / "pwned").exists() and argv[argv.index("--match-head-commit") + 1] == HEAD
+    assert argv[argv.index("--subject") + 1] == f"{TITLE} (#18)"
+
+
+def test_the_merge_skill_does_not_merge_when_the_base_moved(tmp_path):
+    result = run_merge_snippet(tmp_path, "gh pr merge", TITLE="t", BASE="c" * 40)
+    assert not (tmp_path / "merged").exists() and "base moved" in result.stdout

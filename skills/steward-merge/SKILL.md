@@ -18,13 +18,20 @@ then check each item against its head SHA:
 gh pr view <N> -R <owner>/<repo> --json headRefOid,baseRefName,isDraft,state,mergeStateStatus,body
 ```
 
-1. **The latest gate on the current head is CLEAN:** of the gate reviews attached to `headRefOid`, the last
-   one's first line is exactly `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8).
-   List them in posting order with
-   `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[] | select(.commit_id == "<headRefOid>")
-   | .body | split("\n")[0] | select(startswith("Gate verdict for <headRefOid>: "))' | tail -n 1`. A later
-   CHANGES REQUESTED on the same head overrides an earlier CLEAN, and a verdict on an earlier head does not
-   count, however small the delta.
+1. **The latest gate on the current head is CLEAN:** of the gate reviews attached to `headRefOid` and posted
+   by `<login>`, the account every lane runs as (`gh api user --jq .login`), the last one's first line is
+   exactly `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8). This prints the last
+   of them in posting order:
+
+   ```sh
+   gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[]
+     | select(.commit_id == "<headRefOid>" and .user.login == "<login>")
+     | .body | split("\n")[0] | select(startswith("Gate verdict for <headRefOid>: "))' | tail -n 1
+   ```
+
+   A review by any other account is not a gate, whatever its text. A later CHANGES REQUESTED on the same
+   head overrides an earlier CLEAN, and a verdict on an earlier head does not count, however small the
+   delta.
 2. **CI green on that head**, per the latest check run for `headRefOid`
    (`gh pr checks <N> -R <owner>/<repo>`), not an earlier run and not a rerun of a superseded head.
 3. **No conflict:** the PR is up to date with `baseRefName`, or proven disjoint from it. The paths both sides
@@ -40,7 +47,8 @@ gh pr view <N> -R <owner>/<repo> --json headRefOid,baseRefName,isDraft,state,mer
    `--no-renames` lists a rename as both its old and its new path, so a file the base edits and the PR
    renames is shared. An empty list is disjoint, and the PR may merge behind the base without a rebase; any
    shared path means the PR is updated and gated again, because a clean textual merge proves nothing about
-   the combined behaviour. Recompute any path list pinned to the old base.
+   the combined behaviour. Recompute any path list pinned to the old base. Note the base you checked,
+   `git -C src/<repo> rev-parse origin/<base>`, as `<base-sha>`.
 4. **0 unresolved review threads,** recounted with pagination (`gh api graphql --paginate` over
    `reviewThreads`), never from the first page alone.
 5. **Signed:** every commit on the PR is verified
@@ -56,16 +64,24 @@ gated head, not the PR title.
 
 The merge is a GitHub write: pace it (`steward-lane` › Rules).
 
-Squash, pinned to the head you checked, and carry the merge record into the commit:
+Squash, pinned to the head and the base you checked, and carry the merge record into the commit:
 
 ```sh
-gh pr merge <N> -R <owner>/<repo> --squash --match-head-commit <sha> \
-  --subject "<title> (#<N>)" --body-file <record>
+base=$(git -C src/<repo> ls-remote origin refs/heads/<base> | cut -f1)
+subject="$(gh pr view <N> -R <owner>/<repo> --json title --jq .title) (#<N>)"
+if [ "$base" = <base-sha> ]; then
+  gh pr merge <N> -R <owner>/<repo> --squash --match-head-commit <sha> \
+    --subject "$subject" --body-file <record>
+else
+  echo "base moved to $base"
+fi
 ```
 
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate
 verdict's head SHA and the `Closes`/`Refs` line. `--match-head-commit` makes GitHub refuse the merge if the
-head moved after your check; when it refuses, start the readiness list again on the new head.
+head moved after your check, and the base test skips it if the base moved: either way, start the readiness
+list again. The title reaches `gh` through a variable, never typed into the command, because anyone who can
+edit the PR chooses it and the shell would run a `$(...)` inside it.
 
 ## Rules
 

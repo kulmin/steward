@@ -607,10 +607,16 @@ phase 1b; phase 1 skips every lease check, §2).
 
 `steward view [--port N] [--all]` is built on Python's `http.server`:
 - It is bound to **127.0.0.1 only** and opens the local cache with `file:…?mode=ro`, so it is read-only
-  by construction.
-- Pages are rendered on the server with one inline stylesheet: no build step and no framework.
-- A vendored `marked.min.js` renders report Markdown, falling back to `<pre>`.
-- Pages refresh themselves when the cache changes, polling `/api/version`.
+  by construction. It answers GET alone (405 for every other method), and only for a request addressed to
+  `127.0.0.1` or `localhost` on its port, so a name a web page rebinds to 127.0.0.1 reads nothing.
+- It refreshes the cache once at start; after that it follows the cache as steward's commands and watchers
+  keep it current.
+- Pages are rendered on the server with one inline stylesheet: no build step and no framework. Every piece
+  of event, brief and snippet text is HTML-escaped, and a Content-Security-Policy admits only the viewer's
+  own inline style and script.
+- A vendored `marked.min.js` renders report Markdown, falling back to `<pre>` (v1 shows `<pre>` only).
+- Pages refresh themselves when the cache changes, polling `/api/version`: the bytes of log the cache has
+  ingested and, for the pages that show them (Now and Monitors), the state of this host's watchers.
 
 **Pages:**
 - **Now:** the `steward now` content, with links.

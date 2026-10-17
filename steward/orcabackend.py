@@ -69,7 +69,8 @@ class OrcaBackend(DispatchBackend):
     def __init__(self, root: Path, environ: Mapping[str, str]):
         self.root, self.environ = root, environ
         self._delivery: str | None = None  # the mailbox batch the last `check` returned, acked by mark_read
-        self._workers: dict[str, list[orca.Worker]] = {}  # Run → its worker list, read once per backend
+        # Run → the dispatches on record before its worker list was read, and that list, read once per backend
+        self._workers: dict[str, tuple[set, list[orca.Worker]]] = {}
 
     def _lane(self, lane: str, *, dispatched: bool = True) -> Lane:
         """The lane; with `dispatched`, once its lane.dispatched is written. The worker may run its first
@@ -358,14 +359,16 @@ class OrcaBackend(DispatchBackend):
 
     def alive(self, lane: str) -> bool:
         """Whether the lane's worker still owns its task. The worker list is read once per Run, and again for
-        a dispatch it does not name yet: one a start recorded after the read."""
+        a dispatch that was not on record yet when it was read: Orca lists a dispatch while `worker-start`
+        runs, before it is `dispatched` and before the start records it (#27)."""
         record = self._dispatched(lane)
         run = record.get("run")
-        if not any(worker.dispatch == record["dispatch"] for worker in self._workers.get(run, [])):
-            self._workers[run] = self._orca(orca.workers, run)
+        recorded, workers = self._workers.get(run, (set(), []))
+        if record["dispatch"] not in recorded:
+            recorded = {launch.get("dispatch") for launch in lanes.records(self.root, self.environ).values()}
+            self._workers[run] = recorded, (workers := self._orca(orca.workers, run))
         return any(
-            worker.dispatch == record["dispatch"] and worker.status == "dispatched"
-            for worker in self._workers[run]
+            worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
         )
 
     def stop(self, lane: str, agent_stopped: bool) -> None:

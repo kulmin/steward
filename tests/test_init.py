@@ -1,8 +1,9 @@
+import json
 import os
 import subprocess
 
 import pytest
-from helpers import steward
+from helpers import ORCA_FAKES, steward, write_script
 
 from steward import syncthing
 from steward.project import registered
@@ -42,6 +43,18 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
     assert snapshot(root, isolated_env / ".config") == before
+
+
+def test_init_registers_the_root_as_an_orca_repo_once_and_touches_no_other(tmp_path, fake_bin, monkeypatch):
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps({"other": str(tmp_path / "other")}))
+    root = tmp_path / "project"
+    for _ in range(2):
+        assert steward("init", str(root)).returncode == 0
+    calls = (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
+    writes = [argv for argv in (json.loads(line)["argv"] for line in calls) if argv[:2] == ["repo", "add"]]
+    assert writes == [["repo", "add", "--path", str(root), "--json"]]
 
 
 def test_init_refuses_inside_a_git_working_tree(tmp_path):

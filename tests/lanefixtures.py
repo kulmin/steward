@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from helpers import CHECKOUT, steward, write_script
+from helpers import ORCA_FAKES, steward, write_script
 
 from steward import cache, dispatch, lanes, process
 
@@ -189,9 +189,7 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch):
     in an Orca terminal so that `auto` picks Orca (a generator for a fixture: it stops the fake's workers)."""
     lab = build(project, tmp_path, fake_bin, monkeypatch)
     lab.orca = tmp_path / "orca"
-    write_script(
-        fake_bin / "orca-ide", f'exec "{sys.executable}" "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"'
-    )
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     for name, value in {
         "FAKE_ORCA_STATE": lab.orca,
         "FAKE_ORCA_REPOS": json.dumps({"app-src": str(lab.source)}),

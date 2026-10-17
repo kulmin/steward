@@ -1,0 +1,30 @@
+{
+  "id": "ac3026a6-1e0a-49bc-a861-67b0ee2979d3",
+  "ok": true,
+  "result": {
+    "repo": {
+      "id": "3d7e45ba-d9a9-4f0e-9fd9-8df7a7055cb1",
+      "path": "/Projects/project",
+      "displayName": "project",
+      "badgeColor": "#737373",
+      "addedAt": 1792233898092,
+      "kind": "git",
+      "externalWorktreeVisibilityLegacy": false,
+      "upstream": null,
+      "gitUsername": "",
+      "hookSettings": {
+        "mode": "auto",
+        "setupRunPolicy": "run-by-default",
+        "setupAgentStartupPolicy": "start-immediately",
+        "scripts": {
+          "setup": "",
+          "archive": ""
+        }
+      },
+      "externalWorktreeVisibility": "hide"
+    }
+  },
+  "_meta": {
+    "runtimeId": "b7a0303a-d7d6-41ca-8ec0-6a1e66edbaff"
+  }
+}

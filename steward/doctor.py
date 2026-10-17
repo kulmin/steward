@@ -74,6 +74,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
     if config and git:
         check("root.repo", *_root_repo(config.root))
+    if config and reachable:
+        check("orca.project", *_orca_project(config.root, environ))
     if needs_orca:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
     else:
@@ -130,6 +132,16 @@ def _root_repo(root: Path) -> tuple[str, str]:
     if problems:
         return "WARN", "; ".join(problems)
     return "OK", f"{root} is a local git repository: a commit, no remote, its .git unsynced"
+
+
+def _orca_project(root: Path, environ: dict[str, str]) -> tuple[str, str]:
+    """Whether Orca has the project root as the coordinator's project; a missing one is registered here, as
+    `init` does (decision 22)."""
+    try:
+        added = orca.ensure_repo(environ, root)
+    except orca.OrcaError as error:
+        return "WARN", f"{error}; run `steward init {root}`"
+    return "OK", f"{root}, registered now" if added else str(root)
 
 
 def _git_version() -> str | None:

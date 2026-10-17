@@ -227,6 +227,20 @@ def read_delivery(result: dict, verb: str = "check") -> str | None:
     return _get(result, "deliveryId", str, verb, optional=True)
 
 
+# Repos.
+
+
+def ensure_repo(environ: Mapping[str, str], path: Path) -> bool:
+    """Register the git repository at `path` as an Orca repo unless Orca has it already; True when this call
+    added it. Only `path` is ever added, so no other Orca repo or project changes."""
+    verb = "repo list"
+    rows = _get(call(environ, "repo", "list"), "repos", list, verb)
+    if any(Path(_get(row, "path", str, f"{verb}: repos[{index}]")) == path for index, row in enumerate(rows)):
+        return False
+    call(environ, "repo", "add", "--path", str(path))
+    return True
+
+
 # Worktrees.
 
 

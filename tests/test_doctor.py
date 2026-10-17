@@ -140,3 +140,21 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init {project}`" in detail
+
+
+def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
+    project, fake_bin, tmp_path, monkeypatch
+):
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+
+    def orca_project(state):
+        monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / state))
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        (check,) = [check for check in report["checks"] if check["name"] == "orca.project"]
+        return check["status"], check["detail"]
+
+    assert orca_project("orca") == ("OK", f"{project}, registered now")
+    assert orca_project("orca") == ("OK", str(project))
+    shutil.rmtree(project / ".git")  # Orca hosts only a git repository
+    status, detail = orca_project("fresh-orca")
+    assert status == "WARN" and f"`steward init {project}`" in detail

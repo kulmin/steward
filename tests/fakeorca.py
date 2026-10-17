@@ -19,7 +19,9 @@ FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
 `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without a `runId`, and
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
-FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`.
+FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. `repo list` names the
+FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git repository as Orca
+does.
 """
 
 import contextlib
@@ -60,6 +62,7 @@ def state():
         data = json.loads(path.read_text()) if path.exists() else {}
         for key in ("dispatches", "messages", "questions", "deliveries", "tasks", "waiters"):
             data.setdefault(key, {})
+        data.setdefault("repos", [])
         data.setdefault("seq", 0)
         try:
             yield data
@@ -145,6 +148,23 @@ def outstanding(data, mailbox):
 
 def public(entry):
     return {key: value for key, value in entry.items() if key not in ("read", "nudged")}
+
+
+def repo_list(args):
+    row = fixture("repo-add")["result"]["repo"]
+    with state() as data:
+        paths = [*json.loads(os.environ.get("FAKE_ORCA_REPOS", "{}")).values(), *data["repos"]]
+    ok({"repos": [row | {"path": path} for path in paths]})
+
+
+def repo_add(args):
+    path = args["path"]
+    if subprocess.run(["git", "-C", path, "rev-parse"], capture_output=True).returncode != 0:
+        error = {"code": "runtime_error", "message": f"Not a valid git repository: {path}"}
+        emit({"id": "fake", "ok": False, "error": error}, 1)
+    with state() as data:
+        data["repos"].append(path)
+    ok({"repo": fixture("repo-add")["result"]["repo"] | {"path": path}})
 
 
 def worktree_create(args):
@@ -460,6 +480,8 @@ def main():
     args = flags(argv)
     command = " ".join(part for part in argv[:2] if not part.startswith("--"))
     handlers = {
+        "repo list": repo_list,
+        "repo add": repo_add,
         "worktree create": worktree_create,
         "worktree rm": worktree_rm,
         "orchestration task-create": task_create,

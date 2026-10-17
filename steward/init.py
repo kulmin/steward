@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from steward import config, syncthing
+from steward import config, orca, syncthing
 from steward.config import ConfigError
 from steward.project import ProjectError, register
 
@@ -26,7 +26,7 @@ def run(args: argparse.Namespace) -> int:
     root = Path(os.path.expanduser(args.dir or args.project or ".")).resolve()
     try:
         return init(root, dict(os.environ))
-    except (ConfigError, ProjectError, OSError, subprocess.CalledProcessError) as error:
+    except (ConfigError, ProjectError, OSError, subprocess.CalledProcessError, orca.OrcaError) as error:
         print(f"steward init: {error}", file=sys.stderr)
         return 1
 
@@ -55,6 +55,8 @@ def init(root: Path, environ: dict[str, str]) -> int:
         print(f"registered: {root}")
     else:
         print(f"ok: {root} is registered")
+    if orca.probe(environ) is not None:  # the root is the coordinator's Orca project, wherever Orca runs
+        print(f"registered in Orca: {root}" if orca.ensure_repo(environ, root) else f"ok: {root} is in Orca")
     return 0
 
 

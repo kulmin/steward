@@ -2,10 +2,11 @@
 messages as Orca orchestration messages.
 
 Orca makes the worktree with no agent and no setup; steward checks out the lane's target in it and runs the
-repo's `setup`, and only then creates the task and dispatches the worker into the worktree, so Orca never
-starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca message a lane
-sends, and every one the coordinator reads, is also the same steward event as under the plain backend, with
-the Orca message id in `message`, so the log does not depend on the backend.
+repo's `setup`, and only then binds the coordinator's Run if it has none, creates the task and dispatches the
+worker into the worktree, so Orca never starts an agent on an unchecked tree and a refused start leaves no
+task behind. Every Orca message a lane sends, and every one the coordinator reads, is also the same steward
+event as under the plain backend, with the Orca message id in `message`, so the log does not depend on the
+backend.
 
 The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
 worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
@@ -137,6 +138,7 @@ class OrcaBackend(DispatchBackend):
             raise Refused(f"lane {lane} was retired before its worker started")
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
+        self._orca(orca.ensure_run, f"steward {self.root.name}")
         task = self._orca(orca.create_task, brief, title)
         try:
             worker = orca.start_worker(

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import ORCA_FAKES, skill, steward, write_script
+from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
 from steward import blobs, clock, dispatch, lanes
@@ -315,11 +315,15 @@ def worker_running(lab):
     return running
 
 
-@pytest.mark.parametrize("failure", ["setup", "worker-start", "malformed"])
-def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["setup", "run", "worker-start", "malformed"])
+def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, fake_bin, monkeypatch, failure):
     lab.set_behaviour("exec sleep 60")
     if failure == "setup":
         lab.configure(setup="exit 4")
+    elif failure == "run":  # Orca refuses to bind the coordinator a Run, before any task or worker exists
+        error = FIXTURES / "orca" / "error.json"
+        refuses = f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac'
+        write_script(fake_bin / "orca-ide", f"{refuses}\n{ORCA_FAKES['stateful']}")
     elif failure == "worker-start":  # as recorded: Orca's own readiness wait timed out, and it says so
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
     else:
@@ -328,11 +332,13 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch
     assert result.returncode == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lane in result.stderr
-    refusal = "lane.setup_failed" if failure == "setup" else "lane.refused"
-    assert lab.kinds(lane)[-1] == refusal
+    if failure == "setup":  # before lane.started: never a lane
+        assert lab.kinds(lane)[-1] == "lane.setup_failed"
+    else:  # nothing of it runs or is left, so it retires itself, never waiting for a `lane retire` by hand
+        assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"] and lab.status(lane) == "retired"
     order = commands(lab)
     assert "worktree rm" in order and order.index("worktree create") < order.index("worktree rm")
-    if failure == "setup":
+    if failure in ("setup", "run"):
         assert "orchestration task-create" not in order and "orchestration worker-start" not in order
     else:  # no usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes
         expected = "the worker is failed (stage agent_readiness)" if failure == "worker-start" else "effects"
@@ -347,6 +353,15 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_branch(lab, monkeypatch
         assert flag(update, "--status") == "failed"
     assert not list((lab.orca / "workspaces").iterdir())
     assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == ""
+
+
+def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "investigate")  # none is bound, and Orca refuses `task-create` without one
+    lab.started("--kind", "investigate")  # `run-create` would make a new Run and rebind the coordinator
+    order = commands(lab)
+    assert order.count("orchestration run-create") == 1
+    assert order.index("orchestration run-create") < order.index("orchestration task-create")
 
 
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):

@@ -345,7 +345,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
         backend.remove(source, worktree, target.branch if created else None)
-        raise refuse("lane.refused", str(error)) from None
+        refusal = refuse("lane.refused", str(error))
+        # Nothing of it runs or is left, so it retires now rather than wait for a `lane retire` by hand.
+        lanes.update_record(root, lane, environ, retired=True)
+        lanes.append(root, lane, "lane.retired", {"worktree": str(worktree)}, environ, by="root")
+        raise refusal from None
     expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
     expectation |= {"what": "worker_done by due", "due_at": due_at}
     lanes.append(root, lane, "expect.added", expectation, environ, by="root")

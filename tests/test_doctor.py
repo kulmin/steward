@@ -138,3 +138,27 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
     assert added == ("OK", f"{app}, registered now")
     assert refused[0] == "WARN" and f"Not a valid git repository: {broken}" in refused[1]
     assert orca_repos()[0] == ("OK", str(app))
+
+
+@pytest.mark.parametrize(
+    ("run", "status", "detail"),
+    [
+        ({"run": {"id": "run_1"}}, "OK", "run_1 bound"),
+        ({"run": None}, "OK", "`lane start` creates and binds one"),
+        ({}, "FAIL", "result.run is missing"),  # never read as unbound, which would create a Run every start
+        (None, "FAIL", "stable_pane_required"),
+    ],
+    ids=["bound", "unbound", "malformed", "refused"],
+)
+def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, run, status, detail):
+    answer, workers = tmp_path / "run-current.json", FIXTURES / "orca" / "worker-list.json"
+    error = {"code": "stable_pane_required", "message": "The caller has no stable pane."}
+    answer.write_text(
+        json.dumps({"ok": True, "result": run} if run is not None else {"ok": False, "error": error})
+    )
+    write_script(
+        fake_bin / "orca-ide", f'case "$*" in *run-current*) cat "{answer}";; *) cat "{workers}";; esac'
+    )
+    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
+    (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
+    assert checked["status"] == status and detail in checked["detail"]

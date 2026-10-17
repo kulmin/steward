@@ -69,6 +69,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if reachable:
         status, detail = _contract(workers, environ if in_terminal else None)
         check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
+    if needs_orca and reachable:
+        check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
@@ -117,6 +119,18 @@ def _orca_repo(source: Path, environ: dict[str, str]) -> tuple[str, str]:
     except orca.OrcaError as error:
         return "WARN", f"{error}; once that is fixed, `steward doctor` registers it"
     return "OK", f"{source}, registered now" if added else str(source)
+
+
+def _orca_run(environ: dict[str, str]) -> tuple[str, str]:
+    """The coordinator's Run, which `lane start` reads the same way and creates and binds when none is."""
+    try:
+        run = orca.current_run(environ)
+    except orca.OrcaError as error:
+        return "FAIL", (
+            f"{error}; until it answers, `lane start` refuses: run steward from the coordinator's Orca "
+            "terminal, or bind a Run there (`orca-ide orchestration run-create` or `run-use`)"
+        )
+    return "OK", f"{run} bound" if run else "no Run bound yet; `lane start` creates and binds one"
 
 
 def _git_version() -> str | None:

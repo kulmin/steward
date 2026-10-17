@@ -25,6 +25,10 @@ answers `worker-release` `retained` and leaves the terminal, as Orca does for on
 operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; `worktree create` refuses a `path:` repo that is in neither, as Orca does.
+
+No Run is bound until `run-create`, and `task-create` refuses `run_required` until then, as Orca does; the
+Run is always `run_test`. `run-current.json` and `run-create.json` follow orca-ide 1.4.223's source, not a
+recording: recording them would bind a Run in the owner's Orca.
 """
 
 import contextlib
@@ -214,8 +218,25 @@ def close(dispatch):
     dispatch["closed"] = True
 
 
+def run_current(args):
+    with state() as data:
+        bound = data.get("run")
+    ok({"run": fixture("run-current")["result"]["run"] | {"id": RUN} if bound else None})
+
+
+def run_create(args):
+    with state() as data:
+        data["run"] = True
+    result = fixture("run-create")["result"]
+    result["run"] |= {"id": RUN, "objective": args["objective"]}
+    ok(result)
+
+
 def task_create(args):
     with state() as data:
+        if not data.get("run"):
+            message = "No Run is bound. Use orchestration run-create or run-use first."
+            emit({"id": "fake", "ok": False, "error": {"code": "run_required", "message": message}}, 1)
         task = new_id(data, "task_")
         data["tasks"][task] = {"spec": args["spec"], "status": "ready"}
     result = fixture("task-create")["result"]
@@ -513,6 +534,8 @@ def main():
         "repo add": repo_add,
         "worktree create": worktree_create,
         "worktree rm": worktree_rm,
+        "orchestration run-current": run_current,
+        "orchestration run-create": run_create,
         "orchestration task-create": task_create,
         "orchestration task-update": task_update,
         "orchestration worker-start": lambda args: worker_start(argv, args),

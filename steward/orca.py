@@ -3,7 +3,8 @@
 Every call runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`, and reads Orca's
 envelope `{"ok": …, "result": …, "error": …}`. The readers below take only the fields steward uses and name
 the one that is missing, so `doctor` can check the installed CLI's real output against them (the contract).
-The shapes were recorded from orca-ide 1.4.223 (`tests/fixtures/orca/`).
+The shapes were recorded from orca-ide 1.4.223 (`tests/fixtures/orca/`), but for `run-current` and
+`run-create`, read from its source, as recording them would bind a Run.
 """
 
 from __future__ import annotations
@@ -272,6 +273,25 @@ def create_worktree(environ: Mapping[str, str], source: Path, name: str) -> Work
 
 def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
     call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
+
+
+# The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).
+
+
+def current_run(environ: Mapping[str, str]) -> str | None:
+    """The id of the Run bound to the caller's coordinator terminal (`run-current`), or None when none is."""
+    result = call(environ, "orchestration", "run-current")
+    if "run" not in result:  # read as unbound, it would make ensure_run create a Run at every start
+        raise ContractError("run-current: result.run is missing")
+    run = _get(result, "run", dict, "run-current", optional=True)
+    return None if run is None else _get(run, "id", str, "run-current: run")
+
+
+def ensure_run(environ: Mapping[str, str], objective: str) -> None:
+    """Create and bind a Run for the caller's coordinator terminal unless one is bound: `run-create` always
+    makes a new Run and rebinds to it, which would leave every running lane's messages in the old one."""
+    if current_run(environ) is None:
+        call(environ, "orchestration", "run-create", "--objective", objective)
 
 
 # Tasks and workers (the coordinator's side).

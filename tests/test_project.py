@@ -4,16 +4,16 @@ import subprocess
 import pytest
 from helpers import steward
 
-from steward.project import ProjectError, Resolution, resolve
+from steward.project import ProjectError, Resolution, registry_path, resolve
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
 
 def make_project(path, slug=None):
+    """A registered project whose repo, if any, is listed after `steward init`, as a coordinator adds it."""
     path.mkdir(parents=True)
-    repo = f'[[repos]]\nname = "app"\nslug = "{slug}"\n' if slug else ""
-    (path / "project.toml").write_text(repo)
     assert steward("init", str(path)).returncode == 0
+    (path / "project.toml").write_text(f'[[repos]]\nname = "app"\nslug = "{slug}"\n' if slug else "")
     return path
 
 
@@ -64,9 +64,10 @@ def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_pat
         resolve(None, {**os.environ, "STEWARD_PROJECT": str(tmp_path / "typo")}, root)
 
 
-def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone(tmp_path):
+def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone_even_with_an_invalid_config(tmp_path):
     make_project(tmp_path / "one", slug="o/app")
     two = make_project(tmp_path / "two", slug="o/app")
+    (two / "project.toml").write_text('timezone = "Mars/Base"\n' + (two / "project.toml").read_text())
     with pytest.raises(ProjectError, match="pass --project"):
         resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git"))
 
@@ -91,3 +92,26 @@ def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone(tmp_path
     worktree = tmp_path / "lane"
     subprocess.run(["git", "-C", str(source), "worktree", "add", "-q", str(worktree)], check=True)
     assert resolve(None, os.environ, worktree) == Resolution(two, "git remote")
+    result = steward("now", cwd=worktree)  # the project's own command names its config error
+    assert result.returncode == 1
+    assert "timezone is not a known time zone" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "text",
+    [b"\xff\xfe", b"repos = [", b"repos = 3", b"repos = [3]", b"[[repos]]\nslug = 3\n"],
+    ids=["not-utf-8", "not-toml", "repos-not-a-list", "repo-not-a-table", "slug-not-a-string"],
+)
+def test_a_registered_project_whose_config_names_no_slug_never_breaks_another_projects_resolution(
+    tmp_path, text
+):
+    root = make_project(tmp_path / "project", slug="o/app")
+    (make_project(tmp_path / "other") / "project.toml").write_bytes(text)
+    assert resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git")).root == root
+
+
+def test_an_undecodable_registry_is_reported_not_a_traceback(tmp_path):
+    registry_path(os.environ).parent.mkdir(parents=True)
+    registry_path(os.environ).write_bytes(b"\xff\xfe")
+    with pytest.raises(ProjectError, match=r"projects\.toml: "):
+        resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git"))

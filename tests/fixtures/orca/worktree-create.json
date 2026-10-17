@@ -1,28 +1,28 @@
 {
-  "id": "58f34018-b9ce-48a5-9cc4-fd6a31de6e1b",
+  "id": "dfae68a3-976b-4155-b1fd-3bdb69f9ff3b",
   "ok": true,
   "result": {
     "worktree": {
-      "id": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+      "id": "8df4559a-c5e9-4cb6-9a8d-112c9e21d56a::/orca/workspaces/app/probe-path",
       "identity": {
-        "key": "wt2:local:86fbafff-b66d-4abb-9df6-d4612e93e535",
+        "key": "wt2:local:7acd200f-14fc-4607-b487-617344756b86",
         "executionHostId": "local",
-        "instanceId": "86fbafff-b66d-4abb-9df6-d4612e93e535"
+        "instanceId": "7acd200f-14fc-4607-b487-617344756b86"
       },
-      "instanceId": "86fbafff-b66d-4abb-9df6-d4612e93e535",
-      "repoId": "ed8307dd-6003-4c1f-acff-044b2911cab3",
-      "projectId": "github:kulmin/steward",
+      "instanceId": "7acd200f-14fc-4607-b487-617344756b86",
+      "repoId": "8df4559a-c5e9-4cb6-9a8d-112c9e21d56a",
+      "projectId": "repo:8df4559a-c5e9-4cb6-9a8d-112c9e21d56a",
       "hostId": "local",
-      "projectHostSetupId": "ed8307dd-6003-4c1f-acff-044b2911cab3",
+      "projectHostSetupId": "8df4559a-c5e9-4cb6-9a8d-112c9e21d56a",
       "creatorProvenance": {
         "kind": "host"
       },
-      "path": "/orca/workspaces/steward/s5probe-81fc62",
-      "head": "34fe0bbd6073e13e3827a019cd37b6c519772d50",
-      "branch": "refs/heads/kulmin/s5probe-81fc62",
+      "path": "/orca/workspaces/app/probe-path",
+      "head": "480615a0ca2ee013e0ae23c38d772718335fd755",
+      "branch": "refs/heads/probe-path",
       "isBare": false,
       "isMainWorktree": false,
-      "displayName": "s5probe-81fc62",
+      "displayName": "probe-path",
       "displayNameMode": "fixed",
       "comment": "",
       "linkedIssue": null,
@@ -40,90 +40,36 @@
       "isArchived": false,
       "isUnread": false,
       "isPinned": false,
-      "sortOrder": 1792134795346,
-      "lastActivityAt": 1792134795346,
-      "createdAt": 1792134795346,
+      "sortOrder": 1792264408448,
+      "lastActivityAt": 1792264408448,
+      "createdAt": 1792264408448,
       "cliProvenance": {
         "kind": "created-by-cli",
-        "createdAt": 1792134789813,
-        "callerTerminalHandle": "term_672955f4-a705-4f7a-8f85-9943205539d4"
+        "createdAt": 1792264408126
       },
       "baseRef": "refs/remotes/origin/main",
       "workspaceStatus": "in-progress",
-      "parentWorktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/steward-s5",
+      "parentWorktreeId": null,
       "childWorktreeIds": [],
-      "lineage": {
-        "worktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
-        "worktreeInstanceId": "86fbafff-b66d-4abb-9df6-d4612e93e535",
-        "parentWorktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/steward-s5",
-        "parentWorktreeInstanceId": "d615fbea-1c6a-4205-8498-e261fc71222c",
-        "origin": "cli",
-        "capture": {
-          "source": "env-workspace",
-          "confidence": "inferred"
-        },
-        "createdByTerminalHandle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-        "createdAt": 1792134795346
-      },
-      "workspaceLineage": {
-        "childWorkspaceKey": "worktree:ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
-        "childInstanceId": "86fbafff-b66d-4abb-9df6-d4612e93e535",
-        "parentWorkspaceKey": "worktree:ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/steward-s5",
-        "parentInstanceId": "d615fbea-1c6a-4205-8498-e261fc71222c",
-        "origin": "cli",
-        "capture": {
-          "source": "env-workspace",
-          "confidence": "inferred"
-        },
-        "createdByTerminalHandle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-        "createdAt": 1792134795346
-      },
+      "lineage": null,
+      "workspaceLineage": null,
       "git": {
-        "path": "/orca/workspaces/steward/s5probe-81fc62",
-        "head": "34fe0bbd6073e13e3827a019cd37b6c519772d50",
-        "branch": "refs/heads/kulmin/s5probe-81fc62",
+        "path": "/orca/workspaces/app/probe-path",
+        "head": "480615a0ca2ee013e0ae23c38d772718335fd755",
+        "branch": "refs/heads/probe-path",
         "isBare": false,
         "isMainWorktree": false
       }
     },
-    "lineage": {
-      "worktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
-      "worktreeInstanceId": "86fbafff-b66d-4abb-9df6-d4612e93e535",
-      "parentWorktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/steward-s5",
-      "parentWorktreeInstanceId": "d615fbea-1c6a-4205-8498-e261fc71222c",
-      "origin": "cli",
-      "capture": {
-        "source": "env-workspace",
-        "confidence": "inferred"
-      },
-      "createdByTerminalHandle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-      "createdAt": 1792134795346
-    },
-    "workspaceLineage": {
-      "childWorkspaceKey": "worktree:ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
-      "childInstanceId": "86fbafff-b66d-4abb-9df6-d4612e93e535",
-      "parentWorkspaceKey": "worktree:ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/steward-s5",
-      "parentInstanceId": "d615fbea-1c6a-4205-8498-e261fc71222c",
-      "origin": "cli",
-      "capture": {
-        "source": "env-workspace",
-        "confidence": "inferred"
-      },
-      "createdByTerminalHandle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-      "createdAt": 1792134795346
-    },
+    "lineage": null,
+    "workspaceLineage": null,
     "warnings": [],
-    "localBaseRefUpdateSuggestion": {
-      "baseRef": "origin/main",
-      "localBranch": "main",
-      "behind": 6
-    },
     "catalogVersion": {
-      "epoch": "2068b8eb-5b5f-47b1-b955-2f0122b1dd0b",
-      "sequence": 15101
+      "epoch": "58d996b3-dab2-4a6e-b9c3-f2a8e6814030",
+      "sequence": 3
     }
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "e933c214-0d4f-4b2c-9f1e-0513634a081b"
   }
 }

@@ -4,6 +4,7 @@ import time
 
 import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
+from lanefixtures import git
 
 from steward import doctor
 
@@ -112,3 +113,28 @@ def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
     (contract,) = [check for check in report["checks"] if check["name"] == "orca.contract"]
     assert contract["status"] == status
     assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]
+
+
+def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
+    project, fake_bin, tmp_path, monkeypatch
+):
+    (project / "project.toml").write_text(
+        '[[repos]]\nname = "app"\nslug = "o/app"\n\n[[repos]]\nname = "broken"\nslug = "o/broken"\n'
+    )
+    app, broken = project / "src" / "app", project / "src" / "broken"
+    git("init", "--quiet", str(app), cwd=project)
+    (broken / ".git").mkdir(parents=True)  # a clone that is no git repository, which Orca refuses
+
+    def orca_repos():
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        assert report["ok"]
+        checks = report["checks"]
+        return [(check["status"], check["detail"]) for check in checks if check["name"] == "orca.repo"]
+
+    assert orca_repos() == []  # Orca does not answer
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    (added, refused) = orca_repos()
+    assert added == ("OK", f"{app}, registered now")
+    assert refused[0] == "WARN" and f"Not a valid git repository: {broken}" in refused[1]
+    assert orca_repos()[0] == ("OK", str(app))

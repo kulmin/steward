@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from steward import config, syncthing
+from steward import config, orca, syncthing
 from steward.config import ConfigError
 from steward.project import ProjectError, register
 
@@ -23,7 +23,7 @@ def run(args: argparse.Namespace) -> int:
     root = Path(os.path.expanduser(args.dir or args.project or ".")).resolve()
     try:
         return init(root, dict(os.environ))
-    except (ConfigError, ProjectError, OSError) as error:
+    except (ConfigError, ProjectError, OSError, orca.OrcaError) as error:
         print(f"steward init: {error}", file=sys.stderr)
         return 1
 
@@ -46,8 +46,18 @@ def init(root: Path, environ: dict[str, str]) -> int:
             file.write(config.skeleton())
         print(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}")
     project = config.load(root)
-    if register(root, tuple(repo.slug for repo in project.repos), environ):
+    if register(root, environ):
         print(f"registered: {root}")
     else:
         print(f"ok: {root} is registered")
+    if orca.probe(environ) is not None:  # each clone is a lane-source Orca repo, wherever Orca runs
+        for source in clones(project):
+            added = orca.ensure_repo(environ, source)
+            print(f"registered in Orca: {source}" if added else f"ok: {source} is in Orca")
     return 0
+
+
+def clones(project: config.Config) -> list[Path]:
+    """The `src/<repo>` clones of the project's repos on this machine, the sources of lane worktrees."""
+    sources = [project.root / "src" / repo.name for repo in project.repos]
+    return [source for source in sources if (source / ".git").exists()]

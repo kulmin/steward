@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from steward import environment, lanes, orca
+from steward import environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
 from steward.project import ProjectError, resolve
 
@@ -72,6 +72,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
+    if config and git:
+        check("root.repo", *_root_repo(config.root))
     if needs_orca:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
     else:
@@ -104,6 +106,30 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
     if unchecked:
         return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
     return "OK", "worker-list" + (" and check" if environ is not None else "")
+
+
+def _root_repo(root: Path) -> tuple[str, str]:
+    """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
+    repository of its own with a commit for Orca to check out, no remote, and a `.git` no Syncthing folder
+    syncs, since the repository stays on this machine (§6.3)."""
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+    init = f"run `steward init {root}`"
+    top = git("rev-parse", "--show-toplevel")
+    if Path(top.stdout.strip()) != root:  # none at all, or the working tree of a directory above
+        return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
+    problems = []
+    if git("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        problems.append(f"no commit for Orca to check out; {init}")
+    for remote in git("remote").stdout.split():
+        problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
+    if syncthing.synced(root / ".git"):
+        problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")
+    if problems:
+        return "WARN", "; ".join(problems)
+    return "OK", f"{root} is a local git repository: a commit, no remote, its .git unsynced"
 
 
 def _git_version() -> str | None:

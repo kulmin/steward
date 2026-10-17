@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,8 +12,10 @@ from steward import config, syncthing
 from steward.config import ConfigError
 from steward.project import ProjectError, register
 
-HELP = "create a project root (project.toml, state/, rules/) or register an existing one"
+HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
+# The code repos are their own clones and the state syncs by Syncthing, so the root's repository has neither.
+GITIGNORE = "/src/\n/state/\n"
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -23,14 +26,15 @@ def run(args: argparse.Namespace) -> int:
     root = Path(os.path.expanduser(args.dir or args.project or ".")).resolve()
     try:
         return init(root, dict(os.environ))
-    except (ConfigError, ProjectError, OSError) as error:
+    except (ConfigError, ProjectError, OSError, subprocess.CalledProcessError) as error:
         print(f"steward init: {error}", file=sys.stderr)
         return 1
 
 
 def init(root: Path, environ: dict[str, str]) -> int:
-    # A project root is never a repo (decision 22); its code lives in src/<repo> checkouts.
-    for directory in (root, *root.parents):
+    # A project root holds no code (decision 22): its code lives in src/<repo> checkouts, and its own
+    # repository is the local one below, never a code checkout around it.
+    for directory in root.parents:
         if (directory / ".git").exists():
             raise ProjectError(f"{root} is inside the git working tree at {directory}")
     toml = root / "project.toml"
@@ -46,8 +50,29 @@ def init(root: Path, environ: dict[str, str]) -> int:
             file.write(config.skeleton())
         print(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}")
     project = config.load(root)
+    _repository(root)
     if register(root, tuple(repo.slug for repo in project.repos), environ):
         print(f"registered: {root}")
     else:
         print(f"ok: {root} is registered")
     return 0
+
+
+def _repository(root: Path) -> None:
+    """Make the root a local git repository with a first commit, so Orca has a HEAD to host the coordinator
+    in (decision 22). It tracks only project.toml and rules/, gets no remote, and a root with a commit is
+    left as it is. The commit is steward's own: no identity or signing key on this machine is needed."""
+    git = ["git", "-C", str(root), "-c", "user.name=steward", "-c", "user.email=steward@localhost"]
+    git += ["-c", "commit.gpgsign=false"]
+    if not (root / ".git").exists():
+        subprocess.run([*git, "init", "--quiet"], check=True)
+    head = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD"], capture_output=True)
+    if head.returncode == 0:
+        return
+    ignore = root / ".gitignore"
+    if not ignore.exists():  # a synced root may already have the other machine's
+        ignore.write_text(GITIGNORE)
+    tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
+    subprocess.run([*git, "add", "--", *tracked], check=True)
+    subprocess.run([*git, "commit", "--quiet", "-m", "steward init"], check=True)
+    print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

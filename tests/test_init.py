@@ -17,11 +17,16 @@ def snapshot(*roots):
     return state
 
 
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+
 def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isolated_env):
     root = tmp_path / "project"
     root.mkdir()
     assert steward("init", str(root)).returncode == 0
-    assert sorted(str(path.relative_to(root)) for path in root.rglob("*")) == [
+    assert sorted(str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts) == [
+        ".gitignore",
         "project.toml",
         "rules",
         "state",
@@ -29,6 +34,10 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
         "state/log",
     ]
     assert registered(os.environ) == {root: ()}
+    # The local repository Orca hosts the coordinator in: one commit, no remote, only the config tracked.
+    assert git(root, "rev-list", "--count", "HEAD") == "1\n"
+    assert git(root, "remote") == ""
+    assert git(root, "ls-files").split() == [".gitignore", "project.toml"]
 
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
@@ -55,11 +64,24 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert list(root.iterdir()) == []
     assert registered(os.environ) == {}
 
-    # The other machine's project.toml arrives by sync; init now only registers it.
+    # The other machine's project.toml arrives by sync; init registers it and adds only the local repository.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == {root: ("o/app",)}
-    assert list(root.iterdir()) == [root / "project.toml"]
+    assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "project.toml"]
+
+
+def test_init_gives_an_existing_root_a_repository_that_tracks_only_its_config(tmp_path):
+    # A second machine's root: the synced files have arrived, the other machine's .gitignore among them.
+    root = tmp_path / "project"
+    for path in ("rules/review.md", "state/log/host/1.jsonl", "src/app/main.py", "local/dump.sql"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("x\n")
+    (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    (root / ".gitignore").write_text("/src/\n/state/\n/local/\n")
+    assert steward("init", str(root)).returncode == 0
+    assert git(root, "ls-files").split() == [".gitignore", "project.toml", "rules/review.md"]
+    assert git(root, "status", "--porcelain") == ""  # src/ and state/ are ignored, not merely untracked
 
 
 def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path):

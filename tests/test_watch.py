@@ -830,10 +830,51 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
     assert [lab.kinds(asking).count(kind) for kind in ("lane.ask", "lane.escalation")] == [1, 1]
 
 
-def test_a_lane_started_after_its_runs_worker_list_was_read_is_alive(orca):
-    # `watch lanes` keeps one backend per tick, and a start may record its dispatch while the tick runs.
+def set_dispatch_status(lab, dispatch, status):
+    data = fake_orca(lab)
+    data["dispatches"][dispatch]["status"] = status
+    (lab.orca / "state.json").write_text(json.dumps(data))  # its workers only sleep: no other writer
+
+
+def test_a_worker_list_read_before_a_lanes_dispatch_was_recorded_never_judges_that_lane(orca):
+    # `watch lanes` keeps one backend per tick, so one worker list per Run, and a start may record its
+    # dispatch while the tick runs. Orca lists the dispatch during `worker-start`, not `dispatched` yet (#27).
     lab = orca
     lab.set_behaviour("exec sleep 60")
+    running, starting = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    record = lanes.record(lab.root, starting, os.environ)
+    lanes.update_record(lab.root, starting, os.environ, dispatch=None)  # still in `worker-start`
+    set_dispatch_status(lab, record["dispatch"], "pending")
     backend = OrcaBackend(lab.root, os.environ)
-    assert backend.alive(lab.started("--kind", "investigate"))
-    assert backend.alive(lab.started("--kind", "investigate"))
+    assert backend.alive(running)  # the tick reads the Run's worker list
+    lanes.update_record(lab.root, starting, os.environ, dispatch=record["dispatch"])  # recorded on its return
+    set_dispatch_status(lab, record["dispatch"], "dispatched")
+    assert backend.alive(starting)
+
+
+def test_watch_lanes_reports_a_starting_lane_dead_only_on_a_second_read_and_never_keeps_it_dead(orca):
+    lab = orca
+    lab.set_behaviour("exec sleep 60")  # no heartbeat: the lane stays starting
+    lane = lab.started("--kind", "investigate")
+    dispatch = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    set_dispatch_status(lab, dispatch, "pending")  # as Orca may list a new worker for a moment
+    watch._tick_lanes(lab.root, dict(os.environ))
+    set_dispatch_status(lab, dispatch, "dispatched")
+    watch._tick_lanes(lab.root, dict(os.environ))
+    assert logged(lab.root, "lane.dead") == []
+
+    stop = ["orca-ide", "orchestration", "worker-stop", "--dispatch", dispatch, "--json"]
+    assert subprocess.run(stop, capture_output=True).returncode == 0
+    watch._tick_lanes(lab.root, dict(os.environ))
+    assert logged(lab.root, "lane.dead") == []
+    watch._tick_lanes(lab.root, dict(os.environ))  # a lane that died is still DEAD, on the second read
+    assert [event["data"]["text"] for event in logged(lab.root, "lane.dead")] == [
+        "its Orca worker no longer runs (starting)"
+    ]
+
+    # A lane taken for dead that beats again shows as running, as the DEAD left nothing behind.
+    set_dispatch_status(lab, dispatch, "dispatched")
+    beat = steward("lane", "heartbeat", "--phase", "working", env=lab.lane_env(lane))
+    assert beat.returncode == 0, beat.stderr
+    watch._tick_lanes(lab.root, dict(os.environ))
+    assert lab.status(lane) == "running" and len(logged(lab.root, "lane.dead")) == 1

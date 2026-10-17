@@ -475,7 +475,8 @@ and never repeats an unchanged state:
   the copy `expect add` wrote to this host's machine-local monitor state, never a command it finds in the
   log or the cache, which a Codex lane may write.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
-  minutes, `DEAD` when its supervisor or its Orca worker no longer runs, and `UNPUSHED` once per head when
+  minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
+  record named it, and for a lane still starting on two ticks in a row), and `UNPUSHED` once per head when
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
   reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
   again there, so a heartbeat that lands meanwhile counts as the sign of life it is. `DEAD`, `UNPUSHED` and

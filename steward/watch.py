@@ -34,6 +34,7 @@ INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
+_GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 
 
 @dataclass(frozen=True)
@@ -246,13 +247,14 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             record = lanes.record(root, state.id, environ)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running")  # not settled since the snapshot
-            if live and launched and not backend.alive(state.id):
-                if "lane.dead" not in since:
-                    gone = (
-                        "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
-                    )
-                    write("lane.dead", f"{gone} ({current.status})")
-            elif live and quiet >= STALL and "lane.stall" not in since:
+            gone = live and launched and not backend.alive(state.id)
+            # A lane still starting is DEAD only once a later tick finds it gone again (#27).
+            judged = gone and (current.status != "starting" or state.id in _GONE)
+            (_GONE.add if gone else _GONE.discard)(state.id)
+            if judged and "lane.dead" not in since:
+                what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
+                write("lane.dead", f"{what} ({current.status})")
+            elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 phase = current.phase or "-"
                 write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
     if record is not None:

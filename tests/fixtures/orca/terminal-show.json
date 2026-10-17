@@ -1,0 +1,30 @@
+{
+  "id": "4b0c6f1e-2d57-4a43-9e0b-7c1f3f0d9a21",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+      "ptyId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62@@cvVFZP13",
+      "incarnationId": "f9cc3c94-765c-4a91-9e43-6e1ae4cf4ae1",
+      "orphaned": false,
+      "worktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+      "worktreePath": "/orca/workspaces/steward/s5probe-81fc62",
+      "branch": "refs/heads/kulmin/s5probe",
+      "tabId": "d5598e8c-4c99-49a4-9da2-966927891c8d",
+      "leafId": "48f5a76a-d975-4285-8a88-95bb18cfd94d",
+      "title": "s5probe worker",
+      "connected": true,
+      "writable": true,
+      "lastOutputAt": 1792233043434,
+      "preview": "> ",
+      "executionHostId": "local",
+      "agentIdentity": "claude",
+      "paneRuntimeId": 1,
+      "rendererGraphEpoch": 0,
+      "agentWait": null
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

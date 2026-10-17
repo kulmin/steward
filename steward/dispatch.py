@@ -76,9 +76,9 @@ class DispatchBackend(abc.ABC):
         """Answer a lane's ask; returns the reply id."""
 
     @abc.abstractmethod
-    def inbox(self) -> None:
+    def inbox(self, wait: float = 0.0) -> None:
         """Bring the lane reports that reached the coordinator into the log, where `steward inbox` reads
-        them."""
+        them; with `wait`, waiting up to that many seconds for one where the backend can."""
 
     @abc.abstractmethod
     def report(self, lane: str, kind: str, data: dict) -> str:

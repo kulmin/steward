@@ -68,7 +68,7 @@ def run(args: argparse.Namespace) -> int:
             for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
                 acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
-        deliver(root, environ, actor="root")
+        deliver(root, environ, actor="root", pull=not _watched(root, environ))
         connection = cache.refresh(root, environ)
         try:
             pending = _deliveries(root, connection, pending=True)
@@ -94,15 +94,21 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def deliver(root: Path, environ: Mapping[str, str], *, actor: str) -> None:
-    """Pull the backend's mailbox into the log, then group the entries no delivery holds into deliveries.
-    Under the inbox lock, so a watcher and a drain never deliver one entry twice."""
-    with watch.locked(cache.monitors_dir(root, environ) / "inbox.deliver.lock"):
-        chosen, _ = environment.backend(config.load(root).backend, environ)
-        try:
-            lanecmd.BACKENDS[chosen](root, environ).inbox()
-        except Refused as error:  # what the log holds is still delivered
-            print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
+def deliver(
+    root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, wait: float = 0.0
+) -> None:
+    """Pull the backend's mailbox into the log (waiting up to `wait` for a report), then group the entries no
+    delivery holds into deliveries. Each step under its own lock, so two pulls never log one message twice and
+    a watcher and a drain never deliver one entry twice, and a drain never waits for a watcher's pull."""
+    directory = cache.monitors_dir(root, environ)
+    if pull:
+        with watch.locked(directory / "inbox.pull.lock"):
+            chosen, _ = environment.backend(config.load(root).backend, environ)
+            try:
+                lanecmd.BACKENDS[chosen](root, environ).inbox(wait)
+            except Refused as error:  # what the log holds is still delivered
+                print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
+    with watch.locked(directory / "inbox.deliver.lock"):
         connection = cache.refresh(root, environ)
         try:
             delivered = _deliveries(root, connection, pending=False)
@@ -189,6 +195,13 @@ def _text(root: Path, value: object) -> str:
     return plain.text_of(root, value).strip()
 
 
+def _watched(root: Path, environ: Mapping[str, str]) -> bool:
+    """Whether this host's inbox watcher runs, which holds its lock while it runs: the mailbox's one consumer
+    then, as a drain's pull would acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`)."""
+    with watch.locked(cache.monitors_dir(root, environ) / "inbox.lock", wait=False) as alone:
+        return not alone
+
+
 def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
     """Phase 1 has no lease (DESIGN §2): one inbox watcher per project, so none while the log shows one on
     another host that never stopped. This host's is the watcher lock."""
@@ -215,6 +228,6 @@ def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
 watch.WATCHERS["inbox"] = watch.Watcher(
     "DELIVERY lines for lane reports on either backend; read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY"},
-    lambda root, environ: deliver(root, environ, actor="monitor:inbox"),
+    lambda root, environ, wait: deliver(root, environ, actor="monitor:inbox", wait=wait),
     _refuse,
 )

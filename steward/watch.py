@@ -39,7 +39,8 @@ UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 class Watcher:
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
-    tick: Callable[[Path, dict[str, str]], None]  # write the events of what changed
+    # Write the events of what changed, waiting for a change up to the given seconds if it can.
+    tick: Callable[[Path, dict[str, str], float], None]
     # Why the watcher must not start, or None.
     refuse: Callable[[Path, dict[str, str]], str | None] | None = None
 
@@ -125,14 +126,15 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         try:
             print(f"START {name} {monitor['last_event'] or '-'}", flush=True)
             while not stops:
+                started = time.monotonic()
                 try:
-                    watcher.tick(root, environ)
+                    watcher.tick(root, environ, interval)
                 except ERRORS as error:  # the next tick tries again; stderr stays visible
                     print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
                 _emit(root, environ, watcher, actor, monitor, file)
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
-                deadline = time.monotonic() + interval
+                deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
                 while not stops and time.monotonic() < deadline:
                     time.sleep(min(0.1, interval))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
@@ -301,5 +303,5 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
 WATCHERS["lanes"] = Watcher(
     "STALL, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
     {"lane.stall": "STALL", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
-    _tick_lanes,
+    lambda root, environ, _: _tick_lanes(root, environ),
 )

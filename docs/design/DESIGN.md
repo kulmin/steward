@@ -354,8 +354,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   reply or message. The coordinator's inbox acknowledges an Orca batch only once every message in it is
   logged, so its own acknowledgements, not Orca's, decide what is processed; a message of a lane whose
   `lane.dispatched` is not written yet (`worker-start` has not returned) holds its batch, which Orca replays
-  at the next pull. A message whose text holds a secret-shaped string is logged with the refusal in its
-  place, so it can never stall the inbox. The sender holds the lane lock from its
+  at the next pull. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  message") while neither a waiter nor an unacknowledged batch holds the Run's mailbox, so `watch inbox` keeps
+  one there and is its only consumer: its pull is a consuming `check --wait` of up to its interval,
+  which returns once it logged a new batch and leaves it for the next pull to acknowledge as that one starts
+  waiting, and `inbox drain` leaves the pull to the watcher while one runs on this host. A message whose text
+  holds a secret-shaped string is logged with the refusal in its place, so it can never stall the inbox. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before
@@ -431,7 +435,8 @@ and never repeats an unchanged state:
   Claude Monitors are re-armed on expiry. A watcher killed between printing a line and saving its cursor
   prints that one line again when re-armed, with the same subject; a SIGTERM or SIGINT stops it between
   ticks, so a stop repeats nothing.
-- Stderr stays visible, and a tick that fails is retried on the next.
+- Stderr stays visible, and a tick that fails is retried on the next. Ticks start an interval apart
+  (`--interval`, 10 s), and a tick may wait for a change within its interval (the Orca inbox).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
 - A second copy of a watcher for the project on the same host refuses to start.

@@ -239,15 +239,21 @@ class OrcaBackend(DispatchBackend):
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
-    def inbox(self) -> None:
+    def inbox(self, wait: float = 0.0) -> None:
         """Pull the coordinator's mailbox into the log, a batch at a time. Orca replays a batch until it is
         acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
         as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
-        not written yet holds its batch for a later pull, so it is never logged without its lane."""
+        not written yet holds its batch for a later pull, so it is never logged without its lane.
+
+        Orca nudges the coordinator's terminal for a message while neither a waiter nor an unacknowledged
+        batch holds the mailbox, so the inbox watcher's pull (`wait`) keeps one there: it waits for the next
+        batch, and returns once it logged a new one, which the next pull acknowledges as it starts waiting."""
         ack = None
         while True:
-            delivery, messages = self._orca(orca.check, ack=ack)
+            delivery, messages, replayed = self._orca(orca.check, ack=ack, wait=wait)
             if delivery is None or not all(self._log(message) for message in messages):
+                return
+            if wait and not replayed:
                 return
             ack = delivery
 
@@ -414,7 +420,7 @@ class OrcaBackend(DispatchBackend):
         """The lane's mailbox batch; a reply already printed (by `lane ask`) is acked but not shown again.
         A message no event records yet (sent with `orca-ide` directly) is written as its event."""
         state = self._lane(lane)
-        self._delivery, messages = self._orca(orca.check, terminal=state.terminal)
+        self._delivery, messages, _ = self._orca(orca.check, terminal=state.terminal)
         unread = []
         for message in messages:
             data = {"text": message.body, "message": message.id}

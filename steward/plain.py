@@ -190,7 +190,7 @@ class PlainBackend(DispatchBackend):
     def reply(self, lane: str, ask: str, text: str) -> str:
         return self._deliver(lane, "lane.reply", {"ask": ask, "text": text})
 
-    def inbox(self) -> None:
+    def inbox(self, wait: float = 0.0) -> None:
         """A plain lane's reports are events already."""
 
     def report(self, lane: str, kind: str, data: dict) -> str:

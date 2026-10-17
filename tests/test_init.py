@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
+from lanefixtures import git
 
 from steward import syncthing
 from steward.project import registered
@@ -16,10 +17,6 @@ def snapshot(*roots):
         for path in [root, *root.rglob("*")] if root.exists() else []:
             state[path] = (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
     return state
-
-
-def git(root, *args):
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
 
 
 def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isolated_env):
@@ -36,10 +33,10 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     ]
     assert registered(os.environ) == {root: ()}
     # The local repository Orca hosts the coordinator in: one commit, no remote, only the config tracked.
-    assert git(root, "rev-list", "--count", "HEAD") == "1\n"
-    assert git(root, "remote") == ""
-    assert git(root, "ls-files").split() == [".gitignore", "project.toml"]
-    assert git(root, "check-ignore", "src/app", "state/log").split() == ["src/app", "state/log"]
+    assert git("rev-list", "--count", "HEAD", cwd=root) == "1"
+    assert git("remote", cwd=root) == ""
+    assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml"]
+    assert git("check-ignore", "src/app", "state/log", cwd=root).split() == ["src/app", "state/log"]
 
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
@@ -94,8 +91,8 @@ def test_init_gives_an_existing_root_a_repository_that_tracks_only_its_config(tm
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     (root / ".gitignore").write_text("/src/\n/state/\n/local/\n")
     assert steward("init", str(root)).returncode == 0
-    assert git(root, "ls-files").split() == [".gitignore", "project.toml", "rules/review.md"]
-    assert git(root, "status", "--porcelain") == ""  # src/ and state/ are ignored, not merely untracked
+    assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml", "rules/review.md"]
+    assert git("status", "--porcelain", cwd=root) == ""  # src/ and state/ are ignored, not merely untracked
 
 
 def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path):

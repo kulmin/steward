@@ -1,11 +1,11 @@
 import json
 import os
 import shutil
-import subprocess
 import time
 
 import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
+from lanefixtures import GIT_ENV, git
 
 from steward import doctor
 
@@ -116,30 +116,30 @@ def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
     assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]
 
 
-def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_path):
+def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_path, monkeypatch):
     def root_repo():
         report = doctor.diagnose(str(project), dict(os.environ), project)
         (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
         return check["status"], check["detail"]
 
     assert root_repo()[0] == "OK"
-    git = ["git", "-C", str(project)]
-    subprocess.run([*git, "remote", "add", "origin", "git@github.com:o/r"], check=True)
+    git("remote", "add", "origin", "git@github.com:o/r", cwd=project)
     status, detail = root_repo()
     assert status == "WARN" and f"`git -C {project} remote remove origin`" in detail
-    subprocess.run([*git, "remote", "remove", "origin"], check=True)
+    git("remote", "remove", "origin", cwd=project)
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
     assert status == "WARN" and f"may sync {project / '.git'}" in detail
     shutil.rmtree(project / ".git")
-    subprocess.run([*git, "init", "--quiet"], check=True)
+    git("init", "--quiet", cwd=project)
     status, detail = root_repo()
     assert status == "WARN" and "no commit" in detail and f"`steward init {project}`" in detail
     # The working tree of a repository above the root is not one Orca can host the coordinator in.
     shutil.rmtree(project / ".git")
-    parent = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run([*parent, "init", "--quiet"], check=True)
-    subprocess.run([*parent, "commit", "--quiet", "--allow-empty", "-m", "a commit"], check=True)
+    git("init", "--quiet", cwd=tmp_path)
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init {project}`" in detail
 

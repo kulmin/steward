@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from steward import environment, lanes, orca, syncthing
+from steward import dispatch, environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
 from steward.project import ProjectError, resolve
 
@@ -114,18 +114,14 @@ def _root_repo(root: Path) -> tuple[str, str]:
     """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
     repository of its own with a commit for Orca to check out, no remote, and a `.git` no Syncthing folder
     syncs, since the repository stays on this machine (§6.3)."""
-
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-
     init = f"run `steward init {root}`"
-    top = git("rev-parse", "--show-toplevel")
-    if Path(top.stdout.strip()) != root:  # none at all, or the working tree of a directory above
+    top = dispatch.git("rev-parse", "--show-toplevel", cwd=root, check=False)
+    if Path(top) != root:  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     problems = []
-    if git("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+    if not dispatch.has_ref(root, "HEAD"):
         problems.append(f"no commit for Orca to check out; {init}")
-    for remote in git("remote").stdout.split():
+    for remote in dispatch.git("remote", cwd=root, check=False).split():
         problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")

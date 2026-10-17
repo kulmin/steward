@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 from pathlib import Path
 
-from steward import config, orca, syncthing
+from steward import config, dispatch, orca, syncthing
 from steward.config import ConfigError
 from steward.project import ProjectError, register
 
@@ -26,7 +25,7 @@ def run(args: argparse.Namespace) -> int:
     root = Path(os.path.expanduser(args.dir or args.project or ".")).resolve()
     try:
         return init(root, dict(os.environ))
-    except (ConfigError, ProjectError, OSError, subprocess.CalledProcessError, orca.OrcaError) as error:
+    except (ConfigError, ProjectError, OSError, dispatch.Refused, orca.OrcaError) as error:
         print(f"steward init: {error}", file=sys.stderr)
         return 1
 
@@ -64,17 +63,14 @@ def _repository(root: Path) -> None:
     """Make the root a local git repository with a first commit, so Orca has a HEAD to host the coordinator
     in (decision 22). It tracks only project.toml and rules/, gets no remote, and a root with a commit is
     left as it is. The commit is steward's own: no identity or signing key on this machine is needed."""
-    git = ["git", "-C", str(root), "-c", "user.name=steward", "-c", "user.email=steward@localhost"]
-    git += ["-c", "commit.gpgsign=false"]
-    if not (root / ".git").exists():
-        subprocess.run([*git, "init", "--quiet"], check=True)
-    head = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD"], capture_output=True)
-    if head.returncode == 0:
+    if dispatch.has_ref(root, "HEAD"):
         return
+    dispatch.git("init", "--quiet", cwd=root)
     ignore = root / ".gitignore"
     if not ignore.exists():  # a synced root may already have the other machine's
         ignore.write_text(GITIGNORE)
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
-    subprocess.run([*git, "add", "--", *tracked], check=True)
-    subprocess.run([*git, "commit", "--quiet", "-m", "steward init"], check=True)
+    dispatch.git("add", "--", *tracked, cwd=root)
+    identity = ("-c", "user.name=steward", "-c", "user.email=steward@localhost", "-c", "commit.gpgsign=false")
+    dispatch.git(*identity, "commit", "--quiet", "-m", "steward init", cwd=root)
     print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import ORCA_FAKES, steward, write_script
+from helpers import ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
 from steward import blobs, clock, dispatch, lanes
@@ -125,7 +125,7 @@ def test_an_orca_lane_round_trip(lab):
     assert call["cwd"] == worktree and not [name for name in call["env"] if name.startswith("STEWARD_")]
     started = data_of(lab, lane, "lane.started")
     assert call["stdin"] == blobs.get(lab.root, started["brief"]).decode()
-    positions = [call["stdin"].index(part) for part in (dispatch.CONTRACT, "Build the thing.\n", RULE)]
+    positions = [call["stdin"].index(part) for part in (skill("steward-lane"), "Build the thing.\n", RULE)]
     assert call["stdin"].startswith(f"# Steward lane {lane}\n") and positions == sorted(positions)
 
 

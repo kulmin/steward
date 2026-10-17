@@ -283,9 +283,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     preamble = dispatch.preamble(
         project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
     )
-    brief = blobs.put(
-        root, dispatch.compose(preamble, dispatch.CONTRACT, spec, *(text for _, text in rules)).encode()
-    )
+    parts = (preamble, dispatch.contract(args.kind), spec, *(text for _, text in rules))
+    brief = blobs.put(root, dispatch.compose(*parts).encode())
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     launch = {
         "backend": chosen,

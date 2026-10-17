@@ -350,23 +350,10 @@ def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
     return found
 
 
-CONTRACT = """\
-## Lane contract (interim)
-
-You are a steward lane: an agent working alone, without a terminal anyone watches. Talk to the coordinator
-only through `steward lane …`; the project and the lane come from the environment, so these take no other
-flags.
-
-- At each checkpoint, run `steward lane heartbeat --phase <word>` (for example investigating, implementing,
-  testing) and then `steward lane check`, which prints the coordinator's replies and messages; act on them.
-- When a decision is not yours to make, run `steward lane ask --question "<question>" [--options a,b]`. It
-  prints the ask id first, then waits briefly: exit 0 means the reply follows the id; exit 3 means no reply
-  yet. Then go on with other work and run `steward lane ask --resume <id>` later, or end your turn: the reply
-  reaches you when it lands.
-- When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
-- Commit and push as you go, and never force-push.
-- Finish with exactly one `steward lane done --outcome succeeded|failed --body "<what you did, what you found,
-  what is left>"`."""
+def contract(kind: str) -> str:
+    """The lane contract (DESIGN §1): the steward-lane skill, and for a gate the steward-gate skill too."""
+    names = ("steward-lane", "steward-gate") if kind == "gate" else ("steward-lane",)
+    return "\n\n".join((CHECKOUT / "skills" / name / "SKILL.md").read_text() for name in names)
 
 
 def preamble(

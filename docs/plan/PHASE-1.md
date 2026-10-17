@@ -6,7 +6,7 @@ lane reports back, watchers notice what happened, and the owner can see it in a 
 secrets, MCP rendering, the GitHub watcher and the check runner follow in phase 1b (DESIGN §9).
 
 **How every slice is built.** Each slice has one issue in the `phase-1` milestone and ships as one PR that
-`Closes` it. An author lane writes it, a fresh gate lane runs `/code-review high <PR> --comment` on the exact
+`Closes` it. An author lane writes it, a fresh gate lane runs `/code-review high <PR>` on the exact
 head, and the coordinator merges once the gate is clean and CI is green. Lanes are dispatched by hand
 through Orca until S6 has merged, because before then nothing delivers a plain lane's worker_done to the
 coordinator; from S7 on they are dispatched with `steward lane start` and read with `steward watch inbox`.
@@ -398,7 +398,7 @@ intervals, kill and re-arm.
   project rules appended to your brief", with no project's rule as an example (the worked example stays in
   DESIGN §1 and the S4 test fixture), the brief template), `steward-lane` (the worker contract, which replaces S4's interim text, including the six
   test-worth criteria for every test an author adds or touches), `steward-gate` (a fresh independent worker,
-  `/code-review high <PR> --comment` on the exact head, Codex `$code-review`, mutation that asks for a new
+  `/code-review high <PR>` on the exact head, Codex `$code-review`, one paced verdict review, mutation that asks for a new
   test only when a surviving mutant changes behaviour that matters and notes detail-level or equivalent
   survivors in one line, REAL vs THEORETICAL, reply and resolve every thread, the circuit breaker) and
   `steward-merge` (the merge-readiness list, squash with `--match-head-commit`, no stacks, cancel red runs).
@@ -460,4 +460,3 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - S6: `lane stop` and `lane retire` leave the lane's expectations open; close them.
 - S6: the log does not authenticate `lane.message` and `lane.reply`, so a Codex lane can prompt any lane, including a Claude one (DESIGN Known limits); decide on authenticated delivery.
 - S6: `watch expectations` runs every check on every tick, one after another; throttle each (for example to once a minute) so a slow one does not delay the others.
-- S7: `dontAsk` denies `Skill`, which the default tool list omits, so after S7 a Claude lane cannot load `steward-lane` and a gate cannot run `/code-review`; add `Skill` to those lane kinds' lists (or inject the skill content) and cover the post-S7 gate path.

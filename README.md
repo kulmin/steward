@@ -12,9 +12,10 @@ Steward needs Python 3.11 or later and nothing else at runtime.
 git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Projects/steward/src/steward/install
 ```
 
-`install` is idempotent: it links `~/.local/bin/steward` to `bin/steward` in this checkout and refuses, changing
-nothing, when that path exists and is not a symlink. It then runs `steward init ~/Projects/steward`, which
-creates or registers the project root, and ends with `steward doctor --project ~/Projects/steward`, whose
+`install` is idempotent: it links `~/.local/bin/steward` to `bin/steward` in this checkout, links each skill in
+`skills/` into `~/.agents/skills` (which Codex reads) and from `~/.claude/skills` into that, and refuses,
+changing nothing more, when one of those paths exists and is not a symlink. It then runs
+`steward init ~/Projects/steward`, which creates or registers the project root, and ends with `steward doctor --project ~/Projects/steward`, whose
 exit code it returns. Update with `git pull` followed by `install`.
 
 ## Development

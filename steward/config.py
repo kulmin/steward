@@ -13,7 +13,11 @@ LANE_KINDS = ("author", "gate", "accept", "investigate")
 BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
-DEFAULT_ALLOWED_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep")
+# A gate runs `/code-review` through the Skill tool, which `dontAsk` denies unless it is listed.
+DEFAULT_ALLOWED_TOOLS = {
+    kind: ("Bash", "Read", "Edit", "Write", "Glob", "Grep") + (("Skill",) if kind == "gate" else ())
+    for kind in LANE_KINDS
+}
 DEFAULT_DUE = {"author": "4h", "gate": "1h", "accept": "2h", "investigate": "2h"}
 # Seconds `lane ask` waits for a reply, below each agent's default tool timeout (DESIGN §2).
 DEFAULT_ASK_WAIT = {"claude": 90, "codex": 5}
@@ -192,7 +196,7 @@ def load(root: Path) -> Config:
         codex_model=plain.get("codex_model", str, ""),
         codex_effort=plain.get("codex_effort", str, DEFAULT_CODEX_EFFORT),
         ask_wait=ask_wait,
-        allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS) for kind in LANE_KINDS},
+        allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
@@ -208,9 +212,9 @@ def local_timezone() -> str:
 
 def skeleton() -> str:
     """The `project.toml` that `steward init` writes; every value is the default spelled out."""
-    tools = ", ".join(f'"{tool}"' for tool in DEFAULT_ALLOWED_TOOLS)
+    tools = {kind: ", ".join(f'"{tool}"' for tool in DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS}
     per_kind = {
-        "allowed_tools": "".join(f"{kind} = [{tools}]\n" for kind in LANE_KINDS),
+        "allowed_tools": "".join(f"{kind} = [{tools[kind]}]\n" for kind in LANE_KINDS),
         "rules": "".join(f"{kind} = []\n" for kind in LANE_KINDS),
         "due": "".join(f'{kind} = "{DEFAULT_DUE[kind]}"\n' for kind in LANE_KINDS),
     }

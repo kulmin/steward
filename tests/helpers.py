@@ -14,6 +14,11 @@ ORCA_FAKES = {
 }
 
 
+def skill(name):
+    """A skill's SKILL.md as the checkout holds it."""
+    return (CHECKOUT / "skills" / name / "SKILL.md").read_text()
+
+
 def write_script(path, body):
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)

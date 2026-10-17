@@ -3,7 +3,8 @@
 It listens on 127.0.0.1 only, answers GET alone, and reads the cache through a `mode=ro` connection, so no
 page can write. Pages are rendered on the server with one inline stylesheet and show what `steward now` and
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
-reloads itself when `/api/version`, the bytes of log the cache has ingested and its watchers' state, changes.
+reloads itself when its `/api/version` changes: the bytes of log the cache has ingested and, for the pages
+that show them, its watchers' state.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ LANE_GROUPS = {
     "Retired": ("retired",),
 }
 LOG_FILTERS = ("host", "actor", "kind", "subject", "since")
+WATCHER_PAGES = ("/", "/monitors")  # the pages that show watcher state, so reload on a watcher's beat
 
 STYLE = """
 :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b70; --line: #e2e2e0;
@@ -63,7 +65,8 @@ SCRIPT = """
 const seen = document.documentElement.dataset.version;
 setInterval(async () => {
   try {
-    const response = await fetch("/api/version", {cache: "no-store"});
+    const page = encodeURIComponent(location.pathname);
+    const response = await fetch("/api/version?page=" + page, {cache: "no-store"});
     if ((await response.json()).version !== seen) location.reload();
   } catch (error) {}
 }, 5000);
@@ -109,17 +112,18 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
     return Html(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
 
 
-def _version(connection: sqlite3.Connection) -> str:
-    """What changes whenever the cache does: the bytes of log ingested and this host's watcher files."""
+def _version(connection: sqlite3.Connection, page: str) -> str:
+    """What changes whenever what `page` shows does: the bytes of log ingested and, if it shows them, this
+    host's watcher files (every watcher tick saves a new beat, so another page would reload on each)."""
     offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
+    if page not in WATCHER_PAGES:
+        return str(offsets)
     watchers = json.dumps([tuple(row) for row in connection.execute("SELECT * FROM monitors ORDER BY name")])
     return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
 
 
 class Viewer(http.server.ThreadingHTTPServer):
     """The viewer of one project: its pages read the cache, never the logs, and never write."""
-
-    daemon_threads = True
 
     def __init__(self, root: Path, environ: Mapping[str, str], port: int):
         self.root, self.environ = root, environ
@@ -163,10 +167,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         status = 200
         try:
             with contextlib.closing(self.server.connect()) as connection:
-                version = _version(connection)
                 if url.path == "/api/version":
+                    version = _version(connection, query.get("page", ""))
                     self._send(200, "application/json", json.dumps({"version": version}).encode())
                     return
+                version = _version(connection, url.path)
                 try:
                     title, body = self._page(connection, url.path, query)
                 except NotFound:

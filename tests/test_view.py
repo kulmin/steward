@@ -152,28 +152,31 @@ def test_times_are_shown_in_the_projects_time_zone(project, serve):
     assert "early note" not in body and "lane.heartbeat" not in body
 
 
-def version(viewer):
-    status, _, body = fetch(viewer, "/api/version")
+def version(viewer, page):
+    status, _, body = fetch(viewer, f"/api/version?page={page}")
     assert status == 200
     return json.loads(body)["version"]
 
 
 def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(project, serve):
     viewer = serve()
-    before = version(viewer)
-    assert f'data-version="{before}"' in fetch(viewer, "/")[2]  # what a page compares the next poll with
+    pages = ("/", "/monitors", "/log")
+    before = {page: version(viewer, page) for page in pages}
+    for page in pages:  # what a page compares the next poll with
+        assert f'data-version="{before[page]}"' in fetch(viewer, page)[2]
     events.append(project, "note", actor="root", data={"text": "new"}, environ=os.environ)
     cache.refresh(project, os.environ).close()
-    assert version(viewer) != before
-    # A watcher's beat changes the Monitors page without a byte of log.
+    assert all(version(viewer, page) != before[page] for page in pages)
+    # A watcher's beat changes the pages that show watchers without a byte of log, and only those.
     watcher = cache.monitors_dir(project, os.environ) / "lanes.json"
     watcher.parent.mkdir(parents=True)
     versions = []
     for beat in ("2026-10-17T00:00:00Z", T0):
         watcher.write_text(json.dumps({"host": "h", "pid": 1, "last_beat": beat}))
         cache.refresh(project, os.environ).close()
-        versions.append(version(viewer))
-    assert versions[0] != versions[1]
+        versions.append({page: version(viewer, page) for page in pages})
+    assert versions[0]["/"] != versions[1]["/"] and versions[0]["/monitors"] != versions[1]["/monitors"]
+    assert versions[0]["/log"] == versions[1]["/log"]
 
 
 def test_steward_view_prints_its_url_and_serves_until_interrupted(project):

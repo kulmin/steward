@@ -29,9 +29,10 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    step 8. Let it finish before you change any file in the worktree: it reads the worktree, so a mutant left
    in place becomes a finding about code that is not in the PR.
 3. **Mutate, not read.** For each fix and each behaviour the PR claims, delete or break the code in the
-   worktree and name the test that fails; restore it before the next mutant, and leave the worktree clean.
-   A surviving mutant needs a new test only when it changes behaviour under test-worth criterion 1 (lane
-   contract above), and the test you ask for is the one at the cheapest layer that meets all six criteria.
+   worktree and name the test that fails; restore it before the next mutant. Leave the worktree clean
+   through step 9, with no mutant and no scratch file in it. A surviving mutant needs a new test only when it
+   changes behaviour under test-worth criterion 1 (lane contract above), and the test you ask for is the one
+   at the cheapest layer that meets all six criteria.
    When no such test exists (for example, only a costly end-to-end test would kill it), or the survivor is
    detail-level or equivalent, it gets a one-line note in the summary, never a pinning test and never a
    REAL finding.
@@ -56,15 +57,17 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    and only the owner defers one. A REAL finding names its class, not just the line: look for the other
    instances and list them, so the author fixes the class in one round. "every valid finding from now on,
    we have no time pressure anymore"
-8. **Post the verdict** as one pull-request review, which is one write:
-   `gh api repos/<owner>/<repo>/pulls/<N>/reviews --input review.json`, with `commit_id` the head,
-   `event` `COMMENT`, the verdict as `body` and no `comments`. Every finding goes in the body with its file
-   and line: an inline comment opens a thread that blocks the merge until someone resolves it, even under
-   a CLEAN verdict, and one on a line outside the diff makes GitHub refuse the whole review. The body keeps
-   this form, so `steward-merge` can find it and the owner can check every ruling:
+8. **Post the verdict** as one pull-request review, which is one write: `commit_id` the head, `event`
+   `COMMENT`, the verdict as `body` and no `comments`. Every finding goes in the body with its file and line:
+   an inline comment opens a thread that blocks the merge until someone resolves it, even under a CLEAN
+   verdict, and one on a line outside the diff makes GitHub refuse the whole review. The body goes in on
+   stdin, never through a file in the worktree, which `steward lane retire` would then refuse to remove. It
+   keeps this form, with `<sha>` the full 40-character head SHA, so `steward-merge` can find it and the owner
+   can check every ruling:
 
-   ```markdown
-   Gate verdict for <full 40-character head SHA>: CLEAN   (or: CHANGES REQUESTED)
+   ```sh
+   gh api repos/<owner>/<repo>/pulls/<N>/reviews -f commit_id=<sha> -f event=COMMENT -F body=@- <<'EOF'
+   Gate verdict for <sha>: CLEAN   (or: CHANGES REQUESTED)
 
    ## REAL
    - <file>:<line>: <the input or rule it breaks, its class and every instance>   (or: None.)
@@ -74,6 +77,7 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 
    ## Evidence
    <each mutant and the test that killed it; one-line survivor notes; simplicity and test-worth results>
+   EOF
    ```
 9. **Report** with one `steward lane done` whose body gives the verdict, the head SHA and the review's
    link.

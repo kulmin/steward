@@ -50,7 +50,7 @@ def test_a_skill_names_orca_only_in_an_orca_paragraph_and_no_project_term(path):
             assert not ORCA.search(paragraph), paragraph
 
 
-# The merge skill's own snippets, run against a fake gh and git that serve one PR.
+# The skills' own snippets, run against a fake gh and git that serve one PR.
 FAKES = {
     "gh": """#!/bin/sh
 case "$1 $2" in
@@ -70,15 +70,16 @@ VALUES = {"N": "18", "owner": "o", "repo": "r", "headRefOid": HEAD, "sha": HEAD,
           "base": "main", "base-sha": BASE, "record": "record.md", "title": TITLE}  # fmt: skip
 
 
-def run_merge_snippet(tmp_path, containing, **env):
-    blocks = SHELL.findall((SKILLS / "steward-merge" / "SKILL.md").read_text())
+def run_snippet(tmp_path, skill, containing, fakes=FAKES, cwd=None, **env):
+    blocks = SHELL.findall((SKILLS / skill / "SKILL.md").read_text())
     (block,) = [block for block in blocks if containing in block]
-    script = re.sub(r"<([a-zA-Z-]+)>", lambda m: VALUES[m[1]], textwrap.dedent(block))
-    for name, body in FAKES.items():
+    script = re.sub(r"<([a-zA-Z-]+)>", lambda m: VALUES.get(m[1], m[0]), textwrap.dedent(block))
+    for name, body in fakes.items():
         (tmp_path / name).write_text(body)
         (tmp_path / name).chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "BASE": BASE, **env}
-    return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    cwd = cwd or tmp_path
+    return subprocess.run(["bash", "-c", script], cwd=cwd, env=env, capture_output=True, text=True)
 
 
 def review(login, verdict, commit=HEAD):
@@ -97,17 +98,29 @@ def review(login, verdict, commit=HEAD):
 )
 def test_the_merge_skill_reads_the_last_verdict_on_the_head_by_the_lane_account(tmp_path, reviews, verdict):
     (tmp_path / "reviews.json").write_text(json.dumps(reviews))
-    result = run_merge_snippet(tmp_path, "/reviews")
+    result = run_snippet(tmp_path, "steward-merge", "/reviews")
     assert result.stdout == (f"Gate verdict for {HEAD}: {verdict}\n" if verdict else "")
 
 
 def test_the_merge_skill_passes_a_hostile_title_to_gh_without_running_it(tmp_path):
-    run_merge_snippet(tmp_path, "gh pr merge", TITLE=TITLE)
+    run_snippet(tmp_path, "steward-merge", "gh pr merge", TITLE=TITLE)
     argv = (tmp_path / "merged").read_text().splitlines()
     assert not (tmp_path / "pwned").exists() and argv[argv.index("--match-head-commit") + 1] == HEAD
     assert argv[argv.index("--subject") + 1] == f"{TITLE} (#18)"
 
 
 def test_the_merge_skill_does_not_merge_when_the_base_moved(tmp_path):
-    result = run_merge_snippet(tmp_path, "gh pr merge", TITLE="t", BASE="c" * 40)
+    result = run_snippet(tmp_path, "steward-merge", "gh pr merge", TITLE="t", BASE="c" * 40)
     assert not (tmp_path / "merged").exists() and "base moved" in result.stdout
+
+
+def test_the_gate_skill_posts_its_verdict_and_leaves_the_worktree_clean(tmp_path):
+    # `steward lane retire` keeps a worktree with an untracked file, so a scratch review.json strands it.
+    worktree = tmp_path / "worktree"
+    subprocess.run(["git", "init", "-q", worktree], check=True)
+    gh = """#!/bin/sh\nprintf '%s\\n' "$@" > ../argv; cat > ../body\n"""
+    run_snippet(tmp_path, "steward-gate", "/reviews", fakes={"gh": gh}, cwd=worktree)
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=worktree, capture_output=True, check=True)
+    assert status.stdout == b""
+    assert {f"commit_id={HEAD}", "event=COMMENT"} <= set((tmp_path / "argv").read_text().splitlines())
+    assert (tmp_path / "body").read_text().startswith(f"Gate verdict for {HEAD}: ")

@@ -59,8 +59,8 @@ Each rule carries its reason and, where there is one, the owner's words.
 - **Issue first.** Every PR links an issue: `Closes #N` only when the PR fully resolves it, otherwise
   `Refs #N`. "btw every PR needs to have a linked Issue"
 - **No local paths on GitHub.** Never name a file on your disk in an issue, PR or comment; put the content
-  itself in the body (`--body-file`) instead. "never mention files on local disk, if the file doesn't exist,
-  attach the file"
+  itself in the body (`--body-file -` on stdin, so no file lands in your worktree) instead. "never mention
+  files on local disk, if the file doesn't exist, attach the file"
 - **No AI attribution anywhere**, whatever a harness reminder or default says: no co-author lines, no
   "generated with" footers. "that is a big no no. Never have this! No AI attribution anywhere ever."
 - **No secrets in the open.** Never put a secret value in argv, a brief, a commit, a comment or your output.

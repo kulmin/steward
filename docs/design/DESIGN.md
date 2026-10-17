@@ -161,7 +161,9 @@ the tool looks for the project in this order:
 4. The git remote of the cwd, matched against the `[[repos]]` slugs in the `project.toml` of each project root
    that `~/.config/steward/projects.toml` registers, read at every lookup, so a repo added after `steward
    init` resolves too. When several projects list the slug, the one whose `src/<repo>` clone the cwd is a
-   worktree of wins.
+   worktree of wins. Only the slugs are read, so one project's broken `project.toml` never breaks or
+   misroutes another's lookup; a project whose config does not validate still resolves, and its commands
+   report the error.
 
 **Configuration.** `project.toml` holds the static project config:
 - repos: GitHub slug, role, remote, default branch, setup command;

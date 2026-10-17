@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -65,24 +66,36 @@ def init(root: Path, environ: dict[str, str]) -> int:
 
 def made_by_steward(root: Path) -> bool:
     """Whether the root's repository is the one `_repository` makes: its history starts at steward's own
-    commit, never at a code checkout's or, with no commit at all, at a repository someone else began."""
-    return dispatch.has_ref(root, "HEAD") and set(
-        dispatch.git("log", "--max-parents=0", "--format=%s", "HEAD", cwd=root).splitlines()
-    ) == {COMMIT}
+    commit, never at a code checkout's or, with no commit at all, at a repository someone else began. A
+    history git cannot read (a missing object, a damaged or unreadable .git) is not steward's either."""
+    try:
+        roots = dispatch.git("log", "--max-parents=0", "--format=%s", "HEAD", cwd=root)
+    except dispatch.Refused:
+        return False
+    return set(roots.splitlines()) == {COMMIT}
 
 
 def _repository(root: Path) -> None:
     """Make the root a local git repository with a first commit, so Orca has a HEAD to host the coordinator
     in (decision 22). It tracks only project.toml and rules/, gets no remote, and a root with a commit is
-    left as it is. The commit is steward's own: no identity or signing key on this machine is needed."""
+    left as it is. It is built in a scratch git dir that becomes .git only once it has its commit, so an init
+    that stops part way leaves no .git a rerun would refuse, and the rerun starts it again. The commit is
+    steward's own: no identity, signing key or hook on this machine applies to it, since the root holds no
+    code for a hook to check and a hook that refuses would leave the root without its repository."""
     if (root / ".git").exists():  # init accepted it, so it is one steward made
         return
-    dispatch.git("init", "--quiet", cwd=root)
+    partial = root / ".git.partial"
+    if partial.exists():  # left by an init that stopped part way
+        shutil.rmtree(partial)
     ignore = root / ".gitignore"
     if not ignore.exists():  # a synced root may already have the other machine's
         ignore.write_text(GITIGNORE)
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
-    dispatch.git("add", "--", *tracked, cwd=root)
-    identity = ("-c", "user.name=steward", "-c", "user.email=steward@localhost", "-c", "commit.gpgsign=false")
-    dispatch.git(*identity, "commit", "--quiet", "-m", COMMIT, cwd=root)
+    pinned = ("--git-dir", str(partial), "--work-tree", str(root))
+    own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost", "-c", "commit.gpgsign=false")
+    dispatch.git(*pinned, "init", "--quiet", cwd=root)
+    dispatch.git(*pinned, "add", "--", *tracked, cwd=root)
+    dispatch.git(*pinned, *own, "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", COMMIT, cwd=root)
+    dispatch.git(*pinned, "config", "--unset", "core.worktree", cwd=root)  # as .git, it finds its root itself
+    partial.rename(root / ".git")
     print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

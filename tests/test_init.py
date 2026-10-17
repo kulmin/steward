@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
@@ -41,6 +42,44 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
     assert snapshot(root, isolated_env / ".config") == before
+    moved = root.rename(tmp_path / "moved")  # the repository moves with its root
+    assert git("rev-parse", "--show-toplevel", cwd=moved) == str(moved)
+
+
+@pytest.mark.parametrize("step", ["init", "add", "commit"])
+def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin, step):
+    # A git that kills steward as soon as the step of the root's repository has run, as an interrupt would.
+    real = shutil.which("git")
+    write_script(
+        fake_bin / "git",
+        f'"{real}" "$@"\nstatus=$?\ncase " $* " in *" {step} "*) kill -9 $PPID;; esac\nexit $status',
+    )
+    root = tmp_path / "project"
+    assert steward("init", str(root)).returncode == -9
+    assert not (root / ".git").exists()
+    (fake_bin / "git").unlink()
+    assert steward("init", str(root)).returncode == 0
+    assert git("log", "--format=%s", cwd=root) == "steward init"
+    assert sorted(path.name for path in root.iterdir()) == [
+        ".git",
+        ".gitignore",
+        "project.toml",
+        "rules",
+        "state",
+    ]
+
+
+def test_init_commits_whatever_hooks_the_machine_runs(tmp_path, monkeypatch):
+    # A global hook that refuses every commit, such as a message linter: the root's commit is steward's own.
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for hook in ("pre-commit", "commit-msg"):
+        write_script(hooks / hook, "exit 1")
+    (tmp_path / "gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    root = tmp_path / "project"
+    assert steward("init", str(root)).returncode == 0
+    assert git("log", "--format=%s", cwd=root) == "steward init"
 
 
 def test_init_registers_the_root_as_an_orca_repo_once_and_touches_no_other(tmp_path, fake_bin, monkeypatch):

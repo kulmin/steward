@@ -682,8 +682,9 @@ demand"*. So:
 - **The root is a local git repository that holds no code.** `steward init` creates it when the root has no
   `.git` yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, an allow-list that ignores
   everything else in the root: `src/` (the code repos are their own clones), `state/` (the log and blobs sync
-  by Syncthing), `memory/`, `local/` and `archive/`. It gets one commit so that Orca has a HEAD to check out,
-  it never gets a remote and is never pushed, and its `.git` stays on each machine (§6.3). A second `init`
+  by Syncthing), `memory/`, `local/` and `archive/`. It gets one commit so that Orca has a HEAD to check out:
+  steward's own (its identity, unsigned, no hooks), and the `.git` appears only once that commit exists, so
+  an `init` that stops part way leaves a root the next `init` completes. It never gets a remote and is never pushed, and its `.git` stays on each machine (§6.3). A second `init`
   changes nothing, and `init` refuses a root whose repository does not start at that commit (a code
   checkout, or one with no commit); `doctor` warns about one. The coordinator still never works in it as
   code: it reads and writes the project files, and every code change happens in a lane's worktree of a

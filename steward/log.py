@@ -42,7 +42,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
-        since = _since(args.since, clock.now(os.environ), zone) if args.since else None
+        since = parse_since(args.since, clock.now(os.environ), zone) if args.since else None
         connection = cache.refresh(root, os.environ)
     except UsageError as error:
         print(f"steward log: {error}", file=sys.stderr)
@@ -57,20 +57,18 @@ def run(args: argparse.Namespace) -> int:
         if args.json:
             print(row["line"])
         else:
-            summary = row["text"] or ("" if row["data"] == "{}" else row["data"])
-            fields = (
-                local(row["ts"], zone),
-                row["host"],
-                row["actor"],
-                row["kind"],
-                row["subject"] or "-",
-                summary,
-            )
-            print("  ".join(str(field) for field in fields).rstrip())
+            print("  ".join(fields(row, zone)).rstrip())
     return 0
 
 
-def _since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:
+def fields(row: sqlite3.Row, zone: zoneinfo.ZoneInfo) -> tuple[str, ...]:
+    """An event as `steward log` and `steward view` show it: local time, host, actor, kind, subject, text."""
+    summary = row["text"] or ("" if row["data"] == "{}" else row["data"])
+    values = (local(row["ts"], zone), row["host"], row["actor"], row["kind"], row["subject"] or "-", summary)
+    return tuple(map(str, values))
+
+
+def parse_since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:
     try:
         return clock.iso(now - datetime.timedelta(seconds=config.parse_duration(text)))
     except OverflowError:

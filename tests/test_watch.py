@@ -3,6 +3,7 @@ by line with timeouts, with short ticks and the injected clock."""
 
 import contextlib
 import datetime
+import io
 import json
 import os
 import re
@@ -16,7 +17,7 @@ import pytest
 from helpers import CHECKOUT, steward
 from lanefixtures import git, orca_lab, plain_lab
 
-from steward import blobs, events, lanes, process, watch
+from steward import blobs, cache, events, lanes, process, watch
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
 from steward.plain import PlainBackend
@@ -284,25 +285,73 @@ def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watc
     assert too_long.returncode == 1 and "4096" in too_long.stderr  # refused, never shown as a blob ref
 
 
-def test_a_killed_and_rearmed_watcher_loses_no_line_and_repeats_at_most_the_one_in_flight(project, watching):
-    ids = [expect(project, "--what", f"thing {number}", "--due", "1m") for number in range(3)]
+def test_a_watcher_killed_mid_tick_and_rearmed_loses_no_line_and_repeats_none_it_printed(project, watching):
+    # The kill lands while a tick is held in a check, after an earlier tick printed an OVERDUE and once this
+    # tick has written a MET it has not printed: `held` holds only once `unprinted`'s check has passed, and a
+    # tick takes expectations in the order they were added (ids of the same second sort at random).
+    met, passed, checking, go = (project / name for name in ("met", "passed", "checking", "go"))
+    printed = expect(project, "--what", "printed", "--due", "1m")
+    unprinted = expect(
+        project, "--what", "unprinted", "--due", "1d", "--check", f"test -e {met} && touch {passed}"
+    )
+    held = f"if [ -e {passed} ]; then touch {checking}; while [ ! -e {go} ]; do sleep 0.05; done; fi; exit 1"
+    expect(project, "--what", "held", "--due", "1d", "--check", held, clock="2026-10-16T10:00:01Z")
     watcher = watching("expectations", project, LATER)
     assert watcher.line() == "START expectations -"
-    first = watcher.line()
+    assert watcher.line() == f'OVERDUE {printed} "printed" was due 2026-10-16T10:01:00.000Z'
+    met.touch()
+    while not checking.exists():
+        time.sleep(0.05)
     watcher.process.kill()
-    before = [first, *watcher.rest()[0]]  # what it printed before the kill still reaches the reader
+    watcher.process.wait()
+    go.touch()  # the held check, in its own session, outlives the watcher and holds its stderr
+    assert watcher.rest()[0] == []
 
     rearmed = watching("expectations", project, LATER)
-    start = rearmed.line()
-    after = []
-    while len({line.split()[1] for line in before + after}) < len(ids):
-        after.append(rearmed.line())
-    rearmed.quiet()
-    printed = [line.split()[1] for line in before + after]
-    assert sorted(set(printed)) == sorted(ids) and all(line.startswith("OVERDUE ") for line in before + after)
-    repeated = [subject for subject in set(printed) if printed.count(subject) > 1]
-    assert repeated in ([], [before[-1].split()[1]])  # only the line in flight, with the same id
-    assert start.startswith("START expectations ")
+    assert rearmed.line().startswith("START expectations ")
+    assert rearmed.line() == f'MET {unprinted} "unprinted": its check passed'
+    rearmed.stop()  # once the tick under way has ended
+    assert rearmed.rest()[0] == []
+
+
+def test_a_line_whose_reader_was_gone_is_printed_by_the_rearmed_watcher(project, watching):
+    checking, go = project / "checking", project / "go"
+    lost = expect(project, "--what", "lost", "--due", "1m")
+    held = f"touch {checking}; while [ ! -e {go} ]; do sleep 0.05; done; exit 1"
+    expect(project, "--what", "held", "--due", "1d", "--check", held, clock="2026-10-16T10:00:01Z")
+    watcher = watching("expectations", project, LATER)
+    assert watcher.line() == "START expectations -"
+    while not checking.exists():  # the tick has written the OVERDUE and not yet printed it
+        time.sleep(0.05)
+    watcher.process.stdout.close()
+    go.touch()
+    assert watcher.process.wait(timeout=20) == 0, watcher.process.stderr.read().decode()
+
+    rearmed = watching("expectations", project, LATER)
+    assert rearmed.line().startswith("START expectations ")
+    assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:00.000Z'
+
+
+def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(project, watching):
+    expect(project, "--what", "printed", "--due", "1m")
+    lost = expect(project, "--what", "lost", "--due", "1m", clock="2026-10-16T10:00:01Z")
+    environ = {**os.environ, **LATER}
+    expectations_tick(project, environ)  # one tick writes both OVERDUEs
+
+    class Leaving(io.StringIO):
+        def write(self, text):
+            if "\n" in self.getvalue():  # the reader is gone after the first line
+                raise BrokenPipeError
+            return super().write(text)
+
+    monitor = {"host": events.host_id(environ), "cursor": None}
+    file = cache.monitors_dir(project, environ) / "expectations.json"
+    with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
+        watch._emit(project, environ, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)
+
+    rearmed = watching("expectations", project, LATER)
+    assert rearmed.line().startswith("START expectations ")
+    assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
 
 
 def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_cursor(project, watching):

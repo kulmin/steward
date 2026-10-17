@@ -303,6 +303,7 @@ def start_worker(
     ]
     result = call(environ, *args)
     dispatch = result.get("dispatchId") if isinstance(result.get("dispatchId"), str) else None
+    # Read leniently, so a failed start still names the terminal it leaves; a ready one must list its effects.
     effects = result.get("effects") if isinstance(result.get("effects"), list) else []
     terminal = next(
         (
@@ -318,6 +319,7 @@ def start_worker(
         if state != "ready":
             stage = result.get("failedStage") or result.get("stage")
             raise StartFailed(f"{verb}: the worker is {state} (stage {stage})", dispatch, terminal)
+        _get(result, "effects", list, verb)
         return Dispatched(
             _get(result, "runId", str, verb),
             _get(result, "taskId", str, verb),

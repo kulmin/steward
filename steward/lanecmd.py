@@ -121,15 +121,16 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
         "changes or unpushed commits is kept and the lane is stopped (exit 1); otherwise the worktree is "
         "removed and the lane retired. A lane whose failed start may have left an agent that no dispatch "
-        "names is refused until you stop that agent yourself and pass --agent-stopped. A lane with no launch "
-        "record on this host (started elsewhere, or by an older steward) is refused: steward never acts on "
-        "a lane from its events alone. Stop its agent and remove its worktree yourself, then pass --by-hand.",
+        "names, or whose worker's terminal Orca kept with none on record here, is refused until you stop "
+        "that agent yourself and pass --agent-stopped. A lane with no launch record on this host (started "
+        "elsewhere, or by an older steward) is refused: steward never acts on a lane from its events alone. "
+        "Stop its agent and remove its worktree yourself, then pass --by-hand.",
     )
     retire.add_argument("lane", help=LANE_HELP)
     retire.add_argument(
         "--agent-stopped",
         action="store_true",
-        help="you stopped the agent a failed start may have left, which no dispatch names",
+        help="you stopped the agent that no dispatch or recorded terminal names",
     )
     retire.add_argument(
         "--by-hand",
@@ -473,7 +474,8 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
                 f"lane {lane}'s failed start may have left an agent that no dispatch names, so nothing here "
                 f"can stop it; stop it yourself, then `steward lane retire {lane} --agent-stopped`"
             )
-        backend.stop(lane)  # first, so nothing can write to the worktree after the check below
+        # First, so nothing can write to the worktree after the check below.
+        backend.stop(lane, args.agent_stopped)
         reasons, head = [], None
         if worktree.exists():
             try:

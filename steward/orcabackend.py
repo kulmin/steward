@@ -368,7 +368,7 @@ class OrcaBackend(DispatchBackend):
             for worker in self._workers[run]
         )
 
-    def stop(self, lane: str) -> None:
+    def stop(self, lane: str, agent_stopped: bool) -> None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more."""
         record = lanes.owned(self.root, lane, self.environ)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
@@ -376,9 +376,18 @@ class OrcaBackend(DispatchBackend):
             self._orca(orca.stop_worker, dispatch)
             # A settled worker's agent still idles in its terminal, which only the release closes. Orca keeps
             # one it does not close (retained, pending) as such even once it is gone, so the retire refuses
-            # only while Orca still has that terminal, whose agent could still write.
+            # only while Orca still has that terminal, whose agent could still write; with no terminal on
+            # record (an older failed start's, or one Orca's answer did not name), until the owner closed it.
             released = self._orca(orca.release_worker, dispatch)
-            if released not in RELEASED and (terminal is None or self._orca(orca.terminal_live, terminal)):
+            if released in RELEASED:
+                return
+            if terminal is None and not agent_stopped:
+                raise Refused(
+                    f"Orca did not close the terminal of lane {lane}'s worker (dispatch {dispatch}, "
+                    f"worker-release: {released}), and no terminal of it is on record here; close it "
+                    f"yourself, then `steward lane retire {lane} --agent-stopped`"
+                )
+            if terminal is not None and self._orca(orca.terminal_live, terminal):
                 raise Refused(
                     f"Orca did not close the worker's terminal {terminal} of lane {lane} "
                     f"(worker-release: {released}); close it, then retire again"

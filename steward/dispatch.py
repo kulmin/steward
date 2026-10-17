@@ -108,8 +108,9 @@ class DispatchBackend(abc.ABC):
         """Whether the lane's process (or worker) runs."""
 
     @abc.abstractmethod
-    def stop(self, lane: str) -> None:
-        """Stop the lane's agent, so nothing writes to its worktree after this returns."""
+    def stop(self, lane: str, agent_stopped: bool) -> None:
+        """Stop the lane's agent, so nothing writes to its worktree after this returns. `agent_stopped`: the
+        owner stopped an agent this backend has no record of (`lane retire --agent-stopped`)."""
 
 
 def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:

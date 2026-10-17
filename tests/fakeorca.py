@@ -13,7 +13,7 @@ mailbox, as Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223)
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
-Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
+Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
 FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
@@ -155,7 +155,7 @@ def public(entry):
 
 def repos():
     with state() as data:
-        return [*json.loads(os.environ.get("FAKE_ORCA_REPOS", "{}")).values(), *data["repos"]]
+        return [*json.loads(os.environ.get("FAKE_ORCA_REPOS", "[]")), *data["repos"]]
 
 
 def repo_list(args):

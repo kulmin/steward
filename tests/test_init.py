@@ -120,7 +120,7 @@ def test_init_registers_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_b
 
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
-    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps({"lib": str(root / "src" / "lib")}))
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(root / "src" / "lib")]))
     for _ in range(2):
         result = steward("init", str(root))
         assert result.returncode == 0, result.stderr

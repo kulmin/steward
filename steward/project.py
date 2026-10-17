@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward.config import ConfigError, load
+from steward.config import ConfigError, read
 
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
 GITHUB_REMOTE = re.compile(
@@ -41,7 +41,7 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
             data = tomllib.load(file)
     except FileNotFoundError:
         return []
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
     return [Path(entry["root"]) for entry in data.get("projects", [])]
 
@@ -98,12 +98,18 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
 
 def _slugs(root: Path) -> set[str]:
     """The lowercased GitHub slugs of the project's repos, read from its project.toml at every lookup, so a
-    repo added there after `steward init` resolves too. A root whose project.toml is gone moved away, and one
-    whose project.toml does not load names none, so neither shadows the project the remote belongs to."""
+    repo added there after `steward init` resolves too. Only the slugs are read: a project.toml that is gone
+    (the root moved away) or does not parse names none, and one that parses but does not validate still names
+    its slugs, so the project resolves and its own commands report the error."""
     try:
-        return {repo.slug.lower() for repo in load(root).repos}
+        repos = read(root).get("repos")
     except ConfigError:
         return set()
+    if not isinstance(repos, list):
+        return set()
+    return {
+        repo["slug"].lower() for repo in repos if isinstance(repo, dict) and isinstance(repo.get("slug"), str)
+    }
 
 
 def _common_dir(path: Path) -> Path | None:

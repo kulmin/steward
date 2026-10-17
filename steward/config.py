@@ -120,18 +120,22 @@ class _Table:
         return [f"{self.prefix}{key}" for key in self.data if key not in self.seen]
 
 
-def load(root: Path) -> Config:
-    """Read and validate `<root>/project.toml`; a missing key takes its default."""
+def read(root: Path) -> dict:
+    """`<root>/project.toml` parsed, not validated."""
     path = root / "project.toml"
     try:
         with path.open("rb") as file:
-            data = tomllib.load(file)
+            return tomllib.load(file)
     except OSError as error:
         raise ConfigError(f"{path}: {error.strerror}") from error
-    except tomllib.TOMLDecodeError as error:
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: {error}") from error
 
-    top = _Table(path, "", data)
+
+def load(root: Path) -> Config:
+    """Read and validate `<root>/project.toml`; a missing key takes its default."""
+    path = root / "project.toml"
+    top = _Table(path, "", read(root))
     timezone = top.get("timezone", str, "UTC")
     try:
         zoneinfo.ZoneInfo(timezone)

@@ -26,6 +26,7 @@ HELP = "show the current state: lanes, questions, expectations, watchers and pin
 PIN_HELP = "pin a current priority, shown by `steward now`; prints its id"
 UNPIN_HELP = "remove a pin"
 LIVE = ("starting", "running", "asked")
+UNSYNCED = "(its text is in a blob not readable here yet)"
 
 
 def run(args: argparse.Namespace) -> int:
@@ -36,24 +37,32 @@ def run(args: argparse.Namespace) -> int:
         now = clock.now(environ)
         connection = cache.refresh(root, environ)
         try:
-            rows = connection.execute(
-                "SELECT * FROM lanes WHERE status != 'retired' ORDER BY started_at, id"
-            ).fetchall()
-            states = {row["id"]: lanes.load(connection, row["id"]) for row in rows}
-            overdue = connection.execute(
-                "SELECT * FROM expectations WHERE state = 'overdue' ORDER BY due_at, id"
-            ).fetchall()
-            monitors = connection.execute("SELECT * FROM monitors ORDER BY name").fetchall()
-            pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
+            found = sections(root, connection, now, zone)
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
         print(f"steward now: {error}", file=sys.stderr)
         return 1
+    for title, lines in found.items():
+        print(title)
+        for line in lines or ["none"]:
+            print(f"  {line}")
+    return 0
 
-    def where(row: sqlite3.Row) -> str:
-        return f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
 
+def sections(
+    root: Path, connection: sqlite3.Connection, now: datetime.datetime, zone: zoneinfo.ZoneInfo
+) -> dict[str, list[str]]:
+    """The `steward now` content: each section's title and its lines. `steward view` shows it too."""
+    rows = connection.execute(
+        "SELECT * FROM lanes WHERE status != 'retired' ORDER BY started_at, id"
+    ).fetchall()
+    states = {row["id"]: lanes.load(connection, row["id"]) for row in rows}
+    overdue = connection.execute(
+        "SELECT * FROM expectations WHERE state = 'overdue' ORDER BY due_at, id"
+    ).fetchall()
+    monitors = connection.execute("SELECT * FROM monitors ORDER BY name").fetchall()
+    pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
     live, settled, stopped, questions = [], [], [], []
     for row in rows:
         state = states[row["id"]]
@@ -72,9 +81,9 @@ def run(args: argparse.Namespace) -> int:
                 try:
                     question = " ".join(plain.text_of(root, data.get("question")).split())
                 except (blobs.BlobError, OSError):  # a blob syncs apart from its event
-                    question = "(its text is in a blob not readable here yet)"
+                    question = UNSYNCED
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
-    sections = {
+    return {
         "Live lanes": live,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
@@ -89,11 +98,11 @@ def run(args: argparse.Namespace) -> int:
         ],
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],
     }
-    for title, lines in sections.items():
-        print(title)
-        for line in lines or ["none"]:
-            print(f"  {line}")
-    return 0
+
+
+def where(row: sqlite3.Row) -> str:
+    """Where a lane works: its PR, else its branch."""
+    return f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
 
 
 def _age(now: datetime.datetime, started_at: object) -> str:

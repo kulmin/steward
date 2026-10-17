@@ -685,11 +685,14 @@ demand"*. So:
   everything else in the root: `src/` (the code repos are their own clones), `state/` (the log and blobs sync
   by Syncthing), `memory/`, `local/` and `archive/`. It gets one commit so that Orca has a HEAD to check out:
   steward's own (its identity, unsigned, no hooks), and the `.git` appears only once that commit exists, so
-  an `init` that stops part way leaves a root the next `init` completes. It never gets a remote and is never pushed, and its `.git` stays on each machine (§6.3). A second `init`
-  changes nothing, and `init` refuses a root whose repository does not start at that commit (a code
-  checkout, or one with no commit); `doctor` warns about one. The coordinator still never works in it as
-  code: it reads and writes the project files, and every code change happens in a lane's worktree of a
-  `src/<repo>` clone.
+  an `init` that stops part way leaves a root the next `init` completes. It never gets a remote and is never
+  pushed, and its `.git` stays on each machine (§6.3). A second `init` changes nothing, and `init` refuses a
+  root whose repository does not start at that commit (a code checkout, one with no commit, or one whose
+  history git cannot give back readably); `doctor` warns about one. Every git call `init` and `doctor` make on
+  the root runs with none of the machine's git configuration (no system, global or environment config, no
+  hooks), so no setting of the user's changes what they make or decide there. The coordinator still never
+  works in it as code: it reads and writes the project files, and every code change happens in a lane's
+  worktree of a `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and `steward doctor` when it finds it missing, register the
   root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and never touch another
   Orca repo or project. Each `src/<repo>` is to be registered the same way, by `init`, `doctor` and

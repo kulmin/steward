@@ -376,7 +376,7 @@ class OrcaBackend(DispatchBackend):
             self._orca(orca.stop_worker, dispatch)
             # A settled worker's agent still idles in its terminal, which only the release closes. Orca keeps
             # one it does not close (retained, pending) as such even once it is gone, so the retire refuses
-            # only while Orca still has that terminal, whose agent could still write; with no terminal on
+            # only while that terminal still runs, as its agent could still write; with no terminal on
             # record (an older failed start's, or one Orca's answer did not name), until the owner closed it.
             released = self._orca(orca.release_worker, dispatch)
             if released in RELEASED:

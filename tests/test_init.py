@@ -39,6 +39,7 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert git(root, "rev-list", "--count", "HEAD") == "1\n"
     assert git(root, "remote") == ""
     assert git(root, "ls-files").split() == [".gitignore", "project.toml"]
+    assert git(root, "check-ignore", "src/app", "state/log").split() == ["src/app", "state/log"]
 
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0

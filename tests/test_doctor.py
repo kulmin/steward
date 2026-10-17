@@ -137,7 +137,9 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert status == "WARN" and "no commit" in detail and f"`steward init {project}`" in detail
     # The working tree of a repository above the root is not one Orca can host the coordinator in.
     shutil.rmtree(project / ".git")
-    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    parent = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*parent, "init", "--quiet"], check=True)
+    subprocess.run([*parent, "commit", "--quiet", "--allow-empty", "-m", "a commit"], check=True)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init {project}`" in detail
 

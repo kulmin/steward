@@ -47,9 +47,11 @@ are not part of this repo.
   commands are the same in both modes (§2).
 - **Project rules reach every brief.** A project's rule snippets, such as FreightClaims' "touch it, move it"
   authorization rule, are appended to every author and gate brief automatically (§1).
-- **The project root is the coordinator's home.** The Orca project is the synced, non-git project folder
-  where the coordinator runs. Each code repo under `src/` is registered in Orca only as a source of lane
-  worktrees (§5).
+- **The project root is the coordinator's home.** The Orca project is the synced project folder where the
+  coordinator runs: a local git repository that holds no code, which steward creates and registers in Orca.
+  The folder holds everything the project needs, every code and reference repo under `src/` included, so
+  syncing it is enough to resume on another machine. Each code repo under `src/` is registered in Orca only
+  as a source of lane worktrees (§5).
 - **Every FreightClaims rule carries over.** Generic rules become skill text with your verbatim quotes;
   FreightClaims facts stay project-scoped.
 - **FreightClaims keeps today's workflow until the switch.** The plan is to build and shadow first, switch
@@ -148,6 +150,8 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    (This host's home folder excludes `/Projects` that way, so `~/Projects/steward` is not synced.) Inside
    a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
    machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
+   `init` also makes the root its local git repository when it has no commit yet (§5), and when Orca
+   answers it registers the root as an Orca repo (`repo add`) unless Orca has it already.
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
 7. Runs `steward doctor --project ~/Projects/steward`.
 
@@ -185,10 +189,15 @@ to a host, not a project. Everything that changes over time is an event (§3).
   the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
   that Codex workers inherit them).
 - **Backend:** the dispatch backend chosen below, and why.
+- **Project root:** whether the root is the local git repository of §5 (`root.repo`): a repository of its
+  own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no
+  Syncthing folder may sync. When Orca answers, whether Orca has the root as a repo (`orca.project`);
+  `doctor` registers a missing one, as `init` does.
 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
-Orca fails only when the chosen backend is Orca; an unknown role and a `project.toml` key this version does
-not know (a newer steward may have written it) warn.
+Orca fails only when the chosen backend is Orca; an unknown role, a `project.toml` key this version does
+not know (a newer steward may have written it) and a root repository Orca cannot use warn, each with its
+fix (`steward init <root>`, `git remote remove`, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
 They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` (bring
@@ -658,13 +667,30 @@ the page (decision 7: v2); its answers would be events written by the viewer's h
 
 **The project root is the Orca project and the coordinator's home.** The owner: *"The main entry point of a
 project in orca is for the coordinator under our workflow. The coordinator doesn't need to be in a git repo
-as working dir"*. So:
-- The **Orca project** is the synced, non-git project root (`~/Projects/<project>`). The coordinator session
-  runs there, reads `project.toml` and writes the state.
+as working dir"*. Orca, though, starts agents and terminals only in a git checkout, so the owner decided
+(2026-10-17) that steward gives the root a local git repository. And: *"the steward corrdinator for
+freightclaims later runs in ~/Projects/freightclaims all files it needs will be in ~/Projects/freightclaims
+also the C# source reference code. Everything. This way it stays synacble. It creates orca projects on
+demand"*. So:
+- The **Orca project** is the synced project root (`~/Projects/<project>`). The coordinator session runs
+  there, reads `project.toml` and writes the state.
+- **The root is self-contained.** It holds everything the coordinator needs: `project.toml`, `rules/`,
+  `state/`, and every code and reference repo under `src/`, legacy reference code such as FreightClaims' C#
+  sources included. Syncing that one folder is enough to resume on another machine (§6.3).
+- **The root is a local git repository that holds no code.** `steward init` creates it when the root has no
+  commit yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, which ignores `src/` (the code
+  repos are their own clones) and `state/` (the log and blobs sync by Syncthing). It gets one commit so that
+  Orca has a HEAD to check out, it never gets a remote and is never pushed, and its `.git` stays on each
+  machine (§6.3). A second `init` changes nothing. The coordinator still never works in it as code: it reads
+  and writes the project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
+- **Orca projects on demand.** `steward init`, and `steward doctor` when it finds it missing, register the
+  root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and never touch another
+  Orca repo or project. Each `src/<repo>` is to be registered the same way, by `init`, `doctor` and
+  `lane start`, as its lane-source Orca repo below.
 - Each code repo under `src/<repo>` is registered as **its own Orca repo** (e.g. `steward-src` for
   `~/Projects/steward/src/steward`), purely as the source of lane worktrees: `orca-ide worktree create
   --repo name:<repo>`, into which `worker-start --worktree path:<p>` dispatches the agent (§2). `project.toml` records the name as each repo's `orca_repo`.
-- The coordinator never needs a git working directory, and the project root holds no code.
+- The coordinator never works in a git working directory as code, and the project root holds no code.
 
 Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder
 change is ON HOLD):
@@ -673,8 +699,9 @@ change is ON HOLD):
 ~/Projects/                                  # Syncthing folder (its own .stignore, §6.3)
   .stignore
   .vault/agents.kdbx                         # agent-readable secrets, encrypted (§6.5)
-  steward/                                   # the steward project (Orca project; not git)
-    project.toml, state/, memory/            #   synced, as below
+  steward/                                   # the steward project (Orca project; local git repository, no code)
+    .git/, .gitignore                        #   the local repository: tracks project.toml and rules/ (.git NOT synced)
+    project.toml, rules/, state/, memory/    #   synced, as below
     src/steward/                             #   the tool + skills repo, Orca repo "steward-src" (git; NOT synced)
   CargoClaimSolutions/                       # org
     freightclaims/                           # one steward project = the Orca project; the coordinator runs here
@@ -683,14 +710,14 @@ change is ON HOLD):
       state/log/<host-id>/*.jsonl            # event logs                (synced)
       state/blobs/                           # content-addressed blobs   (synced)
       memory/                                # Claude project memory     (synced; symlinked, §6.4)
-      src/
+      .git/, .gitignore                      # the local repository Orca hosts the coordinator in (.git NOT synced)
+      src/                                   # every code and reference repo
         freightclaims-platform/              # primary checkout; auth is its submodule deps/freightclaims-auth  (git; NOT synced)
         freightclaims-auth/                  # standalone clone of the submodule repo, Orca-registered          (git; NOT synced)
         .github/                             # org .github repo (issue forms)                                    (git; NOT synced)
-      ops/                                   # git repo: project skill (.agents/skills/freightclaims-ops), watch plugins, prod/legacy/identity scripts (git; NOT synced)
-      references/
-        legacy/fc-*-ms, fc-claimsUI, …       # the ~30 legacy repos, read-only     (synced)
-        knowledgebase/                       # the mkdocs knowledge base            (synced)
+        ops/                                 # project skill (.agents/skills/freightclaims-ops), watch plugins, prod/legacy/identity scripts (git; NOT synced)
+        legacy/fc-*-ms, fc-claimsUI, …       # the ~30 legacy repos, C# reference code, read-only (synced, without .git)
+        knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
       local/                                 # machine-local, never synced: dumps (legacy-prod-dump, mode 700), scratch
 ```
@@ -711,11 +738,11 @@ change is ON HOLD):
   2. Move the folders:
      - `~/Projects/CargoClaimSolutions/freightclaims-platform` → `…/freightclaims/src/`;
      - the auth clone → `src/`;
-     - the legacy repos → `references/legacy/`;
-     - `knowledgebase` → `references/`;
+     - the legacy repos → `…/freightclaims/src/legacy/`;
+     - `knowledgebase` and the ops repo → `…/freightclaims/src/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
-  3. Make `freightclaims/` the Orca project, re-register each `src/` checkout as its own Orca repo, and
-     re-point the Codex project trust entries. Then **move the
+  3. Run `steward init` in `freightclaims/` (its local repository and its Orca project), re-register each
+     `src/` checkout as its own Orca repo, and re-point the Codex project trust entries. Then **move the
      Claude memory directory** into `freightclaims/memory/` and symlink it from the new path-derived
      slug in `~/.claude/projects/` (§6.4). Verify recall.
   4. Change Syncthing: create the `~/Projects` folder with its `.stignore`, and keep `/Projects` excluded
@@ -735,11 +762,11 @@ and *"so we can add write and read secret tooling"*.
 
 | Moves by | What |
 | --- | --- |
-| **Syncthing** (`~/Projects`) | Event logs, blobs, `project.toml`, project memory, references, archive, the encrypted agent vault |
-| **git** (GitHub) | All code: the tool repo, `src/*` checkouts, `ops/`. Lanes push branches; worktrees are recreated from branches; nothing unpushed survives a move. |
+| **Syncthing** (`~/Projects`) | Event logs, blobs, `project.toml`, `rules/`, project memory, reference code under `src/` that `project.toml` does not list as a repo (without its `.git`), archive, the encrypted agent vault |
+| **git** (GitHub) | All code: the tool repo and every `src/<repo>` that `project.toml` lists (the ops repo among them). Lanes push branches; worktrees are recreated from branches; nothing unpushed survives a move. |
 | **Re-fetched** | GitHub mirrors (PRs, CI, threads, issues), the Orca worker list |
 | **Rebuilt** | The SQLite cache (`~/.cache/steward/`), `node_modules`, build outputs, dev stacks |
-| **Machine-local, never moved** | Unlocked secret sessions and key files, Orca live state (`~/.config/orca`: runs, mailboxes, terminals), worktrees (`~/orca/workspaces`), Docker and dev stacks, Claude and Codex session transcripts, `gh auth`, heavy slots and locks, `local/` (customer dumps), monitor PIDs |
+| **Machine-local, never moved** | The project root's local git repository (each machine's `init` makes its own), unlocked secret sessions and key files, Orca live state (`~/.config/orca`: runs, mailboxes, terminals), worktrees (`~/orca/workspaces`), Docker and dev stacks, Claude and Codex session transcripts, `gh auth`, heavy slots and locks, `local/` (customer dumps), monitor PIDs |
 
 **Same path and username on every machine.** Claude Code's project memory directory and Codex's trust
 entries are derived from the absolute cwd, so every machine uses user `patrick` and the same
@@ -794,27 +821,37 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 **/*.db-wal
 **/*.db-shm
 // one block per project.toml found under ~/Projects, the same scan that registers them (steward's block always)
-/steward/src
+/steward/.git
+/steward/src/steward
 /steward/local
-/CargoClaimSolutions/freightclaims/src
-/CargoClaimSolutions/freightclaims/ops
+/CargoClaimSolutions/freightclaims/.git
+/CargoClaimSolutions/freightclaims/src/freightclaims-platform
+/CargoClaimSolutions/freightclaims/src/freightclaims-auth
+/CargoClaimSolutions/freightclaims/src/.github
+/CargoClaimSolutions/freightclaims/src/ops
 /CargoClaimSolutions/freightclaims/local
+// every other nested .git under a project, at any depth (src/legacy/*/.git, src/knowledgebase/.git)
 // 2. nested includes LAST
 ```
 
-The `src` and `ops` checkouts (the tool's own checkout included) are not synced, because code moves by git;
-syncing a live `.git` directory risks a torn index. Projects sit at different depths, so the exclusions are
-anchored per project rather than written as depth wildcards: a bare `**/src` would also drop the `src`
-folders of the synced legacy references. The file is never synced and `projects.toml` is machine-local, so
-`install`, `init` and `resume` register every `project.toml` found under `~/Projects` and regenerate the
-blocks before anything is cloned; steward's own block is always written, even before its project exists.
-On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before `install`, so
-`/steward/src` is added to `.stignore` by hand (or the folder is paused) before that one clone. A git
-checkout under `~/Projects` that is not a registered project (another repo the owner keeps there)
-gets its own exclusion too: the generator excludes every directory, at any depth, that holds a `.git` and
-no `project.toml`. Inside a registered project, whose block excludes only `src`, `ops` and `local`, it
-excludes just the `.git` directory of each nested checkout, so the legacy references still sync without
-their `.git`. No live `.git` syncs, including the nested ones such as those under `CargoClaimSolutions/`.
+The repos `project.toml` lists under `src/` (the tool's own checkout and the ops repo included) are not
+synced, because code moves by git; syncing a live `.git` directory risks a torn index. The rest of `src/`,
+the reference code with no repo entry (FreightClaims' legacy C# sources, the knowledge base), syncs without
+its `.git`, so the project root stays self-contained (§5). The root's own `.git` is excluded too: its local
+repository is per machine, and each machine's `init` makes its own. Projects sit at different depths, so
+the exclusions are anchored per project rather than written as depth wildcards: a bare `**/src` would also
+drop the `src` folders inside the synced reference code. The file is never synced and `projects.toml` is
+machine-local, so `install`, `init` and `resume` register every `project.toml` found under `~/Projects` and
+regenerate the blocks before anything is cloned; steward's own block is always written, even before its
+project exists. On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before
+`install`, so `/steward/src/steward` is added to `.stignore` by hand (or the folder is paused) before that
+one clone. A git checkout under `~/Projects` that is not a registered project (another repo the owner
+keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
+`.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git`, its
+listed `src/<repo>` clones and `local`, it excludes just the `.git` directory of each other nested checkout,
+so the reference code still syncs without its `.git`. No live `.git` syncs, including the nested ones such
+as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b), `doctor`'s
+`root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it there.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).
@@ -1264,9 +1301,13 @@ phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same d
     implementations, Orca and plain. Skills and commands are identical in both modes (§2).
 21. **Project rules in briefs:** project rule snippets are appended to every author and gate brief, with
     FreightClaims' "touch it, move it" authorization rule as the first one (§1).
-22. **Project root model:** the Orca project is the synced, non-git project root where the coordinator runs.
-    Each code repo under `src/<repo>` is registered as its own Orca repo (e.g. `steward-src`), only as the
-    source of lane worktrees. The same model applies to FreightClaims when its folder hold lifts (§5).
+22. **Project root model:** the Orca project is the synced project root where the coordinator runs. It is
+    self-contained (every code and reference repo under `src/`), and it is a local, unsynced git repository
+    that holds no code: it tracks `project.toml` and `rules/`, has one commit and no remote, so Orca can
+    host the coordinator there (owner, 2026-10-17), and the coordinator still never works in it as code.
+    Steward registers it in Orca on demand. Each code repo under `src/<repo>` is registered as its own Orca
+    repo (e.g. `steward-src`), only as the source of lane worktrees. The same model applies to FreightClaims
+    when its folder hold lifts (§5).
 23. **Secrets backend:** the owner asked whether secrets could live in the state database instead, and kept
     KeePassXC (§6.5). The state database is a cache rebuilt from the logs, so it cannot be the store of
     anything; the logs sync and are append-only, so a secret written there could never be removed; the

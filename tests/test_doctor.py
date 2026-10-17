@@ -151,14 +151,22 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert status == "WARN" and f"`steward init {project}`" in detail
 
 
-@pytest.mark.parametrize("damage", ["a missing commit", "no HEAD"])
-def test_doctor_names_the_fix_for_a_root_repository_git_cannot_read(project, damage):
+@pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])
+def test_doctor_names_the_fix_for_a_root_repository_it_cannot_read(project, monkeypatch, damage):
     # A damaged .git, or one a Syncthing folder synced in part: git fails on it, or does not take it for one.
+    # A code checkout whose own config asks for Latin-1 log output: git gives its commit text not as UTF-8.
     if damage == "a missing commit":
         sha = git("rev-parse", "HEAD", cwd=project)
         (project / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
-    else:
+    elif damage == "no HEAD":
         (project / ".git" / "HEAD").unlink()
+    else:
+        for name, value in GIT_ENV.items():
+            monkeypatch.setenv(name, value)
+        shutil.rmtree(project / ".git")
+        git("init", "--quiet", cwd=project)
+        git("commit", "--quiet", "--allow-empty", "-m", "résumé", cwd=project)
+        git("config", "i18n.logOutputEncoding", "ISO-8859-1", cwd=project)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
     assert (

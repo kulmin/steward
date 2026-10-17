@@ -128,7 +128,10 @@ def worktrees_dir(root: Path, environ: Mapping[str, str]) -> Path:
 
 
 def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
+    # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash.
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", env=env
+    )
     if check and result.returncode != 0:
         raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
     return result.stdout.strip()

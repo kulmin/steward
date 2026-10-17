@@ -12,9 +12,9 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanes, orca, syncthing
+from steward import environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
-from steward.init import made_by_steward
+from steward.init import made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
 HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
@@ -121,7 +121,7 @@ def _root_repo(root: Path) -> tuple[str, str]:
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     problems = []
-    for remote in dispatch.git("remote", cwd=root, check=False).split():
+    for remote in root_git(root, "remote", check=False).split():
         problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")

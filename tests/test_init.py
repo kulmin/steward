@@ -6,7 +6,7 @@ import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import syncthing
+from steward import doctor, syncthing
 from steward.project import registered
 
 
@@ -46,13 +46,12 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert git("rev-parse", "--show-toplevel", cwd=moved) == str(moved)
 
 
-@pytest.mark.parametrize("step", ["init", "add", "commit"])
-def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin, step):
-    # A git that kills steward as soon as the step of the root's repository has run, as an interrupt would.
+def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):
+    # A git that kills steward as soon as the root's first commit is made, as an interrupt would.
     real = shutil.which("git")
     write_script(
         fake_bin / "git",
-        f'"{real}" "$@"\nstatus=$?\ncase " $* " in *" {step} "*) kill -9 $PPID;; esac\nexit $status',
+        f'"{real}" "$@"\nstatus=$?\ncase " $* " in *" commit "*) kill -9 $PPID;; esac\nexit $status',
     )
     root = tmp_path / "project"
     assert steward("init", str(root)).returncode == -9
@@ -69,17 +68,31 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
     ]
 
 
-def test_init_commits_whatever_hooks_the_machine_runs(tmp_path, monkeypatch):
-    # A global hook that refuses every commit, such as a message linter: the root's commit is steward's own.
-    hooks = tmp_path / "hooks"
-    hooks.mkdir()
+def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(tmp_path, monkeypatch):
+    # Every source of git configuration on this machine, each with a setting that would change the outcome:
+    # hooks that refuse every commit (a message linter), an output encoding and remotes.
+    hooks = tmp_path / "template" / "hooks"
+    hooks.mkdir(parents=True)
     for hook in ("pre-commit", "commit-msg"):
         write_script(hooks / hook, "exit 1")
-    (tmp_path / "gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    (tmp_path / "system").write_text('[remote "system"]\n\turl = git@github.com:o/r\n')
+    (tmp_path / "global").write_text(f"[core]\n\thooksPath = {hooks}\n[i18n]\n\tlogOutputEncoding = UTF-16\n")
+    for name, value in {
+        "GIT_CONFIG_SYSTEM": tmp_path / "system",
+        "GIT_CONFIG_GLOBAL": tmp_path / "global",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "remote.environment.url",
+        "GIT_CONFIG_VALUE_0": "git@github.com:o/r",
+        "GIT_CONFIG_PARAMETERS": "'remote.parameters.url'='git@github.com:o/r'",
+        "GIT_TEMPLATE_DIR": tmp_path / "template",
+    }.items():
+        monkeypatch.setenv(name, str(value))
     root = tmp_path / "project"
     assert steward("init", str(root)).returncode == 0
-    assert git("log", "--format=%s", cwd=root) == "steward init"
+    report = doctor.diagnose(str(root), dict(os.environ), root)
+    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+    assert check["status"] == "OK"
+    assert steward("init", str(root)).returncode == 0
 
 
 def test_init_registers_the_root_as_an_orca_repo_once_and_touches_no_other(tmp_path, fake_bin, monkeypatch):

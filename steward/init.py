@@ -69,10 +69,24 @@ def made_by_steward(root: Path) -> bool:
     commit, never at a code checkout's or, with no commit at all, at a repository someone else began. A
     history git cannot read (a missing object, a damaged or unreadable .git) is not steward's either."""
     try:
-        roots = dispatch.git("log", "--max-parents=0", "--format=%s", "HEAD", cwd=root)
+        roots = root_git(root, "log", "--max-parents=0", "--format=%s", "HEAD")
     except dispatch.Refused:
         return False
     return set(roots.splitlines()) == {COMMIT}
+
+
+def root_git(root: Path, *args: str, check: bool = True) -> str:
+    """git on the project root with none of the machine's git configuration: no system or global config file,
+    none from the environment, and no hooks. So no setting of the user's (an output encoding, a remote, a
+    hook) changes what init makes there or what init and doctor read."""
+    env = {
+        **os.environ,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_COUNT": "0",
+    }
+    env.pop("GIT_CONFIG_PARAMETERS", None)  # what a `git -c` that runs steward passes on
+    return dispatch.git("-c", "core.hooksPath=/dev/null", *args, cwd=root, check=check, env=env)
 
 
 def _repository(root: Path) -> None:
@@ -93,9 +107,9 @@ def _repository(root: Path) -> None:
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost", "-c", "commit.gpgsign=false")
-    dispatch.git(*pinned, "init", "--quiet", cwd=root)
-    dispatch.git(*pinned, "add", "--", *tracked, cwd=root)
-    dispatch.git(*pinned, *own, "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", COMMIT, cwd=root)
-    dispatch.git(*pinned, "config", "--unset", "core.worktree", cwd=root)  # as .git, it finds its root itself
+    root_git(root, *pinned, "init", "--quiet")
+    root_git(root, *pinned, "add", "--", *tracked)
+    root_git(root, *pinned, *own, "commit", "--quiet", "-m", COMMIT)
+    root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
     partial.rename(root / ".git")
     print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

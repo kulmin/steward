@@ -30,7 +30,12 @@ ASK_MARGIN = 10.0
 
 
 class OrcaError(Exception):
-    """An Orca call failed; the message names the command and Orca's reason."""
+    """An Orca call failed; the message names the command and Orca's reason, and `code` is the error code Orca
+    answered, if any."""
+
+    def __init__(self, message: str, code: object = None):
+        super().__init__(message)
+        self.code = code
 
 
 class Unanswered(OrcaError):
@@ -43,11 +48,11 @@ class ContractError(Unanswered):
 
 class StartFailed(OrcaError):
     """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
-    leave behind, still running or holding an agent terminal."""
+    leave behind, still running or holding the agent terminal `terminal`."""
 
-    def __init__(self, message: str, dispatch: str | None):
+    def __init__(self, message: str, dispatch: str | None, terminal: str | None):
         super().__init__(message)
-        self.dispatch = dispatch
+        self.dispatch, self.terminal = dispatch, terminal
 
 
 def cli(environ: Mapping[str, str]) -> str | None:
@@ -146,7 +151,8 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
         raise ContractError(f"{verb}: the output is not a JSON object")
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
-        raise OrcaError(f"{verb}: {error.get('code', 'error')}: {error.get('message', 'no message')}")
+        reason = f"{verb}: {error.get('code', 'error')}: {error.get('message', 'no message')}"
+        raise OrcaError(reason, error.get("code"))
     result = document.get("result")
     if not isinstance(result, dict):
         raise ContractError(f"{verb}: result is missing or not an object")
@@ -311,31 +317,33 @@ def start_worker(
     ]
     result = call(environ, *args)
     dispatch = result.get("dispatchId") if isinstance(result.get("dispatchId"), str) else None
+    # Read leniently, so a failed start still names the terminal it leaves; a ready one must list its effects.
+    effects = result.get("effects") if isinstance(result.get("effects"), list) else []
+    terminal = next(
+        (
+            effect.get("id")
+            for effect in effects
+            if isinstance(effect, dict) and effect.get("kind") == "terminal" and effect.get("role") == "agent"
+        ),
+        None,
+    )
+    terminal = terminal if isinstance(terminal, str) else None
     try:
         state = _get(result, "state", str, verb)
         if state != "ready":
             stage = result.get("failedStage") or result.get("stage")
-            raise StartFailed(f"{verb}: the worker is {state} (stage {stage})", dispatch)
-        terminal = next(
-            (
-                effect.get("id")
-                for effect in _get(result, "effects", list, verb)
-                if isinstance(effect, dict)
-                and effect.get("kind") == "terminal"
-                and effect.get("role") == "agent"
-            ),
-            None,
-        )
+            raise StartFailed(f"{verb}: the worker is {state} (stage {stage})", dispatch, terminal)
+        _get(result, "effects", list, verb)
         return Dispatched(
             _get(result, "runId", str, verb),
             _get(result, "taskId", str, verb),
             _get(result, "dispatchId", str, verb),
-            terminal if isinstance(terminal, str) else None,
+            terminal,
         )
     except ContractError as error:
         if dispatch is None:
             raise  # a worker may run, and nothing names it
-        raise StartFailed(str(error), dispatch) from None
+        raise StartFailed(str(error), dispatch, terminal) from None
 
 
 def workers(environ: Mapping[str, str], run: str) -> list[Worker]:
@@ -359,6 +367,18 @@ def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
     (`released`, `already_released`, or `retained` and `release_pending` when the terminal stays)."""
     result = call(environ, "orchestration", "worker-release", "--dispatch", dispatch)
     return _get(result, "state", str, "worker-release")
+
+
+def terminal_live(environ: Mapping[str, str], terminal: str) -> bool:
+    """Whether Orca still has the terminal: Orca answers a closed one's handle `terminal_handle_stale`
+    (recorded: `terminal-show-stale.json`), and any other failure is OrcaError, as it tells nothing."""
+    try:
+        call(environ, "terminal", "show", "--terminal", terminal)
+    except OrcaError as error:
+        if error.code == "terminal_handle_stale":
+            return False
+        raise
+    return True
 
 
 # Messages.

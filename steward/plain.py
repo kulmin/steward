@@ -218,7 +218,7 @@ class PlainBackend(DispatchBackend):
         started = record.get("supervisor") or {}
         return not record.get("exited") and process.alive(started.get("pid"), started.get("pid_start"))
 
-    def stop(self, lane: str) -> None:
+    def stop(self, lane: str, agent_stopped: bool) -> None:
         started = lanes.owned(self.root, lane, self.environ).get("supervisor") or {}
         process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
         command = tmux(self.environ)

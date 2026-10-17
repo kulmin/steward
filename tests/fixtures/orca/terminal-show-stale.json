@@ -1,0 +1,11 @@
+{
+  "id": "df9a0def-9867-4923-ac9b-595106aff1c7",
+  "ok": false,
+  "error": {
+    "code": "terminal_handle_stale",
+    "message": "terminal_handle_stale"
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

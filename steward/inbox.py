@@ -102,27 +102,22 @@ def run(args: argparse.Namespace) -> int:
 def deliver(
     root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, wait: float = 0.0
 ) -> None:
-    """Pull the backend's mailbox into the log (waiting up to `wait` for a report), then group the entries no
-    delivery holds into deliveries. Each step under its own lock, so two pulls never log one message twice and
-    a watcher and a drain never deliver one entry twice. A pull that does not wait (a drain's) leaves the pull
-    to one under way, so a drain never waits for a watcher's pull, which may wait for minutes."""
+    """Pull the backend's mailbox into the log (waiting up to `wait` until the log holds an entry to deliver),
+    then group the entries no delivery holds into deliveries. Each step under its own lock, so two pulls never
+    log one message twice and a watcher and a drain never deliver one entry twice. A pull that does not wait
+    (a drain's) leaves the pull to one under way, so a drain never waits for a watcher's pull, which may wait
+    for minutes."""
     directory = cache.monitors_dir(root, environ)
     if pull:
         with watch.locked(directory / "inbox.pull.lock", timeout=None if wait else 0) as alone:
             if alone:
                 chosen, _ = environment.backend(config.load(root).backend, environ)
                 try:
-                    lanecmd.BACKENDS[chosen](root, environ).inbox(wait)
+                    lanecmd.BACKENDS[chosen](root, environ).inbox(wait, lambda: bool(_fresh(root, environ)))
                 except Refused as error:  # what the log holds is still delivered
                     print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
     with watch.locked(directory / "inbox.deliver.lock"):
-        connection = cache.refresh(root, environ)
-        try:
-            delivered = _deliveries(root, connection, pending=False)
-            held = {key for data, _ in delivered for key in data["entries"]}
-            fresh = [row for row in _entries(connection) if row["id"] not in held]
-        finally:
-            connection.close()
+        fresh = _fresh(root, environ)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
             ident = "d_" + events.ulid(clock.millis(clock.now(environ)))
@@ -131,6 +126,16 @@ def deliver(
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )
+
+
+def _fresh(root: Path, environ: Mapping[str, str]) -> list[sqlite3.Row]:
+    """The entries no delivery holds, in log order."""
+    connection = cache.refresh(root, environ)
+    try:
+        held = {key for data, _ in _deliveries(root, connection, pending=False) for key in data["entries"]}
+        return [row for row in _entries(connection) if row["id"] not in held]
+    finally:
+        connection.close()
 
 
 def _entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:

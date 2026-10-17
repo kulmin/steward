@@ -18,7 +18,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, config, events, lanes, orca, scrub
@@ -239,7 +239,7 @@ class OrcaBackend(DispatchBackend):
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
-    def inbox(self, wait: float = 0.0) -> None:
+    def inbox(self, wait: float, undelivered: Callable[[], bool]) -> None:
         """Pull the coordinator's mailbox into the log, a batch at a time. Orca replays a batch until it is
         acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
         as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
@@ -247,16 +247,16 @@ class OrcaBackend(DispatchBackend):
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`wait`) keeps one there: it waits for
-        the next batch, and returns once it logged a new one holding a report, which the next pull
-        acknowledges as it starts waiting. A batch of heartbeats only it acknowledges as it waits again:
-        Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch then holds
-        nothing."""
+        the next batch, and returns once the log holds an entry no delivery holds (`undelivered`), however
+        it got there, leaving the batch it logged for the next pull to acknowledge as it starts waiting.
+        Any other batch, such as one of heartbeats, it acknowledges as it waits again: Orca marks a
+        dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing."""
         ack = None
         while True:
-            delivery, messages, replayed = self._orca(orca.check, ack=ack, wait=wait)
+            delivery, messages = self._orca(orca.check, ack=ack, wait=wait)
             if delivery is None or not all(self._log(message) for message in messages):
                 return
-            if wait and not replayed and any(message.type != "heartbeat" for message in messages):
+            if wait and undelivered():
                 return
             ack = delivery
 
@@ -423,7 +423,7 @@ class OrcaBackend(DispatchBackend):
         """The lane's mailbox batch; a reply already printed (by `lane ask`) is acked but not shown again.
         A message no event records yet (sent with `orca-ide` directly) is written as its event."""
         state = self._lane(lane)
-        self._delivery, messages, _ = self._orca(orca.check, terminal=state.terminal)
+        self._delivery, messages = self._orca(orca.check, terminal=state.terminal)
         unread = []
         for message in messages:
             data = {"text": message.body, "message": message.id}

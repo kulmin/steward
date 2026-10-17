@@ -417,17 +417,17 @@ def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> st
 
 def check(
     environ: Mapping[str, str], *, terminal: str | None = None, ack: str | None = None, wait: float = 0.0
-) -> tuple[str | None, list[Message], bool]:
+) -> tuple[str | None, list[Message]]:
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
-    acknowledging `ack`, and whether Orca returned it before: a batch is returned again until it is
-    acknowledged. With `wait`, a mailbox with no batch is waited on for up to that many seconds."""
+    acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
+    batch is waited on for up to that many seconds."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += [
         *(["--ack", ack] if ack else []),
         *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
     ]
     result = call(environ, *args, timeout=CALL_TIMEOUT + wait)
-    return read_delivery(result), read_messages(result), _get(result, "replayed", bool, "check", True) is True
+    return read_delivery(result), read_messages(result)
 
 
 def messages(environ: Mapping[str, str]) -> list[Message]:

@@ -357,10 +357,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   at the next pull. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
   message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
   inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
-  intervals (120 s at the default, as Orca's own), which returns once it logged a new batch holding a report
-  and leaves it for the next pull to acknowledge as that one starts waiting. A batch of heartbeats only it
-  acknowledges as it waits again, since Orca marks a dispatch's unread heartbeats read on its `worker_done`,
-  and their batch then holds nothing. `inbox drain` leaves the pull to the watcher while one runs on this
+  intervals (120 s at the default, as Orca's own). After each batch it logs, the pull returns when the log
+  holds an entry no delivery holds, however it got there (a batch Orca replays because no earlier pull
+  logged it, a lane on this host that logged its own `lane.done`, a heartbeat logged as an `inbox.message`),
+  and leaves that batch for the next pull to acknowledge as that one starts waiting. Any other batch, such as
+  one of a lane's heartbeats, it acknowledges as it waits again, since Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their
+  batch then holds nothing. `inbox drain` leaves the pull to the watcher while one runs on this
   host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
   per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
   cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text

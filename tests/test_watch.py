@@ -699,6 +699,21 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     assert nudged == [("heartbeat", False), ("worker_done", False)]
 
 
+def test_the_orca_inbox_watcher_delivers_a_replayed_report_its_lane_logged_at_once(orca, watching):
+    # A lane on this host logs its own `lane.done`, and an earlier pull (a killed watcher's orphaned CLI, say)
+    # took its batch unlogged, so Orca replays it: the log still holds an entry no delivery holds, which the
+    # watcher delivers before it waits again, not when its 12-minute pull ends.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    done = steward("lane", "done", "--outcome", "succeeded", "--body", "found it", env=lab.lane_env(lane))
+    assert done.returncode == 0, done.stderr
+    subprocess.run(["orca-ide", "orchestration", "check", "--json"], check=True, capture_output=True)
+    inbox = watching("inbox", lab.root, interval=60)
+    assert inbox.line() == "START inbox -"
+    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"
+
+
 def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
     lab = orca
     inbox = watching("inbox", lab.root, interval=60)  # its pull waits up to 12 minutes

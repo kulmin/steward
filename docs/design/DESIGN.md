@@ -1102,7 +1102,7 @@ by if a specific test is even needed?"
 
 **steward-merge**
 - Merge readiness means all of these:
-  - a gate at the current head;
+  - the latest gate verdict at the current head is CLEAN;
   - CI green per the latest check run;
   - 0 unresolved threads;
   - up to date or proven disjoint;

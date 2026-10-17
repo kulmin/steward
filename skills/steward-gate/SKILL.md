@@ -58,17 +58,19 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    we have no time pressure anymore"
 8. **Post the verdict** as one pull-request review, which is one write:
    `gh api repos/<owner>/<repo>/pulls/<N>/reviews --input review.json`, with `commit_id` the head,
-   `event` `COMMENT`, the verdict as `body`, and each finding that has a line as one of its `comments`.
-   The body keeps this form, so `steward-merge` can find it and the owner can check every ruling:
+   `event` `COMMENT`, the verdict as `body` and no `comments`. Every finding goes in the body with its file
+   and line: an inline comment opens a thread that blocks the merge until someone resolves it, even under
+   a CLEAN verdict, and one on a line outside the diff makes GitHub refuse the whole review. The body keeps
+   this form, so `steward-merge` can find it and the owner can check every ruling:
 
    ```markdown
    Gate verdict for <full 40-character head SHA>: CLEAN   (or: CHANGES REQUESTED)
 
    ## REAL
-   - <finding: the input or rule it breaks, its class and every instance>   (or: None.)
+   - <file>:<line>: <the input or rule it breaks, its class and every instance>   (or: None.)
 
    ## THEORETICAL
-   - <finding>: <why the state cannot happen, or why it is a preference>
+   - <file>:<line>: <finding>: <why the state cannot happen, or why it is a preference>
 
    ## Evidence
    <each mutant and the test that killed it; one-line survivor notes; simplicity and test-worth results>

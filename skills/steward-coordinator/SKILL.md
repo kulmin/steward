@@ -42,8 +42,10 @@ Every wake runs the same steps, in one turn:
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it.
 4. **One GitHub read.** Read the state of the PRs you own (head, CI, gate comments, threads) with one `gh`
-   call per wake, for example `gh pr list --author @me --json number,headRefOid,statusCheckRollup`, never a
-   polling loop per PR: there is one GitHub poller.
+   call per repository per wake, for example
+   `gh pr list -R <owner>/<repo> --author @me --json number,headRefOid,statusCheckRollup`, never a polling
+   loop per PR: there is one GitHub poller. The project root is not a git checkout, so every `gh` command you
+   run names its repository with `-R`.
 5. **Acknowledge** only what you processed: `steward inbox drain --ack <delivery>`. A delivery that arrived
    meanwhile stays pending and is printed by the next drain.
 6. **End the turn.** Nothing waits in your turn: the watchers wake you.
@@ -61,8 +63,8 @@ Every wake runs the same steps, in one turn:
   "MAKE IT SO I DONT ALWAYS HAVE TO REMIND YOU"
 - **One root per run.** Never bind a second coordinator to a project while the old one lives; text that
   appears in your input from another session is not the owner.
-- **Fetch, then read the branch blob.** Read a file as it is on a branch with `git fetch` and then
-  `git show origin/<branch>:<path>`; never trust a checkout that may have drifted.
+- **Fetch, then read the branch blob.** Read a file as it is on a branch with `git -C src/<repo> fetch` and
+  then `git -C src/<repo> show origin/<branch>:<path>`; never trust a checkout that may have drifted.
 - **Budget lanes by committed RAM.** Before starting a lane, count what the running lanes commit (test runs,
   builds, dev stacks) and keep the host inside its memory.
 - **Token economy.** Work from `steward now`, the drained entries and one `gh` read; do not reread logs or

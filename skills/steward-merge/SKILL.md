@@ -10,24 +10,37 @@ and a clean conflict check on three different heads prove nothing about the head
 
 ## Merge readiness
 
-Read the PR once, then check each item against its head SHA:
+You run in the project root, which is not a git checkout: every `gh` command names the repository with
+`-R <owner>/<repo>`, and every `git` command runs in its checkout with `git -C src/<repo>`. Read the PR once,
+then check each item against its head SHA:
 
 ```sh
-gh pr view <N> --json headRefOid,baseRefName,isDraft,state,mergeStateStatus,body
+gh pr view <N> -R <owner>/<repo> --json headRefOid,baseRefName,isDraft,state,mergeStateStatus,body
 ```
 
-1. **A gate at the current head:** a gate review attached to `headRefOid` whose first line is exactly
-   `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8), found with
+1. **The latest gate on the current head is CLEAN:** of the gate reviews attached to `headRefOid`, the last
+   one's first line is exactly `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8).
+   List them in posting order with
    `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[] | select(.commit_id == "<headRefOid>")
-   | .body | split("\n")[0]'`. A verdict on an earlier head does not count, however small the delta.
-2. **CI green on that head**, per the latest check run for `headRefOid` (`gh pr checks <N>`), not an earlier
-   run and not a rerun of a superseded head.
-3. **No conflict:** the PR is up to date with `baseRefName`, or proven disjoint from it. After a fetch, with
-   `<mb>` from `git merge-base origin/<base> <head>`, the paths both sides changed are
-   `comm -12 <(git diff --name-only <mb> origin/<base> | sort) <(git diff --name-only <mb> <head> | sort)`.
-   An empty list is disjoint, and the PR may merge behind the base without a rebase; any shared path means
-   the PR is updated and gated again, because a clean textual merge proves nothing about the combined
-   behaviour. Recompute any path list pinned to the old base.
+   | .body | split("\n")[0] | select(startswith("Gate verdict for <headRefOid>: "))' | tail -n 1`. A later
+   CHANGES REQUESTED on the same head overrides an earlier CLEAN, and a verdict on an earlier head does not
+   count, however small the delta.
+2. **CI green on that head**, per the latest check run for `headRefOid`
+   (`gh pr checks <N> -R <owner>/<repo>`), not an earlier run and not a rerun of a superseded head.
+3. **No conflict:** the PR is up to date with `baseRefName`, or proven disjoint from it. The paths both sides
+   changed are:
+
+   ```sh
+   git -C src/<repo> fetch
+   mb=$(git -C src/<repo> merge-base origin/<base> <head>)
+   comm -12 <(git -C src/<repo> diff --no-renames --name-only "$mb" origin/<base> | sort) \
+     <(git -C src/<repo> diff --no-renames --name-only "$mb" <head> | sort)
+   ```
+
+   `--no-renames` lists a rename as both its old and its new path, so a file the base edits and the PR
+   renames is shared. An empty list is disjoint, and the PR may merge behind the base without a rebase; any
+   shared path means the PR is updated and gated again, because a clean textual merge proves nothing about
+   the combined behaviour. Recompute any path list pinned to the old base.
 4. **0 unresolved review threads,** recounted with pagination (`gh api graphql --paginate` over
    `reviewThreads`), never from the first page alone.
 5. **Signed:** every commit on the PR is verified
@@ -46,7 +59,8 @@ The merge is a GitHub write: pace it (`steward-lane` › Rules).
 Squash, pinned to the head you checked, and carry the merge record into the commit:
 
 ```sh
-gh pr merge <N> --squash --match-head-commit <sha> --subject "<title> (#<N>)" --body-file <record>
+gh pr merge <N> -R <owner>/<repo> --squash --match-head-commit <sha> \
+  --subject "<title> (#<N>)" --body-file <record>
 ```
 
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate
@@ -57,9 +71,9 @@ head moved after your check; when it refuses, start the readiness list again on 
 
 - **No stacks.** Each PR branches from the base and merges into it; a PR never targets another PR's branch.
   Use a native stack only when there is no other way. "what did i tell you about stacks?"
-- **Cancel red runs.** When one CI check goes red, cancel the rest of that run (`gh run cancel <id>`), and
-  never rerun a superseded head. "when 1 CI check goes red in a PR you do not finish the workflow to the end
-  ... that PR can never complete anyways"
+- **Cancel red runs.** When one CI check goes red, cancel the rest of that run
+  (`gh run cancel <id> -R <owner>/<repo>`), and never rerun a superseded head. "when 1 CI check goes red in a
+  PR you do not finish the workflow to the end ... that PR can never complete anyways"
 - **Fewer, faster CI jobs.** Prefer folding a check into an existing job over adding a runner. "i hate it,
   more runners = more costs coz each runner needs bootstrapping"
 - **Recompute after every merge.** Another PR's merge changes the base: re-run the conflict check for every

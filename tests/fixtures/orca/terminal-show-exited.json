@@ -1,0 +1,32 @@
+{
+  "id": "d665dd58-92cc-40bf-bef1-358c8f295664",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_6696d102-ca68-4af5-b652-491d54ff7812",
+      "ptyId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62@@4b33f2d0",
+      "incarnationId": "44afcd7e-41c5-4f3e-93a1-4d07ed923df4",
+      "orphaned": true,
+      "recordedPaneKey": "bf717abd-6579-42f3-90bb-55cdbda231ee:347f4e3d-033d-446f-96ea-209abfc3188b",
+      "worktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+      "worktreePath": "",
+      "branch": "",
+      "tabId": "bf717abd-6579-42f3-90bb-55cdbda231ee",
+      "leafId": "347f4e3d-033d-446f-96ea-209abfc3188b",
+      "title": "s5probe worker",
+      "connected": false,
+      "writable": false,
+      "lastOutputAt": 1792218942181,
+      "preview": "> ",
+      "exitCause": {
+        "kind": "operator_close"
+      },
+      "executionHostId": "local",
+      "paneRuntimeId": -1,
+      "rendererGraphEpoch": 0
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

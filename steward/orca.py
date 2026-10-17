@@ -356,15 +356,17 @@ def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
 
 
 def terminal_live(environ: Mapping[str, str], terminal: str) -> bool:
-    """Whether Orca still has the terminal: Orca answers a closed one's handle `terminal_handle_stale`
-    (recorded: `terminal-show-stale.json`), and any other failure is OrcaError, as it tells nothing."""
+    """Whether the terminal still runs: Orca answers a handle it forgot `terminal_handle_stale` (recorded:
+    `terminal-show-stale.json`), and still shows one the operator closed, with its `exitCause`
+    (`terminal-show-exited.json`); a live one may be `orphaned` too (`terminal-show.json`). Any other failure
+    is OrcaError, as it tells nothing."""
     try:
-        call(environ, "terminal", "show", "--terminal", terminal)
+        shown = call(environ, "terminal", "show", "--terminal", terminal)
     except OrcaError as error:
         if error.code == "terminal_handle_stale":
             return False
         raise
-    return True
+    return _get(shown, "terminal.exitCause", dict, "terminal show", optional=True) is None
 
 
 # Messages.

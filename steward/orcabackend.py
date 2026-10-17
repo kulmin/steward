@@ -245,15 +245,18 @@ class OrcaBackend(DispatchBackend):
         as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
         not written yet holds its batch for a later pull, so it is never logged without its lane.
 
-        Orca nudges the coordinator's terminal for a message while neither a waiter nor an unacknowledged
-        batch holds the mailbox, so the inbox watcher's pull (`wait`) keeps one there: it waits for the next
-        batch, and returns once it logged a new one, which the next pull acknowledges as it starts waiting."""
+        Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
+        unread message holds the mailbox, so the inbox watcher's pull (`wait`) keeps one there: it waits for
+        the next batch, and returns once it logged a new one holding a report, which the next pull
+        acknowledges as it starts waiting. A batch of heartbeats only it acknowledges as it waits again:
+        Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch then holds
+        nothing."""
         ack = None
         while True:
             delivery, messages, replayed = self._orca(orca.check, ack=ack, wait=wait)
             if delivery is None or not all(self._log(message) for message in messages):
                 return
-            if wait and not replayed:
+            if wait and not replayed and any(message.type != "heartbeat" for message in messages):
                 return
             ack = delivery
 

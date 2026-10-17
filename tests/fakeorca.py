@@ -6,9 +6,10 @@ answers each command with its recorded fixture, ids and fields replaced. Every i
 the clone's `origin/main`; `worker-start` records the worker like the fake agents do (`calls/<n>.json`, the
 task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the worker's terminal.
 
-A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A message to
-the Run is marked `nudged` when neither a live waiter nor an unacknowledged batch holds the Run's mailbox, as
-Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223).
+A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A batch
+counts only while one of its messages is unread, and a `worker_done` marks its dispatch's unread heartbeats
+read. A message to the Run is marked `nudged` when neither a live waiter nor such a batch holds the Run's
+mailbox, as Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223).
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -126,7 +127,20 @@ def held(data, mailbox):
             os.kill(waiter["pid"], 0)
         except ProcessLookupError:  # a waiter killed while it waited
             waiter = None
-    return waiter is not None or any(batch["mailbox"] == mailbox for batch in data["deliveries"].values())
+    return waiter is not None or outstanding(data, mailbox) is not None
+
+
+def outstanding(data, mailbox):
+    """The mailbox's unacknowledged batch while one of its messages is unread."""
+    return next(
+        (
+            key
+            for key, batch in data["deliveries"].items()
+            if batch["mailbox"] == mailbox
+            and not all(data["messages"][item]["read"] for item in batch["messages"])
+        ),
+        None,
+    )
 
 
 def public(entry):
@@ -307,6 +321,13 @@ def send(args):
             payload = {"taskId": args.get("task-id"), "dispatchId": args.get("dispatch-id")}
             payload |= {key: args[key] for key in ("outcome", "phase") if key in args}
             payload = args.get("payload", payload)
+            if args["type"] == "worker_done":  # Orca coalesces the dispatch's heartbeats into its completion
+                for earlier in data["messages"].values():
+                    sent = {}
+                    with contextlib.suppress(TypeError, ValueError, RecursionError):  # none, or a raw one
+                        sent = json.loads(earlier["payload"]) if earlier["type"] == "heartbeat" else {}
+                    if isinstance(sent, dict) and sent.get("dispatchId") == args.get("dispatch-id"):
+                        earlier["read"] = True
             entry = message(
                 data,
                 sender=caller(args),
@@ -393,18 +414,16 @@ def reply(args):
 
 def check(args):
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
-    with state() as data:
-        handle = caller(args)
-        dispatch = lane_dispatch(data, handle)
-        mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
-        if "ack" in args:
-            for key in data["deliveries"].pop(args["ack"], {"messages": []})["messages"]:
-                data["messages"][key]["read"] = True
+    ack = args.get("ack")
     while True:
         with state() as data:
-            delivery = next(
-                (key for key, batch in data["deliveries"].items() if batch["mailbox"] == mailbox), None
-            )
+            dispatch = lane_dispatch(data, caller(args))
+            mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
+            if ack:  # in the same step as the wait it starts, as Orca's
+                for key in data["deliveries"].pop(ack, {"messages": []})["messages"]:
+                    data["messages"][key]["read"] = True
+                ack = None
+            delivery = outstanding(data, mailbox)
             replayed = delivery is not None
             if not replayed:
                 pending = [key for key, entry in data["messages"].items() if entry["to_handle"] == mailbox]

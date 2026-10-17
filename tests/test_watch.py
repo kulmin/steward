@@ -79,9 +79,9 @@ def watching():
 
     yield start
     for watcher in started:
-        if watcher.process.poll() is None:
-            watcher.process.kill()
-            watcher.process.wait()
+        if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
+            watcher.process.terminate()
+            watcher.process.wait(timeout=20)
 
 
 def masked(line):
@@ -214,7 +214,10 @@ def logged(root, kind):
 
 
 def test_one_inbox_watcher_per_project(project, watching):
-    first = watching("inbox", project)
+    # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
+    with watch.locked(cache.monitors_dir(project, os.environ) / "inbox.lock"):
+        first = watching("inbox", project)
+        time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == "START inbox -"
     second = watching("inbox", project)
     lines, errors = second.rest()
@@ -669,23 +672,42 @@ def data_of(lab, lane, kind):
     return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)
 
 
-def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_heartbeat_wakes_the_coordinator(orca, watching):
-    # Orca wakes the coordinator's terminal for a message while neither a waiter nor an unacknowledged batch
-    # holds its Run's mailbox (#25): the inbox watcher keeps one there, and acknowledges each batch it logged.
+def waiting(lab):
+    """Whether a pull waits on the Run's mailbox for more than another second."""
+    return (lab.orca / "state.json").exists() and fake_orca(lab)["waiters"].get("run:run_test", {}).get(
+        "until", 0
+    ) > time.time() + 1
+
+
+def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coordinator(orca, watching):
+    # Orca wakes the coordinator's terminal for a Run message while neither a waiter nor a batch with an
+    # unread message holds the mailbox (#25), and marks a dispatch's heartbeats read on its worker_done. So
+    # the watcher acknowledges a batch of heartbeats as its pull waits again, within the interval, and the
+    # worker_done that ends a lane finds it waiting.
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
-    inbox = watching("inbox", lab.root, interval=2)
+    inbox = watching("inbox", lab.root, interval=60)
     assert inbox.line() == "START inbox -"
-    lab.wait(
-        lambda: fake_orca(lab)["waiters"].get("run:run_test", {}).get("until", 0) > time.time() + 1,
-        what="the watcher waiting on the Run's mailbox",
-    )
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
     orca_send(lab, lane, "heartbeat", "--subject", "alive", "--phase", "probing")
-    lab.wait(lambda: acknowledged(lab), what="the heartbeat's batch acknowledged")
-    assert [entry["nudged"] for entry in run_mailbox(lab)] == [False]
+    lab.wait(lambda: acknowledged(lab) and waiting(lab), what="the heartbeat acknowledged as the pull waits")
     assert lanes.read(lab.root, lane, os.environ).phase == "probing"
-    inbox.quiet()  # a heartbeat is no delivery
+    orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
+    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # a heartbeat is no delivery
+    nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
+    assert nudged == [("heartbeat", False), ("worker_done", False)]
+
+
+def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
+    lab = orca
+    inbox = watching("inbox", lab.root, interval=60)  # its pull waits up to 12 minutes
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    pull = fake_orca(lab)["waiters"]["run:run_test"]["pid"]
+    inbox.process.send_signal(signal.SIGINT)  # Ctrl-C, which the Orca CLI in its own session never gets
+    assert inbox.process.wait(timeout=5) == 0
+    lab.wait(lambda: not process.alive(pull, process.start_time(pull)), what="the pull's Orca CLI ended")
 
 
 def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing_when_rearmed(orca, watching):

@@ -68,31 +68,36 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
     ]
 
 
-def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(tmp_path, monkeypatch):
-    # Every source of git configuration on this machine, each with a setting that would change the outcome:
-    # hooks that refuse every commit (a message linter), an output encoding and remotes.
-    hooks = tmp_path / "template" / "hooks"
-    hooks.mkdir(parents=True)
+def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
+    tmp_path, isolated_env, monkeypatch
+):
+    # The machine's git files at their default paths, each with a setting that would change the outcome: hooks
+    # that refuse every commit (a message linter), an output encoding, a remote, an attribute that fails the
+    # add of project.toml and an ignore pattern that drops the rules. And a `GIT_*` variable, as git sets one
+    # in a hook: a GIT_DIR naming another repository.
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
     for hook in ("pre-commit", "commit-msg"):
         write_script(hooks / hook, "exit 1")
-    (tmp_path / "system").write_text('[remote "system"]\n\turl = git@github.com:o/r\n')
-    (tmp_path / "global").write_text(f"[core]\n\thooksPath = {hooks}\n[i18n]\n\tlogOutputEncoding = UTF-16\n")
-    for name, value in {
-        "GIT_CONFIG_SYSTEM": tmp_path / "system",
-        "GIT_CONFIG_GLOBAL": tmp_path / "global",
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "remote.environment.url",
-        "GIT_CONFIG_VALUE_0": "git@github.com:o/r",
-        "GIT_CONFIG_PARAMETERS": "'remote.parameters.url'='git@github.com:o/r'",
-        "GIT_TEMPLATE_DIR": tmp_path / "template",
-    }.items():
-        monkeypatch.setenv(name, str(value))
+    machine = isolated_env / ".config" / "git"
+    machine.mkdir(parents=True)
+    (machine / "config").write_text(
+        f"[core]\n\thooksPath = {hooks}\n[i18n]\n\tlogOutputEncoding = UTF-16\n"
+        '[remote "machine"]\n\turl = git@github.com:o/r\n'
+    )
+    (machine / "attributes").write_text("project.toml working-tree-encoding=UTF-16\n")
+    (machine / "ignore").write_text("*.md\n")
+    git("init", "--quiet", str(tmp_path / "code"), cwd=tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "code" / ".git"))
     root = tmp_path / "project"
+    (root / "rules").mkdir(parents=True)
+    (root / "rules" / "review.md").write_text("x\n")
     assert steward("init", str(root)).returncode == 0
     report = doctor.diagnose(str(root), dict(os.environ), root)
     (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
     assert check["status"] == "OK"
     assert steward("init", str(root)).returncode == 0
+    assert "rules/review.md" in git("--git-dir", str(root / ".git"), "ls-files", cwd=root).split()
 
 
 @pytest.mark.parametrize("where", ["below a checkout", "a clone", "a new repository"])

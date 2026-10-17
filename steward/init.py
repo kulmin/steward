@@ -18,6 +18,8 @@ LAYOUT = ("state/log", "state/blobs", "rules")
 # local/, archive/) is no config, so the root's repository has none of them.
 GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
+# The machine's attributes and ignore files, which git reads at their default paths even with no config file.
+UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -85,17 +87,13 @@ def made_by_steward(root: Path) -> bool:
 
 
 def root_git(root: Path, *args: str, check: bool = True) -> str:
-    """git on the project root with none of the machine's git configuration: no system or global config file,
-    none from the environment, and no hooks. So no setting of the user's (an output encoding, a remote, a
-    hook) changes what init makes there or what init and doctor read."""
-    env = {
-        **os.environ,
-        "GIT_CONFIG_SYSTEM": os.devnull,
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_COUNT": "0",
-    }
-    env.pop("GIT_CONFIG_PARAMETERS", None)  # what a `git -c` that runs steward passes on
-    return dispatch.git("-c", "core.hooksPath=/dev/null", *args, cwd=root, check=check, env=env)
+    """git on the project root, depending only on the root's own .git: no `GIT_*` variable of the machine's,
+    no system or global config file, and none of the machine's attributes or ignore file (`_repository`
+    also turns off git's template). So no setting of the user's (a `GIT_DIR`, an author, an output encoding,
+    a remote, a hook, an ignore pattern) changes what init makes there or what init and doctor read."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env |= {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
+    return dispatch.git(*UNSHARED, *args, cwd=root, check=check, env=env)
 
 
 def _repository(root: Path) -> None:
@@ -115,8 +113,8 @@ def _repository(root: Path) -> None:
         ignore.write_text(GITIGNORE)
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
-    own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost", "-c", "commit.gpgsign=false")
-    root_git(root, *pinned, "init", "--quiet")
+    own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity
+    root_git(root, *pinned, "init", "--quiet", "--template=")  # no template: no hooks, config or excludes
     root_git(root, *pinned, "add", "--", *tracked)
     root_git(root, *pinned, *own, "commit", "--quiet", "-m", COMMIT)
     root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself

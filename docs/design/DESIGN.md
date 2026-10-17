@@ -158,11 +158,13 @@ the tool looks for the project in this order:
 1. `--project`.
 2. `$STEWARD_PROJECT`.
 3. Walking up from the cwd to a `project.toml` (the coordinator's case).
-4. The git remote of the cwd, matched against `~/.config/steward/projects.toml` (slug → project root). When
-   several projects register the slug, the one whose `src/<repo>` clone the cwd is a worktree of wins.
+4. The git remote of the cwd, matched against the `[[repos]]` slugs in the `project.toml` of each project root
+   that `~/.config/steward/projects.toml` registers, read at every lookup, so a repo added after `steward
+   init` resolves too. When several projects list the slug, the one whose `src/<repo>` clone the cwd is a
+   worktree of wins.
 
 **Configuration.** `project.toml` holds the static project config:
-- repos: GitHub slug, role, remote, Orca repo name (`orca_repo`), default branch, setup command;
+- repos: GitHub slug, role, remote, default branch, setup command;
 - the dispatch backend (`auto`, `orca` or `plain`) and the rule snippets per lane kind (§1);
 - CI job names, and Codex and gate bot names;
 - RAM alert thresholds;
@@ -185,6 +187,8 @@ to a host, not a project. Everything that changes over time is an event (§3).
   the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
   that Codex workers inherit them).
 - **Backend:** the dispatch backend chosen below, and why.
+- **Orca repos:** when Orca answers, whether it has each `src/<repo>` clone as an Orca repo; a missing one is
+  registered (`orca-ide repo add --path`), as `steward init` and `lane start` do, and one Orca refuses warns.
 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
 Orca fails only when the chosen backend is Orca; an unknown role and a `project.toml` key this version does
@@ -552,7 +556,7 @@ merged. **So the database is never synced.**
 **Cache schema.** The key columns are below; each table is a projection of events.
 
 ```sql
-repos(id PK, slug, role /*primary|submodule|ops|reference*/, path, remote, orca_repo, default_branch, watch)
+repos(id PK, slug, role /*primary|submodule|ops|reference*/, path, remote, default_branch, watch)
 runs(run_id PK, host, coordinator_handle, agent, started_at, ended_at)
 lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, name, kind /*author|gate|accept|investigate|design|ops*/,
       repo_id, pr, issue, release, spec_blob, rules JSON, base_ref, branch, worktree_path, terminal_handle,
@@ -664,9 +668,10 @@ project in orca is for the coordinator under our workflow. The coordinator doesn
 as working dir"*. So:
 - The **Orca project** is the synced, non-git project root (`~/Projects/<project>`). The coordinator session
   runs there, reads `project.toml` and writes the state.
-- Each code repo under `src/<repo>` is registered as **its own Orca repo** (e.g. `steward-src` for
-  `~/Projects/steward/src/steward`), purely as the source of lane worktrees: `orca-ide worktree create
-  --repo name:<repo>`, into which `worker-start --worktree path:<p>` dispatches the agent (§2). `project.toml` records the name as each repo's `orca_repo`.
+- Each code repo under `src/<repo>` is registered as **its own Orca repo**, purely as the source of lane
+  worktrees: `orca-ide worktree create --repo path:<src/repo>`, into which `worker-start --worktree path:<p>`
+  dispatches the agent (§2). Steward registers it (`orca-ide repo add --path`) whenever Orca lacks it: on
+  `steward init`, `steward doctor` and `lane start`.
 - The coordinator never needs a git working directory, and the project root holds no code.
 
 Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder
@@ -678,7 +683,7 @@ change is ON HOLD):
   .vault/agents.kdbx                         # agent-readable secrets, encrypted (§6.5)
   steward/                                   # the steward project (Orca project; not git)
     project.toml, state/, memory/            #   synced, as below
-    src/steward/                             #   the tool + skills repo, Orca repo "steward-src" (git; NOT synced)
+    src/steward/                             #   the tool + skills repo, an Orca repo (git; NOT synced)
   CargoClaimSolutions/                       # org
     freightclaims/                           # one steward project = the Orca project; the coordinator runs here
       project.toml                           # static project config     (synced; edited only by the lease holder)
@@ -1268,8 +1273,8 @@ phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same d
 21. **Project rules in briefs:** project rule snippets are appended to every author and gate brief, with
     FreightClaims' "touch it, move it" authorization rule as the first one (§1).
 22. **Project root model:** the Orca project is the synced, non-git project root where the coordinator runs.
-    Each code repo under `src/<repo>` is registered as its own Orca repo (e.g. `steward-src`), only as the
-    source of lane worktrees. The same model applies to FreightClaims when its folder hold lifts (§5).
+    Each code repo under `src/<repo>` is registered as its own Orca repo, only as the source of lane
+    worktrees. The same model applies to FreightClaims when its folder hold lifts (§5).
 23. **Secrets backend:** the owner asked whether secrets could live in the state database instead, and kept
     KeePassXC (§6.5). The state database is a cache rebuilt from the logs, so it cannot be the store of
     anything; the logs sync and are append-only, so a secret written there could never be removed; the

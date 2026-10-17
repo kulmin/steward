@@ -81,11 +81,12 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
 **Goal:** steward knows which project it is in and what environment it runs in (DESIGN §2, decision 20).
 
 **Scope:**
-- `project.toml` loading with `tomllib` and validation: repos (slug, role, `orca_repo`, default branch,
-  setup), `dispatch.backend`, the plain backend's agent arguments, `[rules]` per lane kind, the default
-  `due` per lane kind, the owner's time zone.
+- `project.toml` loading with `tomllib` and validation: repos (slug, role, default branch, setup),
+  `dispatch.backend`, the plain backend's agent arguments, `[rules]` per lane kind, the default `due` per
+  lane kind, the owner's time zone.
 - `~/.config/steward/projects.toml` and the resolution order of DESIGN §2 (`--project`,
-  `$STEWARD_PROJECT`, walking up to `project.toml`, git remote lookup).
+  `$STEWARD_PROJECT`, walking up to `project.toml`, the git remote looked up in the registered roots'
+  `project.toml`).
 - `steward init [<dir>]`: writes a `project.toml` skeleton, `state/log/`, `state/blobs/` and `rules/`, and
   registers the project; on a directory that already has a `project.toml` it only registers it. It refuses
   inside a git working tree, because a project root is never a repo (decision 22), and it refuses to write a
@@ -290,7 +291,7 @@ gate heads and retirement.
 **Scope:**
 - One Orca wrapper module, the only code that runs the Orca CLI (`$ORCA_CLI_COMMAND`, else `orca-ide`).
 - The Orca `DispatchBackend`: task creation; the worktree made first with `orca-ide worktree create --repo
-  name:<orca_repo> --setup skip` (no agent), then S4's backend-independent checkout and setup run in it
+  path:<src/repo> --setup skip` (no agent), then S4's backend-independent checkout and setup run in it
   (the exact-head gate checkout of `refs/pull/N/head` with its refusal, the PR head branch for an author
   `--pr N` fix round, a new author branch put on the fetched base with `git checkout -b <branch> <sha>`
   inside the created worktree (refusing an existing `<branch>`), and the repo's `setup` with

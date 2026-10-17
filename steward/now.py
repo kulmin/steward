@@ -26,7 +26,6 @@ HELP = "show the current state: lanes, questions, expectations, watchers and pin
 PIN_HELP = "pin a current priority, shown by `steward now`; prints its id"
 UNPIN_HELP = "remove a pin"
 LIVE = ("starting", "running", "asked")
-UNSYNCED = "(its text is in a blob not readable here yet)"
 
 
 def run(args: argparse.Namespace) -> int:
@@ -78,10 +77,7 @@ def sections(
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
-                try:
-                    question = " ".join(plain.text_of(root, data.get("question")).split())
-                except (blobs.BlobError, OSError):  # a blob syncs apart from its event
-                    question = UNSYNCED
+                question = " ".join(text(root, data.get("question")).split())
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
     return {
         "Live lanes": live,
@@ -98,6 +94,14 @@ def sections(
         ],
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],
     }
+
+
+def text(root: Path, value: object) -> str:
+    """A field's text, read from its blob when it was moved to one. `steward view` shows it too."""
+    try:
+        return plain.text_of(root, value)
+    except (blobs.BlobError, OSError):  # a blob syncs apart from its event
+        return "(its text is in a blob not readable here yet)"
 
 
 def where(row: sqlite3.Row) -> str:

@@ -3,7 +3,7 @@
 It listens on 127.0.0.1 only, answers GET alone, and reads the cache through a `mode=ro` connection, so no
 page can write. Pages are rendered on the server with one inline stylesheet and show what `steward now` and
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
-reloads itself when `/api/version`, the bytes of log the cache has ingested, changes.
+reloads itself when `/api/version`, the bytes of log the cache has ingested and its watchers' state, changes.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, lanecmd, lanes, log, now, plain
+from steward import cache, clock, config, lanecmd, lanes, log, now
 from steward.project import resolve
 
 HELP = "serve the Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only"
@@ -109,6 +109,13 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
     return Html(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
 
 
+def _version(connection: sqlite3.Connection) -> str:
+    """What changes whenever the cache does: the bytes of log ingested and this host's watcher files."""
+    offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
+    watchers = json.dumps([tuple(row) for row in connection.execute("SELECT * FROM monitors ORDER BY name")])
+    return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
+
+
 class Viewer(http.server.ThreadingHTTPServer):
     """The viewer of one project: its pages read the cache, never the logs, and never write."""
 
@@ -129,13 +136,6 @@ class Viewer(http.server.ThreadingHTTPServer):
         connection = sqlite3.connect(f"{self.database.as_uri()}?mode=ro", uri=True)
         connection.row_factory = sqlite3.Row
         return connection
-
-    def text(self, value: object) -> str:
-        """A field's text, read from its blob when it was moved to one."""
-        try:
-            return plain.text_of(self.root, value)
-        except (blobs.BlobError, OSError):  # a blob syncs apart from its event
-            return now.UNSYNCED
 
     def local(self, ts: object) -> str:
         return log.local(ts, self.zone) if ts else "-"
@@ -163,7 +163,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         status = 200
         try:
             with contextlib.closing(self.server.connect()) as connection:
-                version = str(connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0])
+                version = _version(connection)
                 if url.path == "/api/version":
                     self._send(200, "application/json", json.dumps({"version": version}).encode())
                     return
@@ -248,14 +248,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         )
         parts = [facts]
         if row["summary"]:
-            parts.append(f"<h2>Report</h2><pre>{_html(self.server.text(row['summary']))}</pre>")
-        parts.append(f"<h2>Brief</h2><pre>{_html(self.server.text(row['spec_blob']))}</pre>")
+            parts.append(f"<h2>Report</h2><pre>{_html(now.text(self.server.root, row['summary']))}</pre>")
+        parts.append(f"<h2>Brief</h2><pre>{_html(now.text(self.server.root, row['spec_blob']))}</pre>")
         listed = json.loads(row["rules"] or "[]")  # a synced lane.started's: foreign input
         rules = [rule for rule in listed if isinstance(rule, dict)] if isinstance(listed, list) else []
         parts.append("<h2>Rule snippets</h2>")
         for rule in rules:
             name = rule.get("name") or "-"
-            parts.append(f"<h3>{_html(name)}</h3><pre>{_html(self.server.text(rule.get('blob')))}</pre>")
+            parts.append(
+                f"<h3>{_html(name)}</h3><pre>{_html(now.text(self.server.root, rule.get('blob')))}</pre>"
+            )
         if not rules:
             parts.append("<p class=muted>none</p>")
         parts.append("<h2>Events</h2>")
@@ -367,7 +369,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         viewer = Viewer(root, environ, args.port)
-    except (*lanecmd.ERRORS, ValueError) as error:
+    except (*lanecmd.ERRORS, ValueError, OverflowError) as error:  # OverflowError: a port beyond 0-65535
         print(f"steward view: {error}", file=sys.stderr)
         return 1
     print(f"http://{HOST}:{viewer.server_address[1]}/", flush=True)

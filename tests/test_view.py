@@ -1,6 +1,8 @@
 """`steward view`: the server on an ephemeral port in a thread, requests through `http.client`."""
 
+import base64
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -48,8 +50,12 @@ def fetch(viewer, path, method="GET", host=None):
         connection.close()
 
 
-def lane(root, ident, kind, data, clock=T0):
-    lanes.append(root, ident, kind, data, {**os.environ, "STEWARD_CLOCK": clock}, by="root")
+def at(ts):
+    return {**os.environ, "STEWARD_CLOCK": ts}
+
+
+def lane(root, ident, kind, data):
+    lanes.append(root, ident, kind, data, at(T0), by="root")
 
 
 def started(root, ident, spec="Deliver #8.", rules=()):
@@ -114,6 +120,11 @@ def test_every_page_renders_on_an_empty_project_and_on_1000_events(fixture, serv
         status, headers, body = fetch(viewer, path)
         assert status == 200, (path, body)
         assert headers["Content-Type"] == "text/html; charset=utf-8"
+        # The policy admits the inline style and script the page serves, by the hash of each body as sent.
+        for directive, tag in (("style-src", "style"), ("script-src", "script")):
+            served = re.search(rf"<{tag}>(.*?)</{tag}>", body, re.DOTALL)[1]
+            digest = base64.b64encode(hashlib.sha256(served.encode()).digest()).decode()
+            assert f"{directive} 'sha256-{digest}'" in headers["Content-Security-Policy"], (path, tag)
     log = fetch(viewer, "/log")[2]
     if fixture == "empty":
         assert "0 events" in log
@@ -126,10 +137,19 @@ def test_times_are_shown_in_the_projects_time_zone(project, serve):
     toml = project / "project.toml"
     toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
     started(project, "lane_tz")
+    for ts, text in (("2026-10-17T00:45:00Z", "early note"), ("2026-10-17T01:15:00Z", "late note")):
+        events.append(project, "note", actor="root", data={"text": text}, environ=at(ts))
+    lanes.append(
+        project, "lane_tz", "lane.heartbeat", {"phase": "late"}, at("2026-10-17T01:15:00Z"), by="root"
+    )
     viewer = serve()
     for path in ("/log", "/lanes"):
         body = fetch(viewer, path)[2]
         assert "2026-10-17 08:30:00" in body and "00:30:00" not in body, path
+    # The Log filters: since is read in the project's time zone, 09:00 there being 01:00 UTC.
+    body = fetch(viewer, "/log?kind=note&since=2026-10-17T09:00")[2]
+    assert "1 events" in body and "late note" in body, body
+    assert "early note" not in body and "lane.heartbeat" not in body
 
 
 def version(viewer):
@@ -138,13 +158,22 @@ def version(viewer):
     return json.loads(body)["version"]
 
 
-def test_api_version_changes_once_a_new_event_is_ingested(project, serve):
+def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(project, serve):
     viewer = serve()
     before = version(viewer)
     assert f'data-version="{before}"' in fetch(viewer, "/")[2]  # what a page compares the next poll with
     events.append(project, "note", actor="root", data={"text": "new"}, environ=os.environ)
     cache.refresh(project, os.environ).close()
     assert version(viewer) != before
+    # A watcher's beat changes the Monitors page without a byte of log.
+    watcher = cache.monitors_dir(project, os.environ) / "lanes.json"
+    watcher.parent.mkdir(parents=True)
+    versions = []
+    for beat in ("2026-10-17T00:00:00Z", T0):
+        watcher.write_text(json.dumps({"host": "h", "pid": 1, "last_beat": beat}))
+        cache.refresh(project, os.environ).close()
+        versions.append(version(viewer))
+    assert versions[0] != versions[1]
 
 
 def test_steward_view_prints_its_url_and_serves_until_interrupted(project):

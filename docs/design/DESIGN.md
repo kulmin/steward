@@ -616,7 +616,7 @@ phase 1b; phase 1 skips every lease check, §2).
   own inline style and script.
 - A vendored `marked.min.js` renders report Markdown, falling back to `<pre>` (v1 shows `<pre>` only).
 - Pages refresh themselves when the cache changes, polling `/api/version`: the bytes of log the cache has
-  ingested.
+  ingested and the state of this host's watchers.
 
 **Pages:**
 - **Now:** the `steward now` content, with links.

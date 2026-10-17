@@ -15,6 +15,7 @@ HELP = "create a project root (project.toml, state/, rules/, a local git reposit
 LAYOUT = ("state/log", "state/blobs", "rules")
 # The code repos are their own clones and the state syncs by Syncthing, so the root's repository has neither.
 GITIGNORE = "/src/\n/state/\n"
+COMMIT = "steward init"
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -32,10 +33,14 @@ def run(args: argparse.Namespace) -> int:
 
 def init(root: Path, environ: dict[str, str]) -> int:
     # A project root holds no code (decision 22): its code lives in src/<repo> checkouts, and its own
-    # repository is the local one below, never a code checkout around it.
+    # repository is the local one below, never a code checkout around it or in it.
     for directory in root.parents:
         if (directory / ".git").exists():
             raise ProjectError(f"{root} is inside the git working tree at {directory}")
+    if (root / ".git").exists() and not _ours(root):
+        raise ProjectError(
+            f"{root} is the git working tree of a code checkout, not a repository of steward's"
+        )
     toml = root / "project.toml"
     if not toml.exists():
         if syncthing.synced(root):
@@ -59,6 +64,16 @@ def init(root: Path, environ: dict[str, str]) -> int:
     return 0
 
 
+def _ours(root: Path) -> bool:
+    """Whether the root's own `.git` is the kind `_repository` makes: no remote, and no commit but its own (a
+    root without a commit yet is one an interrupted init left)."""
+    if dispatch.git("remote", cwd=root, check=False):
+        return False
+    return not dispatch.has_ref(root, "HEAD") or set(
+        dispatch.git("log", "--max-parents=0", "--format=%s", "HEAD", cwd=root).splitlines()
+    ) == {COMMIT}
+
+
 def _repository(root: Path) -> None:
     """Make the root a local git repository with a first commit, so Orca has a HEAD to host the coordinator
     in (decision 22). It tracks only project.toml and rules/, gets no remote, and a root with a commit is
@@ -72,5 +87,5 @@ def _repository(root: Path) -> None:
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     dispatch.git("add", "--", *tracked, cwd=root)
     identity = ("-c", "user.name=steward", "-c", "user.email=steward@localhost", "-c", "commit.gpgsign=false")
-    dispatch.git(*identity, "commit", "--quiet", "-m", "steward init", cwd=root)
+    dispatch.git(*identity, "commit", "--quiet", "-m", COMMIT, cwd=root)
     print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

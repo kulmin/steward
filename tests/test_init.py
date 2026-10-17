@@ -1,10 +1,9 @@
 import json
 import os
-import subprocess
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
-from lanefixtures import git
+from lanefixtures import GIT_ENV, git
 
 from steward import syncthing
 from steward.project import registered
@@ -55,13 +54,21 @@ def test_init_registers_the_root_as_an_orca_repo_once_and_touches_no_other(tmp_p
     assert writes == [["repo", "add", "--path", str(root), "--json"]]
 
 
-def test_init_refuses_inside_a_git_working_tree(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], check=True)
-    target = tmp_path / "repo" / "sub"
+@pytest.mark.parametrize("where", ["below a checkout", "a clone", "a local code repository"])
+def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
+    repo = tmp_path / "repo"
+    git("init", "--quiet", str(repo), cwd=tmp_path)
+    if where == "a clone":
+        git("remote", "add", "origin", "git@github.com:o/app", cwd=repo)
+    if where == "a local code repository":
+        for name, value in GIT_ENV.items():
+            monkeypatch.setenv(name, value)
+        git("commit", "--quiet", "--allow-empty", "-m", "code", cwd=repo)
+    target = repo / "sub" if where == "below a checkout" else repo
     result = steward("init", str(target))
     assert result.returncode == 1
     assert "git working tree" in result.stderr
-    assert not target.exists()
+    assert sorted(path.name for path in repo.iterdir()) == [".git"]
     assert registered(os.environ) == {}
 
 

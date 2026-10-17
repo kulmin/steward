@@ -88,8 +88,8 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
   `$STEWARD_PROJECT`, walking up to `project.toml`, git remote lookup).
 - `steward init [<dir>]`: writes a `project.toml` skeleton, `state/log/`, `state/blobs/` and `rules/`, and
   registers the project; on a directory that already has a `project.toml` it only registers it. It makes the
-  root its own local git repository (decision 22; added for #31), and it refuses inside a code checkout's
-  working tree, because a project root holds no code. It refuses to write a skeleton in a directory a
+  root its own local git repository (decision 22; added for #31), and it refuses a root in a code checkout's
+  working tree or one that is a checkout itself, because a project root holds no code. It refuses to write a skeleton in a directory a
   Syncthing folder syncs (a `.stfolder` marker in the directory or an ancestor, whose `.stignore` does not
   provably exclude it), so a machine waiting for its first sync never creates a competing `project.toml`
   (DESIGN §2, install step 5). `install` gains the

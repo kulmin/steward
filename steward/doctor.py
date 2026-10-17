@@ -14,6 +14,7 @@ from pathlib import Path
 
 from steward import dispatch, environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
+from steward.init import made_by_steward
 from steward.project import ProjectError, resolve
 
 HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
@@ -112,22 +113,24 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
 
 def _root_repo(root: Path) -> tuple[str, str]:
     """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
-    repository of its own with a commit for Orca to check out, no remote, and a `.git` no Syncthing folder
-    syncs, since the repository stays on this machine (§6.3)."""
+    repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
+    out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3)."""
     init = f"run `steward init {root}`"
     top = dispatch.git("rev-parse", "--show-toplevel", cwd=root, check=False)
     if Path(top) != root:  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     problems = []
-    if not dispatch.has_ref(root, "HEAD"):
-        problems.append(f"no commit for Orca to check out; {init}")
+    if not made_by_steward(root):  # a code checkout's history, or none for Orca to check out
+        problems.append(
+            f"no `steward init` commit, so not the root's own; move {root / '.git'} away, then {init}"
+        )
     for remote in dispatch.git("remote", cwd=root, check=False).split():
         problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")
     if problems:
         return "WARN", "; ".join(problems)
-    return "OK", f"{root} is a local git repository: a commit, no remote, its .git unsynced"
+    return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 
 def _orca_project(root: Path, environ: dict[str, str]) -> tuple[str, str]:

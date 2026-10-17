@@ -150,7 +150,7 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    (This host's home folder excludes `/Projects` that way, so `~/Projects/steward` is not synced.) Inside
    a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
    machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
-   `init` also makes the root its local git repository when it has no commit yet (§5), and when Orca
+   `init` also makes the root its local git repository when it has no `.git` yet (§5), and when Orca
    answers it registers the root as an Orca repo (`repo add`) unless Orca has it already.
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
 7. Runs `steward doctor --project ~/Projects/steward`.
@@ -680,12 +680,14 @@ demand"*. So:
   `state/`, and every code and reference repo under `src/`, legacy reference code such as FreightClaims' C#
   sources included. Syncing that one folder is enough to resume on another machine (§6.3).
 - **The root is a local git repository that holds no code.** `steward init` creates it when the root has no
-  commit yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, an allow-list that ignores
+  `.git` yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, an allow-list that ignores
   everything else in the root: `src/` (the code repos are their own clones), `state/` (the log and blobs sync
   by Syncthing), `memory/`, `local/` and `archive/`. It gets one commit so that Orca has a HEAD to check out,
   it never gets a remote and is never pushed, and its `.git` stays on each machine (§6.3). A second `init`
-  changes nothing. The coordinator still never works in it as code: it reads and writes the project files,
-  and every code change happens in a lane's worktree of a `src/<repo>` clone.
+  changes nothing, and `init` refuses a root whose repository does not start at that commit (a code
+  checkout, or one with no commit); `doctor` warns about one. The coordinator still never works in it as
+  code: it reads and writes the project files, and every code change happens in a lane's worktree of a
+  `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and `steward doctor` when it finds it missing, register the
   root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and never touch another
   Orca repo or project. Each `src/<repo>` is to be registered the same way, by `init`, `doctor` and

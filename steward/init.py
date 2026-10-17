@@ -38,10 +38,8 @@ def init(root: Path, environ: dict[str, str]) -> int:
     for directory in root.parents:
         if (directory / ".git").exists():
             raise ProjectError(f"{root} is inside the git working tree at {directory}")
-    if (root / ".git").exists() and not _ours(root):
-        raise ProjectError(
-            f"{root} is the git working tree of a code checkout, not a repository of steward's"
-        )
+    if (root / ".git").exists() and not made_by_steward(root):
+        raise ProjectError(f"{root} is a git working tree steward did not make: it has no `{COMMIT}` commit")
     toml = root / "project.toml"
     if not toml.exists():
         if syncthing.synced(root):
@@ -65,12 +63,10 @@ def init(root: Path, environ: dict[str, str]) -> int:
     return 0
 
 
-def _ours(root: Path) -> bool:
-    """Whether the root's own `.git` is the kind `_repository` makes: no remote, and no commit but its own (a
-    root without a commit yet is one an interrupted init left)."""
-    if dispatch.git("remote", cwd=root, check=False):
-        return False
-    return not dispatch.has_ref(root, "HEAD") or set(
+def made_by_steward(root: Path) -> bool:
+    """Whether the root's repository is the one `_repository` makes: its history starts at steward's own
+    commit, never at a code checkout's or, with no commit at all, at a repository someone else began."""
+    return dispatch.has_ref(root, "HEAD") and set(
         dispatch.git("log", "--max-parents=0", "--format=%s", "HEAD", cwd=root).splitlines()
     ) == {COMMIT}
 
@@ -79,7 +75,7 @@ def _repository(root: Path) -> None:
     """Make the root a local git repository with a first commit, so Orca has a HEAD to host the coordinator
     in (decision 22). It tracks only project.toml and rules/, gets no remote, and a root with a commit is
     left as it is. The commit is steward's own: no identity or signing key on this machine is needed."""
-    if dispatch.has_ref(root, "HEAD"):
+    if (root / ".git").exists():  # init accepted it, so it is one steward made
         return
     dispatch.git("init", "--quiet", cwd=root)
     ignore = root / ".gitignore"

@@ -130,15 +130,22 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
     assert status == "WARN" and f"may sync {project / '.git'}" in detail
+    # A repository steward did not make, with no commit or a code checkout's, is not the root's own.
     shutil.rmtree(project / ".git")
     git("init", "--quiet", cwd=project)
-    status, detail = root_repo()
-    assert status == "WARN" and "no commit" in detail and f"`steward init {project}`" in detail
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    for _ in range(2):
+        status, detail = root_repo()
+        assert (
+            status == "WARN"
+            and "no `steward init` commit" in detail
+            and f"`steward init {project}`" in detail
+        )
+        git("commit", "--quiet", "--allow-empty", "-m", "code", cwd=project)
     # The working tree of a repository above the root is not one Orca can host the coordinator in.
     shutil.rmtree(project / ".git")
     git("init", "--quiet", cwd=tmp_path)
-    for name, value in GIT_ENV.items():
-        monkeypatch.setenv(name, value)
     git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init {project}`" in detail

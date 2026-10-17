@@ -6,6 +6,11 @@ answers each command with its recorded fixture, ids and fields replaced. Every i
 the clone's `origin/main`; `worker-start` records the worker like the fake agents do (`calls/<n>.json`, the
 task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the worker's terminal.
 
+A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A batch
+counts only while one of its messages is unread, and a `worker_done` marks its dispatch's unread heartbeats
+read. A message to the Run is marked `nudged` when neither a live waiter nor such a batch holds the Run's
+mailbox, as Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223).
+
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
@@ -53,7 +58,7 @@ def state():
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = STATE / "state.json"
         data = json.loads(path.read_text()) if path.exists() else {}
-        for key in ("dispatches", "messages", "questions", "deliveries", "tasks"):
+        for key in ("dispatches", "messages", "questions", "deliveries", "tasks", "waiters"):
             data.setdefault(key, {})
         data.setdefault("seq", 0)
         try:
@@ -109,12 +114,37 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
         "payload": json.dumps(payload) if isinstance(payload, dict) else payload,
         "read": False,
     }
+    if to.startswith("run:"):
+        entry["nudged"] = not held(data, to)
     data["messages"][entry["id"]] = entry
     return entry
 
 
+def held(data, mailbox):
+    waiter = data["waiters"].get(mailbox)
+    if waiter is not None:
+        try:
+            os.kill(waiter["pid"], 0)
+        except ProcessLookupError:  # a waiter killed while it waited
+            waiter = None
+    return waiter is not None or outstanding(data, mailbox) is not None
+
+
+def outstanding(data, mailbox):
+    """The mailbox's unacknowledged batch while one of its messages is unread."""
+    return next(
+        (
+            key
+            for key, batch in data["deliveries"].items()
+            if batch["mailbox"] == mailbox
+            and not all(data["messages"][item]["read"] for item in batch["messages"])
+        ),
+        None,
+    )
+
+
 def public(entry):
-    return {key: value for key, value in entry.items() if key != "read"}
+    return {key: value for key, value in entry.items() if key not in ("read", "nudged")}
 
 
 def worktree_create(args):
@@ -291,6 +321,13 @@ def send(args):
             payload = {"taskId": args.get("task-id"), "dispatchId": args.get("dispatch-id")}
             payload |= {key: args[key] for key in ("outcome", "phase") if key in args}
             payload = args.get("payload", payload)
+            if args["type"] == "worker_done":  # Orca coalesces the dispatch's heartbeats into its completion
+                for earlier in data["messages"].values():
+                    sent = {}
+                    with contextlib.suppress(TypeError, ValueError, RecursionError):  # none, or a raw one
+                        sent = json.loads(earlier["payload"]) if earlier["type"] == "heartbeat" else {}
+                    if isinstance(sent, dict) and sent.get("dispatchId") == args.get("dispatch-id"):
+                        earlier["read"] = True
             entry = message(
                 data,
                 sender=caller(args),
@@ -376,26 +413,40 @@ def reply(args):
 
 
 def check(args):
-    with state() as data:
-        handle = caller(args)
-        dispatch = lane_dispatch(data, handle)
-        mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
-        if "ack" in args:
-            for key in data["deliveries"].pop(args["ack"], []):
-                data["messages"][key]["read"] = True
-        pending = [
-            entry
-            for entry in data["messages"].values()
-            if entry["to_handle"] == mailbox and not entry["read"]
-        ]
-        if "peek" in args:
-            ok(fixture("check-peek")["result"] | {"messages": [public(entry) for entry in pending]})
-        if not pending:
-            ok(fixture("check-empty")["result"] | {"acknowledged": args.get("ack")})
-        delivery = new_id(data, "delivery_")
-        data["deliveries"][delivery] = [entry["id"] for entry in pending]
-    template = fixture("check-lane" if dispatch else "check")["result"]
-    ok(template | {"deliveryId": delivery, "messages": [public(entry) for entry in pending]})
+    deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
+    ack = args.get("ack")
+    while True:
+        with state() as data:
+            dispatch = lane_dispatch(data, caller(args))
+            mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
+            if ack:  # in the same step as the wait it starts, as Orca's
+                for key in data["deliveries"].pop(ack, {"messages": []})["messages"]:
+                    data["messages"][key]["read"] = True
+                ack = None
+            delivery = outstanding(data, mailbox)
+            replayed = delivery is not None
+            if not replayed:
+                pending = [key for key, entry in data["messages"].items() if entry["to_handle"] == mailbox]
+                pending = [key for key in pending if not data["messages"][key]["read"]]
+                if pending:
+                    delivery = new_id(data, "delivery_")
+                    data["deliveries"][delivery] = {"mailbox": mailbox, "messages": pending}
+            if delivery is not None or "wait" not in args or time.monotonic() >= deadline:
+                if data["waiters"].get(mailbox, {}).get("pid") == os.getpid():
+                    del data["waiters"][mailbox]
+                if delivery is None:
+                    timed_out = "wait" in args
+                    ok(
+                        fixture("check-empty")["result"]
+                        | {"acknowledged": args.get("ack"), "timedOut": timed_out}
+                    )
+                messages = [public(data["messages"][key]) for key in data["deliveries"][delivery]["messages"]]
+                template = fixture("check-lane" if dispatch else "check")["result"]
+                ok(template | {"deliveryId": delivery, "messages": messages, "replayed": replayed})
+            # When it times out, in wall-clock time, so a test can send while it surely waits.
+            until = time.time() + deadline - time.monotonic()
+            data["waiters"][mailbox] = {"pid": os.getpid(), "until": until}
+        time.sleep(0.02)
 
 
 def main():

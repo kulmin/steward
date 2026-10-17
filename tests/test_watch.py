@@ -29,9 +29,9 @@ LATER = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour on: past every stal
 class Watching:
     """A `steward watch` subprocess whose lines are read as it prints them."""
 
-    def __init__(self, name, root, env=None):
+    def __init__(self, name, root, env=None, interval=0.1):
         self.process = subprocess.Popen(
-            [CHECKOUT / "bin" / "steward", "watch", name, "--interval", "0.1"],
+            [CHECKOUT / "bin" / "steward", "watch", name, "--interval", str(interval)],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -79,9 +79,9 @@ def watching():
 
     yield start
     for watcher in started:
-        if watcher.process.poll() is None:
-            watcher.process.kill()
-            watcher.process.wait()
+        if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
+            watcher.process.terminate()
+            watcher.process.wait(timeout=20)
 
 
 def masked(line):
@@ -214,7 +214,10 @@ def logged(root, kind):
 
 
 def test_one_inbox_watcher_per_project(project, watching):
-    first = watching("inbox", project)
+    # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
+    with watch.locked(cache.monitors_dir(project, os.environ) / "inbox.lock"):
+        first = watching("inbox", project)
+        time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == "START inbox -"
     second = watching("inbox", project)
     lines, errors = second.rest()
@@ -642,6 +645,189 @@ def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(or
     assert watcher.line() == "START lanes -"
     assert watcher.line() == f"DEAD {stopped} its Orca worker no longer runs (running)"
     watcher.quiet()
+
+
+def fake_orca(lab):
+    return json.loads((lab.orca / "state.json").read_text())
+
+
+def run_mailbox(lab):
+    return [entry for entry in fake_orca(lab)["messages"].values() if entry["to_handle"] == "run:run_test"]
+
+
+def acknowledged(lab):
+    return all(entry["read"] for entry in run_mailbox(lab)) and not fake_orca(lab)["deliveries"]
+
+
+def orca_send(lab, lane, kind, *args):
+    ids = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", ids["task"], "--dispatch-id", ids["dispatch"], "--from", ids["terminal"]]
+    sent = subprocess.run(
+        ["orca-ide", "orchestration", "send", "--type", kind, *ids, *args, "--json"], capture_output=True
+    )
+    assert sent.returncode == 0, sent.stdout
+
+
+def data_of(lab, lane, kind):
+    return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)
+
+
+def waiting(lab):
+    """Whether a pull waits on the Run's mailbox for more than another second."""
+    return (lab.orca / "state.json").exists() and fake_orca(lab)["waiters"].get("run:run_test", {}).get(
+        "until", 0
+    ) > time.time() + 1
+
+
+def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coordinator(orca, watching):
+    # Orca wakes the coordinator's terminal for a Run message while neither a waiter nor a batch with an
+    # unread message holds the mailbox (#25), and marks a dispatch's heartbeats read on its worker_done. So
+    # the watcher acknowledges a batch of heartbeats as its pull waits again, within the interval, and the
+    # worker_done that ends a lane finds it waiting.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    inbox = watching("inbox", lab.root, interval=60)
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    orca_send(lab, lane, "heartbeat", "--subject", "alive", "--phase", "probing")
+    lab.wait(lambda: acknowledged(lab) and waiting(lab), what="the heartbeat acknowledged as the pull waits")
+    assert lanes.read(lab.root, lane, os.environ).phase == "probing"
+    orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
+    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # a heartbeat is no delivery
+    nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
+    assert nudged == [("heartbeat", False), ("worker_done", False)]
+
+
+def test_the_orca_inbox_watcher_delivers_a_replayed_report_its_lane_logged_at_once(orca, watching):
+    # A lane on this host logs its own `lane.done`, and an earlier pull (a killed watcher's orphaned CLI, say)
+    # took its batch unlogged, so Orca replays it: the log still holds an entry no delivery holds, which the
+    # watcher delivers before it waits again, not when its 12-minute pull ends.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    done = steward("lane", "done", "--outcome", "succeeded", "--body", "found it", env=lab.lane_env(lane))
+    assert done.returncode == 0, done.stderr
+    subprocess.run(["orca-ide", "orchestration", "check", "--json"], check=True, capture_output=True)
+    inbox = watching("inbox", lab.root, interval=60)
+    assert inbox.line() == "START inbox -"
+    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"
+
+
+def test_the_orca_inbox_watcher_never_leaves_a_batch_of_heartbeats_alone_holding_the_run_mailbox(
+    orca, watching
+):
+    # A lane reports while the watcher logs another lane's heartbeat (a window the test widens by holding
+    # that lane's lock, which the logging takes), so the pull has an entry to deliver. It must not return
+    # holding only the heartbeat's batch, which that lane's worker_done makes hold nothing.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    reporting, beating = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    inbox = watching("inbox", lab.root, interval=60)
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    with lanes.locked(lab.root, beating, os.environ):
+        orca_send(lab, beating, "heartbeat", "--subject", "alive", "--phase", "probing")
+        lab.wait(lambda: fake_orca(lab)["deliveries"], what="the heartbeat handed to the pull")
+        done = steward(
+            "lane", "done", "--outcome", "succeeded", "--body", "found it", env=lab.lane_env(reporting)
+        )
+        assert done.returncode == 0, done.stderr
+    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"
+    orca_send(
+        lab, beating, "worker_done", "--subject", "done", "--body", "went left", "--outcome", "succeeded"
+    )
+    nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
+    assert nudged == [("heartbeat", False), ("worker_done", False), ("worker_done", False)]
+
+
+def test_the_orca_inbox_watcher_delivers_a_heartbeat_no_lane_owns_within_its_interval(orca, watching):
+    # Such a heartbeat is logged as an `inbox.message`, an entry to deliver, but its batch must not hold the
+    # mailbox: the pull acknowledges it and waits on only until its interval ends, not its whole wait.
+    lab = orca
+    inbox = watching("inbox", lab.root, interval=2)  # its pull waits up to 24 s
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    beat = ["orchestration", "send", "--to", "run:run_test", "--type", "heartbeat", "--subject", "alive"]
+    subprocess.run(["orca-ide", *beat, "--json"], check=True, capture_output=True)
+    assert masked(inbox.line(timeout=8)) == "DELIVERY d_* 1 heartbeat"
+
+
+def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_interval_of_such_a_heartbeat(
+    orca, watching
+):
+    # Acknowledging that heartbeat's batch without waiting would leave nothing holding the mailbox until
+    # the next tick, so a report sent well within the interval would wake the coordinator.
+    lab = orca
+    inbox = watching("inbox", lab.root, interval=6)
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    beat = ["orchestration", "send", "--to", "run:run_test", "--type", "heartbeat", "--subject", "alive"]
+    subprocess.run(["orca-ide", *beat, "--json"], check=True, capture_output=True)
+    lab.wait(lambda: acknowledged(lab), what="the heartbeat acknowledged")
+    status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
+    subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
+    nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
+    assert nudged == [("heartbeat", False), ("status", False)]
+
+
+def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
+    lab = orca
+    inbox = watching("inbox", lab.root, interval=60)  # its pull waits up to 12 minutes
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    pull = fake_orca(lab)["waiters"]["run:run_test"]["pid"]
+    inbox.process.send_signal(signal.SIGINT)  # Ctrl-C, which the Orca CLI in its own session never gets
+    assert inbox.process.wait(timeout=5) == 0
+    lab.wait(lambda: not process.alive(pull, process.start_time(pull)), what="the pull's Orca CLI ended")
+
+
+def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing_when_rearmed(orca, watching):
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    asking, finished = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    aside = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "aside"]
+    subprocess.run(["orca-ide", *aside, "--json"], check=True, capture_output=True)
+    terminal = data_of(lab, asking, "lane.dispatched")["terminal"]
+    ask = ["orchestration", "ask", "--question", "Which way?", "--from", terminal, "--timeout-ms", "1"]
+    subprocess.run(["orca-ide", *ask, "--json"], capture_output=True)  # times out at once, as `lane ask`'s
+    orca_send(lab, asking, "escalation", "--subject", "Blocked", "--body", "stuck")
+    orca_send(
+        lab, finished, "worker_done", "--subject", "done", "--body", "went left", "--outcome", "succeeded"
+    )
+    lines = ["DELIVERY d_* 4 status,question,escalation,worker_done"]
+
+    # A long interval: the watcher leaves the batch it logged for its next pull to acknowledge.
+    inbox = watching("inbox", lab.root, interval=60)
+    assert inbox.line() == "START inbox -"
+    delivered = inbox.line()
+    assert [masked(delivered)] == lines
+    assert not any(entry["read"] for entry in run_mailbox(lab))  # imported first, acknowledged after
+    assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines()[0] == delivered
+    assert not any(entry["read"] for entry in run_mailbox(lab))  # a drain leaves the pull to the watcher
+    inbox.process.kill()
+    inbox.rest()
+
+    rearmed = watching("inbox", lab.root)
+    assert rearmed.line().startswith("START inbox ")
+    lab.wait(lambda: acknowledged(lab), what="the replayed batch acknowledged")
+    repeated = []
+    with contextlib.suppress(AssertionError):  # no line within a second
+        repeated.append(rearmed.line(timeout=1))
+    assert repeated in ([], [delivered])  # at most the line in flight when it was killed, again
+    rearmed.quiet()
+    drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert [masked(drained[0]), drained[1].split()[:2], drained[1].split(": ")[-1]] == [
+        *lines,
+        ["-", "status"],
+        "aside",
+    ]
+    assert [line.split()[:2] for line in drained[2:]] == [
+        [asking, "question"],
+        [asking, "escalation:"],
+        [finished, "worker_done"],
+    ]
+    assert [lab.kinds(asking).count(kind) for kind in ("lane.ask", "lane.escalation")] == [1, 1]
 
 
 def test_a_lane_started_after_its_runs_worker_list_was_read_is_alive(orca):

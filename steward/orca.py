@@ -8,6 +8,7 @@ The shapes were recorded from orca-ide 1.4.223 (`tests/fixtures/orca/`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -62,8 +63,22 @@ def in_terminal(environ: Mapping[str, str]) -> bool:
     return bool(environ.get("ORCA_TERMINAL_HANDLE") and environ.get("ORCA_PANE_KEY"))
 
 
+def cancel() -> None:
+    """End the Orca call in flight and fail every later one at once, for a process that stops. Safe in a
+    signal handler, which is where a watcher calls it: its own session keeps the CLI from Ctrl-C."""
+    global _cancelled
+    _cancelled = True
+    for process in list(_running):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+
+_running: set[subprocess.Popen] = set()  # the CLI processes in flight, which `cancel` ends
+_cancelled = False
+
+
 def _run(command: str, args: list[str], environ: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
-    """Run the CLI in its own process group, which a timeout kills whole."""
+    """Run the CLI in its own process group, which a timeout or `cancel` kills whole."""
     process = subprocess.Popen(
         [command, *args],
         stdin=subprocess.DEVNULL,
@@ -73,12 +88,17 @@ def _run(command: str, args: list[str], environ: Mapping[str, str], timeout: flo
         text=True,
         start_new_session=True,
     )
+    _running.add(process)
     try:
+        if _cancelled:  # cancelled before this process was in `_running`
+            os.killpg(process.pid, signal.SIGKILL)
         out, err = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
         raise
+    finally:
+        _running.discard(process)
     return process.returncode, out, err
 
 
@@ -112,6 +132,8 @@ def call(environ: Mapping[str, str], *args: str, timeout: float = CALL_TIMEOUT) 
         raise OrcaError(f"{verb}: {error}") from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
+    if _cancelled:
+        raise Unanswered(f"{verb} was cancelled, as steward stops")
     return _result(verb, code, out, err)
 
 
@@ -394,12 +416,17 @@ def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> st
 
 
 def check(
-    environ: Mapping[str, str], *, terminal: str | None = None, ack: str | None = None
+    environ: Mapping[str, str], *, terminal: str | None = None, ack: str | None = None, wait: float = 0.0
 ) -> tuple[str | None, list[Message]]:
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
-    acknowledging `ack`. A batch is returned again until it is acknowledged."""
+    acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
+    batch is waited on for up to that many seconds."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
-    result = call(environ, *args, *(["--ack", ack] if ack else []))
+    args += [
+        *(["--ack", ack] if ack else []),
+        *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
+    ]
+    result = call(environ, *args, timeout=CALL_TIMEOUT + wait)
     return read_delivery(result), read_messages(result)
 
 

@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import cache, clock, dispatch, events, lanecmd, lanes, plain, process
+from steward import cache, clock, dispatch, events, lanecmd, lanes, orca, plain, process
 from steward.dispatch import Refused
 from steward.lanes import Lane
 from steward.project import resolve
@@ -33,13 +33,15 @@ ERRORS = (*lanecmd.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
+PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 
 
 @dataclass(frozen=True)
 class Watcher:
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
-    tick: Callable[[Path, dict[str, str]], None]  # write the events of what changed
+    # Write the events of what changed, given the interval, which a tick that waits for a change scales.
+    tick: Callable[[Path, dict[str, str], float], None]
     # Why the watcher must not start, or None.
     refuse: Callable[[Path, dict[str, str]], str | None] | None = None
 
@@ -83,24 +85,41 @@ def run(args: argparse.Namespace) -> int:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, wait: bool = True) -> Iterator[bool]:
-    """Hold an exclusive lock on `path`; with `wait=False`, yields False at once when another holds it."""
+def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
+    """Hold an exclusive lock on `path`; with a `timeout`, yields False when another still holds it after
+    that many seconds."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            yield False
-            return
+        deadline = time.monotonic() + (timeout or 0)
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if timeout is None else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.02)
         yield True
     finally:
         os.close(descriptor)
 
 
+def running(root: Path, environ: dict[str, str], name: str) -> bool:
+    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs. The probe holds
+    that lock for an instant, so a starting watcher retries it for PROBED seconds before it refuses."""
+    with locked(_lock(root, environ, name), timeout=0) as alone:
+        return not alone
+
+
+def _lock(root: Path, environ: dict[str, str], name: str) -> Path:
+    return cache.monitors_dir(root, environ) / f"{name}.lock"
+
+
 def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
     watcher, directory = WATCHERS[name], cache.monitors_dir(root, environ)
-    with locked(directory / f"{name}.lock", wait=False) as alone:
+    with locked(_lock(root, environ, name), timeout=PROBED) as alone:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         reason = watcher.refuse(root, environ) if watcher.refuse else None
@@ -117,22 +136,29 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         _save(file, monitor)
         data = {"watcher": name, "pid": os.getpid(), "cursor": monitor["last_event"]}
         events.append(root, "monitor.started", actor=actor, subject=actor, data=data, environ=environ)
-        # A stop only sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
-        # write or a cache transaction, or be taken for a failed tick and swallowed.
+        # A stop sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
+        # write or a cache transaction, or be taken for a failed tick and swallowed. It also cancels the
+        # tick's Orca call, which may wait for minutes (the inbox's pull), so the tick ends at once.
         stops: list[int] = []
+
+        def stop(signum: int, frame: object) -> None:
+            stops.append(signum)
+            orca.cancel()
+
         for number in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(number, lambda signum, frame: stops.append(signum))
+            signal.signal(number, stop)
         try:
             print(f"START {name} {monitor['last_event'] or '-'}", flush=True)
             while not stops:
+                started = time.monotonic()
                 try:
-                    watcher.tick(root, environ)
+                    watcher.tick(root, environ, interval)
                 except ERRORS as error:  # the next tick tries again; stderr stays visible
                     print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
                 _emit(root, environ, watcher, actor, monitor, file)
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
-                deadline = time.monotonic() + interval
+                deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
                 while not stops and time.monotonic() < deadline:
                     time.sleep(min(0.1, interval))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
@@ -301,5 +327,5 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
 WATCHERS["lanes"] = Watcher(
     "STALL, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
     {"lane.stall": "STALL", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
-    _tick_lanes,
+    lambda root, environ, _: _tick_lanes(root, environ),
 )

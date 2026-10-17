@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,9 +76,11 @@ class DispatchBackend(abc.ABC):
         """Answer a lane's ask; returns the reply id."""
 
     @abc.abstractmethod
-    def inbox(self) -> None:
+    def inbox(self, interval: float, undelivered: Callable[[], bool]) -> None:
         """Bring the lane reports that reached the coordinator into the log, where `steward inbox` reads
-        them."""
+        them. Given a watcher's `interval`, it waits for them where the backend can; once `undelivered`
+        (checked after each batch) says the log holds an entry no delivery holds, it returns no later than
+        one interval after it started, or at once when that has passed."""
 
     @abc.abstractmethod
     def report(self, lane: str, kind: str, data: dict) -> str:

@@ -354,8 +354,21 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   reply or message. The coordinator's inbox acknowledges an Orca batch only once every message in it is
   logged, so its own acknowledgements, not Orca's, decide what is processed; a message of a lane whose
   `lane.dispatched` is not written yet (`worker-start` has not returned) holds its batch, which Orca replays
-  at the next pull. A message whose text holds a secret-shaped string is logged with the refusal in its
-  place, so it can never stall the inbox. The sender holds the lane lock from its
+  at the next pull. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
+  inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
+  intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the
+  log holds an entry no delivery holds, however it got there (a batch Orca replays because no earlier pull
+  logged it, a lane on this host that logged its own `lane.done`, a heartbeat logged as an `inbox.message`),
+  the pull returns on the first batch it logs that holds a message other than a heartbeat, and leaves that
+  batch to hold the mailbox until the next pull acknowledges it. A batch of heartbeats only never holds it:
+  Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing.
+  Until such a batch comes, the pull waits on only until one interval after it started, so the entry is
+  delivered within that interval and the watcher's next tick, due by then, waits again at once. `inbox drain` leaves the pull to the watcher while one runs on this
+  host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
+  per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
+  cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
+  holds a secret-shaped string is logged with the refusal in its place, so it can never stall the inbox. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before
@@ -430,11 +443,14 @@ and never repeats an unchanged state:
   `monitors` table is read from these files. This is required because Codex monitors end at 30 minutes and
   Claude Monitors are re-armed on expiry. A watcher killed between printing a line and saving its cursor
   prints that one line again when re-armed, with the same subject; a SIGTERM or SIGINT stops it between
-  ticks, so a stop repeats nothing.
-- Stderr stays visible, and a tick that fails is retried on the next.
+  ticks, so a stop repeats nothing, and ends the tick's Orca call at once, so a stop never waits for the
+  inbox's pull.
+- Stderr stays visible, and a tick that fails is retried on the next. Ticks start an interval apart
+  (`--interval`, 10 s), and a tick may wait for a change past its interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
-- A second copy of a watcher for the project on the same host refuses to start.
+- A second copy of a watcher for the project on the same host refuses to start. It retries the first's
+  lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
   **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
   phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host

@@ -221,7 +221,7 @@ def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: 
 watch.WATCHERS["expectations"] = watch.Watcher(
     "OVERDUE once past the due time, MET when the lane reports done or the check passes",
     {"expect.overdue": "OVERDUE", "expect.met": "MET"},
-    tick,
+    lambda root, environ, _: tick(root, environ),
 )
 
 

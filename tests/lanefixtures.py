@@ -76,7 +76,6 @@ class Lab:
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
         self.skeleton = (root / "project.toml").read_text()
-        self.orca_repo = None
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(
                 python=sys.executable, calls=str(self.calls), behaviour=str(self.behaviour), agent=agent
@@ -88,8 +87,7 @@ class Lab:
 
     def configure(self, setup="", author=("touch-it-move-it",), backend="auto", agent="claude", extra=""):
         """Rewrite project.toml from `steward init`'s skeleton with one repo, `app`."""
-        repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n'
-        repo += f'orca_repo = "{self.orca_repo}"\n\n' if self.orca_repo else "\n"
+        repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n\n'
         text = re.sub(r"(?m)^\[dispatch\]$", repo + "[dispatch]", self.skeleton, count=1)
         text = re.sub(r"(?m)^author = \[\]$", f"author = {json.dumps(list(author))}", text, count=1)
         text = text.replace('backend = "auto"', f'backend = "{backend}"').replace(
@@ -192,19 +190,16 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch):
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     for name, value in {
         "FAKE_ORCA_STATE": lab.orca,
-        "FAKE_ORCA_REPOS": json.dumps({"app-src": str(lab.source)}),
         "FAKE_ORCA_CALLS": lab.calls,
         "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
         "FAKE_ORCA_PATH": dispatch.CHECKOUT / "bin",
         **COORDINATOR,
     }.items():
         monkeypatch.setenv(name, str(value))
-    # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable.
+    # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable,
+    # though its repo was added to project.toml after `steward init`; Orca has the repo once a lane starts.
     git("config", "remote.origin.url", REMOTE, cwd=lab.source)
     git("config", f"url.{lab.origin}.insteadOf", REMOTE, cwd=lab.source)
-    lab.orca_repo = "app-src"
-    lab.configure()
-    assert steward("init", str(project)).returncode == 0  # registers kulmin/app
     yield lab
     state = lab.orca / "state.json"
     for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:

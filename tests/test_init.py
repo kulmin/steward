@@ -31,7 +31,7 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
         "state/blobs",
         "state/log",
     ]
-    assert registered(os.environ) == {root: ()}
+    assert registered(os.environ) == [root]
     # The local repository Orca hosts the coordinator in: one commit, no remote, only the config tracked.
     assert git("rev-list", "--count", "HEAD", cwd=root) == "1"
     assert git("remote", cwd=root) == ""
@@ -95,18 +95,6 @@ def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
     assert steward("init", str(root)).returncode == 0
 
 
-def test_init_registers_the_root_as_an_orca_repo_once_and_touches_no_other(tmp_path, fake_bin, monkeypatch):
-    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
-    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
-    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps({"other": str(tmp_path / "other")}))
-    root = tmp_path / "project"
-    for _ in range(2):
-        assert steward("init", str(root)).returncode == 0
-    calls = (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
-    writes = [argv for argv in (json.loads(line)["argv"] for line in calls) if argv[:2] == ["repo", "add"]]
-    assert writes == [["repo", "add", "--path", str(root), "--json"]]
-
-
 @pytest.mark.parametrize("where", ["below a checkout", "a clone", "a new repository"])
 def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
     repo = tmp_path / "repo"
@@ -121,7 +109,7 @@ def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
     assert result.returncode == 1
     assert "git working tree" in result.stderr
     assert sorted(path.name for path in repo.iterdir()) == [".git"]
-    assert registered(os.environ) == {}
+    assert registered(os.environ) == []
 
 
 def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
@@ -132,12 +120,12 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert result.returncode == 1
     assert "first sync" in result.stderr
     assert list(root.iterdir()) == []
-    assert registered(os.environ) == {}
+    assert registered(os.environ) == []
 
     # The other machine's project.toml arrives by sync; init registers it and adds only the local repository.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
-    assert registered(os.environ) == {root: ("o/app",)}
+    assert registered(os.environ) == [root]
     assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "project.toml"]
 
 
@@ -198,3 +186,26 @@ def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignor
         # Latin-1 leaves ASCII as is and makes the `undecodable` case invalid UTF-8.
         (tmp_path / ".stignore").write_text(stignore, encoding="latin-1")
     assert syncthing.synced(tmp_path / "Projects" / "steward") is synced
+
+
+def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_bin, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    repos = "".join(f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n\n' for name in ("app", "lib", "docs"))
+    (root / "project.toml").write_text(repos)
+    for name in ("app", "lib"):  # docs is not cloned on this machine
+        git("init", "--quiet", str(root / "src" / name), cwd=root)
+    assert steward("init", str(root)).returncode == 0  # Orca does not answer
+
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(root / "src" / "lib")]))
+    for _ in range(2):
+        result = steward("init", str(root))
+        assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
+    calls = [json.loads(line)["argv"] for line in lines]
+    assert [argv[3] for argv in calls if argv[:2] == ["repo", "add"]] == [
+        str(root),
+        str(root / "src" / "app"),
+    ]

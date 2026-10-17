@@ -10,6 +10,7 @@ from steward import config, doctor
     ("text", "names"),
     [
         ("timezone = ", ""),
+        ("\xff\xfe", ""),
         ('timezone = "Mars/Olympus"', "timezone"),
         ('[dispatch]\nbackend = "tmux"', "dispatch.backend"),
         ('[dispatch]\nagent = "gpt"', "dispatch.agent"),
@@ -22,6 +23,7 @@ from steward import config, doctor
     ],
     ids=[
         "not-toml",
+        "not-utf-8",
         "timezone",
         "backend",
         "agent",
@@ -34,7 +36,8 @@ from steward import config, doctor
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):
-    (tmp_path / "project.toml").write_text(text)
+    # Latin-1 leaves ASCII as is and makes `not-utf-8` invalid UTF-8 (a UTF-16 byte order mark).
+    (tmp_path / "project.toml").write_text(text, encoding="latin-1")
     with pytest.raises(config.ConfigError, match=re.escape(f"project.toml: {names}")):
         config.load(tmp_path)
 

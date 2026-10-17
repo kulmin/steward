@@ -55,13 +55,22 @@ def init(root: Path, environ: dict[str, str]) -> int:
         print(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}")
     project = config.load(root)
     _repository(root)
-    if register(root, tuple(repo.slug for repo in project.repos), environ):
+    if register(root, environ):
         print(f"registered: {root}")
     else:
         print(f"ok: {root} is registered")
-    if orca.probe(environ) is not None:  # the root is the coordinator's Orca project, wherever Orca runs
-        print(f"registered in Orca: {root}" if orca.ensure_repo(environ, root) else f"ok: {root} is in Orca")
+    # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo.
+    if orca.probe(environ) is not None:
+        for path in (root, *clones(project)):
+            added = orca.ensure_repo(environ, path)
+            print(f"registered in Orca: {path}" if added else f"ok: {path} is in Orca")
     return 0
+
+
+def clones(project: config.Config) -> list[Path]:
+    """The `src/<repo>` clones of the project's repos on this machine, the sources of lane worktrees."""
+    sources = [project.root / "src" / repo.name for repo in project.repos]
+    return [source for source in sources if (source / ".git").exists()]
 
 
 def made_by_steward(root: Path) -> bool:

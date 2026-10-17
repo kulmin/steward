@@ -38,7 +38,6 @@ class Repo:
     name: str
     slug: str
     role: str
-    orca_repo: str | None
     default_branch: str
     setup: str
 
@@ -121,18 +120,22 @@ class _Table:
         return [f"{self.prefix}{key}" for key in self.data if key not in self.seen]
 
 
-def load(root: Path) -> Config:
-    """Read and validate `<root>/project.toml`; a missing key takes its default."""
+def read(root: Path) -> dict:
+    """`<root>/project.toml` parsed, not validated."""
     path = root / "project.toml"
     try:
         with path.open("rb") as file:
-            data = tomllib.load(file)
+            return tomllib.load(file)
     except OSError as error:
         raise ConfigError(f"{path}: {error.strerror}") from error
-    except tomllib.TOMLDecodeError as error:
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: {error}") from error
 
-    top = _Table(path, "", data)
+
+def load(root: Path) -> Config:
+    """Read and validate `<root>/project.toml`; a missing key takes its default."""
+    path = root / "project.toml"
+    top = _Table(path, "", read(root))
     timezone = top.get("timezone", str, "UTC")
     try:
         zoneinfo.ZoneInfo(timezone)
@@ -155,7 +158,6 @@ def load(root: Path) -> Config:
                 name=name,
                 slug=slug,
                 role=table.choice("role", REPO_ROLES, "primary"),
-                orca_repo=table.get("orca_repo", str, "") or None,
                 default_branch=table.get("default_branch", str, "main"),
                 setup=table.get("setup", str, ""),
             )
@@ -229,7 +231,6 @@ timezone = "{local_timezone()}"
 # name = "steward"              # the checkout at src/<name>, and the name `--repo` takes
 # slug = "kulmin/steward"       # the GitHub owner/name
 # role = "primary"              # primary, submodule, ops or reference
-# orca_repo = "steward-src"     # the Orca repo registered for src/<name>
 # default_branch = "main"
 # setup = ""                    # runs in every new lane worktree before the agent starts
 

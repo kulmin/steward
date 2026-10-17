@@ -493,17 +493,14 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
-def test_an_orca_repo_of_another_clone_refuses_and_leaves_nothing_there(lab, monkeypatch):
-    other = lab.tmp / "other-clone"  # the same GitHub repo, cloned again and registered in Orca
-    git("clone", "--quiet", str(lab.origin), str(other), cwd=lab.tmp)
-    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps({"app-src": str(other)}))
-    result = lab.start("--kind", "author")
-    assert result.returncode == 1 and "fix orca_repo" in result.stderr
-    assert [event["kind"] for event in lab.events()] == ["lane.refused"]
-    assert "orchestration task-create" not in commands(lab)
-    assert not list((lab.orca / "workspaces").iterdir())
-    assert git("branch", "--list", "orca/*", cwd=other) == ""
-    assert len(git("worktree", "list", cwd=other).splitlines()) == 1
+def test_a_lane_start_registers_a_clone_orca_lacks_once_and_makes_the_worktree_from_it(lab):
+    # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet.
+    lab.started("--kind", "investigate")
+    lab.started("--kind", "investigate")
+    argvs = [call["argv"] for call in orca_calls(lab)]
+    assert [flag(argv, "--path") for argv in argvs if argv[:2] == ["repo", "add"]] == [str(lab.source)]
+    created = [flag(argv, "--repo") for argv in argvs if argv[:2] == ["worktree", "create"]]
+    assert created == [f"path:{lab.source}"] * 2
 
 
 def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, monkeypatch):

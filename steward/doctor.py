@@ -14,7 +14,7 @@ from pathlib import Path
 
 from steward import environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
-from steward.init import made_by_steward, root_git
+from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
 HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
@@ -76,7 +76,11 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if config and git:
         check("root.repo", *_root_repo(config.root))
     if config and reachable:
-        check("orca.project", *_orca_project(config.root, environ))
+        check("orca.project", *_orca_repo(config.root, environ, f"run `steward init {config.root}`"))
+        for source in clones(config):
+            check(
+                "orca.repo", *_orca_repo(source, environ, "once that is fixed, `steward doctor` registers it")
+            )
     if needs_orca:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
     else:
@@ -130,14 +134,14 @@ def _root_repo(root: Path) -> tuple[str, str]:
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 
-def _orca_project(root: Path, environ: dict[str, str]) -> tuple[str, str]:
-    """Whether Orca has the project root as the coordinator's project; a missing one is registered here, as
-    `init` does (decision 22)."""
+def _orca_repo(path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]:
+    """Whether Orca has the repository at `path`, the root as the coordinator's project or a clone as a
+    lane-source repo; a missing one is registered here, as `init` does (decision 22)."""
     try:
-        added = orca.ensure_repo(environ, root)
+        added = orca.ensure_repo(environ, path)
     except orca.OrcaError as error:
-        return "WARN", f"{error}; run `steward init {root}`"
-    return "OK", f"{root}, registered now" if added else str(root)
+        return "WARN", f"{error}; {fix}"
+    return "OK", f"{path}, registered now" if added else str(path)
 
 
 def _git_version() -> str | None:

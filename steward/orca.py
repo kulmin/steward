@@ -257,10 +257,12 @@ class Worktree:
     head: str | None
 
 
-def create_worktree(environ: Mapping[str, str], repo: str, name: str) -> Worktree:
-    """A new Orca-managed worktree of the Orca repo `repo`, with no agent and no setup (steward runs both)."""
+def create_worktree(environ: Mapping[str, str], source: Path, name: str) -> Worktree:
+    """A new Orca-managed worktree of the Orca repo at the clone `source`, with no agent and no setup (steward
+    runs both)."""
     verb = "worktree create"
-    result = call(environ, "worktree", "create", "--repo", f"name:{repo}", "--name", name, "--setup", "skip")
+    args = ["worktree", "create", "--repo", f"path:{source}", "--name", name, "--setup", "skip"]
+    result = call(environ, *args)
     return Worktree(
         Path(_get(result, "worktree.path", str, verb)),
         _get(result, "worktree.branch", str, verb, optional=True),

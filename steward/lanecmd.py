@@ -216,8 +216,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if chosen == "orca":
         if args.effort and not args.model:
             raise UsageError("--effort needs --model on the orca backend")
-        if not repo.orca_repo:
-            raise Refused(f"repo {repo.name} has no orca_repo in project.toml for Orca's worktree")
         orcabackend.require(environ, reason)  # never falls back to plain
         executable = None  # Orca launches the agent
     else:

@@ -13,7 +13,7 @@ mailbox, as Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223)
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
-Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: Orca repo name → path),
+Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
 FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
@@ -24,7 +24,7 @@ answers `worker-release` `retained` and leaves the terminal, as Orca does for on
 `terminal show` answers it as live until `terminal close` closes it, and then as exited, as Orca shows one the
 operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
-repository as Orca does.
+repository as Orca does; `worktree create` refuses a `path:` repo that is in neither, as Orca does.
 """
 
 import contextlib
@@ -153,11 +153,14 @@ def public(entry):
     return {key: value for key, value in entry.items() if key not in ("read", "nudged")}
 
 
+def repos():
+    with state() as data:
+        return [*json.loads(os.environ.get("FAKE_ORCA_REPOS", "[]")), *data["repos"]]
+
+
 def repo_list(args):
     row = fixture("repo-add")["result"]["repo"]
-    with state() as data:
-        paths = [*json.loads(os.environ.get("FAKE_ORCA_REPOS", "{}")).values(), *data["repos"]]
-    ok({"repos": [row | {"path": path} for path in paths]})
+    ok({"repos": [row | {"path": path} for path in repos()]})
 
 
 def repo_add(args):
@@ -172,7 +175,9 @@ def repo_add(args):
 
 def worktree_create(args):
     name = args["name"]
-    repo = json.loads(os.environ["FAKE_ORCA_REPOS"])[args["repo"].removeprefix("name:")]
+    repo = args["repo"].removeprefix("path:")
+    if repo not in repos():
+        emit({"id": "fake", "ok": False, "error": {"code": "repo_not_found", "message": "repo_not_found"}}, 1)
     path = STATE / "workspaces" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     git("worktree", "add", "--quiet", "-b", f"orca/{name}", str(path), "refs/remotes/origin/main", cwd=repo)

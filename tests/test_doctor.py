@@ -191,3 +191,29 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     shutil.rmtree(project / ".git")  # Orca hosts only a git repository
     status, detail = orca_project("fresh-orca")
     assert status == "WARN" and f"`steward init {project}`" in detail
+
+
+def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
+    project, fake_bin, tmp_path, monkeypatch
+):
+    (project / "project.toml").write_text(
+        '[[repos]]\nname = "app"\nslug = "o/app"\n\n[[repos]]\nname = "broken"\nslug = "o/broken"\n'
+    )
+    app, broken = project / "src" / "app", project / "src" / "broken"
+    git("init", "--quiet", str(app), cwd=project)
+    broken.mkdir(parents=True)
+    (broken / ".git").write_text("not a gitdir\n")  # a clone git cannot read, which Orca refuses
+
+    def orca_repos():
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        assert report["ok"]
+        checks = report["checks"]
+        return [(check["status"], check["detail"]) for check in checks if check["name"] == "orca.repo"]
+
+    assert orca_repos() == []  # Orca does not answer
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    (added, refused) = orca_repos()
+    assert added == ("OK", f"{app}, registered now")
+    assert refused[0] == "WARN" and f"Not a valid git repository: {broken}" in refused[1]
+    assert orca_repos()[0] == ("OK", str(app))

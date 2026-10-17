@@ -21,7 +21,8 @@ timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it t
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
 FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. FAKE_ORCA_RELEASE_RETAINS
 answers `worker-release` `retained` and leaves the terminal, as Orca does for one it counts as taken over:
-`terminal show` answers it until `terminal close` closes it, and then `terminal_handle_stale`.
+`terminal show` answers it as live until `terminal close` closes it, and then as exited, as Orca shows one the
+operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
 """
 
 import contextlib
@@ -312,10 +313,10 @@ def worker_release(args):
 def terminal_show(args):
     with state() as data:
         dispatch = data["dispatches"].get(lane_dispatch(data, args["terminal"]))
-    if dispatch is None or dispatch.get("closed"):
+    if dispatch is None or (dispatch.get("closed") and os.environ.get("FAKE_ORCA_FORGETS_CLOSED")):
         emit(fixture("terminal-show-stale"), 1)
-    result = fixture("terminal-show")["result"]
-    result["terminal"] |= {"handle": args["terminal"], "worktreePath": dispatch["worktree"]}
+    result = fixture("terminal-show-exited" if dispatch.get("closed") else "terminal-show")["result"]
+    result["terminal"]["handle"] = args["terminal"]
     ok(result)
 
 

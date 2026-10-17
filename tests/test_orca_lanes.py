@@ -533,21 +533,24 @@ def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, mon
     assert lab.status(lane) == "retired" and not worktree.exists()
 
 
-@pytest.mark.parametrize("release", ["released", "retained"])
+@pytest.mark.parametrize("release", ["released", "retained", "retained-forgotten"])
 def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_first(
     lab, monkeypatch, release
 ):
     # A settled worker's agent still idles in its terminal: worker-stop leaves it and worker-release closes
-    # it. While Orca keeps the terminal, the agent could still write, so the retire refuses, names it and
-    # keeps all; Orca still answers `retained` once it is closed, and the retire then goes on (#26).
+    # it. While the terminal runs, the agent could still write, so the retire refuses, names it and
+    # keeps all; Orca still answers `retained` once it is closed, but shows the terminal exited or forgets
+    # its handle, and the retire then goes on (#26).
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.done")
     (pid,) = [
         entry["pid"] for entry in json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     ]
-    if release == "retained":
+    if release != "released":
         monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "1")
+        if release == "retained-forgotten":
+            monkeypatch.setenv("FAKE_ORCA_FORGETS_CLOSED", "1")
         terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
         refused = steward("lane", "retire", lane, cwd=lab.root)
         assert refused.returncode == 1 and f"terminal {terminal} " in refused.stderr

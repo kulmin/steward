@@ -151,6 +151,22 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert status == "WARN" and f"`steward init {project}`" in detail
 
 
+@pytest.mark.parametrize("damage", ["a missing commit", "no HEAD"])
+def test_doctor_names_the_fix_for_a_root_repository_git_cannot_read(project, damage):
+    # A damaged .git, or one a Syncthing folder synced in part: git fails on it, or does not take it for one.
+    if damage == "a missing commit":
+        sha = git("rev-parse", "HEAD", cwd=project)
+        (project / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    else:
+        (project / ".git" / "HEAD").unlink()
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+    assert (
+        check["status"] == "WARN"
+        and f"move {project / '.git'} away, then run `steward init" in check["detail"]
+    )
+
+
 def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     project, fake_bin, tmp_path, monkeypatch
 ):

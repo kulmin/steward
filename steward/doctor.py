@@ -116,14 +116,11 @@ def _root_repo(root: Path) -> tuple[str, str]:
     repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
     out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3)."""
     init = f"run `steward init {root}`"
-    top = dispatch.git("rev-parse", "--show-toplevel", cwd=root, check=False)
-    if Path(top) != root:  # none at all, or the working tree of a directory above
+    if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
+    if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
+        return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     problems = []
-    if not made_by_steward(root):  # a code checkout's history, or none for Orca to check out
-        problems.append(
-            f"no `steward init` commit, so not the root's own; move {root / '.git'} away, then {init}"
-        )
     for remote in dispatch.git("remote", cwd=root, check=False).split():
         problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
     if syncthing.synced(root / ".git"):

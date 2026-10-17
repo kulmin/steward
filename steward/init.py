@@ -40,7 +40,7 @@ def init(root: Path, environ: dict[str, str]) -> int:
         if (directory / ".git").exists():
             raise ProjectError(f"{root} is inside the git working tree at {directory}")
     if (root / ".git").exists() and not made_by_steward(root):
-        raise ProjectError(f"{root} is a git working tree steward did not make: it has no `{COMMIT}` commit")
+        raise ProjectError(f"{root} is a git working tree with no `{COMMIT}` commit git can read")
     toml = root / "project.toml"
     if not toml.exists():
         if syncthing.synced(root):

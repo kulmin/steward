@@ -1,7 +1,9 @@
 """The watchers, `steward inbox`, `steward expect` and `steward now`: watchers run as subprocesses, read line
 by line with timeouts, with short ticks and the injected clock."""
 
+import contextlib
 import datetime
+import io
 import json
 import os
 import re
@@ -15,7 +17,7 @@ import pytest
 from helpers import CHECKOUT, steward
 from lanefixtures import git, orca_lab, plain_lab
 
-from steward import blobs, events, lanes, process, watch
+from steward import blobs, cache, events, lanes, process, watch
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
 from steward.plain import PlainBackend
@@ -328,6 +330,28 @@ def test_a_line_whose_reader_was_gone_is_printed_by_the_rearmed_watcher(project,
     rearmed = watching("expectations", project, LATER)
     assert rearmed.line().startswith("START expectations ")
     assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:00.000Z'
+
+
+def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(project, watching):
+    expect(project, "--what", "printed", "--due", "1m")
+    lost = expect(project, "--what", "lost", "--due", "1m", clock="2026-10-16T10:00:01Z")
+    environ = {**os.environ, **LATER}
+    expectations_tick(project, environ)  # one tick writes both OVERDUEs
+
+    class Leaving(io.StringIO):
+        def write(self, text):
+            if "\n" in self.getvalue():  # the reader is gone after the first line
+                raise BrokenPipeError
+            return super().write(text)
+
+    monitor = {"host": events.host_id(environ), "cursor": None}
+    file = cache.monitors_dir(project, environ) / "expectations.json"
+    with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
+        watch._emit(project, environ, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)
+
+    rearmed = watching("expectations", project, LATER)
+    assert rearmed.line().startswith("START expectations ")
+    assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
 
 
 def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_cursor(project, watching):

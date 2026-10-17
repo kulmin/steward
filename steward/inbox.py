@@ -29,9 +29,6 @@ from steward.project import resolve
 HELP = "drain the lane reports delivered to the coordinator, acknowledging those it processed"
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message")
-# Intervals the watcher's pull waits for a report (120 s at the default, as Orca's), returning once one does:
-# Orca's mailbox is unheld only between two waits, so the longer each is, the rarer that gap (DESIGN §2).
-WAITS = 12
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -100,20 +97,22 @@ def run(args: argparse.Namespace) -> int:
 
 
 def deliver(
-    root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, wait: float = 0.0
+    root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, interval: float = 0.0
 ) -> None:
-    """Pull the backend's mailbox into the log (waiting up to `wait` until the log holds an entry to deliver),
-    then group the entries no delivery holds into deliveries. Each step under its own lock, so two pulls never
-    log one message twice and a watcher and a drain never deliver one entry twice. A pull that does not wait
-    (a drain's) leaves the pull to one under way, so a drain never waits for a watcher's pull, which may wait
-    for minutes."""
+    """Pull the backend's mailbox into the log (a watcher's pull, given its `interval`, waits until the log
+    holds an entry to deliver), then group the entries no delivery holds into deliveries. Each step under its
+    own lock, so two pulls never log one message twice and a watcher and a drain never deliver one entry
+    twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never waits for
+    a watcher's pull, which may wait for minutes."""
     directory = cache.monitors_dir(root, environ)
     if pull:
-        with watch.locked(directory / "inbox.pull.lock", timeout=None if wait else 0) as alone:
+        with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
             if alone:
                 chosen, _ = environment.backend(config.load(root).backend, environ)
                 try:
-                    lanecmd.BACKENDS[chosen](root, environ).inbox(wait, lambda: bool(_fresh(root, environ)))
+                    lanecmd.BACKENDS[chosen](root, environ).inbox(
+                        interval, lambda: bool(_fresh(root, environ))
+                    )
                 except Refused as error:  # what the log holds is still delivered
                     print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
     with watch.locked(directory / "inbox.deliver.lock"):
@@ -233,6 +232,6 @@ def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
 watch.WATCHERS["inbox"] = watch.Watcher(
     "DELIVERY lines for lane reports on either backend; read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY"},
-    lambda root, environ, interval: deliver(root, environ, actor="monitor:inbox", wait=interval * WAITS),
+    lambda root, environ, interval: deliver(root, environ, actor="monitor:inbox", interval=interval),
     _refuse,
 )

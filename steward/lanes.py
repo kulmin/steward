@@ -69,7 +69,7 @@ class Lane:
     task: str | None = None
     run: str | None = None
     terminal: str | None = None
-    exited: bool = False  # the last supervisor wrote lane.exited: nothing runs the agent now
+    exited: str | None = None  # why, when the last supervisor wrote lane.exited: nothing runs the agent now
     phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
@@ -111,6 +111,8 @@ def next_status(status: str, kind: str, data: Mapping) -> str:
         return "done" if data.get("outcome") == "succeeded" else "failed"
     if kind == "lane.refused":  # after lane.started: the agent could not be launched
         return "failed"
+    if kind == "lane.exited" and (status != "asked" or data.get("code")):
+        return "exited"  # nothing runs an agent that did not report done; one that waits for a reply is asked
     if kind == "lane.ask":
         return "asked"
     if kind in ("lane.heartbeat", "lane.resumed") or (kind == "lane.reply" and status == "asked"):
@@ -137,9 +139,10 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.outcome = data.get("outcome")
         elif kind == "lane.supervisor":
             lane.pid, lane.pid_start, lane.tmux = data.get("pid"), data.get("pid_start"), data.get("tmux")
-            lane.exited = False
-        elif kind == "lane.exited":
-            lane.exited = True
+            lane.exited = None
+        elif kind == "lane.exited":  # the agent's own error, else why the supervisor did not relaunch it
+            detail = as_text(data.get("error")) or as_text(data.get("reason")) or "-"
+            lane.exited = f"its agent exited {data.get('code')}: {detail}"
         elif kind == "lane.session":
             lane.session = data.get("session")
         elif kind == "lane.heartbeat":
@@ -429,6 +432,7 @@ for _kind in (
     "lane.reply",
     "lane.resumed",
     "lane.done",
+    "lane.exited",
     "lane.stopped",
     "lane.retired",
     "lane.refused",

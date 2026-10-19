@@ -454,8 +454,10 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     worktree = worktree_of(lab, lane)
     lab.wait(lambda: os.path.exists(f"{worktree}/notes.txt"), what="the draft")
 
+    assert lane in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "uncommitted" in kept.stderr
+    assert steward("expect", "list", cwd=lab.root).stdout == ""  # so `watch expectations` never says OVERDUE
     assert not process.alive(supervisor["pid"], supervisor["pid_start"])
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree)
 
@@ -508,6 +510,7 @@ def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
     assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 0
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 1
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
 
 
 def test_a_message_to_a_lane_that_never_had_a_session_is_refused(lab):
@@ -628,3 +631,4 @@ def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab)
     by_hand = steward("lane", "retire", lane, "--by-hand", cwd=lab.root)
     assert by_hand.returncode == 0 and "nothing stopped or removed" in by_hand.stdout
     assert lab.status(lane) == "retired" and worktree.is_dir()
+    assert steward("expect", "list", cwd=lab.root).stdout == ""

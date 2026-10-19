@@ -34,6 +34,7 @@ LOG_ROWS = 1000  # the Log page shows at most this many of the matching events, 
 NAV = (("/", "Now"), ("/lanes", "Lanes"), ("/log", "Log"), ("/monitors", "Monitors"))
 LANE_GROUPS = {
     "Live": now.LIVE,
+    "Exited": ("exited",),
     "Settled": ("done", "failed"),
     "Stopped": ("stopped",),
     "Retired": ("retired",),

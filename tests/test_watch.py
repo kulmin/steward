@@ -366,6 +366,11 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_live", "lane.heartbeat", {"phase": "testing"}, clock="2026-10-16T11:00:00Z")
     report(project, "lane_asks", "lane.started", {"lane": "lane_asks", **started})
     report(project, "lane_asks", "lane.ask", {"question": "Merge\nnow?", "options": []})
+    report(project, "lane_asks", "lane.exited", {"code": 0, "reason": "nothing unread"})  # waits: still asked
+    report(project, "lane_fails", "lane.started", {"lane": "lane_fails", **started})
+    report(project, "lane_fails", "lane.heartbeat", {"phase": "testing"})
+    failed = {"code": 1, "reason": "nothing unread", "error": "Not logged in · Please run /login"}
+    report(project, "lane_fails", "lane.exited", failed)
     report(project, "lane_kept", "lane.started", {"lane": "lane_kept", **started})
     report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
@@ -393,6 +398,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_naive  author  starting  steward/x  -  -\n"
         "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id
         "  lane_live  author  running  PR #12  2h00m  testing\n"
+        "Exited before done\n"
+        "  lane_fails  author  steward/x: its agent exited 1: Not logged in · Please run /login\n"
         "Settled, not retired\n"
         "  lane_done  author  done  steward/x\n"
         "Stopped, worktree kept\n"
@@ -435,6 +442,10 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
         f"""
         case "$(git branch --show-current)" in
             stalls|dies) steward lane heartbeat --phase working; exec sleep 60 ;;
+            fails)  # as `claude -p` fails: its final result's message, then exit 1
+                steward lane heartbeat --phase working
+                echo "You've hit your weekly limit · resets 3am"
+                exit 1 ;;
             hangs) exec sleep 60 ;;  # hangs before its first heartbeat, so stays starting
             asks)
                 if [ -e {lab.tmp}/asked ]; then steward lane done --outcome succeeded --body read; exit 0; fi
@@ -448,18 +459,20 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
         """
     )
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
-    stalls, hangs, dies, asks, commits = (
+    stalls, hangs, dies, fails, asks, commits = (
         lab.started("--kind", "author", "--branch", name, env=old)
-        for name in ("stalls", "hangs", "dies", "asks", "commits")
+        for name in ("stalls", "hangs", "dies", "fails", "asks", "commits")
     )
     for lane, kind in (
         (stalls, "lane.heartbeat"),
         (dies, "lane.heartbeat"),
+        (fails, "lane.exited"),
         (asks, "lane.ask"),
         (commits, "lane.exited"),
     ):
         lab.wait_kind(lane, kind)
-    lab.wait(lambda: len(os.listdir(lab.calls)) == 5, what="every agent")
+    lab.wait(lambda: len(os.listdir(lab.calls)) == 6, what="every agent")
+    assert lab.status(fails) == "exited"  # never running: nothing runs an agent that failed
 
     def supervisor(lane):
         return next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
@@ -485,13 +498,14 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
 
     watcher = watching("lanes", lab.root, LATER)
     assert watcher.line() == "START lanes -"
-    lines = {watcher.line() for _ in range(6)}
+    lines = {watcher.line() for _ in range(7)}
     assert lines == {
         "STALL lane_bad no heartbeat or phase change for 1h00m (phase -)",
         "STALL lane_none no heartbeat or phase change for 1h00m (phase -)",
         f"STALL {stalls} no heartbeat or phase change for 1h00m (phase working)",
         f"STALL {hangs} no heartbeat or phase change for 1h00m (phase -)",
         f"DEAD {dies} no process runs it (running)",
+        f"DEAD {fails} no process runs it (its agent exited 1: You've hit your weekly limit · resets 3am)",
         f"UNPUSHED {commits} 1 commits not pushed, the oldest for 1h00m",
     }
     watcher.quiet()  # each once; the lane waiting for its reply is neither stalled nor dead
@@ -499,7 +513,7 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     assert steward("lane", "reply", asks, "--body", "yes", cwd=lab.root).returncode == 0
     lab.wait_kind(asks, "lane.done")  # relaunched by the watcher, since no supervisor runs it
     assert subprocess.run(["pgrep", "-g", str(orphaned["pid"])], capture_output=True).returncode == 1
-    calls = [lab.call(number) for number in range(1, 8)]
+    calls = [lab.call(number) for number in range(1, 9)]
     runs = [call for call in calls if call and call["env"]["STEWARD_LANE"] == asks]
     assert len(runs) == 2 and "yes" in runs[1]["stdin"]  # relaunched once, with the reply
     watcher.quiet()

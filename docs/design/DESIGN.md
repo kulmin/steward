@@ -201,9 +201,10 @@ belongs to a host, not a project. Everything that changes over time is an event 
   (for example `src/<repo>`) but not under its `local/`, and the process is not a lane; otherwise unknown.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
-  may cd up out of its worktree. The lookup reads the launch records alone: a lane may write the log and the
-  cache, so an event or cache row of its own never makes the root a lane's or a lane's worktree the
-  coordinator's, and an unreadable cache never changes a role. Inherited
+  may cd up out of its worktree. Paths compare as real paths, so neither a symlinked `local/` nor a cwd
+  reached through a symlink moves a cwd out of its lane or out of `local/`. The lookup reads the launch
+  records alone: a lane may write the log and the cache, so an event or cache row of its own never makes the
+  root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
   `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit
   them). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a lane's own
   command acts for and the actor `note` records all take it from here, so a lane in its own worktree never
@@ -218,7 +219,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
   a launch runs in the lane's environment) write only as a lane of the project that is not retired: the lane
   this rule names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
   never a lane only the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT`
-  never writes to it.
+  never writes to it. Without a lane, `note` records `root`, but never under `local/`: only a lane is there,
+  so it refuses rather than credit that lane's note to the coordinator.
   A lane supervises only itself, and only the coordinator another lane of its project: role unknown is no
   coordinator for this, as for a write.
   Commands that only read (`doctor`, `now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`,

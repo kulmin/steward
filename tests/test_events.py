@@ -107,6 +107,43 @@ def test_a_lane_notes_as_itself(project):
     assert [event["actor"] for event in log_lines(project)] == ["lane:lane_01X", "root"]
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["local", "symlinked local"])
+@pytest.mark.parametrize(
+    ("where", "actor"),
+    [
+        ("root", "root"),
+        ("src", "root"),
+        ("worktree", "lane:lane_01W"),
+        ("link", "lane:lane_01W"),
+        ("local", None),
+    ],
+)
+def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, where, actor):
+    # Only a lane is under local/, so a note there in no live lane's worktree is refused, never root's; the
+    # lookup compares real paths, so neither a symlinked local/ nor a cwd through a symlink loses the lane.
+    if linked:
+        (tmp_path / "elsewhere").mkdir()
+        (project / "local").symlink_to(tmp_path / "elsewhere")
+    worktree = project / "local" / "worktrees" / "lane_01W"  # as `lane start` records it, through local/
+    (worktree / "src").mkdir(parents=True)
+    (project / "src").mkdir(exist_ok=True)
+    (tmp_path / "link").symlink_to(worktree / "src")
+    lanes.write_record(
+        project, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
+    cwd = {
+        "root": project,
+        "src": project / "src",
+        "worktree": worktree / "src",
+        "link": tmp_path / "link",
+        "local": worktree.parent,
+    }[where]
+    noted = steward("note", "who wrote this", "--project", str(project), cwd=cwd)
+    assert noted.returncode == (0 if actor else 1), noted.stderr
+    noters = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
+    assert noters == ([actor] if actor else []), noted.stderr
+
+
 @pytest.mark.parametrize("escaped", ["a\\nghp_", "\\u0067hp_"], ids=["newline", "unicode"])
 def test_a_fragment_hiding_a_token_behind_a_json_escape_is_refused(project, escaped):
     # Decoded, `\n` puts a newline before the token, and `\u0067` is its first letter; the raw text shows

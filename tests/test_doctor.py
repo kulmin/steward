@@ -88,6 +88,23 @@ def test_role(project, environ, where, role):
     assert doctor.diagnose(str(project), {**os.environ, **environ}, cwd)["role"] == role
 
 
+def test_role_of_a_cwd_given_through_a_symlink_is_its_real_place(project, tmp_path):
+    worktree = project / "local" / "worktrees" / "lane_01W"
+    (worktree / "src").mkdir(parents=True)
+    (project / "src").mkdir(exist_ok=True)
+    lanes.write_record(
+        project, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
+    for target, role in [
+        (project / "src", "coordinator"),
+        (worktree / "src", "lane"),
+        (worktree.parent, "unknown"),
+    ]:
+        link = tmp_path / f"link to {role}"
+        link.symlink_to(target)
+        assert doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, link)["role"] == role
+
+
 def test_role_reads_the_root_of_a_project_whose_toml_does_not_load(project):
     # As the gate on every write reads it: the root resolves, so the cwd at the root is the coordinator's.
     (project / "project.toml").write_text("dispatch = 1\n")

@@ -241,8 +241,12 @@ def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:
 
 
 def at(root: Path, cwd: Path, environ: Mapping[str, str]) -> str | None:
-    """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`."""
-    return next((lane for lane, path in worktrees(root, environ).items() if cwd.is_relative_to(path)), None)
+    """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`. Both
+    sides are real paths, so a symlinked `local/` or a cwd reached through a symlink still finds its lane."""
+    here = cwd.resolve()
+    return next(
+        (lane for lane, path in worktrees(root, environ).items() if here.is_relative_to(path.resolve())), None
+    )
 
 
 def state_dir(root: Path) -> Path:

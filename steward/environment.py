@@ -25,17 +25,23 @@ def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str,
     lane is `$STEWARD_LANE`, else the one whose recorded worktree holds the cwd (`lanes.at`); every lane's
     worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is never the
     coordinator's: an Orca lane, which has no `$STEWARD_LANE`, may cd up out of its worktree. Inherited
-    `ORCA_*` variables alone never make a lane."""
+    `ORCA_*` variables alone never make a lane. Paths compare as real paths, so no symlink moves a cwd out of
+    its lane or `local/`."""
     if environ.get("STEWARD_LANE"):
         return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
     lane = lanes.at(root, cwd, environ) if root else None
     if lane:
         return "lane", lane, f"the cwd is the worktree of {lane}"
-    if root is not None and cwd.is_relative_to(root / "local"):
+    if root is not None and in_local(cwd, root):
         return "unknown", None, f"the cwd is under {root / 'local'}, in no live lane's worktree"
-    if root is not None and cwd.is_relative_to(root):
+    if root is not None and cwd.resolve().is_relative_to(root):
         return "coordinator", None, "the cwd is at or below the project root"
     return "unknown", None, "not a lane, and the cwd is outside the project root"
+
+
+def in_local(cwd: Path, root: Path) -> bool:
+    """Whether the cwd is under the root's `local/`, as real paths: only a lane process is there."""
+    return cwd.resolve().is_relative_to((root / "local").resolve())
 
 
 def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tuple[str, str]:

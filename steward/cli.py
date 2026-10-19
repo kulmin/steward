@@ -134,7 +134,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[str, str]) -> str | None:
     """Why the command refuses here, or None. A WRITE runs only where `doctor`'s role is coordinator, so a
     lane, whose environment still names the project it belongs to, never writes to it; a LANE command writes
-    only as a lane of the project, so a scratch demo's fake lane that inherits STEWARD_PROJECT never does."""
+    only as a lane of the project, so a scratch demo's fake lane that inherits STEWARD_PROJECT never does, and
+    never without a lane under the root's `local/`, where only a lane is."""
     try:
         cwd = Path.cwd()
     except FileNotFoundError:
@@ -156,6 +157,10 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
                     f"lane; the role here is {role} ({why}). {SCRATCH}"
                 )
             lane = args.lane
+        if not lane and environment.in_local(cwd, root):  # only a lane is there, so `note` is never root's
+            return (
+                f"refused: the role here is {role} ({why}); a lane runs steward from its worktree. {SCRATCH}"
+            )
         launch = lanes.record(root, lane, environ) if lane else None
         if not lane or (launch is not None and not launch.get("retired")):
             return None

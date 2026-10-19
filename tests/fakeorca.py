@@ -2,9 +2,11 @@
 
 It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, questions) in a state file and
 answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
-`calls.jsonl` with the caller's terminal. `worktree create` makes a real git worktree on Orca's own branch at
-the clone's `origin/main`; `worker-start` records the worker like the fake agents do (`calls/<n>.json`, the
-task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the worker's terminal.
+`calls.jsonl` with the caller's terminal. `worker-start` records the worker like the fake agents do
+(`calls/<n>.json`, the task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the
+worker's terminal. It, `worktree show` and `worktree rm` answer `selector_not_found` for a path that is no git
+worktree of a repo Orca has, or one git made less than FAKE_ORCA_SCAN_DELAY seconds ago, which Orca has not
+discovered yet (it rescans every 30 s).
 
 A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A batch
 counts only while one of its messages is unread, and a `worker_done` marks its dispatch's unread heartbeats
@@ -25,7 +27,8 @@ answers `worker-release` `retained` and leaves the terminal, as Orca does for on
 `terminal show` answers it as live until `terminal close` closes it, and then as exited, as Orca shows one the
 operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
-repository as Orca does; `worktree create` refuses a `path:` repo that is in neither, as Orca does.
+repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
+them.
 
 No Run is bound until `run-create`, and `task-create` refuses `run_required` until then, as Orca does; the
 Run is always `run_test`. `run-current.json` and `run-create.json` follow orca-ide 1.4.223's source, not a
@@ -73,6 +76,7 @@ def state():
         for key in ("dispatches", "messages", "questions", "deliveries", "tasks", "waiters"):
             data.setdefault(key, {})
         data.setdefault("repos", [])
+        data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
         data.setdefault("seq", 0)
         try:
             yield data
@@ -178,11 +182,19 @@ def overlap(check):
         time.sleep(0.02)
 
 
+def repo_row(path):
+    with state() as data:
+        shown = path in data["shown"]
+    return fixture("repo-add")["result"]["repo"] | {
+        "path": path,
+        "externalWorktreeVisibility": "show" if shown else "hide",
+    }
+
+
 def repo_list(args):
-    row = fixture("repo-add")["result"]["repo"]
     paths = repos()
     overlap("repo-list")
-    ok({"repos": [row | {"path": path} for path in paths]})
+    ok({"repos": [repo_row(path) for path in paths]})
 
 
 def repo_add(args):
@@ -192,24 +204,34 @@ def repo_add(args):
         emit({"id": "fake", "ok": False, "error": error}, 1)
     with state() as data:
         data["repos"].append(path)
-    ok({"repo": fixture("repo-add")["result"]["repo"] | {"path": path}})
+    ok({"repo": repo_row(path)})
 
 
-def worktree_create(args):
-    name = args["name"]
-    repo = args["repo"].removeprefix("path:")
-    if repo not in repos():
-        emit({"id": "fake", "ok": False, "error": {"code": "repo_not_found", "message": "repo_not_found"}}, 1)
-    path = STATE / "workspaces" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    git("worktree", "add", "--quiet", "-b", f"orca/{name}", str(path), "refs/remotes/origin/main", cwd=repo)
-    result = fixture("worktree-create")["result"]
-    result["worktree"] |= {
-        "path": str(path),
-        "branch": f"refs/heads/orca/{name}",
-        "head": git("rev-parse", "HEAD", cwd=path),
-        "displayName": name,
-    }
+def repo_set(args):
+    path = args["repo"].removeprefix("path:")
+    with state() as data:
+        if args["external-worktree-visibility"] == "show":
+            data["shown"].append(path)
+    ok({"repo": fixture("repo-set")["result"]["repo"] | repo_row(path)})
+
+
+def discovered(path):
+    """Whether Orca has found the worktree at `path`: a worktree of a repo it has, once FAKE_ORCA_SCAN_DELAY
+    seconds have passed since git made it, as Orca rescans a repo's worktrees only every 30 s."""
+    if not (Path(path) / ".git").is_file():
+        return False
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
+    made = (Path(path) / ".git").stat().st_mtime
+    delay = float(os.environ.get("FAKE_ORCA_SCAN_DELAY", 0))
+    return str(Path(common).parent) in repos() and time.time() - made >= delay
+
+
+def worktree_show(args):
+    path = args["worktree"].removeprefix("path:")
+    if not discovered(path):
+        emit(fixture("worktree-not-found"), 1)
+    result = fixture("worktree-show")["result"]
+    result["worktree"] |= {"path": path}
     ok(result)
 
 
@@ -217,12 +239,21 @@ def worktree_rm(args):
     if os.environ.get("FAKE_ORCA_RM_FAILS"):
         emit(fixture("error"), 1)
     path = Path(args["worktree"].removeprefix("path:"))
+    if not discovered(path):
+        emit(fixture("worktree-not-found"), 1)
     with state() as data:
         for dispatch in data["dispatches"].values():
             if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
                 close(dispatch)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
+    head = subprocess.run(
+        ["git", "symbolic-ref", "-q", "--short", "HEAD"], cwd=path, capture_output=True, text=True
+    )
     git("worktree", "remove", "--force", str(path), cwd=common)
+    # Orca also deletes the branch checked out there once a remote branch holds all of it (orca-ide 1.4.223).
+    branch = head.stdout.strip()
+    if branch and git("branch", "--remotes", "--contains", f"refs/heads/{branch}", cwd=common):
+        git("branch", "--quiet", "-D", branch, cwd=common)
     ok(fixture("worktree-rm")["result"])
 
 
@@ -271,6 +302,8 @@ def task_update(args):
 
 def worker_start(argv, args):
     worktree = args["worktree"].removeprefix("path:")
+    if not discovered(worktree):
+        emit(fixture("worktree-not-found"), 1)
     with state() as data:
         dispatch, terminal = new_id(data, "ctx_"), new_id(data, "term_worker_")
         spec = data["tasks"][args["task"]]["spec"]
@@ -551,7 +584,8 @@ def main():
     handlers = {
         "repo list": repo_list,
         "repo add": repo_add,
-        "worktree create": worktree_create,
+        "repo set": repo_set,
+        "worktree show": worktree_show,
         "worktree rm": worktree_rm,
         "orchestration run-current": run_current,
         "orchestration run-create": run_create,

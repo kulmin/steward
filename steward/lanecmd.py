@@ -85,9 +85,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "PR --pr; an author with --pr checks out the PR's branch, with --resume the commits a stopped lane "
         "left on it; any other lane gets a new --branch at the fetched --base), runs the repo's setup, and "
         "launches the agent with the project preamble, the lane contract, the brief from --spec, and the "
-        "rule snippets of the lane kind. dispatch.backend picks where: Orca (a worktree Orca makes, then "
-        "an Orca worker; `auto` in an Orca terminal) or plain (a headless agent under a steward "
-        "supervisor). A chosen backend that does not answer refuses the start. It prints the lane id.",
+        "rule snippets of the lane kind. The worktree is under local/worktrees/ of the project root, and "
+        "dispatch.backend picks where the agent runs: Orca (an Orca worker, the worktree shown in Orca; "
+        "`auto` in an Orca terminal) or plain (a headless agent under a steward supervisor). A chosen "
+        "backend that does not answer refuses the start. It prints the lane id.",
     )
     start.add_argument("--kind", required=True, choices=config.LANE_KINDS)
     start.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")

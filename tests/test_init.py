@@ -235,3 +235,8 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
         str(root),
         str(root / "src" / "app"),
     ]
+    # Each clone, also the one Orca had, shows the lane worktrees steward makes under the root; the root not.
+    assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [
+        f"path:{root / 'src' / 'app'}",
+        f"path:{root / 'src' / 'lib'}",
+    ]

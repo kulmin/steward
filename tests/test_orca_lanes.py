@@ -95,14 +95,12 @@ def test_an_orca_lane_round_trip(lab):
     mailbox = json.loads((lab.orca / "state.json").read_text())["messages"].values()
     assert all(entry["read"] for entry in mailbox if entry["to_handle"] == f"dispatch:{dispatch_id}")
 
-    # Orca made the worktree first and the worker was dispatched into it, on steward's branch, not Orca's.
-    order = commands(lab)
-    assert order.index("worktree create") < order.index("orchestration worker-start")
+    # Steward made the worktree under the root, as the plain backend does, and dispatched the worker into it.
     worktree = data_of(lab, lane, "lane.started")["worktree"]
+    assert worktree == str(dispatch.worktrees_dir(lab.root) / lane)
     start = next(call["argv"] for call in orca_calls(lab) if "worker-start" in call["argv"])
     assert flag(start, "--worktree") == f"path:{worktree}"
     assert git("branch", "--show-current", cwd=worktree) == f"steward/{lane.lower()}"
-    assert git("branch", "--list", f"orca/{lane.lower()}", cwd=lab.source) == ""
 
     # Every lane message carries both ids and goes out as the worker's terminal.
     terminal = dispatched["terminal"]
@@ -318,10 +316,11 @@ def worker_running(lab):
 
 
 @pytest.mark.parametrize("failure", ["setup", "worker-start", "malformed"])
-def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkeypatch, failure):
+def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failure):
     lab.set_behaviour("exec sleep 60")
     if failure == "setup":
         lab.configure(setup="exit 4")
+        monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")  # Orca never found the worktree, so git removes it
     elif failure == "worker-start":  # as recorded: Orca's own readiness wait timed out, and it says so
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
     else:
@@ -338,7 +337,7 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
     assert again.returncode == 0 and "already retired" in again.stdout
     assert lab.kinds(lane).count("lane.retired") == 1
     order = commands(lab)
-    assert "worktree rm" in order and order.index("worktree create") < order.index("worktree rm")
+    assert "worktree rm" in order
     if failure == "setup":
         assert "orchestration task-create" not in order and "orchestration worker-start" not in order
     else:  # no usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes
@@ -352,8 +351,8 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
         assert not worker_running(lab)
         update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
         assert flag(update, "--status") == "failed"
-    assert not list((lab.orca / "workspaces").iterdir())
-    assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == "fix-it"
+    assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+    assert git("branch", "--list", "fix-it", cwd=lab.source) == "fix-it"
 
 
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
@@ -364,7 +363,7 @@ def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(l
     write_script(fake_bin / "orca-ide", f"{refuses}\n{ORCA_FAKES['stateful']}")
     result = lab.start("--kind", "investigate")
     assert result.returncode == 1 and "Orca" in result.stderr
-    assert lab.events() == [] and "worktree create" not in commands(lab) and not ran.exists()
+    assert lab.events() == [] and not dispatch.worktrees_dir(lab.root).exists() and not ran.exists()
 
 
 def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
@@ -391,7 +390,7 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
         for started in [pool.submit(start) for _ in range(2)]:
             started.result()
     order = commands(lab)
-    assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
+    assert order.count("repo add") == order.count("repo set") == order.count("orchestration run-create") == 1
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
 
 
@@ -422,7 +421,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
-    assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == "fix-it"
+    assert git("branch", "--list", "fix-it", cwd=lab.source) == "fix-it"
     lab.configure()
     lab.started("--kind", "author", "--branch", "fix-it")
 
@@ -633,14 +632,21 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
-def test_a_lane_start_registers_a_clone_orca_lacks_once_and_makes_the_worktree_from_it(lab):
-    # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet.
+def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_orca_found_the_tree(
+    lab, monkeypatch
+):
+    # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet. Orca
+    # hides a repo's worktrees it did not make until the repo shows them, and finds a new one only when it
+    # rescans, refusing `worker-start` on it until then.
+    monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "1.5")
     lab.started("--kind", "investigate")
     lab.started("--kind", "investigate")
     argvs = [call["argv"] for call in orca_calls(lab)]
     assert [flag(argv, "--path") for argv in argvs if argv[:2] == ["repo", "add"]] == [str(lab.source)]
-    created = [flag(argv, "--repo") for argv in argvs if argv[:2] == ["worktree", "create"]]
-    assert created == [f"path:{lab.source}"] * 2
+    shown = [argv for argv in argvs if argv[:2] == ["repo", "set"]]
+    assert [(flag(argv, "--repo"), flag(argv, "--external-worktree-visibility")) for argv in shown] == [
+        (f"path:{lab.source}", "show")
+    ]
 
 
 def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, monkeypatch):

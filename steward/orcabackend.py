@@ -1,12 +1,12 @@
-"""The Orca dispatch backend (DESIGN §2): Orca-managed worktrees, agents dispatched as Orca workers, and lane
-messages as Orca orchestration messages.
+"""The Orca dispatch backend (DESIGN §2): the plain backend's worktrees, shown in Orca, agents dispatched as
+Orca workers, and lane messages as Orca orchestration messages.
 
 `lane start` binds the coordinator's Run, if it has none, before it makes the lane id, so a Run refusal
-makes nothing. Orca makes the worktree with no agent and no setup; steward checks out the lane's target in it
-and runs the repo's `setup`, and only then creates the task and dispatches the worker into the worktree, so
-Orca never starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca message
-a lane sends, and every one the coordinator reads, is also the same steward event as under the plain backend,
-with the Orca message id in `message`, so the log does not depend on the backend.
+makes nothing. Steward makes the worktree under the root with git, as the plain backend does, and runs the
+repo's `setup`; once Orca has discovered the worktree, it creates the task and dispatches the worker into
+it, so Orca never starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca
+message a lane sends, and every one the coordinator reads, is also the same steward event as under the plain
+backend, with the Orca message id in `message`, so the log does not depend on the backend.
 
 The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
 worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
@@ -27,9 +27,11 @@ from steward.dispatch import (
     DispatchBackend,
     Refused,
     Target,
-    checkout,
+    add_worktree,
     git,
+    lane_git,
     remove_worktree,
+    worktrees_dir,
 )
 from steward.lanes import Lane
 
@@ -94,25 +96,39 @@ class OrcaBackend(DispatchBackend):
     # The worktree.
 
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
-        self._orca(orca.ensure_repo, self.root, source)  # a repo added to project.toml since Orca last saw it
-        made = self._orca(orca.create_worktree, source, lane.lower())
-        lanes.update_record(self.root, lane, self.environ, worktree=str(made.path))
-        try:
-            checkout(source, made.path, target)
-        finally:  # Orca's own branch, the lane's alone: deleted only while it still points where Orca made it
-            if made.branch and made.head:
-                git("update-ref", "-d", made.branch, made.head, cwd=source, check=False)
-        return made.path
+        """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
+        last saw it is registered, and shows the worktree."""
+        self._orca(orca.ensure_repo, self.root, source)
+        worktree = worktrees_dir(self.root) / lane
+        lanes.update_record(self.root, lane, self.environ, worktree=str(worktree))  # first, as plain's
+        add_worktree(source, worktree, target)
+        return worktree
 
     def remove(self, source: Path, worktree: Path) -> list[str]:
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
-        leave it registered in Orca with its directory gone."""
+        leave it registered in Orca with its directory gone. One Orca never discovered, git removes. Orca's
+        `worktree rm` also deletes the branch checked out there once it can tell it is merged (orca-ide
+        1.4.223), so the worktree leaves its branch first: steward never deletes a lane's branch."""
         if worktree.exists():
+            self._detach(worktree)
             try:
                 orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
-                return [f"the worktree {worktree}, which Orca keeps ({error})"]
+                if error.code != orca.NOT_FOUND:
+                    return [f"the worktree {worktree}, which Orca keeps ({error})"]
         return remove_worktree(source, worktree)  # what Orca left
+
+    def _detach(self, worktree: Path) -> None:
+        """Detach the worktree's HEAD through the git directory its launch record names (`lane_git`), never
+        the one its `.git` names, which a lane may redirect. A record that names none is a start's that never
+        reached its agent, so the worktree's own is steward's. A tree git cannot detach is left to Orca."""
+        records = lanes.records(self.root, self.environ).values()
+        gitdir = next((r.get("gitdir") for r in records if r.get("worktree") == str(worktree)), None)
+        with contextlib.suppress(Refused):
+            if gitdir:
+                lane_git(Path(gitdir), worktree, "checkout", "--quiet", "--detach")
+            else:
+                git("checkout", "--quiet", "--detach", cwd=worktree)
 
     # The coordinator's side.
 
@@ -128,6 +144,7 @@ class OrcaBackend(DispatchBackend):
             raise Refused(f"lane {lane} was retired before its worker started")
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
+        self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
         task = self._orca(orca.create_task, brief, title)
         lanes.update_record(self.root, lane, self.environ, launched=True)
         try:

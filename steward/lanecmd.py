@@ -336,6 +336,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     kind, data = "lane.refused", {}  # the refusal's event, unless a step names another
     try:
         worktree = backend.prepare(lane, source, target)
+        # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip (lane_git).
+        # Recorded as git made the tree, before setup runs there, so every removal names the tree's repo.
+        gitdir = Path(dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree))
+        lanes.update_record(root, lane, environ, gitdir=str(gitdir))
         code, output = dispatch.run_setup(repo, worktree, environ)
         if code != 0:
             kind, data = "lane.setup_failed", {"code": code, "output": dispatch.output_ref(root, output)}
@@ -346,8 +350,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         ):
             raise Refused(f"setup changed the checkout, so the tree is no longer {target.sha}")
 
-        # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip (lane_git).
-        gitdir = Path(dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree))
         session = argv = None
         if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
             session = str(uuid.uuid4()) if agent == "claude" else None
@@ -371,7 +373,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             root,
             lane,
             environ,
-            gitdir=str(gitdir),
             model=args.model,
             effort=args.effort,
             session=session,
@@ -628,9 +629,12 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # older steward's record has no `launched`, and wrote it only for a start that reached its launch.
         launched = launch.get("launched", True)
         kept = _stop(backend, lane, launch, args.agent_stopped)
-        reasons, head = [kept] if kept else [], None
+        # `removing`: the head at which an earlier retire found the tree clean and pushed, its agent stopped,
+        # and began to remove it; what that left holds none of the lane's work, and may be no tree git can
+        # check any more (its `.git` and git directory gone), so it is not checked again.
+        reasons, head = [kept] if kept else [], launch.get("removing")
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
-        if not reasons and launched and worktree is not None and worktree.exists():
+        if not reasons and launched and head is None and worktree is not None and worktree.exists():
             gitdir = Path(launch["gitdir"])
             try:
                 # Not into submodules: a submodule's git runs with its own config, which the lane wrote.
@@ -645,6 +649,8 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             except Refused as error:
                 reasons.append(str(error))
         if not reasons:
+            if head:
+                lanes.update_record(root, lane, environ, removing=head)
             reasons = [f"could not remove {what}" for what in _remove(root, lane, environ)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = "; ".join(reasons)

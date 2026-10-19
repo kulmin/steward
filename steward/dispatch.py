@@ -118,9 +118,18 @@ def worktrees_dir(root: Path) -> Path:
 
 
 def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
+    """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory
+    that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
+    project root's repository or any other around it."""
+    ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash.
     result = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", env=env
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**(os.environ if env is None else env), **ceiling},
     )
     if check and result.returncode != 0:
         raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
@@ -253,7 +262,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
             ("pushRemote", "origin"),
             ("merge", f"refs/heads/{target.branch}"),
         ):
-            git("config", f"branch.{target.branch}.{key}", value, cwd=path)
+            git("config", f"branch.{target.branch}.{key}", value, cwd=source)
 
 
 def remove_worktree(source: Path, path: Path) -> list[str]:

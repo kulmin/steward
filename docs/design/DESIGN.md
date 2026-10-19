@@ -322,10 +322,15 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   cannot delete stays too: the refusal names what is left (`left` on its event), and a plain `lane retire`,
   which the launch record lets act even on a start refused before `lane.started`, removes it once Orca or git
   lets go; a retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch
-  lanes` never takes the lane its owner stopped for dead. A start killed before `lane.started` (in `setup`,
-  say) logs nothing, so `steward now` lists the launch records with neither `lane.started` nor a retirement as
-  unfinished starts, for `lane retire`. A worktree is removed only when no agent was ever launched in it, or
-  when it is clean and pushed. The backend sets `launched` on the launch record, under the lane's lock, just
+  lanes` never takes the lane its owner stopped for dead. Such a removal leaves the tree with neither its
+  `.git` nor its git directory, so it has no branch to detach and Orca lists it no more: a later retire
+  removes it with git alone, and never checks again a tree an earlier retire found clean and pushed before it
+  began removing it (`removing` on the launch record). No git steward runs looks above the directory it
+  names (`GIT_CEILING_DIRECTORIES`), so none reaches the root's repository from such a tree. A start killed
+  before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither
+  `lane.started` nor a retirement as unfinished starts, for `lane retire`. A worktree is removed only when no
+  agent was ever launched in it, or when it is clean and pushed. The backend sets `launched` on the launch
+  record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
   worktree and names it, and `lane retire` runs the owner's checks for uncommitted or unpushed work; with
@@ -410,14 +415,15 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   blobs, so no action steward takes as the owner gets its target from a lane's events. `lane start` writes
   the lane's launch record beside the lock (`<lane>.launch.json`, machine-local, outside every sandbox's
   writable roots): backend, agent, kind, repo, branch and `launched` before it makes anything; then the
-  worktree, and the git directory, model, effort, argv, brief, session and start time.
+  worktree and, as git makes it, its git directory; then model, effort, argv, brief and session.
   The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
   terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, and `lane retire`
-  that it retired. What runs and where, what is stopped (the supervisor, only while its start time and
-  command line still match), which dispatch is messaged, judged and stopped, which worktree and repo are
-  checked and removed, which session is resumed, and which lane a mailbox message or dispatch id names all
-  come from it. The log says the same, but a lane's forged `lane.started`, `lane.supervisor`,
+  the head it began removing the worktree at (`removing`) and that it retired. What runs and where, what is
+  stopped (the supervisor, only while its start time and command line still match), which dispatch is
+  messaged, judged and stopped, which worktree and repo are checked and removed, which session is resumed,
+  and which lane a mailbox message or dispatch id names all come from it. The log says the same, but a lane's
+  forged `lane.started`, `lane.supervisor`,
   `lane.session`, `lane.dispatched` or `lane.retired` steers none of them, and the lane a supervisor or
   relaunch writes to is the one its events' subject names, never a `lane` field a lane wrote. A lane with
   no record on this host (started elsewhere, or by an older steward) is refused every owner action with a

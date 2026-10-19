@@ -446,6 +446,34 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+@pytest.mark.parametrize("record", ["gitdir", "no gitdir"])
+def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once_cleared(
+    lab, monkeypatch, record
+):
+    # Setup made a directory nothing may delete in, as a root-owned build does, so the refused start's
+    # removal leaves the tree without its `.git` and its git directory. A retire runs no git there, which
+    # would find the project root's repository, and once the owner clears the directory a retire removes it,
+    # whether the launch record names the tree's git directory or, as a start cut off then had it, none.
+    lab.configure(setup="mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d && exit 4")
+    monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")
+    on = git("symbolic-ref", "HEAD", cwd=lab.root)
+    result = lab.start("--kind", "author", "--branch", "steward/fix-it")
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    worktree = dispatch.worktrees_dir(lab.root) / lane
+    assert result.returncode == 1 and f"left for `steward lane retire {lane}`: the worktree" in result.stderr
+    if record == "no gitdir":
+        lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 1 and f"could not remove the worktree {worktree}" in retired.stderr
+    assert git("symbolic-ref", "HEAD", cwd=lab.root) == on
+
+    (worktree / "ro" / "d").chmod(0o755)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
+
+
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):
     # Its launch record names no dispatch, and never will: a message of a dispatch no lane owns is logged at
     # once, not held for a lane that may still be in `worker-start`. Nor is it held for a start interrupted

@@ -27,7 +27,6 @@ from steward.dispatch import (
     Refused,
     Target,
     add_worktree,
-    git,
     lane_git,
     remove_worktree,
     worktrees_dir,
@@ -107,11 +106,16 @@ class OrcaBackend(DispatchBackend):
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
         leave it registered in Orca with its directory gone. One Orca never discovered, git removes. Orca's
         `worktree rm` also deletes the branch checked out there once it can tell it is merged (orca-ide
-        1.4.223), so the worktree leaves its branch first, and one that cannot stays, as a dirty one does:
-        steward never deletes a lane's branch."""
-        if worktree.exists():
+        1.4.223), so the worktree leaves its branch first, through the git directory its launch record names
+        (`lane_git`), never the one its `.git` names, which a lane may redirect; one git cannot detach stays,
+        as a dirty one does: steward never deletes a lane's branch. A tree with no git directory (none on
+        record, as `git worktree add` never finished, or one a removal that could not delete a file pruned)
+        has no branch checked out, and Orca lists no tree git does not, so git alone removes what is left."""
+        records = lanes.records(self.root, self.environ).values()
+        gitdir = next((r.get("gitdir") for r in records if r.get("worktree") == str(worktree)), None)
+        if worktree.exists() and gitdir and Path(gitdir).is_dir():
             try:
-                self._detach(worktree)
+                lane_git(Path(gitdir), worktree, "checkout", "--quiet", "--detach")
             except Refused as error:
                 return [f"the worktree {worktree}, which git could not detach from its branch ({error})"]
             try:
@@ -120,17 +124,6 @@ class OrcaBackend(DispatchBackend):
                 if error.code != orca.NOT_FOUND:
                     return [f"the worktree {worktree}, which Orca keeps ({error})"]
         return remove_worktree(source, worktree)  # what Orca left
-
-    def _detach(self, worktree: Path) -> None:
-        """Detach the worktree's HEAD through the git directory its launch record names (`lane_git`), never
-        the one its `.git` names, which a lane may redirect. A record that names none is a start's that never
-        reached its agent, so the worktree's own is steward's. Refused when git cannot detach it."""
-        records = lanes.records(self.root, self.environ).values()
-        gitdir = next((r.get("gitdir") for r in records if r.get("worktree") == str(worktree)), None)
-        if gitdir:
-            lane_git(Path(gitdir), worktree, "checkout", "--quiet", "--detach")
-        else:
-            git("checkout", "--quiet", "--detach", cwd=worktree)
 
     # The coordinator's side.
 

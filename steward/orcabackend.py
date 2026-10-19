@@ -366,12 +366,12 @@ class OrcaBackend(DispatchBackend):
                 return (
                     f"Orca did not close the terminal of lane {lane}'s worker (dispatch {dispatch}, "
                     f"worker-release: {released}), and no terminal of it is on record here; close it "
-                    f"yourself, then `steward lane retire {lane} --agent-stopped`"
+                    f"yourself, then retire or resume {lane} again with `--agent-stopped`"
                 )
             if terminal is not None and self._orca(orca.terminal_live, terminal):
                 return (
                     f"Orca did not close the worker's terminal {terminal} of lane {lane} "
-                    f"(worker-release: {released}); close it, then retire again"
+                    f"(worker-release: {released}); close it, then retire or resume {lane} again"
                 )
         return None
 

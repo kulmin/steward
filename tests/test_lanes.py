@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers import skill, steward
-from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, orca_lab, plain_lab
+from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanes, plain, process, watch
 
@@ -121,6 +121,7 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
 
 WRITES = [
     ["lane", "start", "--kind", "author", "--spec", "-"],
+    ["lane", "start", "--kind", "author", "--pr", "7", "--resume", "lane_01X", "--spec", "-"],
     ["lane", "retire", "lane_01X"],
     ["lane", "send", "lane_01X", "--body", "go"],
     ["lane", "reply", "lane_01X", "--body", "yes"],
@@ -705,12 +706,6 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "fix-it", cwd=lab.origin)
 
 
-@pytest.fixture(params=["plain", "orca"])
-def either_lab(request, project, tmp_path, fake_bin, monkeypatch):
-    labs = {"plain": plain_lab, "orca": orca_lab}
-    yield from labs[request.param](project, tmp_path, fake_bin, monkeypatch)
-
-
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):
     lab = either_lab
     lab.set_behaviour(
@@ -740,6 +735,49 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
     assert retired.returncode == 0, retired.stderr
     assert not os.path.exists(old) and lab.status(paused) == "retired"
     assert git("rev-list", "feature", "--not", "--remotes", cwd=lab.source).split() == commits
+
+
+def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_beside_the_new_one(lab):
+    # A message to an exited lane relaunches its agent, in a tree whose commits another lane now holds.
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.exited")
+    stray = Path(worktree_of(lab, paused)) / "stray"
+    stray.write_text("draft\n")
+    dirty = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert dirty.returncode == 1 and "uncommitted changes" in dirty.stderr
+    assert lab.kinds(paused)[-1] == "lane.stopped"
+
+    stray.unlink()
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    assert lab.kinds(paused).count("lane.stopped") == 2
+    sent = steward("lane", "send", paused, "--body", "go on", cwd=lab.root)
+    assert sent.returncode == 1 and "stopped" in sent.stderr
+
+
+def test_a_lane_cut_off_in_its_launch_resumes_once_the_owner_stopped_its_agent(lab):
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m "not pushed"
+        steward lane done --outcome succeeded --body paused
+        """
+    )
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.exited")
+    commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, paused)).split()
+    # A start not launched yet launches under the lane's lock, so a resume never takes its tree first.
+    lanes.update_record(lab.root, paused, os.environ, launched=False)
+    launching = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert launching.returncode == 1 and "launched no agent" in launching.stderr
+    # A start cut off once launched: nothing on record here names the agent it may have started.
+    lanes.update_record(lab.root, paused, os.environ, launched=True, supervisor=None)
+    refused = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
+
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
+    assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, lane)).split() == commits
 
 
 @pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])

@@ -85,9 +85,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "left on it; any other lane gets a new --branch at the fetched --base), runs the repo's setup, and "
         "launches the agent with the project preamble, the lane contract, the brief from --spec, and the "
         "rule snippets of the lane kind. dispatch.backend picks where: Orca (a worktree Orca makes, then "
-        "an Orca worker; `auto` in an Orca terminal) or plain (a "
-        "headless agent under a steward supervisor). A chosen backend that does not answer refuses the "
-        "start. It prints the lane id.",
+        "an Orca worker; `auto` in an Orca terminal) or plain (a headless agent under a steward "
+        "supervisor). A chosen backend that does not answer refuses the start. It prints the lane id.",
     )
     start.add_argument("--kind", required=True, choices=config.LANE_KINDS)
     start.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
@@ -100,6 +99,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--resume",
         metavar="<lane>",
         help="an author lane on --pr whose agent stopped with unpushed commits: the new lane takes them over",
+    )
+    start.add_argument(
+        "--agent-stopped",
+        action="store_true",
+        help="with --resume: you stopped the lane's agent that nothing on record here names",
     )
     start.add_argument(
         "--due", help="when the lane's worker_done is due, as a duration (default: the kind's)"
@@ -217,6 +221,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise UsageError(
             "--resume is for an author with --pr: it takes over a lane's commits on the PR's branch"
         )
+    if args.agent_stopped and args.resume is None:
+        raise UsageError("--agent-stopped is for --resume: it says the resumed lane's agent is stopped")
     try:
         due = parse_duration(args.due) if args.due else project.due[args.kind]
     except ValueError as error:
@@ -249,7 +255,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         except orca.OrcaError as error:
             raise Refused(f"Orca: {error}") from None
     resumed = lanes.resolve(root, args.resume, environ) if args.resume else None
-    adopt = _hand_over(root, resumed, repo, environ) if resumed else None
+    adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
@@ -397,13 +403,17 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     return 0
 
 
-def _hand_over(root: Path, lane: str, repo: config.Repo, environ: Mapping[str, str]) -> tuple[str, str]:
+def _hand_over(
+    root: Path, lane: str, repo: config.Repo, agent_stopped: bool, environ: Mapping[str, str]
+) -> tuple[str, str]:
     """Free the branch of the stopped author lane `lane` for the lane that resumes it (`lane start --resume`):
-    its agent is stopped, as `lane retire` stops it, and its worktree, clean and at its branch's tip, is
-    detached there. Returns that branch and tip. They are this host's launch record's, so the commits taken
-    over are the lane's own, never a local branch's that no lane of steward's held. A start refused after
-    this leaves the lane detached, with nothing lost, and a second `--resume` of it goes on from there."""
-    backend = BACKENDS[lanes.owned(root, lane, environ)["backend"]](root, environ)
+    its agent is stopped, as `lane retire` stops it, and so is the lane (`lane.stopped`), so neither `lane
+    send`, a relaunch nor `watch lanes` runs or judges it again beside the lane that resumes it; its worktree,
+    clean and at its branch's tip, is detached there. Returns that branch and tip. They are this host's launch
+    record's, so the commits taken over are the lane's own, never a local branch's that no lane of steward's
+    held. A start refused after this leaves the lane detached, with nothing lost, and a second `--resume` of
+    it goes on from there."""
+    backend = _owner_backend(root, lane, environ)
     with lanes.locked(root, lane, environ):  # as `lane retire`, so neither acts on a tree the other changes
         launch = lanes.owned(root, lane, environ)
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
@@ -413,21 +423,36 @@ def _hand_over(root: Path, lane: str, repo: config.Repo, environ: Mapping[str, s
             raise Refused(
                 f"lane {lane} is a {launch['kind']} lane of {launch['repo']}, not an author of {repo.name}"
             )
+        # Its start launches under this lock, so a start that has not launched yet never launches after this.
+        if not launch.get("launched", True):
+            raise Refused(f"lane {lane}'s start has launched no agent, so it has no commits to take over")
         if worktree is None or not worktree.exists() or not launch.get("gitdir"):
             raise Refused(f"lane {lane} has no worktree whose commits a lane could take over")
-        kept = _stop(backend, lane, launch, agent_stopped=False)
-        if kept:
-            raise Refused(kept)
-        gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-        if dispatch.lane_git(gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"):
-            raise Refused(f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry")
-        head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-        tip = dispatch.git(
-            "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=root / "src" / repo.name
-        )
-        if head != tip:
-            raise Refused(f"lane {lane}'s worktree is at {head}, not at the tip of its branch {branch}")
-        dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
+        kept = _stop(backend, lane, launch, agent_stopped)
+        reason = "stopped for `lane start --resume`"
+        try:
+            if kept:
+                raise Refused(kept)
+            gitdir, branch = Path(launch["gitdir"]), launch["branch"]
+            if dispatch.lane_git(gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"):
+                raise Refused(
+                    f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
+                )
+            head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
+            tip = dispatch.git(
+                "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=root / "src" / repo.name
+            )
+            if head != tip:
+                raise Refused(f"lane {lane}'s worktree is at {head}, not at the tip of its branch {branch}")
+            dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
+        except Refused as error:
+            reason += f", which refused: {error}"
+            raise
+        else:
+            reason += f": its worktree is detached at {tip}, and its branch {branch} handed over"
+        finally:  # whatever follows the stop, as `lane retire` records a lane it stopped
+            data = {"reason": reason, "worktree": str(worktree)}
+            lanes.append(root, lane, "lane.stopped", data, environ, by="root")
     return branch, tip
 
 
@@ -596,7 +621,7 @@ def _stop(backend: dispatch.DispatchBackend, lane: str, launch: dict, agent_stop
     if launched and not (launch.get("supervisor") or launch.get("dispatch")) and not agent_stopped:
         raise Refused(
             f"lane {lane}'s start may have launched an agent nothing on record here names; stop it "
-            f"yourself, then `steward lane retire {lane} --agent-stopped`"
+            f"yourself, then retire or resume {lane} again with `--agent-stopped`"
         )
     return backend.stop(lane, agent_stopped)
 

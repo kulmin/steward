@@ -37,7 +37,8 @@ Every wake runs the same steps, in one turn:
      `steward lane retire <lane>` (retire, never just release), and dispatch what comes next: a gate for a new
      head, an author round for REAL findings, the merge for a clean gate. "you had the directive to clean
      after you but you seem to ignore it" A paused round's retire stops its lane for unpushed commits; resume
-     it with `steward lane start --kind author --pr <N> --resume <lane>`, then retire the stopped lane.
+     it with `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the
+     stopped lane.
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events

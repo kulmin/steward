@@ -421,6 +421,11 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    if removal == "retire":  # the tree Orca kept whole is checked again, so work added since is kept
+        (worktree / "notes").write_text("the owner's\n")
+        again = steward("lane", "retire", lane, cwd=lab.root)
+        assert again.returncode == 1 and "uncommitted changes" in again.stderr and worktree.is_dir()
+        (worktree / "notes").unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"

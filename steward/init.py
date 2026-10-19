@@ -8,9 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
-from steward import config, dispatch, orca, syncthing
+from steward import config, dispatch, orca, syncthing, watch
 from steward.config import ConfigError
-from steward.project import ProjectError, register
+from steward.project import ProjectError, register, registry_path
 
 HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
@@ -36,6 +36,13 @@ def run(args: argparse.Namespace) -> int:
 
 
 def init(root: Path, environ: dict[str, str]) -> int:
+    # One at a time on this host: two inits of one root would each take the other's `.git.partial` for one an
+    # init left, and two of any roots would each write the registry without the other's root.
+    with watch.locked(registry_path(environ).with_name("init.lock")):
+        return _init(root, environ)
+
+
+def _init(root: Path, environ: dict[str, str]) -> int:
     # A project root holds no code (decision 22): its code lives in src/<repo> checkouts, and its own
     # repository is the local one below, never a code checkout around it or in it.
     for directory in root.parents:

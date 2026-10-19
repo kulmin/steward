@@ -201,7 +201,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raise NotFound
 
     def _now(self, connection: sqlite3.Connection) -> Html:
-        found = now.sections(self.server.root, connection, clock.now(self.server.environ), self.server.zone)
+        found = now.sections(self.server.root, connection, self.server.zone, self.server.environ)
         parts = []
         for title, lines in found.items():
             items = []

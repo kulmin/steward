@@ -416,6 +416,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_done  author  done  steward/x\n"
         "Stopped, worktree kept\n"
         "  lane_kept  author  steward/x: 2 commits are not pushed\n"
+        "Unfinished starts\n"
+        "  none\n"
         "Open lane questions\n"
         f"  lane_asks (waiting)  ask {ask_id(project, 'lane_asks')}: Merge now?\n"
         f"  lane_waits (waiting)  ask {ask_id(project, 'lane_waits')}: Ship it?\n"

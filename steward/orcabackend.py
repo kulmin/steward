@@ -1,11 +1,12 @@
 """The Orca dispatch backend (DESIGN §2): Orca-managed worktrees, agents dispatched as Orca workers, and lane
 messages as Orca orchestration messages.
 
-Orca makes the worktree with no agent and no setup; steward checks out the lane's target in it and runs the
-repo's `setup`, and only then creates the task and dispatches the worker into the worktree, so Orca never
-starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca message a lane
-sends, and every one the coordinator reads, is also the same steward event as under the plain backend, with
-the Orca message id in `message`, so the log does not depend on the backend.
+`lane start` binds the coordinator's Run, if it has none, before it makes the lane id, so a Run refusal
+makes nothing. Orca makes the worktree with no agent and no setup; steward checks out the lane's target in it
+and runs the repo's `setup`, and only then creates the task and dispatches the worker into the worktree, so
+Orca never starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca message
+a lane sends, and every one the coordinator reads, is also the same steward event as under the plain backend,
+with the Orca message id in `message`, so the log does not depend on the backend.
 
 The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
 worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
@@ -26,7 +27,6 @@ from steward.dispatch import (
     DispatchBackend,
     Refused,
     Target,
-    WorkerLeft,
     checkout,
     git,
     remove_worktree,
@@ -93,35 +93,26 @@ class OrcaBackend(DispatchBackend):
 
     # The worktree.
 
-    def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
+    def prepare(self, lane: str, source: Path, target: Target) -> Path:
         self._orca(orca.ensure_repo, source)  # a repo added to project.toml since Orca last saw it
         made = self._orca(orca.create_worktree, source, lane.lower())
+        lanes.update_record(self.root, lane, self.environ, worktree=str(made.path))
         try:
-            created = checkout(source, made.path, target)
-        except Refused:
-            self.remove(source, made.path, None)
-            self._drop_branch(source, made)
-            raise
-        self._drop_branch(source, made)
-        return made.path, created
+            checkout(source, made.path, target)
+        finally:  # Orca's own branch, the lane's alone: deleted only while it still points where Orca made it
+            if made.branch and made.head:
+                git("update-ref", "-d", made.branch, made.head, cwd=source, check=False)
+        return made.path
 
-    @staticmethod
-    def _drop_branch(clone: Path, made: orca.Worktree) -> None:
-        """Delete Orca's own branch for the worktree, checked out nowhere now, only while it still points
-        where Orca made it, so it never takes a commit with it."""
-        if made.branch and made.head:
-            git("update-ref", "-d", made.branch, made.head, cwd=clone, check=False)
-
-    def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
-        with contextlib.suppress(orca.OrcaError):  # a refused start removes what it can
-            orca.remove_worktree(self.environ, worktree)
-        remove_worktree(source, worktree, branch)  # whatever Orca left, and the branch the start created
-
-    def retire(self, source: Path, worktree: Path) -> None:
-        """A retire refuses while Orca keeps the worktree, so it is retried rather than left in Orca."""
+    def remove(self, source: Path, worktree: Path) -> list[str]:
+        """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
+        leave it registered in Orca with its directory gone."""
         if worktree.exists():
-            self._orca(orca.remove_worktree, worktree)
-        remove_worktree(source, worktree, None)  # whatever Orca left
+            try:
+                orca.remove_worktree(self.environ, worktree)
+            except orca.OrcaError as error:
+                return [f"the worktree {worktree}, which Orca keeps ({error})"]
+        return remove_worktree(source, worktree)  # what Orca left
 
     # The coordinator's side.
 
@@ -138,6 +129,7 @@ class OrcaBackend(DispatchBackend):
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         task = self._orca(orca.create_task, brief, title)
+        lanes.update_record(self.root, lane, self.environ, launched=True)
         try:
             worker = orca.start_worker(
                 self.environ,
@@ -149,19 +141,18 @@ class OrcaBackend(DispatchBackend):
             )
         except orca.OrcaError as error:
             dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
-            left = self._fence(error, dispatch)
+            running = self._fence(error, dispatch)
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
-            if left is not None:
-                # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
-                fence = {"dispatch": dispatch, "terminal": error.terminal} if dispatch else {"unfenced": True}
-                lanes.update_record(self.root, lane, self.environ, **fence)
-                raise WorkerLeft(
-                    f"Orca: {error}, and {left}; the worktree stays: stop the worker, "
-                    f"then `steward lane retire {lane}`",
-                    dispatch,
-                ) from None
-            raise Refused(f"Orca: {error}") from None
+            if running is None:
+                lanes.update_record(self.root, lane, self.environ, launched=False)
+                raise Refused(f"Orca: {error}") from None
+            # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
+            if dispatch:
+                lanes.update_record(self.root, lane, self.environ, dispatch=dispatch, terminal=error.terminal)
+            raise Refused(
+                f"Orca: {error}, and {running}, so the worktree stays: stop the worker first"
+            ) from None
         data = {
             "task": worker.task,
             "dispatch": worker.dispatch,
@@ -292,7 +283,7 @@ class OrcaBackend(DispatchBackend):
             for lane, record in lanes.records(self.root, self.environ).items()
             if record.get("backend") == "orca"
             and not record.get("dispatch")
-            and str(record.get("started_at")) >= since
+            and str(record.get("started_at") or "") >= since  # none until the start dispatches it
         ]
         if not starting:
             return False
@@ -356,30 +347,33 @@ class OrcaBackend(DispatchBackend):
             worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
         )
 
-    def stop(self, lane: str, agent_stopped: bool) -> None:
-        """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more."""
+    def stop(self, lane: str, agent_stopped: bool) -> str | None:
+        """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. A
+        failed `worker-stop` refuses; once it stopped, a terminal Orca kept is the reason the retire keeps
+        the tree, and the lane is stopped."""
         record = lanes.owned(self.root, lane, self.environ)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if dispatch:
             self._orca(orca.stop_worker, dispatch)
             # A settled worker's agent still idles in its terminal, which only the release closes. Orca keeps
-            # one it does not close (retained, pending) as such even once it is gone, so the retire refuses
-            # only while that terminal still runs, as its agent could still write; with no terminal on
+            # one it does not close (retained, pending) as such even once it is gone, so the retire keeps the
+            # tree only while that terminal still runs, as its agent could still write; with no terminal on
             # record (an older failed start's, or one Orca's answer did not name), until the owner closed it.
             released = self._orca(orca.release_worker, dispatch)
             if released in RELEASED:
-                return
+                return None
             if terminal is None and not agent_stopped:
-                raise Refused(
+                return (
                     f"Orca did not close the terminal of lane {lane}'s worker (dispatch {dispatch}, "
                     f"worker-release: {released}), and no terminal of it is on record here; close it "
                     f"yourself, then `steward lane retire {lane} --agent-stopped`"
                 )
             if terminal is not None and self._orca(orca.terminal_live, terminal):
-                raise Refused(
+                return (
                     f"Orca did not close the worker's terminal {terminal} of lane {lane} "
                     f"(worker-release: {released}); close it, then retire again"
                 )
+        return None
 
     # The lane's side, run in the worker's terminal: messages go out as that terminal (`--from`).
 

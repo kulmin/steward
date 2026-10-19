@@ -1,5 +1,7 @@
+import subprocess
+
 import pytest
-from helpers import steward
+from helpers import CHECKOUT, steward
 
 from steward import __version__, cli
 
@@ -55,3 +57,22 @@ def test_help_lists_registered_subcommands(frobnicate, capsys):
 def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
     assert cli.main(argv) == 7
     assert frobnicate[0].project == "/p"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        'cd gone && rmdir "$PWD" && exec "$0" pin x',
+        'ln -s loop loop && exec "$0" pin x --project loop',
+        "git init -q && git config remote.origin.url \"$(printf 'https://github.com/a/b\\377')\" && "
+        'exec "$0" pin x',
+    ],
+    ids=["deleted cwd", "symlink loop", "non-UTF-8 origin URL"],
+)
+def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script):
+    (tmp_path / "gone").mkdir()
+    result = subprocess.run(
+        ["sh", "-c", script, CHECKOUT / "bin" / "steward"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert result.stderr.startswith("steward pin: ") and result.stderr.count("\n") == 1, result.stderr

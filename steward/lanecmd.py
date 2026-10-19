@@ -6,6 +6,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -62,6 +63,11 @@ STARTED_INLINE = (
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
+# A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
+# itself, no object id and no shorthand git expands ever has (#53); one from elsewhere never moves it
+# (_check_names)
+LANE_BRANCH = re.compile(r"(?=.{1,100}\Z)steward/[a-z0-9]+(?:[-_/][a-z0-9]+)*")
+LANE_BRANCH_IS = "steward/ and lowercase letters and digits joined by -, _ or /, at most 100 characters"
 
 
 class UsageError(ValueError):
@@ -82,8 +88,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "start",
         "start a lane: worktree, setup, then the agent with the brief (coordinator)",
         "Start a lane. Steward makes the lane id, prepares the worktree (a gate checks out exactly --head of "
-        "PR --pr; an author with --pr checks out the PR's branch, with --resume the commits a stopped lane "
-        "left on it; any other lane gets a new --branch at the fetched --base), runs the repo's setup, and "
+        "PR --pr; any other lane with --pr checks out the PR's branch, an author with --resume the commits a "
+        "stopped lane left on it; a lane without --pr gets --branch, new at the fetched --base, or the local "
+        "branch of that name when --base has all its commits), runs the repo's setup, and "
         "launches the agent with the project preamble, the lane contract, the brief from --spec, and the "
         "rule snippets of the lane kind. dispatch.backend picks where: Orca (a worktree Orca makes, then "
         "an Orca worker; `auto` in an Orca terminal) or plain (a headless agent under a steward "
@@ -92,10 +99,14 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--kind", required=True, choices=config.LANE_KINDS)
     start.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
     start.add_argument("--issue", type=int, help="the issue the lane works on")
-    start.add_argument("--pr", type=int, help="the PR: a gate reviews it, an author fixes it on its branch")
+    start.add_argument(
+        "--pr", type=int, help="the PR: a gate reviews its --head, any other lane works on its branch"
+    )
     start.add_argument("--head", help="a gate's exact PR head SHA (required with --kind gate)")
     start.add_argument("--base", help="the remote branch a new branch starts from (default: the repo's)")
-    start.add_argument("--branch", help="the new branch of a lane without --pr (default: steward/<lane id>)")
+    start.add_argument(
+        "--branch", help=f"the branch of a lane without --pr, {LANE_BRANCH_IS} (default: steward/<lane id>)"
+    )
     start.add_argument(
         "--resume",
         metavar="<lane>",
@@ -250,17 +261,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
-    if args.branch is not None:  # a lane never works on a base branch, nor pushes to one
-        # The lane's branch is exactly the name given: git expands a shorthand like @{-1} only later, into a
-        # branch this check never saw, so a name git rewrites is refused here.
-        name = dispatch.git("check-ref-format", "--branch", args.branch, cwd=source)
-        if name != args.branch:
-            raise Refused(f"--branch {args.branch} is not taken as given; git reads it as {name}")
-        # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
-        # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
-        head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
-        if args.branch in (args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")):
-            raise Refused(f"--branch {args.branch} is a base branch; a lane never works on one")
+    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
+    # nothing. A gate checks out the PR's head detached.
+    pr = dispatch.pr_branch(source, args.pr) if args.kind != "gate" and args.pr is not None else None
+    _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
             orca.ensure_run(environ, root, f"steward {root.name}")
@@ -271,7 +275,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
-    branch = args.branch or f"steward/{lane.lower()}"
+    branch = args.branch or pr or f"steward/{lane.lower()}"
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
 
     def refuse(kind: str, reason: str, **data) -> Refused:
@@ -468,6 +472,33 @@ def _hand_over(
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
+
+
+def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
+    """Refuse the start's base or branch unless the lane works on it as named, before the lane id, so a
+    refused start writes nothing. The branch is `--branch`, a new lane branch (`LANE_BRANCH`), or `pr`, for
+    any lane but a gate: origin's `refs/heads/<pr>` (`pr_branch`). Steward's own git names the branch as
+    `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where git reads only a branch name, so no
+    other ref of its short name, now or once a fetch or the lane makes one, changes what steward reads."""
+    if args.branch is not None and not LANE_BRANCH.fullmatch(args.branch):
+        raise Refused(f"--branch {args.branch} is not a new lane branch: {LANE_BRANCH_IS}")
+    what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
+    base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
+    # The base, and a PR's branch: git expands a shorthand like @{-1} only later, into a name this check never
+    # saw, and refuses a name like -x or an empty one, which is never read as absent.
+    for option, name in [base, (what, branch)] if branch is not None else [base]:
+        read = dispatch.git("check-ref-format", "--branch", name, cwd=source)
+        if read != name:
+            raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
+    if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
+        return
+    # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
+    # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
+    head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
+    bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
+    # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
+    if branch.casefold() in {each.casefold() for each in bases}:
+        raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:

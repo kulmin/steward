@@ -125,7 +125,7 @@ def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
         finally:
             connection.close()
         for row in rows:
-            _close(root, environ, row["id"], "its lane was retired")
+            _close(root, environ, row["id"], "closed by lane retire")
 
 
 def _close(root: Path, environ: Mapping[str, str], ident: str, reason: str) -> None:

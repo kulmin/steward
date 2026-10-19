@@ -249,18 +249,24 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   and only then the coordinator's Run, `task-create` and `worker-start`. `task-create` needs a Run bound to the
   coordinator's terminal, so the start reads it (`run-current`) and, when none is, creates and binds one
   (`run-create`, as steward creates Orca projects on demand); a bound Run is reused, since `run-create`
-  always makes a new Run and rebinds, which would strand the running lanes' messages in the old one. A
-  refusal after `worktree create` removes the worktree
-  through Orca (`worktree rm`), Orca's branch in the clone Orca used, and the branch the start created; a
+  always makes a new Run and rebinds, which would strand the running lanes' messages in the old one. That
+  check and create, like `repo list` and `repo add`, run under one host-wide lock, since Orca refuses
+  neither duplicate (orca-ide 1.4.223): two starts at once bind one Run and add a repo once. A refusal
+  after `worktree create` removes the worktree through Orca (`worktree rm`), Orca's branch in the clone
+  Orca used, and the branch the start created; a
   `worker-start` that fails also marks its task failed (`task-update --status failed --result cancelled`),
   after stopping the dispatch a not-ready (or unreadable ready) answer names (`worker-stop`) and closing its
   agent terminal (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide
   1.4.223, 2026-10-16: a readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch
   and a `worker-release` recovery hint). So a refused start leaves no worktree, task, running worker,
   terminal or branch behind, and once its `lane.started` is written it retires itself (`lane.retired` after
-  `lane.refused`, on either backend), since nothing is left for `lane retire` to stop or remove; only a
-  refusal that keeps the worktree (below) waits for `lane retire`. `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca
-  answers with its dispatch rather than steward giving up first. When the stop or the release fails, or
+  `lane.refused`, on either backend, under the lane's lock, and not when a `lane retire` came first). It
+  does so only once that removal is confirmed: when Orca refuses `worktree rm`, the worktree stays whole,
+  in Orca and on disk, and a file or branch git cannot delete stays too; `lane.refused` then names what is
+  left, and the lane waits for `lane retire`, which also refuses while any of its worktree is left. A
+  refusal that keeps the worktree (below) waits for `lane retire` too. `worker-start` passes `--timeout-ms`
+  below steward's own call timeout, so Orca answers with its dispatch rather than steward giving up first.
+  When the stop or the release fails, or
   no answer names a dispatch the start may have left, the refusal keeps the worktree an agent may still
   write; `lane.refused` records the dispatch, and `lane retire` stops and releases it first. When no
   answer names one, `lane.refused` records the start as unfenced, and `lane retire` refuses until the owner

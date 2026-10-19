@@ -211,14 +211,14 @@ belongs to a host, not a project. Everything that changes over time is an event 
   A command that writes to the project is a coordinator command: it refuses, before it touches the project,
   unless this rule, worktree lookup included, says coordinator, and its refusal names a clean environment for
   a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane under
-  `local/` or outside the root both are, the refusal also says that a coordinator runs it from inside the
-  root and a lane from its worktree, never only the root, which would make that lane the coordinator. `init`,
-  which names its own root, refuses only a lane, and only a root that is a project already. A lane's own
-  commands
-  (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch runs in the lane's
-  environment) write only as a lane of the project that is not retired: the lane this rule names, or
-  `lane supervise`'s argument, must have a launch record on this host that is not retired, never a lane only
-  the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT` never writes to it.
+  `local/` or outside the root both are, the refusal also says that a coordinator runs it at or below the
+  root but outside its `local/`, and a lane from its worktree, never only the root, which would make that lane
+  the coordinator. `init`, which names its own root, refuses only a lane, and only a root that is a project
+  already. A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise`
+  a launch runs in the lane's environment) write only as a lane of the project that is not retired: the lane
+  this rule names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
+  never a lane only the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT`
+  never writes to it.
   A lane supervises only itself, and only the coordinator another lane of its project: role unknown is no
   coordinator for this, as for a write.
   Commands that only read (`doctor`, `now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`,

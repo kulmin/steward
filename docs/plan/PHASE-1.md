@@ -101,7 +101,7 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
     `worker-list` with a 5 s timeout), running in an Orca terminal (`ORCA_TERMINAL_HANDLE`, `ORCA_PANE_KEY`);
   - agent: Claude Code, Codex or none;
   - role: lane (`$STEWARD_LANE`; S4 adds matching against lane records), coordinator (cwd at or below the
-    project root, not a lane) or unknown;
+    project root but not under its `local/`, not a lane) or unknown;
   - backend: the one `auto` would choose, and why;
   - basics: Python version, `git`, project resolution and how it resolved.
   Each check prints `OK`, `WARN` or `FAIL`; the exit code is 1 only when a check fails.

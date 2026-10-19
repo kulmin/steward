@@ -195,9 +195,10 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:
             assert result.returncode == 1
-            assert f"refused: this command writes to {lab.root}" in result.stderr
-            # Role unknown is an Orca lane under local/ too: the root would make it the coordinator.
-            unknown = f"A coordinator runs it from inside {lab.root}. A lane runs steward from its worktree."
+            where = "only its coordinator runs it, at or below its root but outside its local/"
+            assert f"refused: this command writes to {lab.root}, so {where}" in result.stderr
+            # Role unknown may be an Orca lane, under local/ or outside the root: the hint names its place.
+            unknown = f"from {lab.root} or below, outside {lab.root / 'local'}. A lane runs steward from its"
             hinted = bool(flag) or cwd in above
             assert (unknown in result.stderr) == hinted and "env -i" in result.stderr, result.stderr
         else:  # `lane show` of a lane the lab lacks fails, but on its own error

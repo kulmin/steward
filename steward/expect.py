@@ -110,11 +110,27 @@ def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if state is None:
             raise Refused(f"no expectation {args.id}")
         if state != "closed":
-            data = {"id": args.id, "reason": args.reason}
-            events.append(
-                root, "expect.closed", actor="root", subject=f"expect:{args.id}", data=data, environ=environ
-            )
+            _close(root, environ, args.id, args.reason)
     return 0
+
+
+def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
+    """Close the open and overdue expectations of a lane `lane retire` stopped, so none is OVERDUE later."""
+    with watch.locked(_lock_path(root, environ)):
+        connection = cache.refresh(root, environ)
+        try:
+            rows = connection.execute(
+                "SELECT id FROM expectations WHERE lane = ? AND state IN ('open', 'overdue')", (lane,)
+            ).fetchall()
+        finally:
+            connection.close()
+        for row in rows:
+            _close(root, environ, row["id"], "closed by lane retire")
+
+
+def _close(root: Path, environ: Mapping[str, str], ident: str, reason: str) -> None:
+    data = {"id": ident, "reason": reason}
+    events.append(root, "expect.closed", actor="root", subject=f"expect:{ident}", data=data, environ=environ)
 
 
 def _state(root: Path, environ: Mapping[str, str], ident: str) -> str | None:

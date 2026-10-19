@@ -366,7 +366,8 @@ and broken fixtures.
   process is waiting, not dead, and gets neither `DEAD` nor `STALL`. On every tick it also relaunches any
   plain lane with no supervisor and an unread reply or message (DESIGN §2), so a killed supervisor loses
   nothing.
-- `steward now`: live lanes with kind, PR, age and last phase; lanes waiting for a reply; stopped lanes with
+- `steward now`: live lanes with kind, PR, age and last phase; lanes waiting for a reply; lanes whose agent
+  exited before it reported done, with its error; stopped lanes with
   the reason their worktree was kept; open lane questions; overdue expectations;
   watchers and their last beat; pins. `steward pin|unpin`.
 
@@ -459,6 +460,5 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
 - S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.
 - S6: `steward now` shows a stopped watcher as live; show it stopped when its pid is dead or `monitor.stopped` is its last event.
-- S6: `lane stop` and `lane retire` leave the lane's expectations open; close them.
 - S6: the log does not authenticate `lane.message` and `lane.reply`, so a Codex lane can prompt any lane, including a Claude one (DESIGN Known limits); decide on authenticated delivery.
 - S6: `watch expectations` runs every check on every tick, one after another; throttle each (for example to once a minute) so a slow one does not delay the others.

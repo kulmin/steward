@@ -307,7 +307,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
     id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path;
   - when the agent exits, takes the lane's lock and either relaunches it resumed in that session, with every
     unread `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing
-    is unread, writes `lane.exited` and ends. The relaunch is `claude -p --resume <id>` with the launch flags
+    is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not
+    0, the agent's own error: its last line of output, which for `claude -p` is the final result's message
+    (`Not logged in · Please run /login`, or the usage-limit text), and for `codex exec --json` its
+    `turn.failed` event, scrubbed both as a whole and once it is cut to 1000 characters. The lane is then
+    `exited`, never `running`, unless it has an open ask: then it waits for its reply and is `asked`, however
+    its agent exited. The relaunch is `claude -p --resume <id>` with the launch flags
     minus `--session-id` (claude 2.1.296 refuses `--session-id` with `--resume` unless `--fork-session` is
     given), or `codex exec <launch flags> resume <id> -` with the launch flags before `resume` (`codex exec
     resume` has no `-s` or `--add-dir`; 0.162.1 rejects them after the subcommand). Both verified 2026-10-15.
@@ -491,7 +496,8 @@ and never repeats an unchanged state:
   log or the cache, which a Codex lane may write.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
-  record named it, and for a lane still starting on two ticks in a row), and `UNPUSHED` once per head when
+  record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
+  the agent's exit code and error, and `UNPUSHED` once per head when
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
   reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
   again there, so a heartbeat that lands meanwhile counts as the sign of life it is. `DEAD`, `UNPUSHED` and
@@ -572,7 +578,7 @@ runs(run_id PK, host, coordinator_handle, agent, started_at, ended_at)
 lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, name, kind /*author|gate|accept|investigate|design|ops*/,
       repo_id, pr, issue, release, spec_blob, rules JSON, base_ref, branch, worktree_path, terminal_handle,
       backend /*orca|plain*/, agent, model, effort, session_id, pid, pid_start,
-      status /*starting|running|asked|done|failed|parked|stopped|retired*/, outcome, summary, report_id,
+      status /*starting|running|asked|exited|done|failed|parked|stopped|retired*/, outcome, summary, report_id,
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
@@ -609,15 +615,17 @@ search USING fts5(kind, ref, text)
 
 **"Current state" (today's STATE.md head) is generated, never hand-edited.** `steward now` renders:
 - the lease holder, the coordinator, the run and its armed monitors;
-- live and parked lanes, with kind, PR, age and last phase, and stopped lanes (agent stopped, worktree kept
-  because it was dirty or unpushed) with the refusal reason;
+- live and parked lanes, with kind, PR, age and last phase, lanes whose agent exited before it reported
+  done with its exit code and error, and stopped lanes (agent stopped, worktree kept because it was dirty
+  or unpushed) with the refusal reason;
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);
 - overdue expectations, open owner questions, active cases and active project decisions;
 - root's pins.
 
-After a compaction or a resume, root reads `steward now`, not a summary.
+Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
+reads `steward now`, not a summary.
 
 **When state is recorded:**
 
@@ -625,7 +633,7 @@ After a compaction or a resume, root reads `steward now`, not a summary.
 | --- | --- |
 | `lane start` → lane event, brief blob, a default expectation "worker_done by due" | `note`: a judgement or owner statement worth keeping |
 | inbox watcher → worker_done, question and escalation events; lane status | `decide`: an owner ruling (verbatim quote, scope, what it supersedes) |
-| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept | `ask-owner` / `answered`: open owner questions |
+| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
 | expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |

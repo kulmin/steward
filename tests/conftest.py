@@ -9,12 +9,12 @@ from steward import orca
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
-    """Point HOME and XDG_* at a temporary directory and drop inherited steward, Orca, agent and
+    """Point HOME and XDG_* at a temporary directory and drop inherited steward, Orca, agent, git and
     multiplexer variables."""
     home = tmp_path / "home"
     home.mkdir()
     # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
-    # test may be removing it.
+    # test may be removing it. Dropping inherited `GIT_*` below keeps any GIT_CONFIG_* from overriding this.
     (home / ".gitconfig").write_text("[maintenance]\n\tauto = false\n")
     monkeypatch.setenv("HOME", str(home))
     for name, sub in [
@@ -25,7 +25,7 @@ def isolated_env(tmp_path, monkeypatch):
     ]:
         monkeypatch.setenv(name, str(home / sub))
     for name in list(os.environ):
-        if name.startswith(("STEWARD_", "ORCA_", "CLAUDE", "CODEX_")):
+        if name.startswith(("STEWARD_", "ORCA_", "CLAUDE", "CODEX_", "GIT_")):
             monkeypatch.delenv(name)
     for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)

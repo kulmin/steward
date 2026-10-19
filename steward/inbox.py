@@ -24,11 +24,13 @@ from pathlib import Path
 
 from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, orca, plain, watch
 from steward.dispatch import Refused
+from steward.orcabackend import OrcaBackend
 from steward.project import resolve
 
 HELP = "drain the lane reports delivered to the coordinator, acknowledging those it processed"
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message")
+MAILBOX = "unpulled:mailbox"  # the subject of the Orca mailbox's being unreadable
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -68,11 +70,8 @@ def run(args: argparse.Namespace) -> int:
             for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
                 acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
-        # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would
-        # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
-        missed, why = deliver(root, environ, actor="root", pull=not watch.running(root, environ, "inbox"))
-        for lane in missed:
-            print(f"steward inbox {args.action}: {lane} {why}", file=sys.stderr)
+        for subject, text in deliver(root, environ, actor="root"):
+            print(f"steward inbox {args.action}: {subject.partition(':')[2]} {text}", file=sys.stderr)
         connection = cache.refresh(root, environ)
         try:
             pending = _deliveries(root, connection, pending=True)
@@ -99,37 +98,32 @@ def run(args: argparse.Namespace) -> int:
 
 
 def deliver(
-    root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, interval: float = 0.0
-) -> tuple[list[str], str]:
-    """Pull the backend's mailbox into the log (a watcher's pull, given its `interval`, waits until the log
-    holds an entry to deliver), then group the entries no delivery holds into deliveries. Each step under its
-    own lock, so two pulls never log one message twice and a watcher and a drain never deliver one entry
-    twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never waits for
-    a watcher's pull, which may wait for minutes.
+    root: Path, environ: Mapping[str, str], *, actor: str, interval: float = 0.0
+) -> list[tuple[str, str]]:
+    """Pull the Orca mailbox into the log when the backend is Orca's (a watcher's pull, given its `interval`,
+    waits until the log holds an entry to deliver), then group the entries no delivery holds into deliveries.
+    Each step under its own lock, so two pulls never log one message twice and a watcher and a drain never
+    deliver one entry twice. A drain never waits for the pull lock, which a watcher keeps (`_pull_lock`).
 
-    Returns the live lanes this host launched on Orca when the pull is not Orca's, so their reports stay in
-    the Orca mailbox, and why, for the caller to say: a tmux started from the coordinator's Orca terminal
-    inherits its variables, which `auto` rightly ignores there, and the miss must never be silent."""
+    When `auto` picks plain while a lane this host launched on Orca is unsettled (in a tmux started from the
+    coordinator's Orca terminal, say, whose inherited `ORCA_*` it ignores), returns what that pull misses,
+    each as its subject and what to say: never pulling with the inherited variables, it only peeks."""
     directory = cache.monitors_dir(root, environ)
-    missed: tuple[list[str], str] = ([], "")
-    if pull:
-        with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
+    configured = config.load(root).backend
+    chosen, why = environment.backend(configured, environ, root)
+    unpulled = []
+    if chosen == "orca":
+        with _pull_lock(directory / "inbox.pull.lock", watcher=bool(interval)) as alone:
             if alone:
-                chosen, why = environment.backend(config.load(root).backend, environ, root)
-                if chosen != "orca":
-                    terminal = orca.in_terminal(environ, root)[1]
-                    text = (
-                        f"runs on Orca, but this pull reads the {chosen} backend ({why}: {terminal}), so "
-                        "its reports stay in Orca until a pull from the coordinator's Orca terminal at the "
-                        "project root"
-                    )
-                    missed = (_orca_lanes(root, environ), text)
                 try:
-                    lanecmd.BACKENDS[chosen](root, environ).inbox(
-                        interval, lambda: bool(_fresh(root, environ))
-                    )
+                    OrcaBackend(root, environ).inbox(interval, lambda: bool(_fresh(root, environ)))
                 except Refused as error:  # what the log holds is still delivered
-                    print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
+                    print(f"steward: the orca inbox: {error}", file=sys.stderr, flush=True)
+    else:
+        while _KEPT:  # a watcher whose pull is no longer Orca's (its setting changed) leaves it to a drain
+            _KEPT.pop().__exit__(None, None, None)
+        if configured == "auto":  # `dispatch.backend = "plain"` asks for no Orca pull, so it misses nothing
+            unpulled = _unpulled(root, environ, f"{why}: {orca.in_terminal(environ, root)[1]}")
     with watch.locked(directory / "inbox.deliver.lock"):
         fresh = _fresh(root, environ)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
@@ -140,7 +134,48 @@ def deliver(
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )
-    return missed
+    return unpulled
+
+
+_KEPT: list = []  # the inbox watcher's hold on the Orca pull lock
+
+
+def _pull_lock(lock: Path, *, watcher: bool):
+    """The Orca pull's lock. The watcher keeps it from its first pull until it ends, as the batch each of its
+    pulls leaves holds the mailbox until the next pull acknowledges it; a drain takes it only when no other
+    holds it. So a drain pulls whenever no Orca watcher runs, beside a plain one too, and never acknowledges
+    a watcher's batch."""
+    if not watcher:
+        return watch.locked(lock, timeout=0)
+    if not _KEPT:
+        _KEPT.append(watch.locked(lock))
+        _KEPT[0].__enter__()
+    return contextlib.nullcontext(True)
+
+
+def _unpulled(root: Path, environ: Mapping[str, str], why: str) -> list[tuple[str, str]]:
+    """While a lane this host launched on Orca is unsettled, what the coordinator's Orca mailbox holds that
+    no event records, which only a pull from the coordinator's Orca terminal logs: each such message of the
+    lanes as `unpulled:<message>`, or the mailbox itself as MAILBOX when it cannot be read."""
+    live = _orca_lanes(root, environ)
+    if not live:
+        return []
+    remedy = (
+        f"this pull reads the plain backend ({why}); `steward inbox drain` in the coordinator's Orca "
+        "terminal at the project root pulls"
+    )
+    try:
+        found = OrcaBackend(root, environ).unpulled()
+    except Refused as error:
+        text = (
+            f"the coordinator's Orca mailbox cannot be read ({error}), so a message of "
+            f"{', '.join(live)} that has no event stays there unnamed; {remedy} it"
+        )
+        return [(MAILBOX, text)]
+    return [
+        (f"unpulled:{message.id}", f"{lane} {message.type} has no event and is unread in Orca; {remedy} it")
+        for lane, message in found
+    ]
 
 
 def _orca_lanes(root: Path, environ: Mapping[str, str]) -> list[str]:
@@ -259,23 +294,38 @@ def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
     return None
 
 
-_UNPULLED: set[str] = set()  # the lanes this watcher has reported its pull misses
-
-
 def _tick(root: Path, environ: dict[str, str], interval: float) -> None:
-    missed, why = deliver(root, environ, actor="monitor:inbox", interval=interval)
-    for lane in missed:
-        if lane not in _UNPULLED:
-            _UNPULLED.add(lane)
-            subject, data = lanes.subject(lane), {"text": why}
+    """Deliver, and announce each miss once, by this host's watcher events (DESIGN §2), so a re-arm repeats
+    none: a message stays announced, and the mailbox's being unreadable until a tick that does not find it
+    so (`inbox.readable`)."""
+    unpulled = dict(deliver(root, environ, actor="monitor:inbox", interval=interval))
+    connection = cache.refresh(root, environ)
+    try:
+        rows = connection.execute(
+            "SELECT subject, kind FROM events WHERE actor = 'monitor:inbox' AND host = ?"
+            " AND kind IN ('inbox.unpulled', 'inbox.readable') ORDER BY hlc, host, id",
+            (events.host_id(environ),),
+        ).fetchall()
+    finally:
+        connection.close()
+    last = {row["subject"]: row["kind"] for row in rows}
+    for subject, text in unpulled.items():
+        if last.get(subject) != "inbox.unpulled":
             events.append(
-                root, "inbox.unpulled", actor="monitor:inbox", subject=subject, data=data, environ=environ
+                root,
+                "inbox.unpulled",
+                actor="monitor:inbox",
+                subject=subject,
+                data={"text": text},
+                environ=environ,
             )
+    if MAILBOX not in unpulled and last.get(MAILBOX) == "inbox.unpulled":
+        events.append(root, "inbox.readable", actor="monitor:inbox", subject=MAILBOX, environ=environ)
 
 
 watch.WATCHERS["inbox"] = watch.Watcher(
-    "DELIVERY lines for lane reports on either backend, and UNPULLED once for a live Orca lane this "
-    "watcher cannot pull; read them with `steward inbox drain`",
+    "DELIVERY lines for lane reports on either backend, and UNPULLED once for an Orca message of a lane that "
+    "this watcher cannot pull; read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.unpulled": "UNPULLED"},
     _tick,
     _refuse,

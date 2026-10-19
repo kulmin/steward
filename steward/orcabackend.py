@@ -254,13 +254,7 @@ class OrcaBackend(DispatchBackend):
         if lane and kind:
             self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
             return True
-        subject = f"orca:{message.id}"
-        connection = cache.refresh(self.root, self.environ)
-        try:
-            logged = bool(cache.query(connection, subject=subject))
-        finally:
-            connection.close()
-        if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile
+        if not self._logged(message):  # the caller holds the inbox lock, so no other pull logs it meanwhile
             data = {"message": message.id, "type": message.type, "lane": lane}
             data |= {"subject": message.subject, "body": message.body}
             by = lanes.actor(lane) if lane else "root"
@@ -268,11 +262,33 @@ class OrcaBackend(DispatchBackend):
                 self.root,
                 "inbox.message",
                 actor=by,
-                subject=subject,
+                subject=f"orca:{message.id}",
                 data=_scrubbed(data),
                 environ=self.environ,
             )
         return True
+
+    def _logged(self, message: orca.Message) -> bool:
+        """Whether an `inbox.message` records a message that is no lane's report."""
+        connection = cache.refresh(self.root, self.environ)
+        try:
+            return bool(cache.query(connection, subject=f"orca:{message.id}"))
+        finally:
+            connection.close()
+
+    def unpulled(self) -> list[tuple[str, orca.Message]]:
+        """The unread messages of this host's lanes in the coordinator's mailbox that a pull would deliver
+        and no event records yet (one sent with `orca-ide` directly, say), each with its lane. Read with
+        `check --peek`, which marks, acknowledges and holds nothing, so it never stands in for a pull."""
+        found = []
+        for message in self._orca(orca.messages, unread=True):
+            lane, kind = self._lane_of(message), INBOX_KINDS.get(message.type)
+            if lane is None or kind == "lane.heartbeat":  # a heartbeat is no delivery
+                continue
+            state = lanes.read(self.root, lane, self.environ)
+            if _takes(state, kind, message.id) if kind else not self._logged(message):
+                found.append((lane, message))
+        return found
 
     def _dispatching(self) -> bool:
         """Whether an Orca lane this host started recently enough to be in `worker-start` still has no
@@ -326,11 +342,8 @@ class OrcaBackend(DispatchBackend):
         """Write the message's event unless one of the lane's events already records it. Under the lane's
         lock, which a lane holds from its Orca send to its own event, so the two are never both written."""
         with lanes.locked(self.root, lane, self.environ):
-            state = lanes.read(self.root, lane, self.environ)
-            if state is None or data["message"] in state.seen:
+            if not _takes(lanes.read(self.root, lane, self.environ), kind, data["message"]):
                 return
-            if kind not in lanes.MESSAGE_KINDS and state.status in lanes.TERMINAL:
-                return  # a settled lane keeps its outcome
             lanes.append(self.root, lane, kind, _scrubbed(data), self.environ, by=by)
 
     def alive(self, lane: str) -> bool:
@@ -441,6 +454,14 @@ class OrcaBackend(DispatchBackend):
             self._orca(orca.check, terminal=self._lane(lane).terminal, ack=self._delivery)
             self._delivery = None
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
+
+
+def _takes(state: Lane | None, kind: str, message: str) -> bool:
+    """Whether the lane takes its message as its event: none of its events records it yet, and a settled lane
+    keeps its outcome, so it takes only a message (a reply, say)."""
+    if state is None or message in state.seen:
+        return False
+    return kind in lanes.MESSAGE_KINDS or state.status not in lanes.TERMINAL
 
 
 def _scrubbed(data: dict) -> dict:

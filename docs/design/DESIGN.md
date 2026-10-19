@@ -223,9 +223,10 @@ not know (a newer steward may have written it) and a root repository Orca cannot
 fix (`steward init <root>`, `git remote remove`, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
-They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` (bring
-what reached the coordinator into the log; coordinator side), `report` and `ask` (lane side), `reply`, `alive`
-and `stop`. The coordinator's deliveries and acknowledgements are steward events on both backends (below).
+They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `report` and
+`ask` (lane side), `reply`, `alive` and `stop`; the Orca backend also has `inbox`, which pulls the
+coordinator's mailbox into the log. The coordinator's deliveries and acknowledgements are steward events on
+both backends (below).
 
 | | Orca backend | Plain backend |
 | --- | --- | --- |
@@ -439,8 +440,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   batch to hold the mailbox until the next pull acknowledges it. A batch of heartbeats only never holds it:
   Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing.
   Until such a batch comes, the pull waits on only until one interval after it started, so the entry is
-  delivered within that interval and the watcher's next tick, due by then, waits again at once. `inbox drain` leaves the pull to the watcher while one runs on this
-  host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
+  delivered within that interval and the watcher's next tick, due by then, waits again at once. The watcher keeps the pull's lock from its first pull until it
+  ends, and `inbox drain` never waits for it, so a drain leaves the pull to an Orca watcher and to any pull
+  under way, and pulls beside a plain watcher (in a tmux, say) when its own pull is Orca's. A Run message that lands between two waits (the CLI's start, about 0.4 s
   per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
   cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
   holds a secret-shaped string is logged with the refusal in its place, so it can never stall the inbox. The sender holds the lane lock from its
@@ -526,8 +528,7 @@ and never repeats an unchanged state:
   (`--interval`, 10 s), and a tick may wait for a change past its interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
-- A second copy of a watcher for the project on the same host refuses to start. It retries the first's
-  lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
+- A second copy of a watcher for the project on the same host refuses to start.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
   **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
   phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host
@@ -543,11 +544,17 @@ and never repeats an unchanged state:
   acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
   entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that
   arrived in between is drained again. A long text is a blob, which syncs apart from its event, so a
-  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain. A pull
-  that is not Orca's while a lane this host launched on Orca is unsettled (say in a tmux started from the
-  coordinator's Orca terminal, whose inherited `ORCA_*` `auto` ignores) names each such lane and why: the
-  watcher once per lane as `UNPULLED <lane> <why>`, a drain on stderr. It never pulls with the inherited
-  handle.
+  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain. A lane's
+  own `steward lane` reports reach the log on either backend, but a message only in the coordinator's Orca
+  mailbox (one sent with `orca-ide` directly, or a lane's killed between its Orca send and its event) reaches
+  it only through an Orca pull. So when `auto` picks plain while a lane this host launched on Orca is
+  unsettled (say in a tmux started from the coordinator's Orca terminal, whose inherited `ORCA_*` it
+  ignores), the pull peeks at the mailbox (`check --peek`, which marks, acknowledges and holds nothing) and
+  names each such message of those lanes, or that the mailbox cannot be read, and the remedy: the watcher
+  as `UNPULLED <message> <text>` (`UNPULLED mailbox <text>`), a drain on stderr. The watcher announces each
+  once, by its own events, so a re-arm repeats none, and the unreadable mailbox again only after a tick
+  that found it readable. It never pulls with the inherited handle; `dispatch.backend = "plain"` names
+  nothing.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only

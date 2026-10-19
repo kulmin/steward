@@ -6,10 +6,11 @@ answers each command with its recorded fixture, ids and fields replaced. Every i
 the clone's `origin/main`; `worker-start` records the worker like the fake agents do (`calls/<n>.json`, the
 task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the worker's terminal.
 
-A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A batch
-counts only while one of its messages is unread, and a `worker_done` marks its dispatch's unread heartbeats
-read. A message to the Run is marked `nudged` when neither a live waiter nor such a batch holds the Run's
-mailbox, as Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223).
+A mailbox replays its unacknowledged batch until `check --ack`, `check --wait` waits for one, and `check
+--peek` answers its unread messages with no batch. A batch counts only while one of its messages is unread,
+and a `worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when
+neither a live waiter nor such a batch holds the Run's mailbox, as Orca then wakes the coordinator's terminal
+for it (orca-ide 1.4.223).
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -502,6 +503,15 @@ def reply(args):
 
 
 def check(args):
+    if "peek" in args:  # the mailbox's unread messages, as Orca's: no batch, so it marks and holds nothing
+        with state() as data:
+            dispatch = lane_dispatch(data, caller(args))
+            mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
+            messages = data["messages"].values()
+            unread = [
+                public(entry) for entry in messages if entry["to_handle"] == mailbox and not entry["read"]
+            ]
+        ok(fixture("check-all")["result"] | {"messages": unread, "count": len(unread)})
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
     ack = args.get("ack")
     while True:

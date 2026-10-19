@@ -28,7 +28,9 @@ repository as Orca does; `worktree create` refuses a `path:` repo that is in nei
 
 No Run is bound until `run-create`, and `task-create` refuses `run_required` until then, as Orca does; the
 Run is always `run_test`. `run-current.json` and `run-create.json` follow orca-ide 1.4.223's source, not a
-recording: recording them would bind a Run in the owner's Orca.
+recording, since recording them would bind a Run in the owner's Orca: the `orchestration.runCurrent` and
+`orchestration.runCreate` handlers answer a Run as its `runs` row with the coordinator's pane and session
+columns and `home_database` dropped, and its times as ISO 8601 UTC.
 """
 
 import contextlib

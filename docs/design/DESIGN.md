@@ -262,7 +262,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 - **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
   the coordinator runs in an Orca terminal at the project root (§2), and plain otherwise. The inbox pull alone
   still picks Orca whenever `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, until #55 decides which
-  mailbox a pull may read. Reachability never changes the choice: when the chosen backend does not answer,
+  mailbox a pull may read, and also while a lane this host started on Orca is not retired, whatever the
+  setting says now: that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
+  takes each message (#25). Reachability never changes the choice: when the chosen backend does not answer,
   `lane start` refuses with the reason instead of falling back, so one slow probe cannot put a headless lane
   into an Orca run. A lane keeps the backend recorded on its `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any

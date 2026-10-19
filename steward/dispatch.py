@@ -152,10 +152,10 @@ def resolve_target(
 ) -> Target:
     """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
     a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree holds or that holds
-    commits the remote branch lacks. An author with `pr` works on `branch`, the PR's (`pr_branch`). `adopt`:
-    the branch and tip a stopped lane left (`lane start --resume`), which a fix round takes over as they are,
-    once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing in the source checkout's
-    branches changes here."""
+    commits the remote branch lacks. Any other lane with `pr` works on `branch`, the PR's (`pr_branch`).
+    `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round takes over as
+    they are, once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing in the source
+    checkout's branches changes here."""
     if kind == "gate":
         sha = _fetch_pull(source, pr)
         if sha != head:
@@ -178,8 +178,8 @@ def resolve_target(
 
 
 def pr_branch(source: Path, pr: int) -> str:
-    """The branch on `origin` whose tip is PR #`pr`'s head, fetched to `origin/<branch>`: the branch an
-    author's fix round works on. Refused when no branch, or more than one, has that tip."""
+    """The branch on `origin` whose tip is PR #`pr`'s head, fetched to `origin/<branch>`: the branch a
+    lane with `pr` works on, a gate excepted. Refused when no branch, or more than one, has that tip."""
     sha = _fetch_pull(source, pr)
     heads = [
         line.split("\t", 1)[1].removeprefix("refs/heads/")

@@ -625,17 +625,27 @@ def test_an_author_never_resets_an_existing_branch(lab):
         (("--branch", "origin/main"), "--branch origin/main spells another ref"),
         (("--branch", "heads/main"), "--branch heads/main spells another ref"),
         (("--branch", "ORIG_HEAD"), "--branch ORIG_HEAD spells another ref"),
+        (("--branch", "v1.0"), "--branch v1.0 spells another ref"),
+        (("--branch", "team/upstream/main"), "--branch team/upstream/main spells another ref"),
+        (("--branch", ""), "'' is not a valid branch name"),
+        (("--base", ""), "'' is not a valid branch name"),
+        (("--branch", "CI_FIX"), None),
+        (("--pr", "9"), None),
     ],
 )
 def test_an_author_never_works_on_a_base_branch(lab, args, reason):
     # origin's default branch, the configured base and --base are each refused, in any case, whatever --base
     # says and whether --branch or a PR names them, though no worktree holds them, origin has every commit and
     # a local branch named origin/main makes the short name of origin's default ambiguous; so is a name git
-    # rewrites (@{-1} is main here, @{-1}x mainx), --base included, and a branch that spells another ref:
-    # the start writes nothing.
+    # rewrites (@{-1} is main here, @{-1}x mainx) or an empty one, --base included, and a branch that spells
+    # another ref (a tag, a remote's, a root ref of git's): the start writes nothing. An all-caps name that is
+    # no root ref (CI_FIX, PR #9's HOTFIX) starts.
     trunk = git("commit-tree", "main^{tree}", "-p", "main", "-m", "trunk", cwd=lab.seed)
     git("push", "--quiet", "origin", f"{trunk}:refs/heads/trunk", cwd=lab.seed)
     git("update-ref", "refs/pull/8/head", trunk, cwd=lab.origin)
+    hotfix = git("commit-tree", "main^{tree}", "-p", "main", "-m", "hotfix", cwd=lab.seed)
+    git("push", "--quiet", "origin", f"{hotfix}:refs/heads/HOTFIX", cwd=lab.seed)
+    git("update-ref", "refs/pull/9/head", hotfix, cwd=lab.origin)
     lab.configure()
     toml = lab.root / "project.toml"
     toml.write_text(
@@ -652,8 +662,13 @@ def test_an_author_never_works_on_a_base_branch(lab, args, reason):
         cwd=lab.source,
     )
     git("branch", "origin/main", cwd=lab.source)
+    git("tag", "v1.0", cwd=lab.source)
+    git("remote", "add", "team/upstream", str(lab.origin), cwd=lab.source)
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", "author", *args)
+    if reason is None:
+        assert result.returncode == 0, result.stderr
+        return
     assert result.returncode == 1 and reason in result.stderr
     assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
@@ -680,6 +695,12 @@ def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
     git("update-ref", "refs/pull/7/head", after, cwd=lab.origin)
     again = lab.start("--kind", "author", "--pr", "7")
     assert again.returncode == 1 and worktree in again.stderr
+
+
+@pytest.mark.parametrize("kind", ["accept", "investigate"])
+def test_every_lane_but_a_gate_works_on_the_pr_branch(lab, kind):
+    lane = lab.started("--kind", kind, "--pr", "7")
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "feature"
 
 
 @pytest.mark.parametrize("local", ["behind", "ahead"])

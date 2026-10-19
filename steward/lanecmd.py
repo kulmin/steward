@@ -63,6 +63,10 @@ STARTED_INLINE = (
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
+# git's root refs (refs.c, is_root_ref), files in .git that a branch of the same name makes ambiguous
+ROOT_REF = re.compile(
+    "[A-Z_-]*_HEAD|HEAD|AUTO_MERGE|BISECT_EXPECTED_REV|MERGE_AUTOSTASH|NOTES_MERGE_PARTIAL|NOTES_MERGE_REF"
+)
 
 
 class UsageError(ValueError):
@@ -251,8 +255,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
-    # A fix round's branch, which a resume takes over, is the PR's: learned here, so a refusal makes nothing.
-    pr = dispatch.pr_branch(source, args.pr) if args.kind == "author" and args.pr is not None else None
+    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
+    # nothing. A gate checks out the PR's head detached.
+    pr = dispatch.pr_branch(source, args.pr) if args.kind != "gate" and args.pr is not None else None
     _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
@@ -466,11 +471,12 @@ def _hand_over(
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
     """Refuse the start's base or branch unless the lane works on it as named, before the lane id, so a
-    refused start writes nothing. The branch is `--branch`, or `pr`, the PR's, for a fix round or a resume."""
-    what, branch = ("--branch", args.branch) if args.branch else (f"PR #{args.pr}'s branch", pr)
-    base = ("--base", args.base) if args.base else ("default_branch", repo.default_branch)
-    # git expands a shorthand like @{-1} only later, into a name this check never saw.
-    for option, name in [base, (what, branch)] if branch else [base]:
+    refused start writes nothing. The branch is `--branch`, or `pr`, the PR's, for any lane but a gate."""
+    what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
+    base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
+    # git expands a shorthand like @{-1} only later, into a name this check never saw; an empty name is
+    # refused, never read as absent.
+    for option, name in [base, (what, branch)] if branch is not None else [base]:
         read = dispatch.git("check-ref-format", "--branch", name, cwd=source)
         if read != name:
             raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
@@ -481,13 +487,19 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
-    if branch.casefold() in {each.casefold() for each in bases}:
+    folded = branch.casefold()
+    if folded in {each.casefold() for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
-    # refs/heads/origin/main makes origin/main ambiguous, refs/heads/heads/main heads/main, and a branch
-    # ORIG_HEAD the file .git/ORIG_HEAD.
-    spelled = {"refs", "heads", "tags", "remotes", *dispatch.git("remote", cwd=source).split()}
-    first = branch.split("/")[0].casefold()
-    if first in {each.casefold() for each in spelled} or re.fullmatch("[A-Z_]+", branch):
+    # refs/heads/origin/main makes origin/main ambiguous, refs/heads/heads/main heads/main, and so do a tag
+    # v1.0 the branch v1.0, a remote team/upstream the branch team/upstream/main, and git's root ref ORIG_HEAD
+    # (the file .git/ORIG_HEAD) the branch ORIG_HEAD.
+    prefixes = ["refs", "heads", "tags", "remotes", *dispatch.git("remote", cwd=source).split()]
+    tags = dispatch.git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/tags", cwd=source).split()
+    if (
+        any(folded == each.casefold() or folded.startswith(each.casefold() + "/") for each in prefixes)
+        or folded in {each.casefold() for each in tags}
+        or ROOT_REF.fullmatch(branch)
+    ):
         raise Refused(f"{what} {branch} spells another ref; a lane's branch never shadows one")
 
 

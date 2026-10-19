@@ -437,9 +437,13 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
-def test_a_refused_resume_orca_keeps_retires_though_its_branch_holds_commits_no_remote_has(lab, monkeypatch):
+@pytest.mark.parametrize("end", ["refused", "refused, a file re-saved", "killed in setup"])
+def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no_remote_has(
+    lab, monkeypatch, end
+):
     # A resume checks out the stopped lane's tip, whose commits no remote has but its branch holds. Refused
-    # in setup, with Orca keeping its tree, it holds only that checkout, so a retire removes it (#70).
+    # in setup, with Orca keeping its tree, or killed there, so no removal ran, it launched no agent, and
+    # those commits are no work: a retire removes it, also once the owner re-saved a file unchanged (#70).
     lab.set_behaviour(
         """
         git commit --quiet --allow-empty -m "not pushed"
@@ -448,12 +452,14 @@ def test_a_refused_resume_orca_keeps_retires_though_its_branch_holds_commits_no_
     )
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
-    lab.configure(setup="exit 4")
+    lab.configure(setup="kill -9 $PPID" if end == "killed in setup" else "exit 4")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
-    assert lab.start("--kind", "author", "--pr", "7", "--resume", paused).returncode == 1
-    (lane,) = [e["subject"].removeprefix("lane:") for e in lab.events() if e["kind"] == "lane.setup_failed"]
+    assert lab.start("--kind", "author", "--pr", "7", "--resume", paused).returncode != 0
+    (lane,) = set(lanes.records(lab.root, os.environ)) - {paused}
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    if end == "refused, a file re-saved":
+        (worktree / "README").write_text("app\n")
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
@@ -462,17 +468,17 @@ def test_a_refused_resume_orca_keeps_retires_though_its_branch_holds_commits_no_
 @pytest.mark.parametrize("change", ["edit", "commit"])
 def test_setup_output_the_owner_changed_after_a_refused_start_is_work(lab, monkeypatch, change):
     # What a refused start's setup wrote is no work, but what the owner made of it since is (#70): an edit,
-    # even one that keeps its size, or a commit of it.
-    lab.configure(setup="echo built > built; exit 4")
+    # even one that keeps its size and is nested below the tree's top level, or a commit of it.
+    lab.configure(setup="mkdir out && echo built > out/built; exit 4")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     assert lab.start("--kind", "author").returncode == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     if change == "edit":
-        (worktree / "built").write_text("owner\n")
+        (worktree / "out" / "built").write_text("owner\n")
     else:
-        git("add", "built", cwd=worktree)
+        git("add", "out/built", cwd=worktree)
         git("commit", "--quiet", "-m", "the owner's", cwd=worktree)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     work = "uncommitted changes" if change == "edit" else "1 commits not pushed"

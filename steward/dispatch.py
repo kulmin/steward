@@ -338,8 +338,10 @@ def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
 
 def unpushed(record: dict) -> list[str]:
     """The revisions of a lane's work no remote has, for `lane_git`: its HEAD's commits that are on no remote,
-    nor, once a lane resumed it (`resumed_by`), on its branch, which that lane holds now and never deletes."""
-    held = [f"refs/heads/{record['branch']}"] if record.get("resumed_by") else []
+    nor on its branch, which steward never deletes, once a lane resumed it (`resumed_by`) and holds it now, or
+    while no agent was launched (`launched`), as a resume's checkout of a stopped lane's tip is."""
+    hold = record.get("resumed_by") or not record.get("launched", True)
+    held = [f"refs/heads/{record['branch']}"] if record["branch"] and hold else []
     return ["HEAD", "--not", "--remotes", *held]
 
 

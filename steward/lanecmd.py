@@ -689,7 +689,10 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str]) -> list[str]:
     of every refused start and every retire."""
     launch = lanes.owned(root, lane, environ)
     backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
-    return backend.remove(root / "src" / launch["repo"], Path(worktree)) if worktree else []
+    if not worktree:
+        return []
+    gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
+    return backend.remove(root / "src" / launch["repo"], Path(worktree), gitdir)
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

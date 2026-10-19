@@ -643,6 +643,7 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    expected += f" {worktree}, its git link gone: git could not delete all of it; make what is left deletable"
     assert result.returncode == 1 and expected in result.stderr
     assert lab.status(lane) == ("failed" if removal == "refused start" else "stopped")  # never taken for dead
     assert (worktree / "cache" / "module").exists()

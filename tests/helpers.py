@@ -9,8 +9,8 @@ FIXTURES = CHECKOUT / "tests" / "fixtures"
 # The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, or hang; or
 # be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE.
 ORCA_FAKES = {
-    "answers": f'case "$*" in *check*) cat "{FIXTURES}/orca/check-all.json";; '
-    f'*) cat "{FIXTURES}/orca/worker-list.json";; esac',
+    "answers": f'case "$*" in *run-current*) cat "{FIXTURES}/orca/run-current.json";; '
+    f'*check*) cat "{FIXTURES}/orca/check-all.json";; *) cat "{FIXTURES}/orca/worker-list.json";; esac',
     "fails": "exit 1",
     "hangs": "exec sleep 60",
     "stateful": f'exec "{sys.executable}" "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"',

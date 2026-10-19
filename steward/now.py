@@ -2,8 +2,9 @@
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
 kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
-retired; stopped lanes with the reason their worktree was kept; open lane questions, marking the lanes that
-wait for them; overdue expectations; the watchers with their last beat; and root's pins.
+retired; stopped lanes with the reason their worktree was kept; starts this host left unfinished before
+`lane.started`, with their worktree; open lane questions, marking the lanes that wait for them; overdue
+expectations; the watchers with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import os
 import sqlite3
 import sys
 import zoneinfo
+from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, config, events, lanecmd, lanes, log, plain
@@ -33,10 +35,9 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
-        now = clock.now(environ)
         connection = cache.refresh(root, environ)
         try:
-            found = sections(root, connection, now, zone)
+            found = sections(root, connection, zone, environ)
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
@@ -50,9 +51,10 @@ def run(args: argparse.Namespace) -> int:
 
 
 def sections(
-    root: Path, connection: sqlite3.Connection, now: datetime.datetime, zone: zoneinfo.ZoneInfo
+    root: Path, connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo, environ: Mapping[str, str]
 ) -> dict[str, list[str]]:
     """The `steward now` content: each section's title and its lines. `steward view` shows it too."""
+    now = clock.now(environ)
     rows = connection.execute(
         "SELECT * FROM lanes WHERE status != 'retired' ORDER BY started_at, id"
     ).fetchall()
@@ -81,11 +83,19 @@ def sections(
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
                 question = " ".join(text(root, data.get("question")).split())
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
+    # A start killed before its lane.started (in setup, say) logged nothing; only its launch record names it.
+    started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
+    unfinished = [
+        f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"
+        for lane, record in lanes.records(root, environ).items()
+        if lane not in started and not record.get("retired")
+    ]
     found = {
         "Live lanes": live,
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
+        "Unfinished starts": unfinished,
         "Open lane questions": questions,
         "Overdue expectations": [
             f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"

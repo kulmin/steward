@@ -1,0 +1,18 @@
+{
+  "id": "5b0e7d3a-1c42-4f0e-9d6b-2a8f3e9c71d4",
+  "ok": true,
+  "result": {
+    "run": {
+      "id": "run_a4c0d8f625be",
+      "objective": "steward steward",
+      "coordinator_handle": "term_3f1c9a2e-7b4d-4e8a-9c61-5d2e8f0a4b17",
+      "consumer_generation": 1,
+      "legacy": 0,
+      "created_at": "2026-10-16T07:12:58Z",
+      "updated_at": "2026-10-16T07:12:58Z"
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

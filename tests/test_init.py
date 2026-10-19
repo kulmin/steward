@@ -1,12 +1,15 @@
+import concurrent.futures
+import contextlib
 import json
 import os
 import shutil
+import threading
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor, syncthing
+from steward import doctor, init, project, syncthing
 from steward.project import registered
 
 
@@ -132,6 +135,24 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
     assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "project.toml"]
+
+
+def test_two_inits_at_once_register_both_roots(tmp_path, monkeypatch):
+    # Each init reads the registry before it writes it back with its own root: were the two not one after
+    # the other, both would read it empty, and the later write would drop the other's root.
+    read, overlap = project.registered, threading.Barrier(2)
+
+    def overlapping(environ):
+        roots = read(environ)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            overlap.wait(timeout=0.5)
+        return roots
+
+    monkeypatch.setattr(project, "registered", overlapping)
+    roots = [tmp_path / "one", tmp_path / "two"]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(lambda root: init.init(root, dict(os.environ)), roots)) == [0, 0]
+    assert sorted(read(os.environ)) == roots
 
 
 def test_init_gives_an_existing_root_a_repository_that_tracks_only_its_config(tmp_path):

@@ -114,20 +114,18 @@ def test_a_lane_notes_as_itself(project):
         ("root", "root"),
         ("src", "root"),
         ("worktree", "lane:lane_01W"),
-        ("link", "lane:lane_01W"),
         ("local", None),
     ],
 )
 def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, where, actor):
     # Only a lane is under local/, so a note there in no live lane's worktree is refused, never root's; the
-    # lookup compares real paths, so neither a symlinked local/ nor a cwd through a symlink loses the lane.
+    # lookup compares real paths, so a symlinked local/ does not lose the lane.
     if linked:
         (tmp_path / "elsewhere").mkdir()
         (project / "local").symlink_to(tmp_path / "elsewhere")
     worktree = project / "local" / "worktrees" / "lane_01W"  # as `lane start` records it, through local/
     (worktree / "src").mkdir(parents=True)
     (project / "src").mkdir(exist_ok=True)
-    (tmp_path / "link").symlink_to(worktree / "src")
     lanes.write_record(
         project, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
@@ -135,13 +133,30 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
         "root": project,
         "src": project / "src",
         "worktree": worktree / "src",
-        "link": tmp_path / "link",
         "local": worktree.parent,
     }[where]
     noted = steward("note", "who wrote this", "--project", str(project), cwd=cwd)
     assert noted.returncode == (0 if actor else 1), noted.stderr
     noters = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
     assert noters == ([actor] if actor else []), noted.stderr
+
+
+@pytest.mark.parametrize("looping", ["local", "worktree"])
+def test_a_symlink_loop_leaves_the_coordinator_its_role(project, looping):
+    # Python 3.11's Path.resolve() raises on a loop, which killed doctor and refused every coordinator write.
+    if looping == "local":
+        (project / "local").symlink_to("local")
+    else:
+        worktree = project / "local" / "worktrees" / "lane_01W"
+        worktree.parent.mkdir(parents=True)
+        worktree.symlink_to(worktree)
+        lanes.write_record(
+            project, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        )
+    doctor = steward("doctor", "--json", cwd=project)
+    assert json.loads(doctor.stdout)["role"] == "coordinator", doctor.stderr
+    pinned = steward("pin", "x", cwd=project)
+    assert pinned.returncode == 0, pinned.stderr
 
 
 @pytest.mark.parametrize("escaped", ["a\\nghp_", "\\u0067hp_"], ids=["newline", "unicode"])

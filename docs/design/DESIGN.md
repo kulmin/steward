@@ -201,8 +201,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
   (for example `src/<repo>`) but not under its `local/`, and the process is not a lane; otherwise unknown.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
-  may cd up out of its worktree. Paths compare as real paths, so neither a symlinked `local/` nor a cwd
-  reached through a symlink moves a cwd out of its lane or out of `local/`. The lookup reads the launch
+  may cd up out of its worktree. The cwd is physical, and `local/` and each worktree compare as real paths,
+  so a symlinked `local/` never moves a cwd out of its lane or out of `local/`. The lookup reads the launch
   records alone: a lane may write the log and the cache, so an event or cache row of its own never makes the
   root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
   `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit

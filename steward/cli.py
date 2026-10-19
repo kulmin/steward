@@ -38,7 +38,8 @@ class Command:
     `access` says who runs it, one per action for a command with actions: READ anyone, since it writes
     nothing to the project (the cache it refreshes is host-local and derived); WRITE only the project's
     coordinator; LANE anyone, but a caller that names a lane (`$STEWARD_LANE`, or `lane supervise`'s argument)
-    only as a lane of the project that is not retired, and only the coordinator supervises another lane.
+    only as a lane of the project that is not retired, a caller without a lane never under the root's
+    `local/`, and only the coordinator supervises another lane.
     `configure` must not add a global option such as `--project`: every subparser already has them.
     """
 

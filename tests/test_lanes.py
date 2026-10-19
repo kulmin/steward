@@ -163,6 +163,9 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
             )
         else:  # `lane show` of a lane the lab lacks fails, but on its own error
             assert "refused" not in result.stderr, result.stderr
+            assert result.returncode == 0 or (
+                command[:2] == ["lane", "show"] and "no lane" in result.stderr
+            ), result.stderr
     assert tree() == before
 
 

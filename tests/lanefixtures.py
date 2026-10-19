@@ -172,7 +172,6 @@ def plain_lab(project, tmp_path, fake_bin, monkeypatch):
     lab = build(project, tmp_path, fake_bin, monkeypatch)
     # A private tmux server per test, never the owner's; background lanes when STEWARD_TMUX names nothing.
     monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
-    monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     yield lab
     for event in lab.events():
@@ -194,6 +193,7 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch):
         "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
         "FAKE_ORCA_PATH": dispatch.CHECKOUT / "bin",
         **COORDINATOR,
+        "ORCA_WORKTREE_ID": f"repo_root::{project}",
     }.items():
         monkeypatch.setenv(name, str(value))
     # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable,

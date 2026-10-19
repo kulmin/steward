@@ -12,6 +12,11 @@ from steward import doctor
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 
 
+def in_orca(root):
+    """The variables of an Orca terminal at `root`."""
+    return {**IN_ORCA, "ORCA_WORKTREE_ID": f"repo_root::{root}"}
+
+
 def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, fake_bin):
     result = steward("doctor", "--json", cwd=project)
     assert result.returncode == 0, result.stdout
@@ -81,7 +86,7 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
-    report = doctor.diagnose(str(project), {**os.environ, **(IN_ORCA if terminal else {})}, project)
+    report = doctor.diagnose(str(project), {**os.environ, **(in_orca(project) if terminal else {})}, project)
     chosen = configured if configured != "auto" else "orca" if terminal else "plain"
     checks = {check["name"]: check for check in report["checks"]}
     assert report["backend"]["chosen"] == chosen
@@ -89,6 +94,33 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert (checks["backend"]["status"], report["ok"]) == (("FAIL", False) if refuses else ("OK", True))
     assert ("`lane start` refuses" in checks["backend"]["detail"]) is refuses
     assert report["backend"]["reason"] in checks["backend"]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("variables", "reason"),
+    [
+        ({}, None),
+        ({"TMUX": "/tmp/tmux-1/default,1,0"}, "ORCA_* inherited through tmux ($TMUX is set); "),
+        ({"STY": "1.pts-0.host"}, "ORCA_* inherited through screen ($STY is set); "),
+        ({"ORCA_WORKTREE_ID": "repo_other::/elsewhere"}, "ORCA_* are not for {root}; "),
+    ],
+    ids=["at-the-root", "tmux", "screen", "another-worktree"],
+)
+def test_orca_variables_count_only_outside_a_multiplexer_and_at_the_project(
+    project, fake_bin, variables, reason
+):
+    # A tmux or screen server started from an Orca terminal hands its ORCA_* to every later session (#50).
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
+    environ = {**os.environ, **in_orca(project), **variables}
+    report = doctor.diagnose(str(project), environ, project)
+    (checked,) = [check for check in report["checks"] if check["name"] == "orca.in_terminal"]
+    path = environ["ORCA_WORKTREE_ID"].partition("::")[2]
+    if reason is None:
+        assert checked["detail"] == f"yes (term_1 at {project})"
+    else:
+        assert checked["detail"] == f"no ({reason.format(root=project)}they name term_1 at {path})"
+    assert report["orca"]["in_terminal"] is (reason is None)
+    assert report["backend"]["chosen"] == ("plain" if reason else "orca")
 
 
 @pytest.mark.parametrize(
@@ -110,7 +142,7 @@ def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
     messages = tmp_path / "check-all.json" if command == "check-all" else good / "check-all.json"
     workers = tmp_path / "worker-list.json" if command == "worker-list" else good / "worker-list.json"
     write_script(fake_bin / "orca-ide", f'case "$*" in *check*) cat "{messages}";; *) cat "{workers}";; esac')
-    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     (contract,) = [check for check in report["checks"] if check["name"] == "orca.contract"]
     assert contract["status"] == status
     assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]
@@ -239,7 +271,7 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     write_script(
         fake_bin / "orca-ide", f'case "$*" in *run-current*) cat "{answer}";; *) cat "{workers}";; esac'
     )
-    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
     assert checked["status"] == status and detail in checked["detail"]
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run

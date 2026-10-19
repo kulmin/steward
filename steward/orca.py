@@ -66,8 +66,27 @@ def _name(environ: Mapping[str, str]) -> str:
     return environ.get("ORCA_CLI_COMMAND") or "orca-ide"
 
 
-def in_terminal(environ: Mapping[str, str]) -> bool:
-    return bool(environ.get("ORCA_TERMINAL_HANDLE") and environ.get("ORCA_PANE_KEY"))
+MULTIPLEXERS = {"TMUX": "tmux", "STY": "screen"}  # the variable each sets in every session it serves
+
+
+def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, str]:
+    """Whether this process runs in a live Orca terminal at `at` (the project root, or a lane's recorded
+    worktree), and why. Everything an Orca terminal starts inherits its `ORCA_*` variables, a tmux or screen
+    server too, which hands them to every later session; so they count only outside a multiplexer and when
+    `ORCA_WORKTREE_ID` (`<repo id>::<path>`, which Orca sets in each terminal) names `at`."""
+    handle = environ.get("ORCA_TERMINAL_HANDLE")
+    if not (handle and environ.get("ORCA_PANE_KEY")):
+        return False, "ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY are not set"
+    path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
+    names = f"they name {handle} at {path or 'no worktree'}"
+    for variable, multiplexer in MULTIPLEXERS.items():
+        if environ.get(variable):
+            return False, f"ORCA_* inherited through {multiplexer} (${variable} is set); {names}"
+    if at is None:
+        return False, f"no project or lane worktree to compare ORCA_* with; {names}"
+    if not path or Path(path).resolve() != at.resolve():
+        return False, f"ORCA_* are not for {at}; {names}"
+    return True, f"{handle} at {path}"
 
 
 def cancel() -> None:

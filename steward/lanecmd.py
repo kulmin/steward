@@ -249,6 +249,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
+    if args.branch is not None:  # a lane never works on a base branch, nor pushes to one
+        head = dispatch.git("ls-remote", "--symref", "origin", "HEAD", cwd=source).partition("\t")[0]
+        if args.branch in (args.base or repo.default_branch, head.removeprefix("ref: refs/heads/")):
+            raise Refused(f"--branch {args.branch} is a base branch; a lane never works on one")
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
             orca.ensure_run(environ, f"steward {root.name}")

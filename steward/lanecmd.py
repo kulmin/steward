@@ -445,6 +445,14 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     from steward import expect  # which imports this module
 
     lane = lanes.resolve(root, args.lane, environ)
+    code = _retire(root, lane, args, environ)
+    # On every return, "already retired" too: a lane retired before retire closed them, or a retire cut off
+    # after its event, would otherwise keep its expectations open and OVERDUE for good.
+    expect.close_lane(root, environ, lane)
+    return code
+
+
+def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, str]) -> int:
     state = _lane(root, lane, environ)
     # What is stopped and removed is this host's launch record's: a lane may forge its lane.started's worktree
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
@@ -459,7 +467,6 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
                 f"`steward lane retire {lane} --by-hand`"
             )
         lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
-        expect.close_lane(root, environ, lane)
         print(f"retired {lane} (by hand: nothing stopped or removed)")
         return 0
     if launch.get("retired"):
@@ -501,14 +508,12 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
                 environ,
                 by="root",
             )
-            expect.close_lane(root, environ, lane)
             print(f"steward lane retire: stopped {lane} and kept {worktree}: {reason}", file=sys.stderr)
             return 1
         backend.retire(source, worktree)
         lanes.update_record(root, lane, environ, retired=True)
         receipt = {"worktree": str(worktree), "head": head, "branch": launch.get("branch")}
         lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
-    expect.close_lane(root, environ, lane)
     print(f"retired {lane}")
     return 0
 

@@ -10,7 +10,7 @@ import pytest
 from helpers import skill, steward
 from lanefixtures import HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, dispatch, lanes, process, watch
+from steward import blobs, dispatch, lanes, plain, process, watch
 
 
 @pytest.fixture
@@ -301,24 +301,41 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
 
 
 def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
+    # The token straddles the error's cut, which would leave a prefix too short for the scrubber's pattern.
     secret = "ghp_" + "A1b2" * 9
-    lab.set_behaviour(f'echo "bad credentials {secret}"; exit 1')
+    lab.set_behaviour(f"printf '%0{plain.ERROR_CHARS - 20}d {secret}\\n' 0; exit 1")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
-    assert "GitHub token" in exited["error"] and secret not in exited["error"]
+    assert "GitHub token" in exited["error"] and "ghp_" not in exited["error"]
     assert lab.status(lane) == "exited"
 
 
-def test_status_runs_on_a_heartbeat_and_a_new_supervisor_clears_exited():
-    # `lane list` shows a heartbeating lane as running, and a relaunched lane is not relaunched again.
-    kinds = ["lane.started", "lane.supervisor", "lane.heartbeat", "lane.exited", "lane.supervisor"]
-    rows = [
-        {"id": f"e{index}", "kind": kind, "subject": "lane:lane_1", "data": "{}"}
-        for index, kind in enumerate(kinds)
+def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
+    # `lane list` shows a heartbeating lane as running; `now` and DEAD show an exited lane's exit until its
+    # agent runs again, through a relaunch that starts and one that finds nothing to resume.
+    events = [
+        ("lane.started", {}),
+        ("lane.supervisor", {}),
+        ("lane.heartbeat", {}),
+        ("lane.exited", {"code": 1, "reason": "nothing unread", "error": "Not logged in"}),
+        ("lane.supervisor", {}),
+        ("lane.exited", {"code": None, "reason": "no session to resume"}),
+        ("lane.heartbeat", {}),
     ]
-    assert lanes.fold(rows[:3]).status == "running"
-    assert lanes.fold(rows[:4]).exited and not lanes.fold(rows).exited
+    rows = [
+        {"id": f"e{index}", "kind": kind, "subject": "lane:lane_1", "data": json.dumps(data)}
+        for index, (kind, data) in enumerate(events)
+    ]
+    shown = [(lane.status, lane.exited) for lane in (lanes.fold(rows[:end]) for end in range(3, 8))]
+    agent = "its agent exited 1: Not logged in"
+    assert shown == [
+        ("running", None),
+        ("exited", agent),
+        ("exited", agent),  # the relaunch is starting
+        ("exited", f"{agent}; not relaunched: no session to resume"),
+        ("running", None),
+    ]
 
 
 def worktree_of(lab, lane):
@@ -521,6 +538,16 @@ def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert subprocess.run(["pgrep", "-g", str(supervisor["pid"])], capture_output=True).returncode == 1
     assert steward("expect", "list", cwd=lab.root).stdout == ""
+    assert_retired_again_closes(lab, lane)
+
+
+def assert_retired_again_closes(lab, lane):
+    # An open expectation of a lane already retired (before retire closed them, or by a retire cut off after
+    # its event) is closed by retiring it again.
+    steward("expect", "add", "--lane", lane, "--what", "worker_done by due", "--due", "1h", cwd=lab.root)
+    again = steward("lane", "retire", lane, cwd=lab.root)
+    assert again.returncode == 0 and "already retired" in again.stdout
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
 
 
 def test_a_message_to_a_lane_that_never_had_a_session_is_refused(lab):
@@ -642,3 +669,4 @@ def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab)
     assert by_hand.returncode == 0 and "nothing stopped or removed" in by_hand.stdout
     assert lab.status(lane) == "retired" and worktree.is_dir()
     assert steward("expect", "list", cwd=lab.root).stdout == ""
+    assert_retired_again_closes(lab, lane)

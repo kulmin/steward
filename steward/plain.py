@@ -392,9 +392,10 @@ def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) 
                 lanes.update_record(root, lane, environ, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
-    error = last.decode(errors="replace").strip()[:ERROR_CHARS]
+    error = last.decode(errors="replace").strip()
     try:
-        scrub.check(error)
+        scrub.check(error)  # before the cut, which could leave a secret too short for its pattern
+        error = error[:ERROR_CHARS]
     except scrub.SecretError as refused:  # the exit is still recorded, without the secret
         error = str(refused)
     return child.wait(), error or None

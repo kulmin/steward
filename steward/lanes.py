@@ -69,7 +69,7 @@ class Lane:
     task: str | None = None
     run: str | None = None
     terminal: str | None = None
-    exited: str | None = None  # why, when the last supervisor wrote lane.exited: nothing runs the agent now
+    exited: str | None = None  # why, while the lane is `exited`: nothing runs the agent now
     phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
@@ -99,8 +99,9 @@ class Lane:
         return next((key for key in reversed(self.asks) if self.reply_to(key) is None), None)
 
 
-def next_status(status: str, kind: str, data: Mapping) -> str:
-    """The status after one event. Settled states only move on to `stopped` or `retired`."""
+def next_status(status: str, kind: str, data: Mapping, asking: bool = False) -> str:
+    """The status after one event, `asking` when the lane has an open ask. Settled states only move on to
+    `stopped` or `retired`."""
     if kind == "lane.retired":
         return "retired"
     if kind == "lane.stopped":
@@ -111,8 +112,8 @@ def next_status(status: str, kind: str, data: Mapping) -> str:
         return "done" if data.get("outcome") == "succeeded" else "failed"
     if kind == "lane.refused":  # after lane.started: the agent could not be launched
         return "failed"
-    if kind == "lane.exited" and (status != "asked" or data.get("code")):
-        return "exited"  # nothing runs an agent that did not report done; one that waits for a reply is asked
+    if kind == "lane.exited":  # nothing runs an agent that did not report done; one that waits for a reply
+        return "asked" if asking else "exited"
     if kind == "lane.ask":
         return "asked"
     if kind in ("lane.heartbeat", "lane.resumed") or (kind == "lane.reply" and status == "asked"):
@@ -123,7 +124,7 @@ def next_status(status: str, kind: str, data: Mapping) -> str:
 def fold(rows: list[sqlite3.Row]) -> Lane | None:
     """The lane described by its events in log order, or None before its `lane.started`. Its id is the
     events' subject, the lane they were read for, never a `lane` a lane wrote into its `lane.started`."""
-    lane, pending = None, []
+    lane, pending, ran = None, [], None  # ran: the last agent's exit, while the lane is exited
     for row in rows:
         kind, data = row["kind"], event_data(row)
         if kind == "lane.started":
@@ -134,15 +135,18 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         key = data["message"] if isinstance(data.get("message"), str) else row["id"]
         if isinstance(data.get("message"), str):
             lane.seen.add(key)
-        lane.status = next_status(lane.status, kind, data)
+        lane.status = next_status(lane.status, kind, data, kind == "lane.exited" and bool(lane.open_ask()))
         if kind == "lane.done" and lane.outcome is None:
             lane.outcome = data.get("outcome")
         elif kind == "lane.supervisor":
             lane.pid, lane.pid_start, lane.tmux = data.get("pid"), data.get("pid_start"), data.get("tmux")
-            lane.exited = None
         elif kind == "lane.exited":  # the agent's own error, else why the supervisor did not relaunch it
             detail = as_text(data.get("error")) or as_text(data.get("reason")) or "-"
-            lane.exited = f"its agent exited {data.get('code')}: {detail}"
+            code = as_int(data.get("code"))
+            if code is None:  # a relaunch that ran no agent: the last agent's exit still holds
+                lane.exited = "; ".join(filter(None, (ran, f"not relaunched: {detail}")))
+            else:
+                ran = lane.exited = f"its agent exited {code}: {detail}"
         elif kind == "lane.session":
             lane.session = data.get("session")
         elif kind == "lane.heartbeat":
@@ -161,6 +165,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
             pending = delivered
+        if lane.status != "exited":  # so the exit shown is always the exited status's own
+            lane.exited = ran = None
         if kind == "lane.read":
             lane.read.update(key for key in data.get("ids", []) if isinstance(key, str))
         if kind in AGENT_KINDS:
@@ -374,7 +380,15 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         return
     if kind == "lane.done" and row["status"] in TERMINAL:
         return  # a settled lane keeps its first outcome
-    status = next_status(row["status"], kind, data)
+    if kind == "lane.exited":  # asked or exited by the lane's open ask: its events up to this one decide
+        before = connection.execute(
+            "SELECT * FROM events WHERE subject = ? AND (hlc, host, id) <= (?, ?, ?) ORDER BY hlc, host, id",
+            (subject(lane), event["hlc"], event["host"], event["id"]),
+        ).fetchall()
+        state = fold(before)
+        status = state.status if state else row["status"]  # a synced subject may lack the `lane:` prefix
+    else:
+        status = next_status(row["status"], kind, data)
     connection.execute("UPDATE lanes SET status = ? WHERE id = ?", (status, lane))
     if kind == "lane.supervisor":
         connection.execute(

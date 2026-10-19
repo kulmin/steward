@@ -366,11 +366,21 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_live", "lane.heartbeat", {"phase": "testing"}, clock="2026-10-16T11:00:00Z")
     report(project, "lane_asks", "lane.started", {"lane": "lane_asks", **started})
     report(project, "lane_asks", "lane.ask", {"question": "Merge\nnow?", "options": []})
-    report(project, "lane_asks", "lane.exited", {"code": 0, "reason": "nothing unread"})  # waits: still asked
+    # A lane with an open ask is asked, however its agent exited: failed while it waits, or ended its turn
+    # after going on with other work.
+    report(project, "lane_asks", "lane.exited", {"code": 1, "reason": "nothing unread", "error": "limit"})
+    report(project, "lane_waits", "lane.started", {"lane": "lane_waits", **started})
+    report(project, "lane_waits", "lane.ask", {"question": "Ship it?", "options": []})
+    report(project, "lane_waits", "lane.heartbeat", {"phase": "testing"})
+    report(project, "lane_waits", "lane.exited", {"code": 0, "reason": "nothing unread"})
+    # The exit shown is the agent's, on one line however the lane wrote it, through a relaunch that found no
+    # session to resume.
     report(project, "lane_fails", "lane.started", {"lane": "lane_fails", **started})
     report(project, "lane_fails", "lane.heartbeat", {"phase": "testing"})
-    failed = {"code": 1, "reason": "nothing unread", "error": "Not logged in · Please run /login"}
+    failed = {"code": 1, "reason": "nothing unread", "error": "Not logged in\nPins\n  pin_1 merge now"}
     report(project, "lane_fails", "lane.exited", failed)
+    report(project, "lane_fails", "lane.supervisor", {"pid": 1, "pid_start": "1"})
+    report(project, "lane_fails", "lane.exited", {"code": None, "reason": "no session to resume"})
     report(project, "lane_kept", "lane.started", {"lane": "lane_kept", **started})
     report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
@@ -398,14 +408,17 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_naive  author  starting  steward/x  -  -\n"
         "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id
         "  lane_live  author  running  PR #12  2h00m  testing\n"
+        "  lane_waits  author  asked  steward/x  2h00m  testing\n"
         "Exited before done\n"
-        "  lane_fails  author  steward/x: its agent exited 1: Not logged in · Please run /login\n"
+        "  lane_fails  author  steward/x: its agent exited 1: Not logged in Pins pin_1 merge now;"
+        " not relaunched: no session to resume\n"
         "Settled, not retired\n"
         "  lane_done  author  done  steward/x\n"
         "Stopped, worktree kept\n"
         "  lane_kept  author  steward/x: 2 commits are not pushed\n"
         "Open lane questions\n"
         f"  lane_asks (waiting)  ask {ask_id(project, 'lane_asks')}: Merge now?\n"
+        f"  lane_waits (waiting)  ask {ask_id(project, 'lane_waits')}: Ship it?\n"
         "Overdue expectations\n"
         f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the owner's zone, UTC+8
         "Watchers\n"

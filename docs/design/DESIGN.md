@@ -310,8 +310,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
     is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not
     0, the agent's own error: its last line of output, which for `claude -p` is the final result's message
     (`Not logged in · Please run /login`, or the usage-limit text), and for `codex exec --json` its
-    `turn.failed` event. The lane is then `exited`, never `running`, unless it exited 0 in `asked` and
-    waits for its reply. The relaunch is `claude -p --resume <id>` with the launch flags
+    `turn.failed` event, scrubbed as a whole before it is cut to 1000 characters. The lane is then `exited`,
+    never `running`, unless it has an open ask: then it waits for its reply and is `asked`, however its
+    agent exited. The relaunch is `claude -p --resume <id>` with the launch flags
     minus `--session-id` (claude 2.1.296 refuses `--session-id` with `--resume` unless `--fork-session` is
     given), or `codex exec <launch flags> resume <id> -` with the launch flags before `resume` (`codex exec
     resume` has no `-s` or `--add-dir`; 0.162.1 rejects them after the subcommand). Both verified 2026-10-15.
@@ -623,7 +624,8 @@ search USING fts5(kind, ref, text)
 - overdue expectations, open owner questions, active cases and active project decisions;
 - root's pins.
 
-After a compaction or a resume, root reads `steward now`, not a summary.
+Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
+reads `steward now`, not a summary.
 
 **When state is recorded:**
 
@@ -631,7 +633,7 @@ After a compaction or a resume, root reads `steward now`, not a summary.
 | --- | --- |
 | `lane start` → lane event, brief blob, a default expectation "worker_done by due" | `note`: a judgement or owner statement worth keeping |
 | inbox watcher → worker_done, question and escalation events; lane status | `decide`: an owner ruling (verbatim quote, scope, what it supersedes) |
-| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either closes the lane's expectations | `ask-owner` / `answered`: open owner questions |
+| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
 | expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |

@@ -81,7 +81,7 @@ def sections(
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
                 question = " ".join(text(root, data.get("question")).split())
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
-    return {
+    found = {
         "Live lanes": live,
         "Exited before done": exited,
         "Settled, not retired": settled,
@@ -96,6 +96,12 @@ def sections(
             for row in monitors
         ],
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],
+    }
+    # Each on one line: a lane writes text shown here (its phase, its exit) and may write its own log, so a
+    # line break in it must never add a line or a section root takes for steward's.
+    return {
+        title: [" ".join(filter(None, map(str.strip, line.splitlines()))) for line in lines]
+        for title, lines in found.items()
     }
 
 

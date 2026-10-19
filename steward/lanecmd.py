@@ -249,6 +249,17 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
+    if args.branch is not None:  # a lane never works on a base branch, nor pushes to one
+        # The lane's branch is exactly the name given: git expands a shorthand like @{-1} only later, into a
+        # branch this check never saw, so a name git rewrites is refused here.
+        name = dispatch.git("check-ref-format", "--branch", args.branch, cwd=source)
+        if name != args.branch:
+            raise Refused(f"--branch {args.branch} is not taken as given; git reads it as {name}")
+        # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
+        # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
+        head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
+        if args.branch in (args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")):
+            raise Refused(f"--branch {args.branch} is a base branch; a lane never works on one")
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
             orca.ensure_run(environ, f"steward {root.name}")

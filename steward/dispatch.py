@@ -176,7 +176,6 @@ def resolve_target(
         return Target(tip, name, None, "pr-branch", tip)
     base = base or repo.default_branch
     git("check-ref-format", "--branch", base, cwd=source)
-    git("check-ref-format", "--branch", branch, cwd=source)
     git("fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=source)
     sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))

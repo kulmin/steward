@@ -610,6 +610,38 @@ def test_an_author_never_resets_an_existing_branch(lab):
     assert git("rev-parse", "taken", cwd=lab.source) == local
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--branch", "main"),
+        ("--branch", "trunk"),
+        ("--base", "feature", "--branch", "feature"),
+        ("--base", "feature", "--branch", "trunk"),
+        ("--branch", "@{-1}"),
+        ("--branch", "@{-1}x"),
+    ],
+)
+def test_an_author_never_works_on_a_base_branch(lab, args):
+    # origin's default branch, the configured base and --base are each refused, whatever --base says, though
+    # no worktree holds them, origin has every commit and a local branch named origin/main makes the short
+    # name of origin's default ambiguous, and so is a name git rewrites (@{-1} is main here, @{-1}x mainx):
+    # the start writes nothing.
+    git("push", "--quiet", "origin", "main:trunk", cwd=lab.seed)
+    lab.configure()
+    toml = lab.root / "project.toml"
+    toml.write_text(
+        toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\ndefault_branch = "trunk"\n')
+    )
+    git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)
+    git("fetch", "--quiet", "origin", "feature:feature", cwd=lab.source)
+    git("branch", "origin/main", cwd=lab.source)
+    refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+    result = lab.start("--kind", "author", *args)
+    assert result.returncode == 1 and f"--branch {args[-1]} is " in result.stderr
+    assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
+    assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
+
+
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
     before = git("rev-parse", "feature", cwd=lab.seed)
     git("config", "remote.pushDefault", "elsewhere", cwd=lab.source)  # a bare `git push` still goes to origin

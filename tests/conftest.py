@@ -13,6 +13,9 @@ def isolated_env(tmp_path, monkeypatch):
     multiplexer variables."""
     home = tmp_path / "home"
     home.mkdir()
+    # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
+    # test may be removing it.
+    (home / ".gitconfig").write_text("[maintenance]\n\tauto = false\n")
     monkeypatch.setenv("HOME", str(home))
     for name, sub in [
         ("XDG_CONFIG_HOME", ".config"),

@@ -344,14 +344,17 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         left = {"dispatch": error.dispatch} if error.dispatch else {"unfenced": True}
         raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
-        left = backend.remove(source, worktree, target.branch if created else None)
-        if left:  # not retired: `lane retire` retires it once what is left is gone
-            reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
-            raise refuse("lane.refused", reason, left=left) from None
-        refusal = refuse("lane.refused", str(error))
-        # Nothing of it runs or is left, so it retires now rather than wait for a `lane retire` by hand.
-        lanes.update_record(root, lane, environ, retired=True)
-        lanes.append(root, lane, "lane.retired", {"worktree": str(worktree)}, environ, by="root")
+        # Under the lane's lock, as `lane retire`, so a retire that ran before or runs now retires it once.
+        with lanes.locked(root, lane, environ):
+            left = backend.remove(source, worktree, target.branch if created else None)
+            if left:  # not retired: `lane retire` retires it once what is left is gone
+                reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
+                raise refuse("lane.refused", reason, left=left) from None
+            refusal = refuse("lane.refused", str(error))
+            # Nothing of it runs or is left, so it retires now rather than wait for a `lane retire` by hand.
+            if not lanes.owned(root, lane, environ).get("retired"):
+                lanes.update_record(root, lane, environ, retired=True)
+                lanes.append(root, lane, "lane.retired", {"worktree": str(worktree)}, environ, by="root")
         raise refusal from None
     expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
     expectation |= {"what": "worker_done by due", "due_at": due_at}
@@ -466,14 +469,15 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
         print(f"retired {lane} (by hand: nothing stopped or removed)")
         return 0
-    if launch.get("retired"):
-        print(f"{lane} is already retired")
-        return 0
     backend = BACKENDS[launch["backend"]](root, environ)
     source = root / "src" / launch["repo"]
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     with lanes.locked(root, lane, environ):
-        launch = lanes.owned(root, lane, environ)  # as it is now: a start in flight records under this lock
+        # As it is now: a start in flight, or another retire, records under this lock.
+        launch = lanes.owned(root, lane, environ)
+        if launch.get("retired"):
+            print(f"{lane} is already retired")
+            return 0
         if launch.get("unfenced") and not launch.get("dispatch") and not args.agent_stopped:
             raise Refused(
                 f"lane {lane}'s failed start may have left an agent that no dispatch names, so nothing here "

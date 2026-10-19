@@ -13,7 +13,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, clock, dispatch, lanes, orca
+from steward import blobs, cli, clock, dispatch, lanes, orca
 
 
 @pytest.fixture
@@ -402,6 +402,35 @@ def test_a_refused_start_whose_worktree_orca_keeps_waits_for_lane_retire(lab, fa
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired" and not worktree.exists()
     assert commands(lab).count("worktree rm") == 2
+
+
+@pytest.mark.parametrize("second", ["start", "retire"])
+def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, monkeypatch, second):
+    # A `lane retire` takes the lane's lock just before the start dispatches the lane (which then refuses),
+    # or just before another `lane retire`: neither retires it again over the first retire's receipt.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate") if second == "retire" else None
+    locked, first = lanes.locked, []
+
+    @contextlib.contextmanager
+    def retired_first(root, lane, environ):
+        if not first:
+            first.append(steward("lane", "retire", lane, cwd=lab.root))
+        with locked(root, lane, environ):
+            yield
+
+    monkeypatch.setattr(lanes, "locked", retired_first)
+    monkeypatch.chdir(lab.root)
+    if second == "start":
+        spec = lab.tmp / "spec.md"
+        spec.write_text("Do the thing.")
+        assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(spec)]) == 1
+        lane = lab.events()[0]["subject"].removeprefix("lane:")
+    else:
+        assert cli.main(["lane", "retire", lane]) == 0
+    assert first[0].returncode == 0, first[0].stderr
+    (receipt,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
+    assert receipt["head"] and receipt["branch"]
 
 
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):

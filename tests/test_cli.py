@@ -83,6 +83,19 @@ def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, scri
     assert says in result.stderr
 
 
+HOSTILE = "lane_1\x1b[2J\nFORGED"
+
+
+@pytest.mark.parametrize(
+    "command", [["pin", "x"], ["note", "x"], ["lane", "supervise", HOSTILE]], ids=" ".join
+)
+def test_a_refusal_shows_the_lane_it_names_inert(project, command):
+    # A lane sets its own environment, so the lane id a refusal names never clears the screen or adds a line.
+    result = steward(*command, cwd=project, env={"STEWARD_LANE": HOSTILE})
+    assert result.returncode == 1 and result.stderr.count("\n") == 1, result.stderr
+    assert "\x1b" not in result.stderr and r"\x1b[2J" in result.stderr, result.stderr
+
+
 def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, monkeypatch, capsys):
     def unresolvable(*args):
         raise RuntimeError()
@@ -90,7 +103,7 @@ def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, mo
     monkeypatch.setattr(cli, "COMMANDS", [dataclasses.replace(cli.COMMANDS[0], access=cli.WRITE)])
     monkeypatch.setattr(cli, "resolve", unresolvable)
     assert cli.main(["frobnicate"]) == 1
-    assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate: \n"
+    assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate:\n"
 
 
 def test_every_command_and_action_declares_who_runs_it():

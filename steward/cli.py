@@ -126,7 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, RuntimeError, ValueError, Refused) as error:
         refusal = str(error)
     if refusal is not None:
-        print(f"steward {name}: {refusal}", file=sys.stderr)
+        print(log.shown(f"steward {name}: {refusal}"), file=sys.stderr)  # it may name a lane's own text
         return 1
     return args.run(args)
 

@@ -148,10 +148,13 @@ def resolve_target(
     head: str | None,
     base: str | None,
     branch: str,
+    adopt: tuple[str, str] | None = None,
 ) -> Target:
     """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
     a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree holds or that holds
-    commits the remote branch lacks. Nothing in the source checkout's branches changes here."""
+    commits the remote branch lacks. `adopt`: the branch and tip a stopped lane left (`lane start --resume`),
+    which a fix round takes over as they are, once the PR's branch is that branch and the tip holds all of
+    `origin`'s. Nothing in the source checkout's branches changes here."""
     if kind == "gate":
         sha = _fetch_pull(source, pr)
         if sha != head:
@@ -170,7 +173,14 @@ def resolve_target(
         (name,) = heads
         git("fetch", "--quiet", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", cwd=source)
         remote = git("rev-parse", f"refs/remotes/origin/{name}", cwd=source)
-        return Target(remote, name, None, "pr-branch", _local(source, name, name))
+        if adopt is None:
+            return Target(remote, name, None, "pr-branch", _local(source, name, name))
+        stopped, tip = adopt
+        if stopped != name:
+            raise Refused(f"PR #{pr}'s branch is {name}, not {stopped}, the branch of the lane it resumes")
+        if not _contains(source, tip, remote):
+            raise Refused(f"origin/{name} has commits that the resumed lane's {tip} lacks")
+        return Target(tip, name, None, "pr-branch", tip)
     base = base or repo.default_branch
     git("check-ref-format", "--branch", base, cwd=source)
     git("check-ref-format", "--branch", branch, cwd=source)
@@ -198,10 +208,13 @@ def _local(source: Path, name: str, remote: str) -> str | None:
             path = line.removeprefix("worktree ")
         elif line == f"branch refs/heads/{name}":
             raise Refused(f"branch {name} is checked out in the worktree {path}")
-    ancestor = ["git", "merge-base", "--is-ancestor", local, f"refs/remotes/origin/{remote}"]
-    if subprocess.run(ancestor, cwd=source).returncode:
+    if not _contains(source, f"refs/remotes/origin/{remote}", local):
         raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
     return local
+
+
+def _contains(source: Path, tip: str, commit: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, tip], cwd=source).returncode == 0
 
 
 def _at(source: Path, target: Target) -> tuple[list[str], str]:
@@ -289,6 +302,13 @@ def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
     return git(
         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree, env=pinned
     )
+
+
+def unpushed(record: dict) -> list[str]:
+    """The revisions of a lane's work no remote has, for `lane_git`: its HEAD's commits that are on no remote,
+    nor, once a lane resumed it (`resumed_by`), on its branch, which that lane holds now and never deletes."""
+    held = [f"refs/heads/{record['branch']}"] if record.get("resumed_by") else []
+    return ["HEAD", "--not", "--remotes", *held]
 
 
 def write_mcp_config(worktree: Path) -> Path:

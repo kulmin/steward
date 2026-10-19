@@ -27,6 +27,7 @@ mechanism instead of a property, or an instruction nobody checked.
 ```sh
 steward lane start --kind author --issue <N> --spec brief.md     # new work on a new branch
 steward lane start --kind author --pr <N> --spec brief.md        # a fix round on the PR's branch
+steward lane start --kind author --pr <N> --resume <lane> --spec brief.md  # a stopped round's unpushed commits
 steward lane start --kind gate --pr <N> --head <sha> --spec brief.md
 steward lane start --kind investigate --issue <N> --spec brief.md
 ```

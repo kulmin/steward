@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers import skill, steward
-from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
+from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, orca_lab, plain_lab
 
 from steward import blobs, cli, dispatch, lanes, plain, process, watch
 
@@ -640,6 +640,43 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "fix-it", cwd=lab.origin)
+
+
+@pytest.fixture(params=["plain", "orca"])
+def either_lab(request, project, tmp_path, fake_bin, monkeypatch):
+    labs = {"plain": plain_lab, "orca": orca_lab}
+    yield from labs[request.param](project, tmp_path, fake_bin, monkeypatch)
+
+
+def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):
+    lab = either_lab
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m one && git commit --quiet --allow-empty -m two
+        steward lane done --outcome succeeded --body paused
+        """
+    )
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    kept = steward("lane", "retire", paused, cwd=lab.root)
+    assert kept.returncode == 1 and "2 commits are not pushed" in kept.stderr
+    old = worktree_of(lab, paused)
+    commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=old).split()
+    # Without --resume the start refuses, as for any local branch origin lacks; and only a lane steward
+    # launched here can be resumed.
+    assert lab.start("--kind", "author", "--pr", "7").returncode == 1
+    assert lab.start("--kind", "author", "--pr", "7", "--resume", "lane_NONE").returncode == 1
+
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    worktree = worktree_of(lab, lane)
+    assert git("branch", "--show-current", cwd=worktree) == "feature"
+    assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree).split() == commits
+
+    retired = steward("lane", "retire", paused, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not os.path.exists(old) and lab.status(paused) == "retired"
+    assert git("rev-list", "feature", "--not", "--remotes", cwd=lab.source).split() == commits
 
 
 @pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])

@@ -44,8 +44,8 @@ Every wake runs the same steps, in one turn:
 4. **One GitHub read.** Read the state of the PRs you own (head, CI, gate comments, threads) with one `gh`
    call per repository per wake, for example
    `gh pr list -R <owner>/<repo> --author @me --json number,headRefOid,statusCheckRollup`, never a polling
-   loop per PR: there is one GitHub poller. The project root is not a git checkout, so every `gh` command you
-   run names its repository with `-R`.
+   loop per PR: there is one GitHub poller. The project root is a local git repository with no remote and no
+   code, so every `gh` command you run names its repository with `-R`.
 5. **Acknowledge** only what you processed: `steward inbox drain --ack <delivery>`. A delivery that arrived
    meanwhile stays pending and is printed by the next drain.
 6. **End the turn.** Nothing waits in your turn: the watchers wake you.

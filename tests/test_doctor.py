@@ -1,10 +1,11 @@
 import json
 import os
+import shutil
 import time
 
 import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
-from lanefixtures import git
+from lanefixtures import GIT_ENV, git
 
 from steward import doctor
 
@@ -115,6 +116,83 @@ def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
     assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]
 
 
+def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_path, monkeypatch):
+    def root_repo():
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+        return check["status"], check["detail"]
+
+    assert root_repo()[0] == "OK"
+    git("remote", "add", "origin", "git@github.com:o/r", cwd=project)
+    status, detail = root_repo()
+    assert status == "WARN" and f"`git -C {project} remote remove origin`" in detail
+    git("remote", "remove", "origin", cwd=project)
+    (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
+    status, detail = root_repo()
+    assert status == "WARN" and f"may sync {project / '.git'}" in detail
+    # A repository steward did not make, with no commit or a code checkout's, is not the root's own.
+    shutil.rmtree(project / ".git")
+    git("init", "--quiet", cwd=project)
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    for _ in range(2):
+        status, detail = root_repo()
+        assert (
+            status == "WARN"
+            and "no `steward init` commit" in detail
+            and f"`steward init {project}`" in detail
+        )
+        git("commit", "--quiet", "--allow-empty", "-m", "code", cwd=project)
+    # The working tree of a repository above the root is not one Orca can host the coordinator in.
+    shutil.rmtree(project / ".git")
+    git("init", "--quiet", cwd=tmp_path)
+    git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
+    status, detail = root_repo()
+    assert status == "WARN" and f"`steward init {project}`" in detail
+
+
+@pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])
+def test_doctor_names_the_fix_for_a_root_repository_it_cannot_read(project, monkeypatch, damage):
+    # A damaged .git, or one a Syncthing folder synced in part: git fails on it, or does not take it for one.
+    # A code checkout whose own config asks for Latin-1 log output: git gives its commit text not as UTF-8.
+    if damage == "a missing commit":
+        sha = git("rev-parse", "HEAD", cwd=project)
+        (project / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    elif damage == "no HEAD":
+        (project / ".git" / "HEAD").unlink()
+    else:
+        for name, value in GIT_ENV.items():
+            monkeypatch.setenv(name, value)
+        shutil.rmtree(project / ".git")
+        git("init", "--quiet", cwd=project)
+        git("commit", "--quiet", "--allow-empty", "-m", "résumé", cwd=project)
+        git("config", "i18n.logOutputEncoding", "ISO-8859-1", cwd=project)
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+    assert (
+        check["status"] == "WARN"
+        and f"move {project / '.git'} away, then run `steward init" in check["detail"]
+    )
+
+
+def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
+    project, fake_bin, tmp_path, monkeypatch
+):
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+
+    def orca_project(state):
+        monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / state))
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        (check,) = [check for check in report["checks"] if check["name"] == "orca.project"]
+        return check["status"], check["detail"]
+
+    assert orca_project("orca") == ("OK", f"{project}, registered now")
+    assert orca_project("orca") == ("OK", str(project))
+    shutil.rmtree(project / ".git")  # Orca hosts only a git repository
+    status, detail = orca_project("fresh-orca")
+    assert status == "WARN" and f"`steward init {project}`" in detail
+
+
 def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
     project, fake_bin, tmp_path, monkeypatch
 ):
@@ -123,7 +201,8 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
     )
     app, broken = project / "src" / "app", project / "src" / "broken"
     git("init", "--quiet", str(app), cwd=project)
-    (broken / ".git").mkdir(parents=True)  # a clone that is no git repository, which Orca refuses
+    broken.mkdir(parents=True)
+    (broken / ".git").write_text("not a gitdir\n")  # a clone git cannot read, which Orca refuses
 
     def orca_repos():
         report = doctor.diagnose(str(project), dict(os.environ), project)

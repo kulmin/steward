@@ -88,11 +88,12 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
   `$STEWARD_PROJECT`, walking up to `project.toml`, the git remote looked up in the registered roots'
   `project.toml`).
 - `steward init [<dir>]`: writes a `project.toml` skeleton, `state/log/`, `state/blobs/` and `rules/`, and
-  registers the project; on a directory that already has a `project.toml` it only registers it. It refuses
-  inside a git working tree, because a project root is never a repo (decision 22), and it refuses to write a
-  skeleton in a directory a Syncthing folder syncs (a `.stfolder` marker in the directory or an ancestor,
-  whose `.stignore` does not provably exclude it), so a machine waiting for its first sync never creates a
-  competing `project.toml` (DESIGN §2, install step 5). `install` gains the
+  registers the project; on a directory that already has a `project.toml` it only registers it. It makes the
+  root its own local git repository (decision 22; added for #31), and it refuses a root in a code checkout's
+  working tree or one that is a checkout itself, because a project root holds no code. It refuses to write a skeleton in a directory a
+  Syncthing folder syncs (a `.stfolder` marker in the directory or an ancestor, whose `.stignore` does not
+  provably exclude it), so a machine waiting for its first sync never creates a competing `project.toml`
+  (DESIGN §2, install step 5). `install` gains the
   `steward init ~/Projects/steward` and `steward doctor --project ~/Projects/steward` steps, so a fresh
   clone passes `doctor`. Generating `~/Projects/.stignore` (install step 4) is deferred to phase 4b.
 - `steward doctor [--json]` with environment detection:
@@ -106,8 +107,8 @@ every module's imports and fails on any name outside `sys.stdlib_module_names` a
   Each check prints `OK`, `WARN` or `FAIL`; the exit code is 1 only when a check fails.
 
 **Acceptance criteria:**
-- `steward init` in an empty non-git directory creates the layout and registers it; a second run changes
-  nothing; inside a git working tree it refuses with exit 1; in a directory under a `.stfolder` marker with
+- `steward init` in an empty directory creates the layout and registers it; a second run changes
+  nothing; inside another git working tree it refuses with exit 1; in a directory under a `.stfolder` marker with
   no `project.toml` it refuses with exit 1 and writes nothing.
 - Each resolution source works alone, and the precedence holds when several are present.
 - `doctor --json` has the keys `orca.cli`, `orca.reachable`, `orca.in_terminal`, `agent`, `role`, and

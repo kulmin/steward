@@ -1,11 +1,12 @@
 import json
 import os
-import subprocess
+import shutil
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
+from lanefixtures import GIT_ENV, git
 
-from steward import syncthing
+from steward import doctor, syncthing
 from steward.project import registered
 
 
@@ -22,7 +23,8 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     root = tmp_path / "project"
     root.mkdir()
     assert steward("init", str(root)).returncode == 0
-    assert sorted(str(path.relative_to(root)) for path in root.rglob("*")) == [
+    assert sorted(str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts) == [
+        ".gitignore",
         "project.toml",
         "rules",
         "state",
@@ -30,19 +32,88 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
         "state/log",
     ]
     assert registered(os.environ) == [root]
+    # The local repository Orca hosts the coordinator in: one commit, no remote, only the config tracked.
+    assert git("rev-list", "--count", "HEAD", cwd=root) == "1"
+    assert git("remote", cwd=root) == ""
+    assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml"]
+    rest = ["src/app", "state/log", "memory/MEMORY.md", "local/dumps/prod.sql", "archive/x.md"]
+    assert git("check-ignore", *rest, cwd=root).split() == rest  # an allow-list: all but the config
 
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
     assert snapshot(root, isolated_env / ".config") == before
+    moved = root.rename(tmp_path / "moved")  # the repository moves with its root
+    assert git("rev-parse", "--show-toplevel", cwd=moved) == str(moved)
 
 
-def test_init_refuses_inside_a_git_working_tree(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], check=True)
-    target = tmp_path / "repo" / "sub"
+def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):
+    # A git that kills steward as soon as the root's first commit is made, as an interrupt would.
+    real = shutil.which("git")
+    write_script(
+        fake_bin / "git",
+        f'"{real}" "$@"\nstatus=$?\ncase " $* " in *" commit "*) kill -9 $PPID;; esac\nexit $status',
+    )
+    root = tmp_path / "project"
+    assert steward("init", str(root)).returncode == -9
+    assert not (root / ".git").exists()
+    (fake_bin / "git").unlink()
+    assert steward("init", str(root)).returncode == 0
+    assert git("log", "--format=%s", cwd=root) == "steward init"
+    assert sorted(path.name for path in root.iterdir()) == [
+        ".git",
+        ".gitignore",
+        "project.toml",
+        "rules",
+        "state",
+    ]
+
+
+def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
+    tmp_path, isolated_env, monkeypatch
+):
+    # The machine's git files at their default paths, each with a setting that would change the outcome: hooks
+    # that refuse every commit (a message linter), an output encoding, a remote, an attribute that fails the
+    # add of project.toml and an ignore pattern that drops the rules. And a `GIT_*` variable, as git sets one
+    # in a hook: a GIT_DIR naming another repository.
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for hook in ("pre-commit", "commit-msg"):
+        write_script(hooks / hook, "exit 1")
+    machine = isolated_env / ".config" / "git"
+    machine.mkdir(parents=True)
+    (machine / "config").write_text(
+        f"[core]\n\thooksPath = {hooks}\n[i18n]\n\tlogOutputEncoding = UTF-16\n"
+        '[remote "machine"]\n\turl = git@github.com:o/r\n'
+    )
+    (machine / "attributes").write_text("project.toml working-tree-encoding=UTF-16\n")
+    (machine / "ignore").write_text("*.md\n")
+    git("init", "--quiet", str(tmp_path / "code"), cwd=tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "code" / ".git"))
+    root = tmp_path / "project"
+    (root / "rules").mkdir(parents=True)
+    (root / "rules" / "review.md").write_text("x\n")
+    assert steward("init", str(root)).returncode == 0
+    report = doctor.diagnose(str(root), dict(os.environ), root)
+    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+    assert check["status"] == "OK"
+    assert steward("init", str(root)).returncode == 0
+    assert "rules/review.md" in git("--git-dir", str(root / ".git"), "ls-files", cwd=root).split()
+
+
+@pytest.mark.parametrize("where", ["below a checkout", "a clone", "a new repository"])
+def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
+    repo = tmp_path / "repo"
+    git("init", "--quiet", str(repo), cwd=tmp_path)
+    if where == "a clone":
+        for name, value in GIT_ENV.items():
+            monkeypatch.setenv(name, value)
+        git("commit", "--quiet", "--allow-empty", "-m", "code", cwd=repo)
+        git("remote", "add", "origin", "git@github.com:o/app", cwd=repo)
+    target = repo / "sub" if where == "below a checkout" else repo
     result = steward("init", str(target))
     assert result.returncode == 1
     assert "git working tree" in result.stderr
-    assert not target.exists()
+    assert sorted(path.name for path in repo.iterdir()) == [".git"]
     assert registered(os.environ) == []
 
 
@@ -56,11 +127,24 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert list(root.iterdir()) == []
     assert registered(os.environ) == []
 
-    # The other machine's project.toml arrives by sync; init now only registers it.
+    # The other machine's project.toml arrives by sync; init registers it and adds only the local repository.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
-    assert list(root.iterdir()) == [root / "project.toml"]
+    assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "project.toml"]
+
+
+def test_init_gives_an_existing_root_a_repository_that_tracks_only_its_config(tmp_path):
+    # A second machine's root: the synced files have arrived, the other machine's .gitignore among them.
+    root = tmp_path / "project"
+    for path in ("rules/review.md", "rules/drafts/new.md", "state/log/host/1.jsonl", "src/app/main.py"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("x\n")
+    (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    (root / ".gitignore").write_text("/*\n!/.gitignore\n!/project.toml\n!/rules/\n/rules/drafts/\n")
+    assert steward("init", str(root)).returncode == 0
+    assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml", "rules/review.md"]
+    assert git("status", "--porcelain", cwd=root) == ""  # src/ and state/ are ignored, not merely untracked
 
 
 def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path):
@@ -109,13 +193,13 @@ def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignor
     assert syncthing.synced(tmp_path / "Projects" / "steward") is synced
 
 
-def test_init_registers_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_bin, monkeypatch):
+def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_bin, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
     repos = "".join(f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n\n' for name in ("app", "lib", "docs"))
     (root / "project.toml").write_text(repos)
     for name in ("app", "lib"):  # docs is not cloned on this machine
-        subprocess.run(["git", "init", "-q", str(root / "src" / name)], check=True)
+        git("init", "--quiet", str(root / "src" / name), cwd=root)
     assert steward("init", str(root)).returncode == 0  # Orca does not answer
 
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
@@ -126,4 +210,7 @@ def test_init_registers_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_b
         assert result.returncode == 0, result.stderr
     lines = (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
     calls = [json.loads(line)["argv"] for line in lines]
-    assert [argv[3] for argv in calls if argv[:2] == ["repo", "add"]] == [str(root / "src" / "app")]
+    assert [argv[3] for argv in calls if argv[:2] == ["repo", "add"]] == [
+        str(root),
+        str(root / "src" / "app"),
+    ]

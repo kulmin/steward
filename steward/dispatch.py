@@ -276,11 +276,10 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[str]:
 
 def left(worktree: Path, gitdir: Path | None, cause: str) -> str:
     """A worktree a removal left, as its refusal names it: whether its git link (the launch record's git
-    directory and its `.git`) is whole, so the next retire checks it again, or gone, so only a file nobody may
+    directory and its `.git`) is whole, so what Orca or git names holds it, or gone, so only a file nobody may
     delete holds it, and what clears it."""
     if gitdir is not None and gitdir.is_dir() and (worktree / ".git").exists():
-        clear = "clear that, then retire the lane, which checks it again"
-        return f"the worktree {worktree}, its git link whole: {cause}; {clear}"
+        return f"the worktree {worktree}, its git link whole: {cause}; clear that, then retire the lane"
     link = "its git link gone" if gitdir is not None else "no git directory on record"
     return f"the worktree {worktree}, {link}: {cause}; make what is left deletable, then retire the lane"
 

@@ -419,7 +419,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
     whole = f"{named}worktree {worktree}, its git link whole: Orca's `worktree rm` failed"
     assert result.returncode == 1 and whole in result.stderr
-    assert "clear that, then retire the lane, which checks it again" in result.stderr
+    assert f"{whole} (" in result.stderr and "; clear that, then retire the lane\n" in result.stderr
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")

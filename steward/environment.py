@@ -22,9 +22,9 @@ def agent(environ: Mapping[str, str]) -> str:
 def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str | None, str]:
     """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
     write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
-    lane is `$STEWARD_LANE`, else the one whose recorded worktree holds the cwd (`lanes.at`); plain worktrees
-    are under the root, so that lookup comes before the root's. Inherited `ORCA_*` variables alone never make
-    a lane."""
+    lane is `$STEWARD_LANE`, else the one whose recorded worktree holds the cwd (`lanes.at`); every lane's
+    worktree is under the root, so that lookup comes before the root's. Inherited `ORCA_*` variables alone
+    never make a lane."""
     if environ.get("STEWARD_LANE"):
         return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
     lane = lanes.at(root, cwd, environ) if root else None

@@ -339,19 +339,30 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   lanes` never takes the lane its owner stopped for dead. Such a removal takes the tree's git directory, and
   may leave its `.git` (git deletes the tree up to the first entry it cannot delete), so it has no branch to
   detach and Orca lists it no more: a later retire removes it with git alone, and does not check again a tree
-  an earlier retire found clean and pushed before its removal took that link (`removing` on the launch
-  record); one the removal left whole is checked again. Each refusal names every tree left, whether its git
-  link is whole (the owner clears what Orca or git names, then retires the lane) or gone (or never recorded:
-  the owner makes what is left deletable, then retires the lane).
+  an earlier retire found clean and pushed before its removal took that link, or a refused start's removal
+  took before any agent ran there (`removing` on the launch record, which a removal that leaves the link whole
+  clears); one a removal left whole is checked again, launched or not, so work its owner added since is kept,
+  and one whose link went any other way is refused, as git cannot check it. Each refusal names every tree
+  left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or
+  gone (or never recorded: the owner makes what is left deletable, then retires the lane).
   No git steward runs looks above the directory it names (`GIT_CEILING_DIRECTORIES`), so none reaches the
   root's repository from such a tree. A start killed
   before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither
-  `lane.started` nor a retirement as unfinished starts, for `lane retire`. A worktree is removed only when no
-  agent was ever launched in it, or when it is clean and pushed. The backend sets `launched` on the launch
+  `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
+  worktree it made unchecked only while no agent was ever launched there, since only its setup wrote there;
+  `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not.
+  Work is what steward did not leave there: a refused start whose removal left its tree whole records that
+  tree's HEAD, its index and submodules' commits as `git status` shows them, and every entry's path, mode and
+  content, ignored or not (`left_as`), and a tree that still matches holds only its checkout and what its
+  setup wrote, so retire removes it unchecked; anything added, changed, deleted, staged or committed there
+  since is checked, by the one rule every tree has: uncommitted changes, ignored files aside, and commits no
+  remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`). Nothing forces past those checks: the only
+  way to remove a tree that holds work is the owner's own, to commit and push that work or discard it, then
+  retire the lane, as the refusal says. The backend sets `launched` on the launch
   record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
-  worktree and names it, and `lane retire` runs the owner's checks for uncommitted or unpushed work; with
+  worktree and names it, for `lane retire` and its checks; with
   neither a supervisor nor a dispatch on record (the start was cut off in the launch, its record failed, or no
   answer named the dispatch), it refuses until the owner stopped that agent and says so (`--agent-stopped`).
   `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca answers with its dispatch
@@ -432,12 +443,14 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 - **Owner-side actions read only the launch record.** A Codex lane may write the log, the cache and the
   blobs, so no action steward takes as the owner gets its target from a lane's events. `lane start` writes
   the lane's launch record beside the lock (`<lane>.launch.json`, machine-local, outside every sandbox's
-  writable roots): backend, agent, kind, repo, branch and `launched` before it makes anything; then the
-  worktree and, as git makes it, its git directory; then model, effort, argv, brief and session.
+  writable roots): backend, agent, kind, repo, branch, `checked_out` and `launched` before it makes
+  anything; then the worktree and, as git makes it, its git directory; then model, effort, argv, brief and
+  session.
   The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
-  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, and `lane retire`
-  the head it began removing the worktree at (`removing`) and that it retired. What runs and where, what is
+  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch and what
+  its removal left (`left_as`), a failed start and `lane retire` the head they began removing the worktree
+  at (`removing`), and `lane retire` that it retired. What runs and where, what is
   stopped (the supervisor, only while its start time and command line still match), which dispatch is
   messaged, judged and stopped, which worktree and repo are checked and removed, which session is resumed,
   and which lane a mailbox message or dispatch id names all come from it. The log says the same, but a lane's

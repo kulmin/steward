@@ -4,10 +4,13 @@ import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import orca_lab, plain_lab
 
+from steward import orca
+
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
-    """Point HOME and XDG_* at a temporary directory and drop inherited steward, Orca and agent variables."""
+    """Point HOME and XDG_* at a temporary directory and drop inherited steward, Orca, agent and
+    multiplexer variables."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -21,7 +24,8 @@ def isolated_env(tmp_path, monkeypatch):
     for name in list(os.environ):
         if name.startswith(("STEWARD_", "ORCA_", "CLAUDE", "CODEX_")):
             monkeypatch.delenv(name)
-    monkeypatch.delenv("PYTHON_COLORS", raising=False)
+    for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_COLOR", "1")
     return home
 

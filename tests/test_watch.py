@@ -840,6 +840,24 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     assert nudged == [("heartbeat", False), ("worker_done", False)]
 
 
+@pytest.mark.parametrize(
+    "variables", [{}, {"TMUX": "/tmp/tmux-1/default,1,0"}], ids=["orca-terminal", "tmux"]
+)
+def test_the_inbox_pull_reads_orca_wherever_the_orca_variables_are_set(orca, variables):
+    # The pull keeps its choice from before #50 (a tmux started from the coordinator's Orca terminal still
+    # pulls Orca's mailbox) until #55 decides which mailbox a pull may read: here a message only Orca holds.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
+    drain = steward("inbox", "drain", cwd=lab.root, env=variables)
+    assert drain.returncode == 0, drain.stderr
+    assert re.fullmatch(
+        rf"DELIVERY d_\w+ 1 worker_done\n  {lane} worker_done succeeded: found it\n", drain.stdout
+    )
+    assert acknowledged(lab)
+
+
 def test_the_orca_inbox_watcher_delivers_a_replayed_report_its_lane_logged_at_once(orca, watching):
     # A lane on this host logs its own `lane.done`, and an earlier pull (a killed watcher's orphaned CLI, say)
     # took its batch unlogged, so Orca replays it: the log still holds an entry no delivery holds, which the

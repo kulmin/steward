@@ -45,6 +45,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("git", "OK" if git else "FAIL", git or "git is not on PATH")
 
     project = config = lane = None
+    worktrees: dict[str, Path] = {}
     try:
         resolution = resolve(flag, environ, cwd)
         project = {"root": str(resolution.root), "source": resolution.source}
@@ -53,19 +54,25 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for key in config.unknown_keys:
             check("project", "WARN", f"project.toml: unknown key {key}")
         with contextlib.suppress(OSError, sqlite3.Error):  # an unreadable cache only hides the lane
+            worktrees = lanes.worktrees(resolution.root, environ)
             lane = lanes.at(resolution.root, cwd, environ)
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 
-    chosen, reason = environment.backend(config.backend if config else "auto", environ)
+    role, why = environment.role(environ, cwd, config.root if config else None, lane)
+    # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
+    at = config.root if config else None
+    if role == "lane":
+        at = worktrees.get(environ.get("STEWARD_LANE") or lane)
+    chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
     needs_orca = chosen == "orca"
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
-    in_terminal = orca.in_terminal(environ)
+    in_terminal, terminal = orca.in_terminal(environ, at)
     check("orca.cli", "FAIL" if needs_orca and not cli else "OK", cli or "not found")
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
-    check("orca.in_terminal", "OK", "yes" if in_terminal else "no")
+    check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} ({terminal})")
     if reachable:
         status, detail = _contract(workers, environ if in_terminal else None)
         check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
@@ -73,7 +80,6 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
-    role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
     if config and git:
         check("root.repo", *_root_repo(config.root))

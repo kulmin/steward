@@ -452,7 +452,7 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
-@pytest.mark.parametrize("record", ["gitdir", "no gitdir"])
+@pytest.mark.parametrize("record", ["gitdir", "no gitdir", "launched"])
 def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once_cleared(
     lab, monkeypatch, record
 ):
@@ -460,20 +460,39 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
     # removal leaves the tree without its `.git` and its git directory. A retire runs no git there, which
     # would find the project root's repository, and once the owner clears the directory a retire removes it,
     # whether the launch record names the tree's git directory or, as a start cut off then had it, none.
-    lab.configure(setup="mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d && exit 4")
-    monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")
+    # A launched lane's retire found it clean and pushed, and its removal took the git directory but left
+    # `.git` (the tree's own top level is read-only too, whatever order git deletes in): a later retire
+    # checks it no more, as git no longer can.
+    made = "mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d"
     on = git("symbolic-ref", "HEAD", cwd=lab.root)
-    result = lab.start("--kind", "author", "--branch", "steward/fix-it")
-    lane = lab.events()[0]["subject"].removeprefix("lane:")
-    worktree = dispatch.worktrees_dir(lab.root) / lane
-    assert result.returncode == 1 and f"left for `steward lane retire {lane}`: the worktree" in result.stderr
-    if record == "no gitdir":
-        lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+    if record == "launched":
+        lab.configure(setup=f"{made} && chmod 555 .")
+        with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("ro/\n")  # as a repo ignores its setup's output
+        lab.set_behaviour("exec sleep 60")
+        lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+        launch = lanes.owned(lab.root, lane, os.environ)
+        worktree = Path(launch["worktree"])
+        result = steward("lane", "retire", lane, cwd=lab.root)
+        assert result.returncode == 1 and f"worktree {worktree}, which Orca keeps" in result.stderr
+        assert (worktree / ".git").exists() and not Path(launch["gitdir"]).exists()
+    else:
+        lab.configure(setup=f"{made} && exit 4")
+        monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")
+        result = lab.start("--kind", "author", "--branch", "steward/fix-it")
+        lane = lab.events()[0]["subject"].removeprefix("lane:")
+        worktree = dispatch.worktrees_dir(lab.root) / lane
+        assert (
+            result.returncode == 1 and f"left for `steward lane retire {lane}`: the worktree" in result.stderr
+        )
+        if record == "no gitdir":
+            lanes.update_record(lab.root, lane, os.environ, gitdir=None)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 1 and f"could not remove the worktree {worktree}" in retired.stderr
     assert git("symbolic-ref", "HEAD", cwd=lab.root) == on
 
-    (worktree / "ro" / "d").chmod(0o755)
+    for cleared in (worktree, worktree / "ro" / "d"):
+        cleared.chmod(0o755)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"

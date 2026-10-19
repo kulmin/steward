@@ -322,10 +322,11 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   cannot delete stays too: the refusal names what is left (`left` on its event), and a plain `lane retire`,
   which the launch record lets act even on a start refused before `lane.started`, removes it once Orca or git
   lets go; a retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch
-  lanes` never takes the lane its owner stopped for dead. Such a removal leaves the tree with neither its
-  `.git` nor its git directory, so it has no branch to detach and Orca lists it no more: a later retire
-  removes it with git alone, and does not check again a tree an earlier retire found clean and pushed before
-  its removal took that link (`removing` on the launch record); one the removal left whole is checked again.
+  lanes` never takes the lane its owner stopped for dead. Such a removal takes the tree's git directory, and
+  may leave its `.git` (git deletes the tree up to the first entry it cannot delete), so it has no branch to
+  detach and Orca lists it no more: a later retire removes it with git alone, and does not check again a tree
+  an earlier retire found clean and pushed before its removal took that link (`removing` on the launch
+  record); one the removal left whole is checked again.
   No git steward runs looks above the directory it names (`GIT_CEILING_DIRECTORIES`), so none reaches the
   root's repository from such a tree. A start killed
   before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither

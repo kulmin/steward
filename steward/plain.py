@@ -396,6 +396,7 @@ def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) 
     try:
         scrub.check(error)  # before the cut, which could leave a secret too short for its pattern
         error = error[:ERROR_CHARS]
+        scrub.check(error)  # and after it, which could end a run where a pattern's right guard then holds
     except scrub.SecretError as refused:  # the exit is still recorded, without the secret
         error = str(refused)
     return child.wait(), error or None

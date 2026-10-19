@@ -300,14 +300,23 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
     assert exited["code"] == 1 and "did not act on its unread messages" in exited["reason"]
 
 
-def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
-    # The token straddles the error's cut, which would leave a prefix too short for the scrubber's pattern.
-    secret = "ghp_" + "A1b2" * 9
-    lab.set_behaviour(f"printf '%0{plain.ERROR_CHARS - 20}d {secret}\\n' 0; exit 1")
+@pytest.mark.parametrize(
+    ("pattern", "secret", "kept"),
+    [
+        # The cut splits the token, leaving a prefix too short for its pattern.
+        ("GitHub token", "ghp_" + "A1b2" * 9, 19),
+        # The cut makes the match: AKIA and 20 fails the pattern's right guard, AKIA and 16 holds it.
+        ("AWS access key id", "AKIAABCDEFGHIJKLMNOPQRST", 20),
+    ],
+    ids=["cut-splits", "cut-makes"],
+)
+def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pattern, secret, kept):
+    # The error's cut keeps the first `kept` characters of the secret.
+    lab.set_behaviour(f"printf '%0{plain.ERROR_CHARS - 1 - kept}d {secret}\\n' 0; exit 1")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
-    assert "GitHub token" in exited["error"] and "ghp_" not in exited["error"]
+    assert pattern in exited["error"] and secret[:4] not in exited["error"]
     assert lab.status(lane) == "exited"
 
 

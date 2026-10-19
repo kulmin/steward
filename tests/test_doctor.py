@@ -224,8 +224,9 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
     [
         ({"run": {"id": "run_1"}}, "OK", "run_1 bound"),
         ({"run": None}, "OK", "`lane start` creates and binds one"),
-        ({}, "FAIL", "result.run is missing"),  # never read as unbound, which would create a Run every start
-        (None, "FAIL", "stable_pane_required"),
+        # Never read as unbound, which would create a Run every start; nor fixed by binding one.
+        ({}, "FAIL", "result.run is missing: this Orca answers in a shape steward does not read"),
+        (None, "FAIL", "stable_pane_required: The caller has no stable pane.; `lane start` refuses too: run"),
     ],
     ids=["bound", "unbound", "malformed", "refused"],
 )
@@ -241,3 +242,4 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
     assert checked["status"] == status and detail in checked["detail"]
+    assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run

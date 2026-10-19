@@ -147,14 +147,20 @@ def _orca_repo(path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]
 
 
 def _orca_run(environ: dict[str, str]) -> tuple[str, str]:
-    """The coordinator's Run, which `lane start` reads the same way and creates and binds when none is."""
+    """The coordinator's Run, which `lane start` reads the same way and creates and binds when none is. No
+    failure to read it is fixed by binding one (`run-create` would rebind a bound one), so each names its own
+    fix."""
     try:
         run = orca.current_run(environ)
-    except orca.OrcaError as error:
+    except orca.ContractError as error:
         return "FAIL", (
-            f"{error}; until it answers, `lane start` refuses: run steward from the coordinator's Orca "
-            "terminal, or bind a Run there (`orca-ide orchestration run-create` or `run-use`)"
+            f"{error}: this Orca answers in a shape steward does not read (it reads orca-ide 1.4.223's), so "
+            "`lane start` refuses too; run that orca-ide, or a steward that reads this one"
         )
+    except orca.Unanswered as error:
+        return "FAIL", f"{error}; until Orca answers, `lane start` refuses too"
+    except orca.OrcaError as error:  # Orca refused to name the caller's Run, as for any other terminal
+        return "FAIL", f"{error}; `lane start` refuses too: run steward from the coordinator's Orca terminal"
     return "OK", f"{run} bound" if run else "no Run bound yet; `lane start` creates and binds one"
 
 

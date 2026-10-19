@@ -201,7 +201,10 @@ to a host, not a project. Everything that changes over time is an event (§3).
   registered (`orca-ide repo add --path`), as `steward init` and `lane start` do, and one Orca refuses warns.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
-  when Orca refuses to say, as `lane start` then refuses too, naming how to bind one by hand.
+  when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
+  `run-create` would rebind a bound one), so each names its own fix: run steward from the coordinator's
+  terminal when Orca refuses, wait for an Orca that does not answer, and for an answer steward cannot read,
+  the contract error it is (the orca-ide release steward reads, or a steward that reads this one).
 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
 Orca fails only when the chosen backend is Orca; an unknown role, a `project.toml` key this version does

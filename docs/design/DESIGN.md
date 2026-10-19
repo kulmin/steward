@@ -338,18 +338,24 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   may leave its `.git` (git deletes the tree up to the first entry it cannot delete), so it has no branch to
   detach and Orca lists it no more: a later retire removes it with git alone, and does not check again a tree
   an earlier retire found clean and pushed before its removal took that link (`removing` on the launch
-  record); one the removal left whole is checked again. Each refusal names every tree left, whether its git
-  link is whole (the owner clears what Orca or git names, then retires the lane) or gone (or never recorded:
-  the owner makes what is left deletable, then retires the lane).
+  record), or a refused start's removal took before any agent ran there; one a removal left whole is checked
+  again, launched or not, so work its owner added since is kept. Each refusal names every tree left, whether
+  its git link is whole (the owner clears what Orca or git names, then retires the lane) or gone (or never
+  recorded: the owner makes what is left deletable, then retires the lane).
   No git steward runs looks above the directory it names (`GIT_CEILING_DIRECTORIES`), so none reaches the
   root's repository from such a tree. A start killed
   before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither
-  `lane.started` nor a retirement as unfinished starts, for `lane retire`. A worktree is removed only when no
-  agent was ever launched in it, or when it is clean and pushed. The backend sets `launched` on the launch
+  `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
+  worktree it made unchecked only while no agent was ever launched there, since only its setup wrote there;
+  `lane retire` removes a worktree only once the owner's checks find it clean and pushed (whatever its
+  branch holds counts as pushed while no agent was launched, as a resume's checkout of a stopped lane's
+  unpushed tip), launched or not. Nothing forces past those checks: the only way to remove a tree that holds
+  work is the owner's own, to commit and push that work or discard it, then retire the lane, as the refusal
+  says. The backend sets `launched` on the launch
   record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
-  worktree and names it, and `lane retire` runs the owner's checks for uncommitted or unpushed work; with
+  worktree and names it, for `lane retire` and its checks; with
   neither a supervisor nor a dispatch on record (the start was cut off in the launch, its record failed, or no
   answer named the dispatch), it refuses until the owner stopped that agent and says so (`--agent-stopped`).
   `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca answers with its dispatch

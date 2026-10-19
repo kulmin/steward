@@ -143,12 +143,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "retire",
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
-        "changes or unpushed commits is kept and the lane is stopped (exit 1); otherwise the worktree is "
-        "removed and the lane retired. A lane whose start may have launched an agent that nothing on record "
-        "here names is refused, and one whose worker's terminal Orca kept with none on record here is "
-        "stopped, until you stop that agent yourself and pass --agent-stopped. A lane with no launch record "
-        "on this host (started elsewhere, or by an older steward) is refused: steward never acts on a lane "
-        "from its events alone. Stop its agent and remove its worktree yourself, then pass --by-hand.",
+        "changes or unpushed commits is kept, launched or not, and the lane is stopped (exit 1) until you "
+        "push or discard that work; otherwise the worktree is removed and the lane retired. A lane whose "
+        "start may have launched an agent that nothing on record here names is refused, and one whose "
+        "worker's terminal Orca kept with none on record here is stopped, until you stop that agent "
+        "yourself and pass --agent-stopped. A lane with no launch record on this host (started elsewhere, "
+        "or by an older steward) is refused: steward never acts on a lane from its events alone. Stop its "
+        "agent and remove its worktree yourself, then pass --by-hand.",
     )
     retire.add_argument("lane", help=LANE_HELP)
     retire.add_argument(
@@ -625,31 +626,37 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         if launch.get("retired"):
             print(f"{lane} is already retired")
             return 0
-        # Only a tree an agent may have run in holds a lane's work: a start refused before that left none. An
-        # older steward's record has no `launched`, and wrote it only for a start that reached its launch.
-        launched = launch.get("launched", True)
         kept = _stop(backend, lane, launch, args.agent_stopped)
         reasons, head = [kept] if kept else [], None
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
-        if not reasons and launched and worktree is not None and worktree.exists():
-            gitdir = Path(launch["gitdir"])
-            if launch.get("removing") and not (gitdir.is_dir() and (worktree / ".git").exists()):
-                # An earlier retire found the tree clean and pushed at that head, its agent stopped, and its
-                # removal took the tree's git link: what is left holds none of the lane's work, and git can
-                # no longer check it. A tree the removal left whole is checked again.
-                head = launch["removing"]
+        if not reasons and worktree is not None and worktree.exists():
+            gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
+            whole = gitdir is not None and gitdir.is_dir() and (worktree / ".git").exists()
+            # A removal took the tree's git link, so git can no longer check what is left: an earlier
+            # retire's, which found it clean and pushed at that head, its agent stopped, or a refused start's,
+            # before any agent ran there (an older steward's record has no `launched`, and wrote it only for a
+            # start that reached its launch). A tree a removal left whole is checked, launched or not, so work
+            # its owner added since is kept (#70).
+            if not whole and (launch.get("removing") or not launch.get("launched", True)):
+                head = launch.get("removing")
             else:
+                work = []
                 try:
                     # Not into submodules: a submodule's git runs with its own config, which the lane wrote.
                     if dispatch.lane_git(
                         gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"
                     ):
-                        reasons.append("the worktree has uncommitted changes")
+                        work.append("uncommitted changes")
                     unpushed = dispatch.lane_git(
                         gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)
                     )
                     if unpushed != "0":
-                        reasons.append(f"{unpushed} commits are not pushed")
+                        work.append(f"{unpushed} commits not pushed")
+                    if work:
+                        reasons.append(
+                            f"the worktree {worktree} holds work ({', '.join(work)}); commit and push it, or "
+                            "discard it yourself, then retire the lane"
+                        )
                     head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
                 except Refused as error:
                     reasons.append(str(error))

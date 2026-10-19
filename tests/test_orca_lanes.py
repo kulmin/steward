@@ -401,7 +401,9 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # Orca refuses `worktree rm`, and the worktree stays whole. The refusal (in setup, before lane.started)
     # or the retire names it, the lane waits, stopped if its worker was, and once Orca lets go a plain
     # `lane retire` removes it, and a start on the same branch again reuses the branch it kept.
-    lab.configure(setup="" if removal == "retire" else "touch built; exit 4")  # what setup left is no work
+    lab.configure(setup="" if removal == "retire" else "touch built; exit 4")
+    with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
+        exclude.write("built\n")  # as a repo ignores its setup's output, which is no work
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     lab.set_behaviour("exec sleep 60")
     if removal == "retire":
@@ -423,16 +425,39 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
-    if removal == "retire":  # the tree Orca kept whole is checked again, so work added since is kept
-        (worktree / "notes").write_text("the owner's\n")
-        again = steward("lane", "retire", lane, cwd=lab.root)
-        assert again.returncode == 1 and "uncommitted changes" in again.stderr and worktree.is_dir()
-        (worktree / "notes").unlink()
+    # The tree Orca kept whole is checked, launched or not, so work the owner added since is kept (#70).
+    (worktree / "notes").write_text("the owner's\n")
+    again = steward("lane", "retire", lane, cwd=lab.root)
+    held = f"not retired: the worktree {worktree} holds work (uncommitted changes); "
+    assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
+    (worktree / "notes").unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
     lab.configure()
     lab.started("--kind", "author", "--branch", "steward/fix-it")
+
+
+def test_a_refused_resume_orca_keeps_retires_though_its_branch_holds_commits_no_remote_has(lab, monkeypatch):
+    # A resume checks out the stopped lane's tip, whose commits no remote has but its branch holds. Refused
+    # in setup, with Orca keeping its tree, it holds only that checkout, so a retire removes it (#70).
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m "not pushed"
+        steward lane done --outcome succeeded --body paused
+        """
+    )
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    lab.configure(setup="exit 4")
+    monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
+    assert lab.start("--kind", "author", "--pr", "7", "--resume", paused).returncode == 1
+    (lane,) = [e["subject"].removeprefix("lane:") for e in lab.events() if e["kind"] == "lane.setup_failed"]
+    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

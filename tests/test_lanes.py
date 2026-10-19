@@ -223,7 +223,8 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
     # A lane's scratch demo whose fake agent inherits the owner's STEWARD_PROJECT names a lane that is not
     # the project's, or a lane retired there: neither writes to the project. Which lanes are the project's
     # live ones rests on the launch records alone, so a lane.started the log holds makes none. A lane
-    # supervises only itself, and the coordinator any lane of its project, but never a retired one.
+    # supervises only itself, and only the coordinator any lane of its project, but never a retired one: role
+    # unknown, which an Orca lane outside its worktree is too, is no coordinator.
     lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
     lanes.write_record(
         lab.root, "lane_01R", os.environ, {"backend": "plain", "kind": "author", "retired": True}
@@ -238,12 +239,15 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
         for lane, status in [("lane_01FOREIGN", "no lane"), ("lane_01R", "retired")]
     ]
     if command == ["lane", "supervise"]:
+        only = f"a lane supervises only itself, and only the coordinator of {lab.root} another lane; the role"
         rows += [
-            (lab.lane_env("lane_01A"), scratch, "lane_01B", "lane_01A supervises only itself, never"),
+            (lab.lane_env("lane_01A"), scratch, "lane_01B", f"{only} here is lane (STEWARD_LANE=lane_01A)"),
             ({}, lab.root, "lane_01R", f"lane_01R is retired in {lab.root}"),
+            ({}, scratch, "lane_01B", f"{only} here is unknown"),
+            ({}, scratch, "", f"{only} here is unknown"),
         ]
-    for env, cwd, lane, says in rows:
-        argv = [*command, lane] if command == ["lane", "supervise"] else command
+    for env, cwd, lane, says in rows:  # the lanes' STEWARD_PROJECT names the same root as --project
+        argv = [*command, lane, "--project", str(lab.root)] if command == ["lane", "supervise"] else command
         result = steward(*argv, cwd=cwd, env=env, timeout=10)
         assert result.returncode == 1
         assert f"refused: {says}" in result.stderr, result.stderr

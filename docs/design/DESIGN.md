@@ -217,7 +217,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
   environment) write only as a lane of the project that is not retired: the lane this rule names, or
   `lane supervise`'s argument, must have a launch record on this host that is not retired, never a lane only
   the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT` never writes to it.
-  A lane supervises only itself; the coordinator may supervise any lane of its project.
+  A lane supervises only itself, and only the coordinator another lane of its project: role unknown is no
+  coordinator for this, as for a write.
   Commands that only read (`doctor`, `now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`,
   `cache rebuild`; the cache is host-local and derived) stay open to every role, with `--project` from
   anywhere. So a lane whose environment still names its project, wherever its cwd is, never writes to it but

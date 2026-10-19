@@ -38,8 +38,8 @@ class Command:
     `access` says who runs it, one per action for a command with actions: READ anyone, since it writes
     nothing to the project (the cache it refreshes is host-local and derived); WRITE only the project's
     coordinator; LANE anyone, but a caller that names a lane (`$STEWARD_LANE`, or `lane supervise`'s argument)
-    only as a lane of the project that is not retired, and a lane supervises only itself. `configure` must not
-    add a global option such as `--project`: every subparser already has them.
+    only as a lane of the project that is not retired, and only the coordinator supervises another lane.
+    `configure` must not add a global option such as `--project`: every subparser already has them.
     """
 
     name: str
@@ -149,9 +149,12 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
     args.project = str(root)  # resolved once: the command acts on this root
     role, lane, why = environment.role(environ, cwd, root)
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
-        if name == "lane supervise":  # a lane supervises only itself, the coordinator any lane of its project
-            if lane is not None and lane != args.lane:
-                return f"refused: {lane} supervises only itself, never {args.lane}. {SCRATCH}"
+        if name == "lane supervise":  # role unknown may be an Orca lane outside its worktree: no coordinator
+            if role != "coordinator" and lane != args.lane:
+                return (
+                    f"refused: a lane supervises only itself, and only the coordinator of {root} another "
+                    f"lane; the role here is {role} ({why}). {SCRATCH}"
+                )
             lane = args.lane
         launch = lanes.record(root, lane, environ) if lane else None
         if not lane or (launch is not None and not launch.get("retired")):

@@ -26,6 +26,11 @@ SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # coordinator's).
 SCRUBBED_PREFIXES = ("ORCA_",)
 SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
+# And no git they run starts git's detached `git maintenance run --auto` (after a commit, fetch or merge),
+# which could still be writing into the lane's .git when `lane retire`, or the removal after a failed setup,
+# deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
+# GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
+NO_MAINTENANCE = "'maintenance.auto'='false'"
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
@@ -104,12 +109,15 @@ class DispatchBackend(abc.ABC):
         backend has no record of (`lane retire --agent-stopped`)."""
 
 
-def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
-    return {
+def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """What the agent and `setup` run with: `environ` scrubbed, with git's detached maintenance off."""
+    env = {
         name: value
         for name, value in environ.items()
         if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES
     }
+    env["GIT_CONFIG_PARAMETERS"] = " ".join(filter(None, [env.get("GIT_CONFIG_PARAMETERS"), NO_MAINTENANCE]))
+    return env
 
 
 def worktrees_dir(root: Path) -> Path:
@@ -340,13 +348,13 @@ def write_mcp_config(worktree: Path) -> Path:
 
 
 def run_setup(repo: Repo, worktree: Path, environ: Mapping[str, str]) -> tuple[int, bytes]:
-    """Run the repo's `setup` in the new worktree, with the agent's scrubbed environment."""
+    """Run the repo's `setup` in the new worktree, with the agent's environment (`lane_env`)."""
     if not repo.setup:
         return 0, b""
     result = subprocess.run(
         ["sh", "-c", repo.setup],
         cwd=worktree,
-        env=scrubbed(environ),
+        env=lane_env(environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -1,3 +1,5 @@
+import argparse
+import dataclasses
 import subprocess
 
 import pytest
@@ -26,16 +28,15 @@ def test_bad_subcommand_exits_2_with_usage_on_stderr(args):
 
 @pytest.fixture
 def frobnicate(monkeypatch):
-    """Register one subcommand that records its arguments and exits 7."""
+    """Register one subcommand that writes nothing, records its arguments and exits 7."""
     seen = []
 
     def run(args):
         seen.append(args)
         return 7
 
-    monkeypatch.setattr(
-        cli, "COMMANDS", [cli.Command("frobnicate", "frobnicate the project", lambda p: None, run)]
-    )
+    command = cli.Command("frobnicate", "frobnicate the project", lambda p: None, run, cli.READ)
+    monkeypatch.setattr(cli, "COMMANDS", [command])
     return seen
 
 
@@ -60,19 +61,45 @@ def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
 
 
 @pytest.mark.parametrize(
-    "script",
+    ("script", "says"),
     [
-        'cd gone && rmdir "$PWD" && exec "$0" pin x',
-        'ln -s loop loop && exec "$0" pin x --project loop',
-        "git init -q && git config remote.origin.url \"$(printf 'https://github.com/a/b\\377')\" && "
-        'exec "$0" pin x',
+        ('cd gone && rmdir "$PWD" && exec "$0" pin x', "the cwd no longer exists"),
+        ('ln -s loop loop && exec "$0" pin x --project loop', "loop"),
+        (
+            "git init -q && git config remote.origin.url \"$(printf 'https://github.com/a/b\\377')\" && "
+            'exec "$0" pin x',
+            "utf-8",
+        ),
     ],
     ids=["deleted cwd", "symlink loop", "non-UTF-8 origin URL"],
 )
-def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script):
+def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script, says):
     (tmp_path / "gone").mkdir()
     result = subprocess.run(
         ["sh", "-c", script, CHECKOUT / "bin" / "steward"], cwd=tmp_path, capture_output=True, text=True
     )
     assert result.returncode == 1
     assert result.stderr.startswith("steward pin: ") and result.stderr.count("\n") == 1, result.stderr
+    assert says in result.stderr
+
+
+def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, monkeypatch, capsys):
+    def unresolvable(*args):
+        raise RuntimeError()
+
+    monkeypatch.setattr(cli, "COMMANDS", [dataclasses.replace(cli.COMMANDS[0], access=cli.WRITE)])
+    monkeypatch.setattr(cli, "resolve", unresolvable)
+    assert cli.main(["frobnicate"]) == 1
+    assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate: \n"
+
+
+def test_every_command_and_action_declares_who_runs_it():
+    for command in cli.COMMANDS:
+        parser = argparse.ArgumentParser()
+        command.configure(parser)
+        subparsers = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+        if subparsers:
+            assert command.access.keys() == subparsers[0].choices.keys(), command.name
+            assert set(command.access.values()) <= {cli.READ, cli.WRITE, cli.LANE}, command.name
+        else:
+            assert command.access in (cli.READ, cli.WRITE, cli.LANE), command.name

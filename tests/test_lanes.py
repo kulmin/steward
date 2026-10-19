@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import json
 import os
 import select
@@ -8,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from helpers import skill, steward
+from helpers import CHECKOUT, skill, steward
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanes, plain, process, watch
@@ -133,45 +134,111 @@ WRITES = [
     ["blob", "put"],
     ["watch", "inbox"],
 ]
-READS = [["now"], ["lane", "list"], ["lane", "show", "lane_01X"], ["expect", "list"]]
+SEED = b"a blob a lane reads"
+READS = [
+    ["now"],
+    ["log"],
+    ["view", "--port", "0"],
+    ["lane", "list"],
+    ["lane", "show", "lane_01X"],
+    ["expect", "list"],
+    ["blob", "cat", f"blob:{hashlib.sha256(SEED).hexdigest()}"],
+    ["cache", "rebuild"],
+]
+
+
+def tree(lab):
+    """Every path under the lab and each file's bytes, but the host-local, derived cache a read refreshes."""
+    caches = cache.path(lab.root, os.environ).parents[1]
+    paths = [path for path in lab.tmp.rglob("*") if not path.is_relative_to(caches)]
+    return {path: path.read_bytes() if path.is_file() else None for path in paths}
 
 
 @pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
-    # root, and an Orca worker names the project from outside its root: none may write to the project, and
+    # root, and a coordinator names the project from outside its root: none may write to the project, and
     # each may read it. The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
-    caches = cache.path(lab.root, os.environ).parent  # host-local and derived, so a read may refresh them
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
     lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
-
-    def tree():
-        return {
-            path: path.read_bytes() for path in lab.tmp.rglob("*") if path.is_file() and path.parent != caches
-        }
-
-    before = tree()
+    blobs.put(lab.root, SEED)
+    before = tree(lab)
     lane = lab.lane_env("lane_01X")
     for cwd, flag, env in [
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
     ]:
+        if command[0] == "view":  # it serves until stopped, once it prints its URL
+            with subprocess.Popen(
+                [CHECKOUT / "bin" / "steward", *command, *flag],
+                cwd=cwd,
+                env={**os.environ, **env},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as served:
+                url = served.stdout.readline()
+                served.kill()
+                assert url.startswith("http://127.0.0.1:"), served.stderr.read()
+            continue
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:
             assert result.returncode == 1
-            assert (
-                "refused: this command writes to the project" in result.stderr and "env -i" in result.stderr
-            )
+            assert f"refused: this command writes to {lab.root}" in result.stderr
+            hint = "env -i" if env else f"Run it from inside {lab.root}."
+            assert hint in result.stderr, result.stderr
         else:  # `lane show` of a lane the lab lacks fails, but on its own error
             assert "refused" not in result.stderr, result.stderr
             assert result.returncode == 0 or (
                 command[:2] == ["lane", "show"] and "no lane" in result.stderr
             ), result.stderr
             assert command != ["now"] or "lane_01X  author  -" in result.stdout
-    assert tree() == before
+            assert command[:2] != ["blob", "cat"] or result.stdout == SEED.decode()
+    assert tree(lab) == before
+
+
+LANE_COMMANDS = [
+    ["lane", "done", "--outcome", "succeeded", "--body", "did it"],
+    ["lane", "ask", "--question", "Which way?", "--wait", "0"],
+    ["lane", "heartbeat", "--phase", "demo"],
+    ["lane", "escalate", "--body", "need a token"],
+    ["lane", "check"],
+    ["lane", "supervise"],
+    ["note", "a demo's note"],
+]
+
+
+@pytest.mark.parametrize("command", LANE_COMMANDS, ids=" ".join)
+def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
+    # A lane's scratch demo whose fake agent inherits the owner's STEWARD_PROJECT names a lane that is not
+    # the project's, or a lane retired there: neither writes to the project.
+    for kind in ("lane.started", "lane.retired"):
+        lanes.append(
+            lab.root, "lane_01R", kind, {"backend": "plain", "agent": "claude"}, os.environ, by="root"
+        )
+    scratch = lab.tmp / "scratch"
+    scratch.mkdir()
+    before = tree(lab)
+    for lane, status in [("lane_01FOREIGN", "no lane"), ("lane_01R", "retired")]:
+        argv = [*command, lane] if command == ["lane", "supervise"] else command
+        result = steward(*argv, cwd=scratch, env=lab.lane_env(lane), timeout=10)
+        assert result.returncode == 1
+        assert f"refused: {lane} is {status} in {lab.root}" in result.stderr, result.stderr
+    assert tree(lab) == before
+
+
+def test_a_lane_initialises_a_new_root_but_never_its_own_project(lab):
+    before = tree(lab)
+    refused = steward("init", str(lab.root), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
+    assert refused.returncode == 1 and f"refused: this command writes to {lab.root}" in refused.stderr
+    assert tree(lab) == before
+    scratch = lab.tmp / "scratch"
+    made = steward("init", str(scratch), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
+    assert made.returncode == 0, made.stderr
+    assert (scratch / "project.toml").is_file()
 
 
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):

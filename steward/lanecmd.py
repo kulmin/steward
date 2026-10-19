@@ -114,10 +114,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--effort", help="the agent's reasoning effort (Orca needs --model with it)")
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
 
-    listing = action("list", "list lanes that are not retired (coordinator)")
+    listing = action("list", "list lanes that are not retired")
     listing.add_argument("--all", action="store_true", help="retired lanes too")
     listing.add_argument("--json", action="store_true", help="print one JSON array")
-    show = action("show", "show a lane and its events (coordinator)")
+    show = action("show", "show a lane and its events")
     show.add_argument("lane", help=LANE_HELP)
     show.add_argument("--json", action="store_true", help="print one JSON object")
     send = action("send", "send a lane a message it reads at its next check, or on relaunch (coordinator)")

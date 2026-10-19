@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import orca
+from steward import lanes, orca
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 
@@ -19,18 +21,21 @@ def agent(environ: Mapping[str, str]) -> str:
     return "none"
 
 
-def role(
-    environ: Mapping[str, str], cwd: Path, root: Path | None, lane: str | None = None
-) -> tuple[str, str]:
-    """`lane`, `coordinator` or `unknown`, and why. `lane` is the lane whose recorded worktree holds the cwd.
-    Inherited `ORCA_*` variables alone never make a lane."""
+def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str, str | None]:
+    """`lane`, `coordinator` or `unknown`, why, and the lane: `$STEWARD_LANE`, else the lane whose recorded
+    worktree holds the cwd (an unreadable cache only hides it). Inherited `ORCA_*` variables alone never make
+    a lane. `doctor`'s role line and the gate on every command that writes both read it here."""
     if environ.get("STEWARD_LANE"):
-        return "lane", f"STEWARD_LANE={environ['STEWARD_LANE']}"
+        return "lane", f"STEWARD_LANE={environ['STEWARD_LANE']}", environ["STEWARD_LANE"]
+    lane = None
+    if root is not None:
+        with contextlib.suppress(OSError, sqlite3.Error):
+            lane = lanes.at(root, cwd, environ)
     if lane:
-        return "lane", f"the cwd is the worktree of {lane}"
+        return "lane", f"the cwd is the worktree of {lane}", lane
     if root is not None and cwd.is_relative_to(root):
-        return "coordinator", "the cwd is at or below the project root"
-    return "unknown", "not a lane, and the cwd is outside the project root"
+        return "coordinator", "the cwd is at or below the project root", None
+    return "unknown", "not a lane, and the cwd is outside the project root", None
 
 
 def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tuple[str, str]:

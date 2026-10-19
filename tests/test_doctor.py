@@ -70,6 +70,13 @@ def test_role(project, environ, where, role):
     assert doctor.diagnose(str(project), {**os.environ, **environ}, cwd)["role"] == role
 
 
+def test_role_reads_the_root_of_a_project_whose_toml_does_not_load(project):
+    # As the gate on every write reads it: the root resolves, so the cwd at the root is the coordinator's.
+    (project / "project.toml").write_text("dispatch = 1\n")
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    assert (report["ok"], report["role"]) == (False, "coordinator")
+
+
 @pytest.mark.parametrize(
     ("environ", "agent"),
     [({"CLAUDECODE": "1"}, "claude"), ({"CODEX_THREAD_ID": "t"}, "codex"), ({}, "none")],

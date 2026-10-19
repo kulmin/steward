@@ -250,11 +250,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
     if args.branch is not None:  # a lane never works on a base branch, nor pushes to one
-        # origin's default as the clone last saw it, read locally: no network round trip on a start
-        head = dispatch.git(
-            "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", cwd=source, check=False
-        )
-        if args.branch in (args.base, repo.default_branch, head.removeprefix("origin/")):
+        # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
+        # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
+        head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
+        if args.branch in (args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")):
             raise Refused(f"--branch {args.branch} is a base branch; a lane never works on one")
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:

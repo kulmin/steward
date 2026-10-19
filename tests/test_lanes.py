@@ -320,16 +320,60 @@ def test_a_failing_setup_refuses_the_start_and_leaves_nothing_behind(lab):
     lab.configure(setup="echo setup broke; exit 4")
     result = lab.start("--kind", "author", "--branch", "fix-it")
     assert result.returncode == 1
-    (event,) = lab.events()
+    event, retired = lab.events()
     lane = event["subject"].removeprefix("lane:")
     assert lane.startswith("lane_") and lane in result.stderr
     assert event["kind"] == "lane.setup_failed" and event["data"]["code"] == 4
+    assert retired["kind"] == "lane.retired"  # nothing is left, so nothing waits for `lane retire`
     assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
     assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
     assert git("branch", "--list", "fix-it", cwd=lab.source) == ""
     assert lab.call(1) is None
 
 
+def tmux_gone(lab, monkeypatch):
+    """tmux cannot run, so a plain start is refused after lane.started."""
+    tmux = lab.bin / "tmux-gone"
+    tmux.write_text("#!/nonexistent/sh\n")
+    tmux.chmod(0o755)
+    monkeypatch.setenv("STEWARD_TMUX", tmux.name)
+
+
+@pytest.mark.parametrize("removal", ["start refused before lane.started", "start refused after it", "retire"])
+def test_a_branch_git_keeps_is_named_until_lane_retire_deletes_it(lab, monkeypatch, removal):
+    # A leftover ref lock keeps git from deleting the branch the start made: the refusal (in setup, or once
+    # tmux cannot run) or the retire names it, the lane waits, stopped if its agent was, and once the lock
+    # is gone a plain `lane retire` deletes it, so a start on the same branch again never finds it there.
+    lock = lab.source / ".git" / "refs" / "heads" / "fix-it.lock"
+    setup = f'touch "{lock}"' + ("; exit 4" if removal == "start refused before lane.started" else "")
+    lab.configure(backend="plain", setup=setup)
+    lab.set_behaviour("exec sleep 60")
+    if removal == "retire":
+        lane = lab.started("--kind", "author", "--branch", "fix-it")
+        result = steward("lane", "retire", lane, cwd=lab.root)
+        assert result.returncode == 1 and "could not remove the branch fix-it" in result.stderr
+        assert lab.status(lane) == "stopped"  # its supervisor is, so it is never taken for dead
+        for _ in range(2):
+            watch._tick_lanes(lab.root, dict(os.environ))
+        assert "lane.dead" not in lab.kinds(lane)
+    else:
+        if removal == "start refused after it":
+            tmux_gone(lab, monkeypatch)
+        result = lab.start("--kind", "author", "--branch", "fix-it")
+        lane = lab.events()[0]["subject"].removeprefix("lane:")
+        assert result.returncode == 1
+        assert f"left for `steward lane retire {lane}`: the branch fix-it" in result.stderr
+    assert "lane.retired" not in lab.kinds(lane) and git("branch", "--list", "fix-it", cwd=lab.source)
+
+    lock.unlink()
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert "lane.retired" in lab.kinds(lane) and git("branch", "--list", "fix-it", cwd=lab.source) == ""
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
+    lab.configure(backend="plain")
+    lab.started("--kind", "author", "--branch", "fix-it")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
 def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkeypatch, removal):
     # Its setup left a directory nothing may delete in, as a read-only module cache: neither a start refused
@@ -338,10 +382,7 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("cache/\n")  # as a repo ignores its setup's output
     if removal == "refused start":
-        tmux = lab.bin / "tmux-gone"
-        tmux.write_text("#!/nonexistent/sh\n")
-        tmux.chmod(0o755)
-        monkeypatch.setenv("STEWARD_TMUX", tmux.name)
+        tmux_gone(lab, monkeypatch)
         result = lab.start("--kind", "investigate")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         expected = f"left for `steward lane retire {lane}`: the worktree"

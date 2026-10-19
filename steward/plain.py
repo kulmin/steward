@@ -153,12 +153,15 @@ class PlainBackend(DispatchBackend):
             raise Refused(f"no lane {lane} in {self.root}")
         return found
 
-    def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
+    def prepare(self, lane: str, source: Path, target: Target) -> Path:
         worktree = worktrees_dir(self.root, self.environ) / lane
-        return worktree, add_worktree(source, worktree, target)
+        # Recorded first: a failed `worktree add` may leave part of it.
+        lanes.update_record(self.root, lane, self.environ, worktree=str(worktree))
+        add_worktree(source, worktree, target)
+        return worktree
 
-    def remove(self, source: Path, worktree: Path, branch: str | None) -> list[str]:
-        return remove_worktree(source, worktree, branch)
+    def remove(self, source: Path, worktree: Path | None, branches: dict[str, str]) -> list[str]:
+        return remove_worktree(source, worktree, branches)
 
     def start(self, lane: str) -> None:
         with lanes.locked(self.root, lane, self.environ):

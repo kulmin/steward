@@ -30,6 +30,7 @@ from steward.dispatch import (
     WorkerLeft,
     checkout,
     git,
+    left,
     remove_worktree,
 )
 from steward.lanes import Lane
@@ -94,34 +95,27 @@ class OrcaBackend(DispatchBackend):
 
     # The worktree.
 
-    def prepare(self, lane: str, source: Path, target: Target) -> tuple[Path, bool]:
+    def prepare(self, lane: str, source: Path, target: Target) -> Path:
         self._orca(orca.ensure_repo, source)  # a repo added to project.toml since Orca last saw it
         made = self._orca(orca.create_worktree, source, lane.lower())
-        try:
-            created = checkout(source, made.path, target)
-        except Refused:
-            if not self.remove(source, made.path, None):  # a worktree Orca keeps keeps its branch
-                self._drop_branch(source, made)
-            raise
-        self._drop_branch(source, made)
-        return made.path, created
+        branches = lanes.owned(self.root, lane, self.environ).get("branches", {})
+        if made.branch and made.head:  # Orca's own, which a refusal deletes too once the worktree is gone
+            branches = {**branches, made.branch: made.head}
+        lanes.update_record(self.root, lane, self.environ, worktree=str(made.path), branches=branches)
+        checkout(made.path, target)
+        if made.branch and made.head:  # checked out nowhere now: deleted only while it still points there
+            git("update-ref", "-d", made.branch, made.head, cwd=source, check=False)
+        return made.path
 
-    @staticmethod
-    def _drop_branch(clone: Path, made: orca.Worktree) -> None:
-        """Delete Orca's own branch for the worktree, checked out nowhere now, only while it still points
-        where Orca made it, so it never takes a commit with it."""
-        if made.branch and made.head:
-            git("update-ref", "-d", made.branch, made.head, cwd=clone, check=False)
-
-    def remove(self, source: Path, worktree: Path, branch: str | None) -> list[str]:
+    def remove(self, source: Path, worktree: Path | None, branches: dict[str, str]) -> list[str]:
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
         leave it registered in Orca with its directory gone."""
-        if worktree.exists():
+        if worktree is not None and worktree.exists():
             try:
                 orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
-                return [f"the worktree {worktree}, which Orca keeps ({error})"]
-        return remove_worktree(source, worktree, branch)  # what Orca left, and the branch the start created
+                return [f"the worktree {worktree}, which Orca keeps ({error})", *left(source, None, branches)]
+        return remove_worktree(source, worktree, branches)  # what Orca left, and the branches
 
     # The coordinator's side.
 
@@ -150,17 +144,15 @@ class OrcaBackend(DispatchBackend):
             )
         except orca.OrcaError as error:
             dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
-            left = self._fence(error, dispatch)
+            running = self._fence(error, dispatch)
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
-            if left is not None:
+            if running is not None:
                 # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
                 fence = {"dispatch": dispatch, "terminal": error.terminal} if dispatch else {"unfenced": True}
                 lanes.update_record(self.root, lane, self.environ, **fence)
                 raise WorkerLeft(
-                    f"Orca: {error}, and {left}; the worktree stays: stop the worker, "
-                    f"then `steward lane retire {lane}`",
-                    dispatch,
+                    f"Orca: {error}, and {running}, so the worktree stays: stop the worker first", dispatch
                 ) from None
             raise Refused(f"Orca: {error}") from None
         data = {
@@ -293,7 +285,7 @@ class OrcaBackend(DispatchBackend):
             for lane, record in lanes.records(self.root, self.environ).items()
             if record.get("backend") == "orca"
             and not record.get("dispatch")
-            and str(record.get("started_at")) >= since
+            and str(record.get("started_at") or "") >= since  # none until the start dispatches it
         ]
         if not starting:
             return False

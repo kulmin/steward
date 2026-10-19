@@ -71,8 +71,13 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo.
     if orca.probe(environ) is not None:
         for path in (root, *clones(project)):
-            added = orca.ensure_repo(environ, root, path)
-            print(f"registered in Orca: {path}" if added else f"ok: {path} is in Orca")
+            outcome = orca.ensure_repo(environ, root, path, show=True)
+            print(
+                {
+                    "added": f"registered in Orca: {path}",
+                    "shown": f"set to show its lane worktrees in Orca: {path}",
+                }.get(outcome, f"ok: {path} is in Orca")
+            )
     return 0
 
 

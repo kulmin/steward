@@ -226,9 +226,10 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
     monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(root / "src" / "lib")]))
-    for _ in range(2):
-        result = steward("init", str(root))
-        assert result.returncode == 0, result.stderr
+    first, again = steward("init", str(root)), steward("init", str(root))
+    assert first.returncode == again.returncode == 0, first.stderr + again.stderr
+    # Init, the owner's setup step, is the one command that sets a clone Orca had, and says so.
+    assert f"set to show its lane worktrees in Orca: {root / 'src' / 'lib'}" in first.stdout
     lines = (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
     calls = [json.loads(line)["argv"] for line in lines]
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "add"]] == [

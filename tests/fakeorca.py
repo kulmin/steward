@@ -210,8 +210,8 @@ def repo_add(args):
 def repo_set(args):
     path = args["repo"].removeprefix("path:")
     with state() as data:
-        if args["external-worktree-visibility"] == "show":
-            data["shown"].append(path)
+        shown = [other for other in data["shown"] if other != path]
+        data["shown"] = [*shown, path] if args["external-worktree-visibility"] == "show" else shown
     ok({"repo": fixture("repo-set")["result"]["repo"] | repo_row(path)})
 
 

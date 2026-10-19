@@ -17,12 +17,11 @@ messaged, and never maps a mailbox message to a lane.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, events, lanes, orca, scrub
+from steward import blobs, cache, events, lanes, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refused,
@@ -108,9 +107,13 @@ class OrcaBackend(DispatchBackend):
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
         leave it registered in Orca with its directory gone. One Orca never discovered, git removes. Orca's
         `worktree rm` also deletes the branch checked out there once it can tell it is merged (orca-ide
-        1.4.223), so the worktree leaves its branch first: steward never deletes a lane's branch."""
+        1.4.223), so the worktree leaves its branch first, and one that cannot stays, as a dirty one does:
+        steward never deletes a lane's branch."""
         if worktree.exists():
-            self._detach(worktree)
+            try:
+                self._detach(worktree)
+            except Refused as error:
+                return [f"the worktree {worktree}, which git could not detach from its branch ({error})"]
             try:
                 orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
@@ -121,14 +124,13 @@ class OrcaBackend(DispatchBackend):
     def _detach(self, worktree: Path) -> None:
         """Detach the worktree's HEAD through the git directory its launch record names (`lane_git`), never
         the one its `.git` names, which a lane may redirect. A record that names none is a start's that never
-        reached its agent, so the worktree's own is steward's. A tree git cannot detach is left to Orca."""
+        reached its agent, so the worktree's own is steward's. Refused when git cannot detach it."""
         records = lanes.records(self.root, self.environ).values()
         gitdir = next((r.get("gitdir") for r in records if r.get("worktree") == str(worktree)), None)
-        with contextlib.suppress(Refused):
-            if gitdir:
-                lane_git(Path(gitdir), worktree, "checkout", "--quiet", "--detach")
-            else:
-                git("checkout", "--quiet", "--detach", cwd=worktree)
+        if gitdir:
+            lane_git(Path(gitdir), worktree, "checkout", "--quiet", "--detach")
+        else:
+            git("checkout", "--quiet", "--detach", cwd=worktree)
 
     # The coordinator's side.
 
@@ -266,8 +268,10 @@ class OrcaBackend(DispatchBackend):
         """Log one mailbox message unless an event already records it; False to hold its batch."""
         lane = self._lane_of(message)
         kind = INBOX_KINDS.get(message.type)
-        if lane is None and isinstance(message.payload.get("dispatchId"), str) and self._dispatching():
-            return False
+        if lane is None and isinstance(message.payload.get("dispatchId"), str):
+            if self._dispatching():
+                return False
+            lane = self._lane_of(message)  # a start that ended since the lookup recorded its dispatch first
         if lane and kind:
             self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
             return True
@@ -292,30 +296,15 @@ class OrcaBackend(DispatchBackend):
         return True
 
     def _dispatching(self) -> bool:
-        """Whether an Orca lane this host started recently enough to be in `worker-start` still has no
-        dispatch: by its launch record, whose start time no lane can push into the future."""
-        since = clock.iso(clock.now(self.environ) - datetime.timedelta(seconds=orca.CALL_TIMEOUT))
-        starting = [
-            lane
-            for lane, record in lanes.records(self.root, self.environ).items()
-            if record.get("backend") == "orca"
+        """Whether an Orca lane this host started may be in its start still: it has no dispatch on record and
+        its lane's lock is held, as `start` holds it from the discovery wait until it records the dispatch,
+        however long Orca takes, and its end releases it, however it ends."""
+        return any(
+            record.get("backend") == "orca"
             and not record.get("dispatch")
-            and str(record.get("started_at") or "") >= since  # none until the start dispatches it
-        ]
-        if not starting:
-            return False
-        connection = cache.refresh(self.root, self.environ)
-        try:
-            settled = {
-                row["id"]
-                for row in connection.execute(
-                    f"SELECT id FROM lanes WHERE status IN ({','.join('?' * len(lanes.TERMINAL))})",
-                    lanes.TERMINAL,
-                )
-            }
-        finally:
-            connection.close()
-        return any(lane not in settled for lane in starting)
+            and lanes.held(self.root, lane, self.environ)
+            for lane, record in lanes.records(self.root, self.environ).items()
+        )
 
     def _lane_of(self, message: orca.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")

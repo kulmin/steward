@@ -291,8 +291,8 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   starts an agent on an unchecked tree; there is no `worktree create`, whose worktree Orca places in its own
   workspace directory, outside the root. The order under Orca: the fetch and every checkout refusal first (so
   a gate whose head moved never creates a worktree), then the clone's registration (`repo add` when Orca
-  lacks it, and `repo set --external-worktree-visibility show` while it hides worktrees it did not make, as a
-  new Orca repo does), `git worktree add`, `setup`, a wait until Orca has discovered the worktree (`worktree
+  lacks it, then `repo set --external-worktree-visibility show`, as a new Orca repo hides worktrees it did not
+  make), `git worktree add`, `setup`, a wait until Orca has discovered the worktree (`worktree
   show`; orca-ide 1.4.223 rescans a repo's worktrees only every 30 s and refuses `worker-start` on one it has
   not found), and only then `task-create` and `worker-start`. `task-create` needs a Run bound to the coordinator's
   terminal, so the start reads it (`run-current`) before it makes the lane id, so a Run refusal makes nothing,
@@ -309,7 +309,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,
   which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
   Orca's `worktree rm` deletes the branch checked out in the worktree once it can tell it is merged
-  (orca-ide 1.4.223), the worktree's HEAD is detached first. A failed `worker-start`
+  (orca-ide 1.4.223), the worktree's HEAD is detached first; a worktree git cannot detach (a stale
+  `index.lock`, a repo whose worktrees read their own config) is never removed through Orca, but kept and
+  named, as a dirty one is. A failed `worker-start`
   also marks its task failed (`task-update --status failed --result cancelled`), after stopping the dispatch a
   not-ready (or unreadable ready) answer names (`worker-stop`) and closing its agent terminal
   (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide 1.4.223, 2026-10-16: a
@@ -450,8 +452,10 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   report (and any other message in its mailbox as an `inbox.message`), and the lane's `ask` or `check` for a
   reply or message. The coordinator's inbox acknowledges an Orca batch only once every message in it is
   logged, so its own acknowledgements, not Orca's, decide what is processed; a message of a lane whose
-  `lane.dispatched` is not written yet (`worker-start` has not returned) holds its batch, which Orca replays
-  at the next pull. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  `lane.dispatched` is not written yet holds its batch, which Orca replays at the next pull. That is a
+  message of no dispatch on record while an Orca lane's start is still under way: its launch record names no
+  dispatch and its lane lock is held, as the start holds it from the discovery wait until it records the
+  dispatch, however long Orca's rescan and the agent's readiness take. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
   message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
   inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
   intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the
@@ -796,9 +800,10 @@ demand"*. So:
 - Each code repo under `src/<repo>` is registered as **its own Orca repo**, under which its lane worktrees
   show: steward makes each with `git worktree add` under `<root>/local/worktrees/`, and `worker-start
   --worktree path:<p>` dispatches the agent into it (§2). Steward registers the clone (`orca-ide repo add
-  --path`) whenever Orca lacks it, and sets it to show worktrees Orca did not make (`orca-ide repo set
-  --external-worktree-visibility show`, as Orca hides them by default) whenever it does not: on `steward
-  init`, `steward doctor` and `lane start`.
+  --path`) whenever Orca lacks it, on `steward init`, `steward doctor` and `lane start`, and sets a clone it
+  adds to show worktrees Orca did not make (`orca-ide repo set --external-worktree-visibility show`, as Orca
+  hides them by default). A clone Orca already had keeps the owner's setting: only `steward init`, the
+  owner's setup step, sets it to show, and says so; `steward doctor` warns while it hides them.
 - The coordinator never works in a git working directory as code, and the project root holds no code.
 
 Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder

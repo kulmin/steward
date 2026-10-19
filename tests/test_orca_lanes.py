@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -195,11 +196,13 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
 
 
 def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
-    # worker-start has not returned yet: the lane's launch record and lane.started are written, its dispatch
-    # is not.
+    # The start has not recorded its dispatch yet, however long ago it began (Orca's rescan and the agent's
+    # readiness have no bound steward sets): the lane's launch record and lane.started are written, its
+    # dispatch is not, and the start holds the lane's lock.
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
-    launch = {"backend": "orca", "started_at": clock.iso(clock.now(os.environ))}
+    long_ago = clock.now(os.environ) - datetime.timedelta(hours=1)
+    launch = {"backend": "orca", "started_at": clock.iso(long_ago)}
     lanes.state_dir(lab.root).mkdir(parents=True)
     (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
@@ -208,16 +211,17 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     raw("orchestration", "send", *elsewhere)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
-    held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
-    assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
-    assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
-    assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
+    with lanes.locked(lab.root, lane, os.environ):
+        held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+        assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
+        assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
+        assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
 
-    # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
-    dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
-    lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
-    assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
-    lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
+        # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
+        dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+        lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
+        assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
+        lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
     assert drained[:3] == held  # the replayed message is not logged again
     assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", drained[3]) and drained[4:] == [
@@ -425,6 +429,24 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
     lab.configure()
     lab.started("--kind", "author", "--branch", "steward/fix-it")
+
+
+def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):
+    # A killed agent's interrupted `git add` leaves a stale index.lock, so git cannot detach the worktree from
+    # its branch, which Orca's `worktree rm` would then delete, as it is merged. The retire leaves the tree
+    # and names it, as a dirty one, and once the lock is gone a `lane retire` removes it.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+    launch = lanes.owned(lab.root, lane, os.environ)
+    worktree, stale = Path(launch["worktree"]), Path(launch["gitdir"]) / "index.lock"
+    stale.touch()
+    result = steward("lane", "retire", lane, cwd=lab.root)
+    assert result.returncode == 1 and f"worktree {worktree}, which git could not detach" in result.stderr
+    assert "worktree rm" not in commands(lab) and lab.status(lane) == "stopped" and worktree.is_dir()
+
+    stale.unlink()
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not worktree.exists()
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):
@@ -638,15 +660,18 @@ def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_or
 ):
     # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet. Orca
     # hides a repo's worktrees it did not make until the repo shows them, and finds a new one only when it
-    # rescans, refusing `worker-start` on it until then.
+    # rescans, refusing `worker-start` on it until then. A clone Orca has keeps the owner's setting, even
+    # `hide`.
     monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "1.5")
     lab.started("--kind", "investigate")
+    raw("repo", "set", "--repo", f"path:{lab.source}", "--external-worktree-visibility", "hide")
     lab.started("--kind", "investigate")
     argvs = [call["argv"] for call in orca_calls(lab)]
     assert [flag(argv, "--path") for argv in argvs if argv[:2] == ["repo", "add"]] == [str(lab.source)]
     shown = [argv for argv in argvs if argv[:2] == ["repo", "set"]]
     assert [(flag(argv, "--repo"), flag(argv, "--external-worktree-visibility")) for argv in shown] == [
-        (f"path:{lab.source}", "show")
+        (f"path:{lab.source}", "show"),
+        (f"path:{lab.source}", "hide"),
     ]
 
 

@@ -266,6 +266,21 @@ def locked(root: Path, lane: str, environ: Mapping[str, str]) -> Iterator[None]:
         os.close(descriptor)
 
 
+def held(root: Path, lane: str, environ: Mapping[str, str]) -> bool:
+    """Whether a process holds the lane's lock now; it is released when that process ends, however."""
+    try:
+        descriptor = os.open(_local(root, lane, environ, ".lock"), os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(descriptor)
+
+
 def _local(root: Path, lane: str, environ: Mapping[str, str], suffix: str) -> Path:
     """A machine-local file of the lane; a lane id of a forged event could otherwise be `../../x`."""
     if not NAME.fullmatch(lane):

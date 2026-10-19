@@ -276,11 +276,13 @@ def _alone(root: Path) -> Iterator[None]:
 # Repos.
 
 
-def ensure_repo(environ: Mapping[str, str], root: Path, path: Path) -> bool:
+def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: bool = False) -> str:
     """Register the git repository at `path`, the project root or one of its clones, as an Orca repo unless
-    Orca has it already; True when this call added it. A clone also shows its non-Orca worktrees, which Orca
-    hides by default, so the lane worktrees steward makes under the root appear under it. Only `path` is ever
-    added or set, so no other Orca repo or project changes."""
+    Orca has it already. Orca hides a repo's worktrees it did not make, so a clone this call adds is set to
+    show them, and the lane worktrees steward makes under the root appear under it; a clone Orca had keeps
+    the owner's setting unless `show`, which only `steward init`, the owner's setup step, passes. Returns
+    `added`; for a clone Orca had, `shown` when this call set it to show, `hidden` while it hides; else `ok`.
+    Only `path` is ever added or set, so no other Orca repo or project changes."""
     verb = "repo list"
     with _alone(root):
         rows = _get(call(environ, "repo", "list"), "repos", list, verb)
@@ -290,9 +292,12 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path) -> bool:
             row = _get(call(environ, "repo", "add", "--path", str(path)), "repo", dict, "repo add")
         else:
             row = rows[paths.index(path)]
-        if path != root and row.get("externalWorktreeVisibility") != "show":
-            call(environ, "repo", "set", "--repo", f"path:{path}", "--external-worktree-visibility", "show")
-    return added
+        if path == root or row.get("externalWorktreeVisibility") == "show":
+            return "added" if added else "ok"
+        if not (added or show):
+            return "hidden"
+        call(environ, "repo", "set", "--repo", f"path:{path}", "--external-worktree-visibility", "show")
+    return "added" if added else "shown"
 
 
 # Worktrees: steward makes each with git under the root, and Orca discovers it.

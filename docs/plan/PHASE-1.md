@@ -291,13 +291,13 @@ gate heads and retirement.
 
 **Scope:**
 - One Orca wrapper module, the only code that runs the Orca CLI (`$ORCA_CLI_COMMAND`, else `orca-ide`).
-- The Orca `DispatchBackend`: task creation; the worktree made first with `orca-ide worktree create --repo
-  path:<src/repo> --setup skip` (no agent), then S4's backend-independent checkout and setup run in it
-  (the exact-head gate checkout of `refs/pull/N/head` with its refusal, the PR head branch for an author
-  `--pr N` fix round, a new author branch put on the fetched base with `git checkout -b <branch> <sha>`
-  inside the created worktree (refusing an existing `<branch>`), and the repo's `setup` with
-  `lane.setup_failed` and removal on failure), and only then `worker-start --task <id> --worktree path:<p>`
-  dispatches the agent into it; send, check and ACK;
+- The Orca `DispatchBackend`: task creation; the worktree made first with S4's `git worktree add` under
+  `<root>/local/worktrees/<lane>` and S4's backend-independent checkout and setup (the exact-head gate
+  checkout of `refs/pull/N/head` with its refusal, the PR head branch for an author `--pr N` fix round, a
+  new author branch put on the fetched base (refusing an existing `<branch>`), and the repo's `setup` with
+  `lane.setup_failed` and removal on failure), registered in Orca as a worktree of its `src/<repo>` clone,
+  and only once Orca has discovered it does `worker-start --task <id> --worktree path:<p>` dispatch the
+  agent into it (#61); send, check and ACK;
   `worker_done`, `ask`, `heartbeat` and `escalation` messages carrying both task id and dispatch id; reply;
   liveness from the worker list. The lane keeps the steward lane id made before the worktree (S4); the task
   id and dispatch id that `worker-start` returns are recorded on `lane.dispatched`, and incoming messages map
@@ -324,11 +324,11 @@ gate heads and retirement.
 - An Orca gate started with `--pr N --head <sha>` refuses, before any `worker-start`, when the fixture's
   `refs/pull/N/head` is not `<sha>`, and otherwise dispatches into a worktree whose HEAD is exactly `<sha>`;
   an author `--pr N` lane is on the PR's head branch; an author without `--pr` is on its new branch at the
-  remote default branch's fetched SHA, not on Orca's branch, even when the source checkout is stale and on
+  remote default branch's fetched SHA, even when the source checkout is stale and on
   another branch; an author without `--pr` whose `<branch>` already exists with a local-only commit
   refuses before any `worker-start`, and the branch still holds that commit; a failing `setup` refuses
   before any `worker-start` and the worktree is removed. The fake `orca-ide` records the order:
-  `worktree create`, then `worker-start --worktree path:<p>`.
+  `worktree show` finds the worktree, then `worker-start --worktree path:<p>`.
 - `doctor` explains the backend choice in each case of the matrix (Orca terminal or not, Orca reachable or
   not, `dispatch.backend` forced), and `lane start` refuses when the chosen backend is unreachable.
 - `lane retire` on an Orca lane stops the worker first, then refuses a dirty or unpushed worktree and keeps

@@ -265,14 +265,14 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     assert status == "WARN" and f"`steward init {project}`" in detail
 
 
-def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
+def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hides_one(
     project, fake_bin, tmp_path, monkeypatch
 ):
-    (project / "project.toml").write_text(
-        '[[repos]]\nname = "app"\nslug = "o/app"\n\n[[repos]]\nname = "broken"\nslug = "o/broken"\n'
-    )
-    app, broken = project / "src" / "app", project / "src" / "broken"
-    git("init", "--quiet", str(app), cwd=project)
+    repos = "".join(f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n\n' for name in ("app", "lib", "broken"))
+    (project / "project.toml").write_text(repos)
+    app, lib, broken = (project / "src" / name for name in ("app", "lib", "broken"))
+    for clone in (app, lib):
+        git("init", "--quiet", str(clone), cwd=project)
     broken.mkdir(parents=True)
     (broken / ".git").write_text("not a gitdir\n")  # a clone git cannot read, which Orca refuses
 
@@ -285,10 +285,17 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_one(
     assert orca_repos() == []  # Orca does not answer
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
-    (added, refused) = orca_repos()
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lib)]))  # Orca has it, hiding its lane worktrees
+    (added, hidden, refused) = orca_repos()
     assert added == ("OK", f"{app}, registered now")
+    # A diagnostic never overrides the owner's setting of a clone Orca had; it names the fix.
+    assert hidden == ("WARN", f"{lib} hides its lane worktrees in Orca; `steward init {project}` shows them")
     assert refused[0] == "WARN" and f"Not a valid git repository: {broken}" in refused[1]
-    assert orca_repos()[0] == ("OK", str(app))
+    assert orca_repos()[:2] == [("OK", str(app)), hidden]
+    calls = [
+        json.loads(line)["argv"] for line in (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
+    ]
+    assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [f"path:{app}"]
 
 
 @pytest.mark.parametrize(

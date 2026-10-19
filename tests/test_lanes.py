@@ -202,13 +202,15 @@ def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
     else:
         cache.path(lab.root).parent.mkdir(parents=True)
         cache.path(lab.root).write_bytes(b"not a database\n" * 512)
-    for cwd, role in [(lab.root, "coordinator"), (worktree / "src", "lane")]:
+    for cwd, role, terminal in [(lab.root, "coordinator", lab.root), (worktree / "src", "lane", worktree)]:
         added = steward("expect", "add", "--what", "a verdict", "--due", "1h", cwd=cwd)
-        doctor = steward("doctor", "--json", cwd=cwd)
+        orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "1"}
+        doctor = steward("doctor", "--json", cwd=cwd, env={**orca, "ORCA_WORKTREE_ID": f"repo::{terminal}"})
         assert "Traceback" not in added.stderr + doctor.stderr
         assert added.returncode == (0 if role == "coordinator" else 1), added.stderr
         checks = {check["name"]: check["detail"] for check in json.loads(doctor.stdout)["checks"]}
         assert checks["role"].startswith(role), checks["role"]
+        assert checks["orca.in_terminal"].startswith("yes"), checks["orca.in_terminal"]  # its lane's worktree
     beat = steward("lane", "heartbeat", "--phase", "testing", cwd=worktree / "src")
     if tamper == "unreadable cache":  # the heartbeat folds the lane from the cache: one line, no traceback
         assert beat.stderr == "steward lane heartbeat: file is not a database\n"
@@ -216,6 +218,10 @@ def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
     else:
         assert beat.returncode == 0, beat.stderr
         assert lab.kinds("lane_01W")[-1] == "lane.heartbeat"
+    for cwd, actor in [(lab.root, "root"), (worktree / "src", "lane:lane_01W")]:  # who the note says wrote it
+        noted = steward("note", "who wrote this", cwd=cwd)
+        assert noted.returncode == 0, noted.stderr
+        assert [event["actor"] for event in lab.events() if event["id"] == noted.stdout.strip()] == [actor]
 
 
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):

@@ -19,7 +19,6 @@ from steward import (
     inbox,
     init,
     lanecmd,
-    lanes,
     log,
     now,
     view,
@@ -121,9 +120,7 @@ def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) ->
         root = resolve(flag, environ, cwd).root
     except ProjectError:
         root = None
-    # Plain lane worktrees are under the root (`local/worktrees/`), so the cwd names a lane, as in `doctor`;
-    # the launch records say which, never the log or the cache, which a lane may write.
-    role, why = environment.role(environ, cwd, root, lanes.at(root, cwd, environ) if root else None)
+    role, _, why = environment.role(environ, cwd, root)
     if role == "coordinator" or (role == "unknown" and root is None):  # no project: the command says so
         return None
     project = "this lane's project" if root is None else root

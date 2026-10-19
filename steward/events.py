@@ -73,11 +73,6 @@ def ulid(moment_ms: int) -> str:
     return "".join(CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
 
 
-def default_actor(environ: Mapping[str, str]) -> str:
-    lane = environ.get("STEWARD_LANE")
-    return f"lane:{lane}" if lane else "root"
-
-
 def append(
     root: Path,
     kind: str,

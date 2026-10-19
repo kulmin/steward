@@ -241,8 +241,7 @@ def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:
 
 
 def at(root: Path, cwd: Path, environ: Mapping[str, str]) -> str | None:
-    """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for the write gate, `doctor`
-    and a lane's own commands without `STEWARD_LANE`."""
+    """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`."""
     return next((lane for lane, path in worktrees(root, environ).items() if cwd.is_relative_to(path)), None)
 
 

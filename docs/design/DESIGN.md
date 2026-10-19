@@ -207,7 +207,9 @@ belongs to a host, not a project. Everything that changes over time is an event 
   them). Every command that writes to the project is a coordinator command: it refuses, before it touches the
   project, unless this rule, worktree lookup included, says coordinator. The exceptions are a lane's own
   (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch runs in the lane's
-  environment), `doctor` and `init`. Commands that only read (`now`, `log`, `view`, `lane list|show`,
+  environment), `doctor` and `init`. This rule is the one source of who the caller is: the write gate,
+  `doctor`, the lane a lane's own command acts for and the actor `note` records all take it from here, so a
+  lane in its own worktree never writes an event as `root`, whatever its environment. Commands that only read (`now`, `log`, `view`, `lane list|show`,
   `expect list`, `blob cat`, `cache rebuild`; the cache is host-local and derived) stay open to every role,
   with `--project` from anywhere. So a lane whose environment still names its project, wherever its cwd is,
   never writes to it; the refusal says to run a scratch project's steward in a clean environment from inside

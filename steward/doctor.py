@@ -42,7 +42,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     git = _git_version()
     check("git", "OK" if git else "FAIL", git or "git is not on PATH")
 
-    project = config = lane = None
+    project = config = None
     worktrees: dict[str, Path] = {}
     try:
         resolution = resolve(flag, environ, cwd)
@@ -52,15 +52,14 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for key in config.unknown_keys:
             check("project", "WARN", f"project.toml: unknown key {key}")
         worktrees = lanes.worktrees(resolution.root, environ)
-        lane = lanes.at(resolution.root, cwd, environ)
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 
-    role, why = environment.role(environ, cwd, config.root if config else None, lane)
+    role, lane, why = environment.role(environ, cwd, config.root if config else None)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = config.root if config else None
     if role == "lane":
-        at = worktrees.get(environ.get("STEWARD_LANE") or lane)
+        at = worktrees.get(lane)
     chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
     needs_orca = chosen == "orca"
     cli = orca.cli(environ)

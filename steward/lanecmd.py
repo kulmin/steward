@@ -489,8 +489,8 @@ def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
 
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
-    """Inside a lane: `$STEWARD_LANE`, else the lane whose worktree holds the cwd."""
-    lane = environ.get("STEWARD_LANE") or lanes.at(root, Path.cwd(), environ)
+    """Inside a lane: the lane `environment.role` names."""
+    lane = environment.role(environ, Path.cwd(), root)[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane

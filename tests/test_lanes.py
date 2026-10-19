@@ -611,11 +611,17 @@ def test_an_author_never_resets_an_existing_branch(lab):
 
 
 @pytest.mark.parametrize(
-    "args", [("--branch", "main"), ("--branch", "trunk"), ("--base", "feature", "--branch", "feature")]
+    "args",
+    [
+        ("--branch", "main"),
+        ("--branch", "trunk"),
+        ("--base", "feature", "--branch", "feature"),
+        ("--base", "feature", "--branch", "trunk"),
+    ],
 )
 def test_an_author_never_works_on_a_base_branch(lab, args):
-    # origin's default branch, the configured base and --base are refused, though no worktree holds them
-    # and origin has every commit, and the start writes nothing.
+    # origin's default branch, the configured base and --base are each refused, whatever --base says, though
+    # no worktree holds them and origin has every commit, and the start writes nothing.
     git("push", "--quiet", "origin", "main:trunk", cwd=lab.seed)
     lab.configure()
     toml = lab.root / "project.toml"

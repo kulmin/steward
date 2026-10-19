@@ -33,15 +33,6 @@ class Refused(Exception):
     """`lane start` (or another lane command) refuses; the message says why."""
 
 
-class WorkerLeft(Refused):
-    """`start` refuses, but an agent it could not stop may still run in the worktree, which so stays.
-    `dispatch` is the Orca dispatch that may run it, when one is known; `lane retire` stops it."""
-
-    def __init__(self, message: str, dispatch: str | None = None):
-        super().__init__(message)
-        self.dispatch = dispatch
-
-
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
     `start`, `send`, `inbox`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the
@@ -52,18 +43,19 @@ class DispatchBackend(abc.ABC):
 
     @abc.abstractmethod
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
-        """Make the lane's worktree with `target` checked out (its branch exists already) and return it. The
-        worktree, and any branch made with it, go into the lane's launch record before anything can refuse,
-        so a refusal leaves them for `remove`."""
+        """Make the lane's worktree with `target` checked out and return it. The worktree goes into the lane's
+        launch record before anything can refuse, so a refusal leaves it for `remove`."""
 
     @abc.abstractmethod
-    def remove(self, source: Path, worktree: Path | None, branches: dict[str, str]) -> list[str]:
-        """Remove a lane's worktree, then the branches its start made (`remove_worktree`). Returns what is
-        still there, and why; empty once all of it is gone."""
+    def remove(self, source: Path, worktree: Path) -> list[str]:
+        """Remove a lane's worktree, never its branch. Returns what is still there, and why; empty once it is
+        gone."""
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
-        """Launch the agent of a lane whose `lane.started` is written; Refused leaves nothing running."""
+        """Launch the agent of a lane whose `lane.started` is written. Under the lane's lock, it sets the
+        launch record's `launched` before anything can start the agent, and clears it only on a refusal
+        that confirms nothing started; while it is set, the worktree may hold the agent's work."""
 
     @abc.abstractmethod
     def send(self, lane: str, text: str) -> str:
@@ -106,9 +98,10 @@ class DispatchBackend(abc.ABC):
         """Whether the lane's process (or worker) runs."""
 
     @abc.abstractmethod
-    def stop(self, lane: str, agent_stopped: bool) -> None:
-        """Stop the lane's agent, so nothing writes to its worktree after this returns. `agent_stopped`: the
-        owner stopped an agent this backend has no record of (`lane retire --agent-stopped`)."""
+    def stop(self, lane: str, agent_stopped: bool) -> str | None:
+        """Stop the lane's agent, so nothing writes to its worktree after this returns None; else why its
+        agent may still write, once it stopped what it could. `agent_stopped`: the owner stopped an agent this
+        backend has no record of (`lane retire --agent-stopped`)."""
 
 
 def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
@@ -135,10 +128,6 @@ def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None
     return result.stdout.strip()
 
 
-def has_ref(source: Path, ref: str) -> bool:
-    return git("rev-parse", "--verify", "--quiet", ref, cwd=source, check=False) != ""
-
-
 @dataclass(frozen=True)
 class Target:
     """What a lane's worktree checks out: `sha`, on `branch` unless detached (a gate)."""
@@ -147,7 +136,7 @@ class Target:
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
     mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
-    local: str | None = None  # a fix round's local branch as checked, which the fast-forward must still find
+    local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
 
 def resolve_target(
@@ -161,8 +150,8 @@ def resolve_target(
     branch: str,
 ) -> Target:
     """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
-    a gate's PR head that is not `head`, a PR branch held by another worktree or holding local-only commits,
-    and a new branch whose name exists. Nothing in the source checkout's branches changes here."""
+    a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree holds or that holds
+    commits the remote branch lacks. Nothing in the source checkout's branches changes here."""
     if kind == "gate":
         sha = _fetch_pull(source, pr)
         if sha != head:
@@ -180,24 +169,14 @@ def resolve_target(
             raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
         (name,) = heads
         git("fetch", "--quiet", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", cwd=source)
-        holder = _worktree_holding(source, name)
-        if holder:
-            raise Refused(f"branch {name} of PR #{pr} is checked out in the worktree {holder}")
         remote = git("rev-parse", f"refs/remotes/origin/{name}", cwd=source)
-        local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
-        if (
-            local
-            and subprocess.run(["git", "merge-base", "--is-ancestor", local, remote], cwd=source).returncode
-        ):
-            raise Refused(f"the local branch {name} has commits that origin/{name} lacks; it is left as is")
-        return Target(remote, name, None, "pr-branch", local)
+        return Target(remote, name, None, "pr-branch", _local(source, name, name))
     base = base or repo.default_branch
     git("check-ref-format", "--branch", base, cwd=source)
     git("check-ref-format", "--branch", branch, cwd=source)
     git("fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=source)
-    if has_ref(source, f"refs/heads/{branch}"):
-        raise Refused(f"branch {branch} already exists; it is left as is (pass another --branch)")
-    return Target(git("rev-parse", f"refs/remotes/origin/{base}", cwd=source), branch, base, "new-branch")
+    sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
+    return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
 def _fetch_pull(source: Path, pr: int | None) -> str:
@@ -206,39 +185,51 @@ def _fetch_pull(source: Path, pr: int | None) -> str:
     return git("rev-parse", f"{ref}^{{commit}}", cwd=source)
 
 
-def _worktree_holding(source: Path, branch: str) -> str | None:
+def _local(source: Path, name: str, remote: str) -> str | None:
+    """The tip of the local branch `name`, which the lane may reuse (a fix round's PR branch, or a branch an
+    earlier lane kept), or None when there is none. Refused while another worktree holds it, or while it
+    holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
+    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
+    if local is None:
+        return None
     path = None
     for line in git("worktree", "list", "--porcelain", cwd=source).splitlines():
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ")
-        elif line == f"branch refs/heads/{branch}":
-            return path
-    return None
+        elif line == f"branch refs/heads/{name}":
+            raise Refused(f"branch {name} is checked out in the worktree {path}")
+    ancestor = ["git", "merge-base", "--is-ancestor", local, f"refs/remotes/origin/{remote}"]
+    if subprocess.run(ancestor, cwd=source).returncode:
+        raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
+    return local
 
 
-def make_branch(source: Path, target: Target) -> bool:
-    """Make the lane's branch before any worktree checks it out: a new branch at the fetched SHA, or a fix
-    round's PR branch fast-forwarded to the PR's head. A compare-and-swap from the local tip that was checked
-    (or from none), so a branch that appeared, or a commit that landed on it, since the check makes the start
-    refuse instead of being reset away. True when it created the branch."""
+def _at(source: Path, target: Target) -> tuple[list[str], str]:
+    """The options and start point that check `target` out. A branch that is absent is made with `-b`, which
+    git refuses once it exists, so a branch that appeared since the check is never reset. One that exists is
+    fast-forwarded by compare-and-swap from the tip that was checked, so a commit that landed on it since
+    makes the start refuse instead of being reset away."""
     if target.branch is None:
-        return False
-    git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local or "0" * 40, cwd=source)
-    return target.local is None
+        return ["--detach"], target.sha
+    if target.local is None:
+        return ["-b", target.branch], target.sha
+    git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local, cwd=source)
+    return [], target.branch
 
 
 def add_worktree(source: Path, path: Path, target: Target) -> None:
     """The plain backend's checkout: `git worktree add` at `path`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    at = [str(path), target.branch] if target.branch else ["--detach", str(path), target.sha]
-    git("worktree", "add", "--quiet", *at, cwd=source)
+    options, start = _at(source, target)
+    git("worktree", "add", "--quiet", *options, str(path), start, cwd=source)
     _track(path, target)
 
 
-def checkout(path: Path, target: Target) -> None:
+def checkout(source: Path, path: Path, target: Target) -> None:
     """The Orca backend's checkout, in the worktree Orca already made at `path`: `git checkout`, so the lane
     never stays on Orca's own branch and base."""
-    git("checkout", "--quiet", *([target.branch] if target.branch else ["--detach", target.sha]), cwd=path)
+    options, start = _at(source, target)
+    git("checkout", "--quiet", *options, start, cwd=path)
     _track(path, target)
 
 
@@ -253,27 +244,13 @@ def _track(path: Path, target: Target) -> None:
             git("config", f"branch.{target.branch}.{key}", value, cwd=path)
 
 
-def remove_worktree(source: Path, path: Path | None, branches: dict[str, str]) -> list[str]:
-    """Remove a lane's worktree, then each branch its start made (`branches`: ref → the SHA it made it at)
-    that still points there: one that moved holds the lane's work, which stays. Returns what is still there
-    (`left`): a file it cannot delete, or a branch git kept."""
-    if path is not None:
-        git("worktree", "remove", "--force", str(path), cwd=source, check=False)
-        shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=source, check=False)
-    for ref, sha in branches.items():
-        git("update-ref", "-d", ref, sha, cwd=source, check=False)
-    return left(source, path, branches)
-
-
-def left(source: Path, path: Path | None, branches: dict[str, str]) -> list[str]:
-    """What of a lane's start is still there: its worktree, and each branch its start made that still points
-    where the start made it."""
-    found = [f"the worktree {path}"] if path is not None and path.exists() else []
-    for ref, sha in branches.items():
-        if git("rev-parse", "--verify", "--quiet", ref, cwd=source, check=False) == sha:
-            found.append(f"the branch {ref.removeprefix('refs/heads/')} in {source}")
-    return found
+def remove_worktree(source: Path, path: Path) -> list[str]:
+    """Remove a lane's worktree, never its branch. Returns it while it is still there: a file it cannot
+    delete."""
+    git("worktree", "remove", "--force", str(path), cwd=source, check=False)
+    shutil.rmtree(path, ignore_errors=True)
+    git("worktree", "prune", cwd=source, check=False)
+    return [f"the worktree {path}"] if path.exists() else []
 
 
 def git_dirs(gitdir: Path) -> list[Path]:

@@ -238,56 +238,55 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   for it); it is fetched, and a local branch of that name is fast-forwarded to it, or the start refuses when
   the local branch has commits `origin` lacks. Any other author fetches the remote's default branch (or
   `--base`) and puts the worktree on a new `<branch>` (`--branch`, default `steward/<lane id>`) at the
-  fetched SHA, never at the local checkout's branch, which may be stale or on another branch. The start
-  makes the branch itself, in the clone, before any worktree checks it out (`git update-ref` as a
-  compare-and-swap from none, or from the local tip it checked for a fix round), so it refuses when
-  `<branch>` appeared meanwhile (it may hold a retired lane's or the owner's local commits), and neither
-  backend ever resets a branch. Only the checkout differs: plain creates the worktree on it with
-  `git worktree add <path> <branch>`, and Orca, whose worktree already exists, runs `git checkout <branch>`
-  inside it, so the lane never stays on Orca's own branch and base. Then the repo's `setup` runs in the
-  worktree, and a failure refuses the start. A gate whose `setup` changed a tracked file or moved `HEAD`
+  fetched SHA, never at the local checkout's branch, which may be stale or on another branch. An existing
+  `<branch>` is reused, fast-forwarded as a PR branch is, only while no worktree holds it and `origin/<base>`
+  has all its commits (an earlier lane kept it, holding nothing new); one holding other commits refuses the
+  start. An existing branch moves only by compare-and-swap from the tip the start checked, and an absent one
+  is made by the checkout with `-b`, which git refuses once it exists, so neither backend ever resets a
+  branch. Only the checkout differs: plain runs `git worktree add`, and Orca, whose worktree already exists,
+  runs `git checkout` inside it, so the lane never stays on Orca's own branch and base. Then the repo's
+  `setup` runs in the worktree, and a failure refuses the start. A gate whose `setup` changed a tracked file or moved `HEAD`
   refuses the same way, since its tree would no longer be `<sha>`. Under Orca the worktree is made with `orca-ide worktree create …
   --setup skip` and the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`), so Orca never starts an agent on an unchecked
   tree. The order under Orca: the fetch and every checkout refusal first (so a gate whose head moved never
-  creates a worktree), then the branch, `worktree create` (refused unless its repo is `src/<repo>`), the
-  checkout, the deletion of Orca's own branch for the worktree (only while it still points where Orca made
-  it), `setup`,
-  and only then the coordinator's Run, `task-create` and `worker-start`. `task-create` needs a Run bound to the
-  coordinator's terminal, so the start reads it (`run-current`) and, when none is, creates and binds one
-  (`run-create`, as steward creates Orca projects on demand); a bound Run is reused, since `run-create`
-  always makes a new Run and rebinds, which would strand the running lanes' messages in the old one. That
-  check and create, like `repo list` and `repo add`, run under one host-wide lock, since Orca refuses
-  neither duplicate (orca-ide 1.4.223): two starts at once bind one Run and add a repo once.
-- **Nothing a start makes is orphaned.** Once the fetch passes, the start writes the lane's launch record
-  (below) before it makes anything, and adds each thing to it as it is made: the branch it created (with
-  the SHA it made it at), the worktree, and under Orca, Orca's own branch. Every refusal from then on,
-  before `lane.started` or after it, and every `lane retire`, end in one cleanup that reads that record: it
-  removes the worktree (through Orca's `worktree rm` under Orca), then each recorded branch that still
-  points where the start made it (one that moved holds the lane's work, which stays), and returns what is
-  still there. A
-  `worker-start` that fails also marks its task failed (`task-update --status failed --result cancelled`),
-  after stopping the dispatch a not-ready (or unreadable ready) answer names (`worker-stop`) and closing its
-  agent terminal (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide
-  1.4.223, 2026-10-16: a readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch
-  and a `worker-release` recovery hint). So a refused start leaves no worktree, task, running worker,
-  terminal or branch behind, and it retires itself (`lane.retired` after `lane.refused` or
-  `lane.setup_failed`, on either backend, under the lane's lock, and not when a `lane retire` came first).
-  It does so only once that removal is confirmed: when Orca refuses `worktree rm`, the worktree stays
-  whole, in Orca and on disk, with the branches it holds; a file or branch git cannot delete stays too. The
-  refusal then names what is left (`left` on its event), and the lane waits for a plain `lane retire`,
-  which the launch record lets act even on a start refused before `lane.started`, and which removes it the
-  same way once Orca or git lets go; a retire that cannot remove it all stops the lane (`lane.stopped`,
-  naming what is left) rather than retire it, so `watch lanes` never takes the lane its owner stopped for
-  dead. So a second start on the same `--branch` never finds a refused start's branch there. A refusal
-  that keeps the worktree (below) names it and waits for `lane retire` too. The owner's checks for
-  uncommitted or unpushed work run only in a tree an agent was launched in (a supervisor, a dispatch, or an
-  unfenced start on record): what `setup` alone left is no lane's work. `worker-start` passes `--timeout-ms`
-  below steward's own call timeout, so Orca answers with its dispatch rather than steward giving up first.
-  When the stop or the release fails, or
-  no answer names a dispatch the start may have left, the refusal keeps the worktree an agent may still
-  write; `lane.refused` records the dispatch, and `lane retire` stops and releases it first. When no
-  answer names one, `lane.refused` records the start as unfenced, and `lane retire` refuses until the owner
-  stopped that agent and says so (`--agent-stopped`), never taking a missing dispatch for nothing to stop.
+  creates a worktree), then `worktree create` (refused unless its repo is `src/<repo>`), the checkout, the
+  deletion of Orca's own branch for the worktree (only while it still points where Orca made it), `setup`,
+  and only then `task-create` and `worker-start`. `task-create` needs a Run bound to the coordinator's
+  terminal, so the start reads it (`run-current`) before it makes the lane id, so a Run refusal makes nothing,
+  and, when none is, creates and binds one (`run-create`, as steward creates Orca projects on demand); a bound
+  Run is reused, since `run-create` always makes a new Run and rebinds, which would strand the running lanes'
+  messages in the old one. That check and create, like `repo list` and `repo add`, run under one host-wide
+  lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run and add a
+  repo once.
+- **Nothing a start makes is orphaned, and no lane's branch is deleted.** Once the fetch passes, the start
+  writes the lane's launch record (below) before it makes anything, and adds the worktree to it as it is made.
+  Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup
+  that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca) and returns what
+  is still there. The lane's branch is kept, and named in the receipt, on every path: it holds either nothing
+  the base lacks, which a later start on that `--branch` reuses, or the lane's work. The one branch steward
+  deletes is Orca's own for the worktree, the lane's alone, once the checkout left it. A failed `worker-start`
+  also marks its task failed (`task-update --status failed --result cancelled`), after stopping the dispatch a
+  not-ready (or unreadable ready) answer names (`worker-stop`) and closing its agent terminal
+  (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide 1.4.223, 2026-10-16: a
+  readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch and a `worker-release`
+  recovery hint). So a refused start leaves no worktree, task, running worker or terminal behind, and it
+  retires itself (`lane.retired`, under the lane's lock, unless a `lane retire` came first) once that removal
+  is confirmed. When Orca refuses `worktree rm`, the worktree stays whole, in Orca and on disk, and a file git
+  cannot delete stays too: the refusal names what is left (`left` on its event), and a plain `lane retire`,
+  which the launch record lets act even on a start refused before `lane.started`, removes it once Orca or git
+  lets go; a retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch
+  lanes` never takes the lane its owner stopped for dead. A start killed before `lane.started` (in `setup`,
+  say) logs nothing, so `steward now` lists the launch records with neither `lane.started` nor a retirement as
+  unfinished starts, for `lane retire`. A worktree is removed only when no agent was ever launched in it, or
+  when it is clean and pushed. The backend sets `launched` on the launch record, under the lane's lock, just
+  before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
+  clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
+  worktree and names it, and `lane retire` runs the owner's checks for uncommitted or unpushed work; with
+  neither a supervisor nor a dispatch on record (the start was cut off in the launch, its record failed, or no
+  answer named the dispatch), it refuses until the owner stopped that agent and says so (`--agent-stopped`).
+  `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca answers with its dispatch
+  rather than steward giving up first; when the stop or the release then fails, the launch record and
+  `lane.refused` keep the dispatch, and `lane retire` stops and releases it first.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex gets the
@@ -363,11 +362,11 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 - **Owner-side actions read only the launch record.** A Codex lane may write the log, the cache and the
   blobs, so no action steward takes as the owner gets its target from a lane's events. `lane start` writes
   the lane's launch record beside the lock (`<lane>.launch.json`, machine-local, outside every sandbox's
-  writable roots): backend, agent, kind, repo and branch before it makes anything; then the branches it
-  created, the worktree, and the git directory, model, effort, argv, brief, session and start time.
+  writable roots): backend, agent, kind, repo, branch and `launched` before it makes anything; then the
+  worktree, and the git directory, model, effort, argv, brief, session and start time.
   The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
-  terminal (before `lane.dispatched`), a failed start its dispatch or that it is unfenced, and `lane retire`
+  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, and `lane retire`
   that it retired. What runs and where, what is stopped (the supervisor, only while its start time and
   command line still match), which dispatch is messaged, judged and stopped, which worktree and repo are
   checked and removed, which session is resumed, and which lane a mailbox message or dispatch id names all
@@ -430,7 +429,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
   idle agent terminal; Orca keeps one it counts as taken over by the user, and answers `retained` for it even
   once it is closed, so the retire then asks Orca for that terminal (`terminal show`), and while it still runs
-  (Orca neither forgets its handle nor shows it with an `exitCause`), refuses, naming it, and keeps everything; a failed start records its terminal with its dispatch for this, and a lane with no terminal on record (an older failed start's, or a start whose answer named none) is refused until the owner closed it and says so with `--agent-stopped`), refuses a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` fails, the retire stops the lane and keeps the worktree and its branches, so it is retried rather than leaving the worktree registered in Orca. `doctor` checks the
+  (Orca neither forgets its handle nor shows it with an `exitCause`), keeps everything and stops the lane, naming it (`lane.stopped`, exit 1, as for a dirty worktree, so `watch lanes` never takes it for dead); a failed start records its terminal with its dispatch for this, and a lane with no terminal on record (an older failed start's, or a start whose answer named none) is kept the same way until the owner closed it and says so with `--agent-stopped`; a `worker-stop` that fails refuses with nothing recorded), keeps a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` fails, the retire stops the lane and keeps the worktree, so it is retried rather than leaving the worktree registered in Orca. `doctor` checks the
   installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
   against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a
@@ -649,8 +648,9 @@ search USING fts5(kind, ref, text)
 **"Current state" (today's STATE.md head) is generated, never hand-edited.** `steward now` renders:
 - the lease holder, the coordinator, the run and its armed monitors;
 - live and parked lanes, with kind, PR, age and last phase, lanes whose agent exited before it reported
-  done with its exit code and error, and stopped lanes (agent stopped, worktree kept because it was dirty
-  or unpushed) with the refusal reason;
+  done with its exit code and error, stopped lanes (agent stopped, worktree kept because it was dirty
+  or unpushed) with the refusal reason, and starts left unfinished before `lane.started`, with their
+  worktree;
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);

@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 from helpers import skill, steward
-from lanefixtures import HAS_TMUX, RULE, git, plain_lab
+from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, dispatch, lanes, plain, process, watch
+from steward import blobs, cli, dispatch, lanes, plain, process, watch
 
 
 @pytest.fixture
@@ -352,7 +352,7 @@ def worktree_of(lab, lane):
     return next(event["data"]["worktree"] for event in lab.events(lane) if event["kind"] == "lane.started")
 
 
-def test_a_failing_setup_refuses_the_start_and_leaves_nothing_behind(lab):
+def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_next_start_reuses(lab):
     lab.configure(setup="echo setup broke; exit 4")
     result = lab.start("--kind", "author", "--branch", "fix-it")
     assert result.returncode == 1
@@ -363,8 +363,46 @@ def test_a_failing_setup_refuses_the_start_and_leaves_nothing_behind(lab):
     assert retired["kind"] == "lane.retired"  # nothing is left, so nothing waits for `lane retire`
     assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
     assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
-    assert git("branch", "--list", "fix-it", cwd=lab.source) == ""
+    # Steward never deletes a lane's branch: it names it, and one holding nothing the base lacks is reused.
+    assert retired["data"]["branch"] == "fix-it" and git("branch", "--list", "fix-it", cwd=lab.source)
     assert lab.call(1) is None
+    lab.configure()
+    lane = lab.started("--kind", "author", "--branch", "fix-it")
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "fix-it"
+    # Held by that lane, it is neither reused nor moved, though the base moved on.
+    tip = git("rev-parse", "fix-it", cwd=lab.source)
+    git("push", "--quiet", "origin", "feature:main", cwd=lab.seed)
+    held = lab.start("--kind", "author", "--branch", "fix-it")
+    assert held.returncode == 1 and worktree_of(lab, lane) in held.stderr
+    assert git("rev-parse", "fix-it", cwd=lab.source) == tip
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
+    tmp_path, monkeypatch, object_format
+):
+    # Two starts on one new branch, or a commit landing on a reused branch, between the check and the
+    # checkout: the start refuses and never resets it.
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    source = tmp_path / "source"
+    git("init", "--quiet", f"--object-format={object_format}", str(source), cwd=tmp_path)
+    git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=source)
+    base = git("rev-parse", "HEAD", cwd=source)
+    git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=source)
+    work = git("rev-parse", "HEAD", cwd=source)
+    dispatch.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch"))
+    git("branch", "reused", base, cwd=source)
+    dispatch.add_worktree(
+        source, tmp_path / "reused", dispatch.Target(work, "reused", "main", "new-branch", base)
+    )
+    assert git("rev-parse", "made", "reused", cwd=source).split() == [base, work]
+    git("branch", "changed", work, cwd=source)
+    for checked in (None, base):  # it appeared since the check, or moved on since
+        with pytest.raises(dispatch.Refused):
+            target = dispatch.Target(base, "changed", "main", "new-branch", checked)
+            dispatch.add_worktree(source, tmp_path / f"changed-{checked}", target)
+        assert git("rev-parse", "changed", cwd=source) == work
 
 
 def tmux_gone(lab, monkeypatch):
@@ -375,66 +413,83 @@ def tmux_gone(lab, monkeypatch):
     monkeypatch.setenv("STEWARD_TMUX", tmux.name)
 
 
-@pytest.mark.parametrize("removal", ["start refused before lane.started", "start refused after it", "retire"])
-def test_a_branch_git_keeps_is_named_until_lane_retire_deletes_it(lab, monkeypatch, removal):
-    # A leftover ref lock keeps git from deleting the branch the start made: the refusal (in setup, or once
-    # tmux cannot run) or the retire names it, the lane waits, stopped if its agent was, and once the lock
-    # is gone a plain `lane retire` deletes it, so a start on the same branch again never finds it there.
-    lock = lab.source / ".git" / "refs" / "heads" / "fix-it.lock"
-    setup = f'touch "{lock}"' + ("; exit 4" if removal == "start refused before lane.started" else "")
-    lab.configure(backend="plain", setup=setup)
-    lab.set_behaviour("exec sleep 60")
-    if removal == "retire":
-        lane = lab.started("--kind", "author", "--branch", "fix-it")
-        result = steward("lane", "retire", lane, cwd=lab.root)
-        assert result.returncode == 1 and "could not remove the branch fix-it" in result.stderr
-        assert lab.status(lane) == "stopped"  # its supervisor is, so it is never taken for dead
-        for _ in range(2):
-            watch._tick_lanes(lab.root, dict(os.environ))
-        assert "lane.dead" not in lab.kinds(lane)
-    else:
-        if removal == "start refused after it":
-            tmux_gone(lab, monkeypatch)
-        result = lab.start("--kind", "author", "--branch", "fix-it")
-        lane = lab.events()[0]["subject"].removeprefix("lane:")
-        assert result.returncode == 1
-        assert f"left for `steward lane retire {lane}`: the branch fix-it" in result.stderr
-    assert "lane.retired" not in lab.kinds(lane) and git("branch", "--list", "fix-it", cwd=lab.source)
-
-    lock.unlink()
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert "lane.retired" in lab.kinds(lane) and git("branch", "--list", "fix-it", cwd=lab.source) == ""
-    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
-    lab.configure(backend="plain")
-    lab.started("--kind", "author", "--branch", "fix-it")
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
 def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkeypatch, removal):
     # Its setup left a directory nothing may delete in, as a read-only module cache: neither a start refused
-    # after lane.started (tmux cannot run) nor a `lane retire` retires the lane while that worktree stays.
+    # after lane.started (tmux cannot run) nor a `lane retire` retires the lane while that worktree stays,
+    # and the branch it kept serves a second lane, whatever the first one's later retire does.
     lab.configure(backend="plain", setup="mkdir cache && touch cache/module && chmod 555 cache")
     with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("cache/\n")  # as a repo ignores its setup's output
+    lab.set_behaviour("exec sleep 60")
     if removal == "refused start":
         tmux_gone(lab, monkeypatch)
-        result = lab.start("--kind", "investigate")
+        result = lab.start("--kind", "investigate", "--branch", "fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         expected = f"left for `steward lane retire {lane}`: the worktree"
     else:
-        lab.set_behaviour("exec sleep 60")
-        lane = lab.started("--kind", "investigate")
+        lane = lab.started("--kind", "investigate", "--branch", "fix-it")
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
     assert result.returncode == 1 and expected in result.stderr
-    assert lab.status(lane) != "retired" and (worktree / "cache" / "module").exists()
+    assert lab.status(lane) == ("failed" if removal == "refused start" else "stopped")  # never taken for dead
+    assert (worktree / "cache" / "module").exists()
 
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
+    lab.configure(backend="plain")
+    second = worktree_of(lab, lab.started("--kind", "investigate", "--branch", "fix-it"))
     (worktree / "cache").chmod(0o755)
     shutil.rmtree(worktree)  # the owner removes what is left
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired"
+    assert git("branch", "--show-current", cwd=second) == "fix-it"
+    assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
+
+
+def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(
+    lab, monkeypatch
+):
+    # The supervisor runs, but its record fails (or the start is killed before it): nothing here names the
+    # agent, so neither the refusal nor a retire removes the tree it writes in.
+    lab.set_behaviour("echo draft > notes.txt")
+    update = lanes.update_record
+
+    def fails(root, lane, environ, **changes):
+        if "supervisor" in changes:
+            raise OSError(28, "No space left on device")
+        return update(root, lane, environ, **changes)
+
+    monkeypatch.setattr(lanes, "update_record", fails)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    lab.wait_kind(lane, "lane.exited")
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
+    kept = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
+    assert kept.returncode == 1 and "uncommitted changes" in kept.stderr
+    assert (Path(worktree_of(lab, lane)) / "notes.txt").read_text() == "draft\n"
+
+
+def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(lab, monkeypatch):
+    def cut_off(*args):
+        raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
+
+    monkeypatch.setattr(dispatch, "run_setup", cut_off)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(
+            ["lane", "start", "--kind", "author", "--branch", "fix-it", "--spec", str(lab.tmp / "spec.md")]
+        )
+    (lane,) = lanes.records(lab.root, os.environ)
+    worktree = lanes.owned(lab.root, lane, os.environ)["worktree"]
+    assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
+    lab.started("--kind", "author", "--branch", "fix-it")
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
@@ -574,13 +629,17 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     assert lab.status(lane) == "retired" and not os.path.exists(worktree)
 
 
-def test_retire_keeps_a_worktree_with_unpushed_commits(lab):
+def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
-    lane = lab.started("--kind", "author")
+    lane = lab.started("--kind", "author", "--branch", "fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "1 commits are not pushed" in kept.stderr
-    assert os.path.isdir(worktree_of(lab, lane))
+    worktree = worktree_of(lab, lane)
+    assert os.path.isdir(worktree)
+    git("push", "--quiet", "origin", "HEAD", cwd=worktree)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "fix-it", cwd=lab.origin)
 
 
 @pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])

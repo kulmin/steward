@@ -695,10 +695,10 @@ demand"*. So:
   pushed, and its `.git` stays on each machine (§6.3). A second `init` changes nothing, and `init` refuses a
   root whose repository does not start at that commit (a code checkout, one with no commit, or one whose
   history git cannot give back readably); `doctor` warns about one. Every git call `init` and `doctor` make on
-  the root runs with none of the machine's git configuration (no system, global or environment config, no
-  hooks), so no setting of the user's changes what they make or decide there. The coordinator still never
-  works in it as code: it reads and writes the project files, and every code change happens in a lane's
-  worktree of a `src/<repo>` clone.
+  the root depends only on the root's own `.git`: it sees no `GIT_*` variable, no system or global config
+  file, and none of the machine's template, attributes or ignore file, so no setting of the user's changes
+  what they make or decide there. The coordinator still never works in it as code: it reads and writes the
+  project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and `steward doctor` when it finds it missing, register the
   root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and never touch another
   Orca repo or project.

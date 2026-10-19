@@ -1001,7 +1001,7 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and "1 commits are not pushed" in kept.stderr
+    assert kept.returncode == 1 and "(1 commits not pushed)" in kept.stderr
     worktree = worktree_of(lab, lane)
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
@@ -1022,7 +1022,7 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
     kept = steward("lane", "retire", paused, cwd=lab.root)
-    assert kept.returncode == 1 and "2 commits are not pushed" in kept.stderr
+    assert kept.returncode == 1 and "(2 commits not pushed)" in kept.stderr
     old = worktree_of(lab, paused)
     commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=old).split()
     # Without --resume the start refuses, as for any local branch origin lacks; and only a lane steward

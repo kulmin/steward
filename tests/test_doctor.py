@@ -122,6 +122,43 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
 
 
 @pytest.mark.parametrize(
+    ("configured", "retired", "variables", "reason"),
+    [
+        ("plain", False, {}, "Orca lanes not retired: lane_01O"),
+        (
+            "auto",
+            True,
+            {**IN_ORCA, "TMUX": "/tmp/tmux-1/default,1,0"},
+            "dispatch.backend = auto, ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY set",
+        ),
+    ],
+    ids=["orca-lane-under-plain", "orca-variables-in-tmux"],
+)
+@pytest.mark.parametrize("fake", ["answers", "fails"])
+def test_doctor_needs_orca_while_the_inbox_pulls_it_though_lane_start_does_not(
+    project, fake_bin, configured, retired, variables, reason, fake
+):
+    # `lane start` picks plain, but every inbox pull reads Orca's mailbox: under plain for an Orca lane
+    # started before (#25), under auto for ORCA_* a multiplexer inherited (#55's). Doctor names the inbox's
+    # backend and why, and fails while Orca does not answer, as each pull then does.
+    write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
+    toml = project / "project.toml"
+    toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
+    lanes.write_record(
+        project, "lane_01O", os.environ, {"backend": "orca", "kind": "author", "retired": retired}
+    )
+    report = doctor.diagnose(str(project), {**os.environ, **variables}, project)
+    checks = {check["name"]: check for check in report["checks"]}
+    status = "OK" if fake == "answers" else "FAIL"
+    assert report["ok"] is (status == "OK")
+    assert report["backend"]["chosen"] == "plain"
+    assert checks["backend"]["detail"].endswith("`lane start` does not need Orca, the inbox does")
+    assert (checks["orca.reachable"]["status"], checks["inbox"]["status"]) == (status, status)
+    assert report["inbox"] == {"chosen": "orca", "reason": reason}
+    assert checks["inbox"]["detail"].startswith(f"orca ({reason}); ")
+
+
+@pytest.mark.parametrize(
     ("variables", "reason"),
     [
         ({}, None),

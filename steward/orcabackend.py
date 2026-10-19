@@ -244,11 +244,13 @@ class OrcaBackend(DispatchBackend):
         until the next pull acknowledges it. A batch of heartbeats only never does: Orca marks a dispatch's
         unread heartbeats read on its `worker_done`, and their batch then holds nothing. So until such a
         batch comes, the pull waits on only until one interval after it started, when the watcher's next
-        tick is due."""
+        tick is due. An entry no Orca message brings (a plain lane's report) ends the long wait at the next
+        interval, so it too is delivered within one."""
         ack, due, deadline = None, False, time.monotonic() + interval
         while True:
             wait = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
-            delivery, messages = self._orca(orca.check, ack=ack, wait=wait)
+            until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
+            delivery, messages = self._orca(orca.check, ack=ack, wait=wait, until=until, every=interval)
             if delivery is None or not all(self._log(message) for message in messages):
                 return
             due = due or (bool(interval) and undelivered())

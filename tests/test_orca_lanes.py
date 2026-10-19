@@ -2,7 +2,6 @@
 
 import concurrent.futures
 import contextlib
-import datetime
 import json
 import os
 import re
@@ -14,7 +13,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, cli, clock, dispatch, lanes, orca, watch
+from steward import blobs, cli, dispatch, lanes, orca, watch
 from steward.orcabackend import OrcaBackend
 
 
@@ -201,10 +200,8 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     # dispatch is not, and the start holds the lane's lock.
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
-    long_ago = clock.now(os.environ) - datetime.timedelta(hours=1)
-    launch = {"backend": "orca", "started_at": clock.iso(long_ago)}
     lanes.state_dir(lab.root).mkdir(parents=True)
-    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps({"backend": "orca"}))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
@@ -451,14 +448,40 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
 
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):
     # Its launch record names no dispatch, and never will: a message of a dispatch no lane owns is logged at
-    # once, not held for a lane that may still be in `worker-start`.
+    # once, not held for a lane that may still be in `worker-start`. Nor is it held for a start interrupted
+    # in `prepare` or `setup` (Ctrl-C, SIGKILL), whose record has no lane lock beside it.
     lab.configure(setup="exit 4")
     assert lab.start("--kind", "investigate").returncode == 1
+    (lanes.state_dir(lab.root) / "lane_interrupted.launch.json").write_text(json.dumps({"backend": "orca"}))
     send = ["orchestration", "send", "--type", "status", "--subject", "aside", "--dispatch-id", "ctx_other"]
     subprocess.run(["orca-ide", *send, "--task-id", "task_other", "--json"], check=True, capture_output=True)
     OrcaBackend(lab.root, os.environ).inbox(0, lambda: False)
     (logged,) = [event["data"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged["subject"] == "aside"
+
+
+def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_the_lanes(lab, monkeypatch):
+    # The inbox found no lane for the message, then the start recorded its dispatch and released its lock
+    # before the inbox probed it: the message is the lane's, not an `inbox.message`.
+    lane, held, ended = "lane_starting", lanes.held, []
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps({"backend": "orca"}))
+    lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
+
+    def start_ended_first(root, lane, environ):
+        if not ended:
+            dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+            lanes.update_record(root, lane, environ, **dispatched)  # as `start` does, before its event
+            lanes.append(root, lane, "lane.dispatched", dispatched, environ, by=lanes.actor(lane))
+            ended.append(lane)
+        return held(root, lane, environ)
+
+    monkeypatch.setattr(lanes, "held", start_ended_first)
+    ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
+    OrcaBackend(lab.root, os.environ).inbox(0, lambda: False)
+    assert ended and "inbox.message" not in [event["kind"] for event in lab.events()]
+    assert data_of(lab, lane, "lane.escalation")["body"] == "early"
 
 
 @pytest.mark.parametrize("second", ["start", "retire"])

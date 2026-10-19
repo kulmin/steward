@@ -377,7 +377,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             session=session,
             argv=argv,
             brief=brief,
-            started_at=clock.iso(clock.now(environ)),
         )
         due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
         lanes.append(

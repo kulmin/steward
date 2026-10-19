@@ -300,6 +300,16 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
     assert exited["code"] == 1 and "did not act on its unread messages" in exited["reason"]
 
 
+def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
+    secret = "ghp_" + "A1b2" * 9
+    lab.set_behaviour(f'echo "bad credentials {secret}"; exit 1')
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
+    assert "GitHub token" in exited["error"] and secret not in exited["error"]
+    assert lab.status(lane) == "exited"
+
+
 def test_status_runs_on_a_heartbeat_and_a_new_supervisor_clears_exited():
     # `lane list` shows a heartbeating lane as running, and a relaunched lane is not relaunched again.
     kinds = ["lane.started", "lane.supervisor", "lane.heartbeat", "lane.exited", "lane.supervisor"]

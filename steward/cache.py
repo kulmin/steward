@@ -162,10 +162,13 @@ def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
                 continue
             row = _row(line)
             if row is None:
-                print(
-                    f"steward: skipped an invalid line in {file}, line {position + 1} after byte {offset}",
-                    file=sys.stderr,
+                from steward.log import shown  # which imports this module
+
+                # A host directory is synced, so its name is foreign input.
+                skipped = (
+                    f"steward: skipped an invalid line in {file}, line {position + 1} after byte {offset}"
                 )
+                print(shown(skipped), file=sys.stderr)
                 continue
             # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
             if connection.execute(INSERT, row).rowcount:

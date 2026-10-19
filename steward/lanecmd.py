@@ -23,6 +23,7 @@ from steward import (
     environment,
     events,
     lanes,
+    log,
     orca,
     orcabackend,
     plain,
@@ -185,8 +186,8 @@ def run(args: argparse.Namespace) -> int:
     except UsageError as error:
         print(f"steward lane {args.action}: {error}", file=sys.stderr)
         return 2
-    except (*ERRORS, ValueError) as error:
-        print(f"steward lane {args.action}: {error}", file=sys.stderr)
+    except (*ERRORS, ValueError) as error:  # a refusal may name a launch record's branch
+        print(log.shown(f"steward lane {args.action}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -510,9 +511,10 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         return 0
     for row in rows:
         where = f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
-        print(
+        line = (
             f"{row['id']}  {row['kind']:<11}  {row['status']:<8}  {row['repo_id']}  {where}  {row['agent']}"
         )
+        print(log.shown(line))
     return 0
 
 
@@ -534,9 +536,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         return 0
     for key, value in lane.items():
         if value is not None:
-            print(f"{key}: {value}")
+            print(log.shown(f"{key}: {value}"))
     for event in history:
-        print(f"{event['ts']}  {event['actor']}  {event['kind']}  {event['data']}")
+        print(log.shown(f"{event['ts']}  {event['actor']}  {event['kind']}  {event['data']}"))
     return 0
 
 
@@ -618,7 +620,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             reason = "; ".join(reasons)
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
-            print(f"steward lane retire: stopped {lane}, not retired: {reason}", file=sys.stderr)
+            print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
             return 1
         lanes.update_record(root, lane, environ, retired=True)
         receipt = {"worktree": launch.get("worktree"), "head": head, "branch": launch.get("branch")}

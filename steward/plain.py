@@ -34,8 +34,8 @@ from steward.dispatch import (
     Refused,
     Target,
     add_worktree,
+    lane_env,
     remove_worktree,
-    scrubbed,
     worktrees_dir,
 )
 from steward.lanes import Lane
@@ -123,9 +123,9 @@ def log_path(root: Path, lane: str) -> Path:
 
 
 def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, str]:
-    """The agent's environment: scrubbed, naming its project and lane, with this steward first on PATH."""
+    """The agent's environment: `lane_env`, naming its project and lane, with this steward first on PATH."""
     path = os.pathsep.join(filter(None, [str(CHECKOUT / "bin"), environ.get("PATH")]))
-    return {**scrubbed(environ), "STEWARD_PROJECT": str(root), "STEWARD_LANE": lane, "PATH": path}
+    return {**lane_env(environ), "STEWARD_PROJECT": str(root), "STEWARD_LANE": lane, "PATH": path}
 
 
 def tmux(environ: Mapping[str, str]) -> str | None:

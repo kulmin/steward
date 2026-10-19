@@ -3,13 +3,15 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import threading
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor, init, project, syncthing
+from steward import dispatch, doctor, init, plain, project, syncthing
+from steward.config import Repo
 from steward.project import registered
 
 
@@ -101,6 +103,24 @@ def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
     assert check["status"] == "OK"
     assert steward("init", str(root)).returncode == 0
     assert "rules/review.md" in git("--git-dir", str(root / ".git"), "ls-files", cwd=root).split()
+
+
+def test_no_config_turns_on_detached_maintenance_in_stewards_git_or_a_lanes(tmp_path, monkeypatch):
+    # git's detached `maintenance run --auto` after a commit or fetch may still be writing into a .git that
+    # steward renames (init) or removes (lane retire, a failed setup), whatever the repository or the
+    # environment ask for: in steward's own git, and in the git a lane's agent or its repo's `setup` runs.
+    repo = tmp_path / "repo"
+    git("init", "--quiet", str(repo), cwd=tmp_path)
+    git("config", "maintenance.auto", "true", cwd=repo)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'maintenance.auto'='true'")
+    for name, value in {"COUNT": "1", "KEY_0": "maintenance.auto", "VALUE_0": "true"}.items():
+        monkeypatch.setenv(f"GIT_CONFIG_{name}", value)  # as Orca's terminals export GIT_CONFIG_COUNT
+    assert dispatch.git("config", "maintenance.auto", cwd=repo) == "false"
+    assert init.root_git(repo, "config", "maintenance.auto") == "false"
+    setup = Repo("app", "o/app", "primary", "main", "git config maintenance.auto")
+    assert dispatch.run_setup(setup, repo, os.environ) == (0, b"false\n")
+    agent = plain.agent_env(tmp_path, "lane_1", os.environ)
+    assert subprocess.check_output(["git", "config", "maintenance.auto"], cwd=repo, env=agent) == b"false\n"
 
 
 @pytest.mark.parametrize("where", ["below a checkout", "a clone", "a new repository"])

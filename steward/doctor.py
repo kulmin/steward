@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,6 +17,9 @@ from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
 HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
+# The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
+# project discovery reads `rev-parse --path-format=absolute` (git 2.31).
+MIN_GIT = (2, 32)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -40,7 +44,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
 
     check("python", "OK", platform.python_version())
     git = _git_version()
-    check("git", "OK" if git else "FAIL", git or "git is not on PATH")
+    check("git", *_git(git))
 
     project = config = root = None
     worktrees: dict[str, Path] = {}
@@ -200,6 +204,15 @@ def _orca_run(environ: dict[str, str]) -> tuple[str, str]:
     except orca.OrcaError as error:  # Orca refused to name the caller's Run, as for any other terminal
         return "FAIL", f"{error}; `lane start` refuses too: run steward from the coordinator's Orca terminal"
     return "OK", f"{run} bound" if run else "no Run bound yet; `lane start` creates and binds one"
+
+
+def _git(version: str | None) -> tuple[str, str]:
+    if not version:
+        return "FAIL", "git is not on PATH"
+    found = re.search(r"(\d+)\.(\d+)", version)
+    if found and tuple(map(int, found.groups())) >= MIN_GIT:
+        return "OK", version
+    return "FAIL", f"{version}; steward needs git {'.'.join(map(str, MIN_GIT))} or newer"
 
 
 def _git_version() -> str | None:

@@ -38,6 +38,24 @@ def test_doctor_fails_with_exit_1_when_no_project_resolves(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("version", "status", "detail"),
+    [
+        ("2.31.8", "FAIL", "git version 2.31.8; steward needs git 2.32 or newer"),
+        ("2.32.0", "OK", "git version 2.32.0"),
+    ],
+)
+def test_doctor_fails_on_a_git_older_than_steward_needs(project, fake_bin, version, status, detail):
+    real = shutil.which("git")
+    write_script(
+        fake_bin / "git", f'[ "$1" = --version ] && echo "git version {version}" && exit 0\nexec {real} "$@"'
+    )
+    checks = {
+        check["name"]: check for check in doctor.diagnose(str(project), dict(os.environ), project)["checks"]
+    }
+    assert (checks["git"]["status"], checks["git"]["detail"]) == (status, detail)
+
+
+@pytest.mark.parametrize(
     ("fake", "cli_command", "reachable"),
     [("answers", None, True), ("fails", None, False), ("hangs", None, False), ("answers", "my-orca", True)],
     ids=["answers", "fails", "hangs", "ORCA_CLI_COMMAND"],

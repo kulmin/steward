@@ -57,7 +57,7 @@ def run(args: argparse.Namespace) -> int:
         if args.json:
             print(row["line"])
         else:
-            print("  ".join(fields(row, zone)).rstrip())
+            print(shown("  ".join(fields(row, zone))))
     return 0
 
 
@@ -66,6 +66,18 @@ def fields(row: sqlite3.Row, zone: zoneinfo.ZoneInfo) -> tuple[str, ...]:
     summary = row["text"] or ("" if row["data"] == "{}" else row["data"])
     values = (local(row["ts"], zone), row["host"], row["actor"], row["kind"], row["subject"] or "-", summary)
     return tuple(map(str, values))
+
+
+# Every C0 and C1 control, as the escape a reader sees: ESC, so every CSI and OSC sequence, and the rest.
+_INERT = {code: repr(chr(code))[1:-1] for code in (*range(0x20), *range(0x7F, 0xA0))}
+
+
+def shown(text: str) -> str:
+    """Text as a terminal shows it, inert on one line. A lane writes text steward prints, so a line break in
+    it (a `\\r` too) never adds or overwrites a line root takes for steward's, and no other control (a CSI, an
+    OSC 8 link, a C1) moves the cursor, recolours or links: each shows as its escape, `\\x1b` say. The log
+    keeps the raw text; every surface that prints for a terminal prints through this."""
+    return " ".join(filter(None, map(str.strip, text.splitlines()))).translate(_INERT)
 
 
 def parse_since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:

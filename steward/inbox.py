@@ -22,7 +22,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, plain, watch
+from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, log, plain, watch
 from steward.dispatch import Refused
 from steward.project import resolve
 
@@ -90,9 +90,9 @@ def run(args: argparse.Namespace) -> int:
             held = f"{data['id']} held back until its blob syncs (drain again)"
             print(f"steward inbox {args.action}: {held}: {error}", file=sys.stderr)
             continue
-        print(f"DELIVERY {data['id']} {data.get('text', '')}")
+        print(log.shown(f"DELIVERY {data['id']} {data.get('text', '')}"))
         for text in described:
-            print("  " + "\n    ".join(text.splitlines()))
+            print("  " + "\n    ".join(map(log.shown, text.splitlines())))
     return 0
 
 

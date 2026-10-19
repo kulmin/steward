@@ -81,8 +81,7 @@ def sections(
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
-                question = " ".join(text(root, data.get("question")).split())
-                questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
+                questions.append(f"{row['id']}{waiting}  ask {ask}: {text(root, data.get('question'))}")
     # A start killed before its lane.started (in setup, say) logged nothing; only its launch record names it.
     started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
     unfinished = [
@@ -107,12 +106,8 @@ def sections(
         ],
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],
     }
-    # Each on one line: a lane writes text shown here (its phase, its exit) and may write its own log, so a
-    # line break in it must never add a line or a section root takes for steward's.
-    return {
-        title: [" ".join(filter(None, map(str.strip, line.splitlines()))) for line in lines]
-        for title, lines in found.items()
-    }
+    # A lane writes text shown here (its phase, its exit) and may write its own log.
+    return {title: [log.shown(line) for line in lines] for title, lines in found.items()}
 
 
 def text(root: Path, value: object) -> str:

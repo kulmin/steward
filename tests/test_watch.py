@@ -353,6 +353,48 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
     assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
 
 
+# As a lane may write them: a CSI that clears the screen, an OSC 8 link, a carriage return and a C1 CSI.
+HOSTILE = "a\x1b[2J\x1b]8;;https://x.test\x1b\\b\x1b]8;;\x1b\\\rc\x9b31md"
+INERT = r"a\x1b[2J\x1b]8;;https://x.test\x1b\b\x1b]8;;\x1b\ c\x9b31md"
+
+
+@pytest.mark.parametrize(
+    "surface",
+    [
+        ("now",),
+        ("lane", "show", "lane_1"),
+        ("lane", "list"),
+        ("log",),
+        ("expect", "list"),
+        ("inbox", "drain"),
+        (),
+    ],
+    ids=lambda surface: " ".join(surface) or "watch",
+)
+def test_text_a_lane_writes_shows_inert_on_every_terminal_surface_and_raw_in_the_log(
+    project, watching, surface
+):
+    started = {"lane": "lane_1", "kind": "author", "backend": "plain", "branch": HOSTILE}
+    report(project, "lane_1", "lane.started", started)
+    report(project, "lane_1", "lane.heartbeat", {"phase": HOSTILE})
+    report(project, "lane_1", "lane.ask", {"question": HOSTILE, "options": []})
+    report(project, "lane_1", "note", {"text": HOSTILE})
+    report(
+        project, "lane_1", "expect.added", {"id": "exp_1", "what": HOSTILE, "due_at": "2026-10-16T10:01:00Z"}
+    )
+    if surface:
+        result = steward(*surface, cwd=project)
+        assert result.returncode == 0, result.stderr
+        shown = result.stdout
+    else:  # every watcher prints its lines through the one routine
+        watcher = watching("expectations", project, LATER)
+        assert watcher.line() == "START expectations -"
+        shown = watcher.line()
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", shown), shown
+    assert INERT in re.sub(r"\n +", " ", shown), shown  # a drain keeps a text's lines, each indented
+    assert logged(project, "lane.heartbeat")[0]["data"]["phase"] == HOSTILE
+
+
 def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_cursor(project, watching):
     toml = project / "project.toml"
     toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))

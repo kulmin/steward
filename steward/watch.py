@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import cache, clock, dispatch, events, lanecmd, lanes, orca, plain, process
+from steward import cache, clock, dispatch, events, lanecmd, lanes, log, orca, plain, process
 from steward.dispatch import Refused
 from steward.lanes import Lane
 from steward.project import resolve
@@ -185,8 +185,8 @@ def _emit(
     finally:
         connection.close()
     for row in rows:
-        text = " ".join((row["text"] or "").split())  # one line, whatever the text holds
-        print(f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {text}".rstrip(), flush=True)
+        line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
+        print(log.shown(line), flush=True)
         monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
         _save(file, monitor)
 

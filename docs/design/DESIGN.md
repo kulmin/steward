@@ -677,7 +677,10 @@ search USING fts5(kind, ref, text)
 - root's pins.
 
 Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
-reads `steward now`, not a summary.
+reads `steward now`, not a summary. Every terminal surface (`steward now`, `log`, `lane show` and `list`,
+`expect list`, `inbox drain` and the watchers' lines) prints lane text through one routine, which also shows
+each other control character as its escape (`\x1b`), so no CSI, OSC 8 link or C1 control reaches the
+terminal; the log keeps the raw text.
 
 **When state is recorded:**
 

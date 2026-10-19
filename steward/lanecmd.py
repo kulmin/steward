@@ -23,6 +23,7 @@ from steward import (
     environment,
     events,
     lanes,
+    log,
     orca,
     orcabackend,
     plain,
@@ -510,9 +511,10 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         return 0
     for row in rows:
         where = f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
-        print(
+        line = (
             f"{row['id']}  {row['kind']:<11}  {row['status']:<8}  {row['repo_id']}  {where}  {row['agent']}"
         )
+        print(log.shown(line))
     return 0
 
 
@@ -534,9 +536,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         return 0
     for key, value in lane.items():
         if value is not None:
-            print(f"{key}: {value}")
+            print(log.shown(f"{key}: {value}"))
     for event in history:
-        print(f"{event['ts']}  {event['actor']}  {event['kind']}  {event['data']}")
+        print(log.shown(f"{event['ts']}  {event['actor']}  {event['kind']}  {event['data']}"))
     return 0
 
 

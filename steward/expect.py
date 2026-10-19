@@ -158,7 +158,7 @@ def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
         connection.close()
     for row in rows:
         due = log.local(row["due_at"], zone)
-        print(f"{row['id']}  {row['state']:<7}  due {due}  {row['lane'] or '-'}  {row['what']}")
+        print(log.shown(f"{row['id']}  {row['state']:<7}  due {due}  {row['lane'] or '-'}  {row['what']}"))
     return 0
 
 

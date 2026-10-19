@@ -19,6 +19,7 @@ FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
 `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without `effects`, and
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
+FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. FAKE_ORCA_RELEASE_RETAINS
 answers `worker-release` `retained` and leaves the terminal, as Orca does for one it counts as taken over:
 `terminal show` answers it as live until `terminal close` closes it, and then as exited, as Orca shows one the
@@ -164,9 +165,24 @@ def repos():
         return [*json.loads(os.environ.get("FAKE_ORCA_REPOS", "[]")), *data["repos"]]
 
 
+def overlap(check):
+    """With FAKE_ORCA_OVERLAP, a check answers only once a second caller made it too, or after half a second,
+    so two steward processes that check at once both see what Orca had before either creates."""
+    if not os.environ.get("FAKE_ORCA_OVERLAP"):
+        return
+    arrivals = STATE / f"overlap-{check}"
+    with open(arrivals, "a") as file:
+        file.write(".")
+    deadline = time.monotonic() + 0.5
+    while len(arrivals.read_text()) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
 def repo_list(args):
     row = fixture("repo-add")["result"]["repo"]
-    ok({"repos": [row | {"path": path} for path in repos()]})
+    paths = repos()
+    overlap("repo-list")
+    ok({"repos": [row | {"path": path} for path in paths]})
 
 
 def repo_add(args):
@@ -223,6 +239,7 @@ def close(dispatch):
 def run_current(args):
     with state() as data:
         bound = data.get("run")
+    overlap("run-current")
     ok({"run": fixture("run-current")["result"]["run"] | {"id": RUN} if bound else None})
 
 

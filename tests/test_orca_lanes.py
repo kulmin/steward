@@ -1,5 +1,6 @@
 """Lanes on the Orca backend, against the fake `orca-ide` that replays recorded output (`fakeorca.py`)."""
 
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -12,7 +13,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, clock, dispatch, lanes
+from steward import blobs, clock, dispatch, lanes, orca
 
 
 @pytest.fixture
@@ -362,6 +363,23 @@ def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
     order = commands(lab)
     assert order.count("orchestration run-create") == 1
     assert order.index("orchestration run-create") < order.index("orchestration task-create")
+
+
+def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch):
+    # Each start checks Orca before it creates: were the two checks not one after the other, both would see
+    # nothing, Orca would add the clone twice, and the second `run-create` would rebind the coordinator,
+    # stranding the first lane's messages in a Run the coordinator no longer reads.
+    monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
+
+    def start():  # what a `lane start` creates in Orca, in its order
+        orca.ensure_repo(dict(os.environ), lab.source)
+        orca.ensure_run(dict(os.environ), "steward project")
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        for started in [pool.submit(start) for _ in range(2)]:
+            started.result()
+    order = commands(lab)
+    assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
 
 
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):

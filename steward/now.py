@@ -1,9 +1,9 @@
 """`steward now`, the current state generated from the cache (DESIGN §3), and `steward pin|unpin`.
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
-kind, PR, age and phase; settled lanes not yet retired; stopped lanes with the reason their worktree was kept;
-open lane questions, marking the lanes that wait for them; overdue expectations; the watchers with their last
-beat; and root's pins.
+kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
+retired; stopped lanes with the reason their worktree was kept; open lane questions, marking the lanes that
+wait for them; overdue expectations; the watchers with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -62,13 +62,15 @@ def sections(
     ).fetchall()
     monitors = connection.execute("SELECT * FROM monitors ORDER BY name").fetchall()
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
-    live, settled, stopped, questions = [], [], [], []
+    live, exited, settled, stopped, questions = [], [], [], [], []
     for row in rows:
         state = states[row["id"]]
         if row["status"] in LIVE:
             age = _age(now, row["started_at"])
             phase = state.phase if state and state.phase else "-"
             live.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}  {age}  {phase}")
+        elif row["status"] == "exited":
+            exited.append(f"{row['id']}  {row['kind']}  {where(row)}: {state.exited}")
         elif row["status"] == "stopped":
             reason = json.loads(row["retire_receipt"] or "{}").get("reason")
             stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
@@ -79,8 +81,9 @@ def sections(
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
                 question = " ".join(text(root, data.get("question")).split())
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {question}")
-    return {
+    found = {
         "Live lanes": live,
+        "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
         "Open lane questions": questions,
@@ -93,6 +96,12 @@ def sections(
             for row in monitors
         ],
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],
+    }
+    # Each on one line: a lane writes text shown here (its phase, its exit) and may write its own log, so a
+    # line break in it must never add a line or a section root takes for steward's.
+    return {
+        title: [" ".join(filter(None, map(str.strip, line.splitlines()))) for line in lines]
+        for title, lines in found.items()
     }
 
 

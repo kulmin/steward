@@ -23,8 +23,8 @@ from steward.project import ProjectError, resolve
 
 HELP = "manage the machine-local cache of the event logs"
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
-# overdue and closed, and pins projected
-SCHEMA_VERSION = 3
+# overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status)
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);

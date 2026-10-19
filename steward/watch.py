@@ -233,7 +233,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     # host is only judged STALL, from its events.
     record = lanes.record(root, state.id, environ)
     relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
-    if state.status in ("starting", "running") and not relaunched:
+    if state.status in ("starting", "running", "exited") and not relaunched:
         # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
         # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
@@ -246,14 +246,14 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             quiet = now - datetime.datetime.fromisoformat(last).timestamp()
             record = lanes.record(root, state.id, environ)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
-            live = current.status in ("starting", "running")  # not settled since the snapshot
+            live = current.status in ("starting", "running", "exited")  # not settled since the snapshot
             gone = live and launched and not backend.alive(state.id)
             # A lane still starting is DEAD only once a later tick finds it gone again (#27).
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
             if judged and "lane.dead" not in since:
                 what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
-                write("lane.dead", f"{what} ({current.status})")
+                write("lane.dead", f"{what} ({current.exited or current.status})")
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 phase = current.phase or "-"
                 write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")

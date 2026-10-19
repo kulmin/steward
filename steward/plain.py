@@ -26,7 +26,7 @@ import traceback
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, lanes, process
+from steward import blobs, cache, lanes, process, scrub
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -43,6 +43,7 @@ from steward.lanes import Lane
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
+ERROR_CHARS = 1000  # of the agent's last line, which `lane.exited` records as its error
 
 
 def launch_args(
@@ -311,20 +312,20 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
         if agent == "claude":
             lanes.append(root, lane, "lane.session", {"session": record["session"]}, environ, by=by)
     while True:
-        code = _run(root, lane, agent, argv, worktree, stdin, environ, output)
+        code, error = _run(root, lane, agent, argv, worktree, stdin, environ, output)
         with lanes.locked(root, lane, environ):
-            stdin, session = _resume(root, lanes.read(root, lane, environ), environ, code=code)
+            stdin, session = _resume(root, lanes.read(root, lane, environ), environ, code=code, error=error)
         if stdin is None:
             return 0
         argv = relaunch_args(agent, record["argv"], session)
 
 
 def _resume(
-    root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None
+    root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None, error: str | None = None
 ) -> tuple[bytes | None, str | None]:
     """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch and the session it
     resumes (the launch record's), or write `lane.exited` and return None when there is nothing to deliver
-    (or the lane is settled)."""
+    (or the lane is settled). The exit of an agent that failed carries its `error`."""
     by = lanes.actor(state.id)
     session = lanes.owned(root, state.id, environ).get("session")
     unread, deliverable = state.unread(), state.deliverable()
@@ -339,7 +340,8 @@ def _resume(
         reason = "no session to resume"
     if reason:
         lanes.update_record(root, state.id, environ, exited=True)  # so a reply starts a new supervisor
-        lanes.append(root, state.id, "lane.exited", {"code": code, "reason": reason}, environ, by=by)
+        data = {"code": code, "reason": reason} | ({"error": error} if code and error else {})
+        lanes.append(root, state.id, "lane.exited", data, environ, by=by)
         return None, None
     unread = deliverable[: lanes.BATCH]  # the rest follow on the next relaunch
     delivered = [message["id"] for message in unread]
@@ -354,9 +356,11 @@ def _resume(
     return ("\n\n".join(parts) + "\n").encode(), session
 
 
-def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) -> int:
+def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) -> tuple[int, str | None]:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
-    a Codex session from its `thread.started` line."""
+    a Codex session from its `thread.started` line. Returns its exit code and its last line of output, the
+    error should it have failed: `claude -p`'s final result's message (`Not logged in · Please run /login`)
+    or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19)."""
     child = subprocess.Popen(
         argv,
         cwd=worktree,
@@ -377,20 +381,28 @@ def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) 
     writer = threading.Thread(target=feed, daemon=True)
     writer.start()
     pane = sys.stdout.buffer if sys.stdout.isatty() else None
-    session = None
+    session, last = None, b""
     for line in child.stdout:
         output.write(line)
         output.flush()
         if pane:
             pane.write(line)
             pane.flush()
+        last = line if line.strip() else last
         if agent == "codex" and session is None:
             session = _thread_started(line)
             if session and session != lanes.owned(root, lane, environ).get("session"):
                 lanes.update_record(root, lane, environ, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
-    return child.wait()
+    error = last.decode(errors="replace").strip()
+    try:
+        scrub.check(error)  # before the cut, which could leave a secret too short for its pattern
+        error = error[:ERROR_CHARS]
+        scrub.check(error)  # and after it, which could end a run where a pattern's right guard then holds
+    except scrub.SecretError as refused:  # the exit is still recorded, without the secret
+        error = str(refused)
+    return child.wait(), error or None
 
 
 def _thread_started(line: bytes) -> str | None:

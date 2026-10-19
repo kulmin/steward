@@ -9,7 +9,7 @@ import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor, init, project, syncthing
+from steward import dispatch, doctor, init, project, syncthing
 from steward.project import registered
 
 
@@ -101,6 +101,17 @@ def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
     assert check["status"] == "OK"
     assert steward("init", str(root)).returncode == 0
     assert "rules/review.md" in git("--git-dir", str(root / ".git"), "ls-files", cwd=root).split()
+
+
+def test_no_config_turns_on_detached_maintenance_in_stewards_git(tmp_path, monkeypatch):
+    # git's detached `maintenance run --auto` after a commit or fetch may still be writing into a .git that
+    # steward renames (init) or removes (lane retire), whatever the repository or the environment ask for.
+    repo = tmp_path / "repo"
+    git("init", "--quiet", str(repo), cwd=tmp_path)
+    git("config", "maintenance.auto", "true", cwd=repo)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'maintenance.auto'='true'")
+    assert dispatch.git("config", "maintenance.auto", cwd=repo) == "false"
+    assert init.root_git(repo, "config", "maintenance.auto") == "false"
 
 
 @pytest.mark.parametrize("where", ["below a checkout", "a clone", "a new repository"])

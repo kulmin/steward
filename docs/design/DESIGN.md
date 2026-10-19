@@ -543,7 +543,11 @@ and never repeats an unchanged state:
   acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
   entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that
   arrived in between is drained again. A long text is a blob, which syncs apart from its event, so a
-  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain.
+  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain. A pull
+  that is not Orca's while a lane this host launched on Orca is unsettled (say in a tmux started from the
+  coordinator's Orca terminal, whose inherited `ORCA_*` `auto` ignores) names each such lane and why: the
+  watcher once per lane as `UNPULLED <lane> <why>`, a drain on stderr. It never pulls with the inherited
+  handle.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only

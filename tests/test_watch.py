@@ -724,6 +724,29 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     assert nudged == [("heartbeat", False), ("worker_done", False)]
 
 
+def test_a_pull_that_cannot_reach_a_live_orca_lanes_mailbox_says_so_with_the_reason(orca, watching):
+    # A tmux started from the coordinator's Orca terminal inherits its ORCA_* variables, which `auto` ignores
+    # there (#50), so its pull is plain's, which pulls nothing: the watcher and a drain say which live Orca
+    # lane they miss and why, never pulling with the inherited handle.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    tmux = {"TMUX": "/tmp/tmux-1/default,1,0"}
+    why = (
+        "runs on Orca, but this pull reads the plain backend (dispatch.backend = auto, not in an Orca "
+        "terminal: ORCA_* inherited through tmux ($TMUX is set); they name term_coordinator at "
+        f"{lab.root}), so its reports stay in Orca until a pull from the coordinator's Orca terminal at the "
+        "project root"
+    )
+    drain = steward("inbox", "drain", cwd=lab.root, env=tmux)
+    assert drain.returncode == 0, drain.stderr
+    assert drain.stderr.splitlines() == [f"steward inbox drain: {lane} {why}"]
+    inbox = watching("inbox", lab.root, env=tmux)
+    assert inbox.line() == "START inbox -"
+    assert inbox.line() == f"UNPULLED {lane} {why}"
+    inbox.quiet()  # once per lane
+
+
 def test_the_orca_inbox_watcher_delivers_a_replayed_report_its_lane_logged_at_once(orca, watching):
     # A lane on this host logs its own `lane.done`, and an earlier pull (a killed watcher's orphaned CLI, say)
     # took its batch unlogged, so Orca replays it: the log still holds an entry no delivery holds, which the

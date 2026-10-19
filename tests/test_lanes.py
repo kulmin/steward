@@ -155,9 +155,10 @@ def tree(lab):
 @pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
-    # root, an Orca worker or a coordinator names the project from outside its root, and a plain lane's
-    # command without STEWARD_LANE finds the root above its worktree: none may write to the project, and each
-    # may read it. The timeout bounds a watcher that is let through.
+    # root, an Orca worker or a coordinator names the project from outside its root, a plain lane's command
+    # without STEWARD_LANE finds the root above its worktree, and an Orca lane, which has no STEWARD_LANE, may
+    # cd up out of its worktree to local/: none may write to the project, and each may read it.
+    # The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
@@ -170,11 +171,13 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     blobs.put(lab.root, SEED)
     before = tree(lab)
     lane = lab.lane_env("lane_01X")
+    above = [lab.root / "local", dispatch.worktrees_dir(lab.root)]  # under the root, in no lane's worktree
     for cwd, flag, env in [
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
         (worktree / "src", [], {}),
+        *[(cwd, [], {}) for cwd in above],
     ]:
         if command[0] == "view":  # it serves until stopped, once it prints its URL
             with subprocess.Popen(
@@ -193,9 +196,10 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         if command in WRITES:
             assert result.returncode == 1
             assert f"refused: this command writes to {lab.root}" in result.stderr
-            # Role unknown is an Orca lane outside its worktree too: the root would make it the coordinator.
+            # Role unknown is an Orca lane under local/ too: the root would make it the coordinator.
             unknown = f"A coordinator runs it from inside {lab.root}. A lane runs steward from its worktree."
-            assert (unknown in result.stderr) == bool(flag) and "env -i" in result.stderr, result.stderr
+            hinted = bool(flag) or cwd in above
+            assert (unknown in result.stderr) == hinted and "env -i" in result.stderr, result.stderr
         else:  # `lane show` of a lane the lab lacks fails, but on its own error
             assert "refused" not in result.stderr, result.stderr
             assert result.returncode == 0 or (
@@ -223,7 +227,7 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
     # the project's, or a lane retired there: neither writes to the project. Which lanes are the project's
     # live ones rests on the launch records alone, so a lane.started the log holds makes none. A lane
     # supervises only itself, and only the coordinator any lane of its project, but never a retired one: role
-    # unknown, which an Orca lane outside its worktree is too, is no coordinator.
+    # unknown, which an Orca lane under local/ or outside the root is too, is no coordinator.
     lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
     lanes.write_record(
         lab.root, "lane_01R", os.environ, {"backend": "plain", "kind": "author", "retired": True}

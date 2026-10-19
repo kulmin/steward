@@ -149,7 +149,7 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
     args.project = str(root)  # resolved once: the command acts on this root
     role, lane, why = environment.role(environ, cwd, root)
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
-        if name == "lane supervise":  # role unknown may be an Orca lane outside its worktree: no coordinator
+        if name == "lane supervise":  # role unknown may be an Orca lane under local/: no coordinator
             if role != "coordinator" and lane != args.lane:
                 return (
                     f"refused: a lane supervises only itself, and only the coordinator of {root} another "
@@ -167,6 +167,6 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
         f"refused: this command writes to {root}, so only its coordinator runs it, at or below its root, and "
         f"the role here is {role} ({why})."
     )
-    if role == "unknown":  # an Orca lane outside its worktree too: the root would make it the coordinator
+    if role == "unknown":  # an Orca lane under local/ too: the root would make it the coordinator
         refusal += f" A coordinator runs it from inside {root}. A lane runs steward from its worktree."
     return f"{refusal} {SCRATCH}"

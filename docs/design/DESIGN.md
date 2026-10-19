@@ -198,20 +198,23 @@ belongs to a host, not a project. Everything that changes over time is an event 
   else none.
 - **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd is at or below the worktree that this host's
   launch record of a lane not yet retired names; the coordinator when the cwd is at or below the project root
-  (for example `src/<repo>`) and the process is not a lane; otherwise unknown. Every lane's worktree sits
-  under the root (`local/worktrees/`), so the worktree lookup comes first, and it reads the launch records
-  alone: a lane may write the log and the cache, so an event or cache row of its own never makes the root a
-  lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
+  (for example `src/<repo>`) but not under its `local/`, and the process is not a lane; otherwise unknown.
+  Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
+  first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
+  may cd up out of its worktree. The lookup reads the launch records alone: a lane may write the log and the
+  cache, so an event or cache row of its own never makes the root a lane's or a lane's worktree the
+  coordinator's, and an unreadable cache never changes a role. Inherited
   `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit
   them). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a lane's own
   command acts for and the actor `note` records all take it from here, so a lane in its own worktree never
   writes an event as `root`, whatever its environment. Every command declares where it registers who runs it.
   A command that writes to the project is a coordinator command: it refuses, before it touches the project,
   unless this rule, worktree lookup included, says coordinator, and its refusal names a clean environment for
-  a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane outside
-  its worktree both are, the refusal also says that a coordinator runs it from inside the root and a lane from
-  its worktree, never only the root, which would make that lane the coordinator. `init`, which names its
-  own root, refuses only a lane, and only a root that is a project already. A lane's own commands
+  a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane under
+  `local/` or outside the root both are, the refusal also says that a coordinator runs it from inside the
+  root and a lane from its worktree, never only the root, which would make that lane the coordinator. `init`,
+  which names its own root, refuses only a lane, and only a root that is a project already. A lane's own
+  commands
   (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch runs in the lane's
   environment) write only as a lane of the project that is not retired: the lane this rule names, or
   `lane supervise`'s argument, must have a launch record on this host that is not retired, never a lane only

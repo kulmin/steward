@@ -23,13 +23,16 @@ def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str,
     """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
     write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
     lane is `$STEWARD_LANE`, else the one whose recorded worktree holds the cwd (`lanes.at`); every lane's
-    worktree is under the root, so that lookup comes before the root's. Inherited `ORCA_*` variables alone
-    never make a lane."""
+    worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is never the
+    coordinator's: an Orca lane, which has no `$STEWARD_LANE`, may cd up out of its worktree. Inherited
+    `ORCA_*` variables alone never make a lane."""
     if environ.get("STEWARD_LANE"):
         return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
     lane = lanes.at(root, cwd, environ) if root else None
     if lane:
         return "lane", lane, f"the cwd is the worktree of {lane}"
+    if root is not None and cwd.is_relative_to(root / "local"):
+        return "unknown", None, f"the cwd is under {root / 'local'}, in no live lane's worktree"
     if root is not None and cwd.is_relative_to(root):
         return "coordinator", None, "the cwd is at or below the project root"
     return "unknown", None, "not a lane, and the cwd is outside the project root"

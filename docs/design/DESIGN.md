@@ -262,7 +262,10 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 - **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
   the coordinator runs in an Orca terminal at the project root (§2), and plain otherwise. The inbox pull alone
   still picks Orca whenever `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, until #55 decides which
-  mailbox a pull may read. Reachability never changes the choice: when the chosen backend does not answer,
+  mailbox a pull may read, and also while a lane this host started on Orca is not retired, whatever the
+  setting says now: that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
+  takes each message (#25); `doctor` names the pull's backend and why, and treats Orca as needed while the
+  pull reads it. Reachability never changes the choice: when the chosen backend does not answer,
   `lane start` refuses with the reason instead of falling back, so one slow probe cannot put a headless lane
   into an Orca run. A lane keeps the backend recorded on its `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
@@ -508,7 +511,9 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   batch to hold the mailbox until the next pull acknowledges it. A batch of heartbeats only never holds it:
   Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing.
   Until such a batch comes, the pull waits on only until one interval after it started, so the entry is
-  delivered within that interval and the watcher's next tick, due by then, waits again at once. `inbox drain` leaves the pull to the watcher while one runs on this
+  delivered within that interval and the watcher's next tick, due by then, waits again at once. An entry no
+  Orca message brings (a plain lane's report, while the pull is Orca's) ends the long wait at the next
+  interval it finds it, so it too is delivered within one. `inbox drain` leaves the pull to the watcher while one runs on this
   host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
   per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
   cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text

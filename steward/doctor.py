@@ -64,7 +64,11 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = worktrees.get(lane) if role == "lane" else config.root if config else None
     chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
-    needs_orca = chosen == "orca"
+    # The inbox pull's backend may differ (a live Orca lane under plain): Orca is needed while either is it.
+    pulled, pull_reason = (
+        environment.inbox_backend(config.backend, environ, config.root) if config else (None, None)
+    )
+    needs_orca = "orca" in (chosen, pulled)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
@@ -75,7 +79,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if reachable:
         status, detail = _contract(workers, environ if in_terminal else None)
         check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
-    if needs_orca and reachable:
+    if chosen == "orca" and reachable:
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
@@ -98,11 +102,18 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
                     config.root, source, environ, "once that is fixed, `steward doctor` registers it"
                 ),
             )
-    if needs_orca:
+    if chosen == "orca":
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
+    elif pulled == "orca":
+        then = "`lane start` does not need Orca, the inbox does"
     else:
         then = "Orca is not needed" + (", though it answers" if reachable else "")
-    check("backend", "FAIL" if needs_orca and not reachable else "OK", f"{chosen} ({reason}); {then}")
+    check("backend", "FAIL" if chosen == "orca" and not reachable else "OK", f"{chosen} ({reason}); {then}")
+    if pulled == "orca":
+        then = "Orca answers" if reachable else "Orca does not answer, so every pull fails"
+        check("inbox", "OK" if reachable else "FAIL", f"orca ({pull_reason}); {then}")
+    elif pulled:
+        check("inbox", "OK", f"{pulled} ({pull_reason})")
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -114,6 +125,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "agent": agent,
         "role": role,
         "backend": {"chosen": chosen, "reason": reason},
+        "inbox": {"chosen": pulled, "reason": pull_reason},
     }
 
 

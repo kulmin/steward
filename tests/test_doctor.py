@@ -7,7 +7,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor, lanes
+from steward import doctor, environment, lanes
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 
@@ -79,13 +79,21 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
         ({**IN_ORCA, "STEWARD_LANE": "lane_1"}, "src/app", "lane"),
         ({"STEWARD_LANE": "lane_1"}, "..", "lane"),
         (IN_ORCA, "..", "unknown"),
+        ({}, "local/stray", "unknown"),
     ],
-    ids=["orca-at-root", "orca-in-src", "lane-in-src", "lane-outside", "orca-outside"],
+    ids=["orca-at-root", "orca-in-src", "lane-in-src", "lane-outside", "orca-outside", "in-local"],
 )
 def test_role(project, environ, where, role):
+    # The role line gives the role's own reason, so an unknown one says why the cwd was refused.
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
-    assert doctor.diagnose(str(project), {**os.environ, **environ}, cwd)["role"] == role
+    environ = {**os.environ, **environ}
+    report = doctor.diagnose(str(project), environ, cwd)
+    line = next(check for check in report["checks"] if check["name"] == "role")
+    assert (report["role"], line["detail"]) == (
+        role,
+        f"{role} ({environment.role(environ, cwd, project)[2]})",
+    )
 
 
 def test_role_reads_the_root_of_a_project_whose_toml_does_not_load(project):
@@ -119,6 +127,43 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert (checks["backend"]["status"], report["ok"]) == (("FAIL", False) if refuses else ("OK", True))
     assert ("`lane start` refuses" in checks["backend"]["detail"]) is refuses
     assert report["backend"]["reason"] in checks["backend"]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("configured", "retired", "variables", "reason"),
+    [
+        ("plain", False, {}, "Orca lanes not retired: lane_01O"),
+        (
+            "auto",
+            True,
+            {**IN_ORCA, "TMUX": "/tmp/tmux-1/default,1,0"},
+            "dispatch.backend = auto, ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY set",
+        ),
+    ],
+    ids=["orca-lane-under-plain", "orca-variables-in-tmux"],
+)
+@pytest.mark.parametrize("fake", ["answers", "fails"])
+def test_doctor_needs_orca_while_the_inbox_pulls_it_though_lane_start_does_not(
+    project, fake_bin, configured, retired, variables, reason, fake
+):
+    # `lane start` picks plain, but every inbox pull reads Orca's mailbox: under plain for an Orca lane
+    # started before (#25), under auto for ORCA_* a multiplexer inherited (#55's). Doctor names the inbox's
+    # backend and why, and fails while Orca does not answer, as each pull then does.
+    write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
+    toml = project / "project.toml"
+    toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
+    lanes.write_record(
+        project, "lane_01O", os.environ, {"backend": "orca", "kind": "author", "retired": retired}
+    )
+    report = doctor.diagnose(str(project), {**os.environ, **variables}, project)
+    checks = {check["name"]: check for check in report["checks"]}
+    status = "OK" if fake == "answers" else "FAIL"
+    assert report["ok"] is (status == "OK")
+    assert report["backend"]["chosen"] == "plain"
+    assert checks["backend"]["detail"].endswith("`lane start` does not need Orca, the inbox does")
+    assert (checks["orca.reachable"]["status"], checks["inbox"]["status"]) == (status, status)
+    assert report["inbox"] == {"chosen": "orca", "reason": reason}
+    assert checks["inbox"]["detail"].startswith(f"orca ({reason}); ")
 
 
 @pytest.mark.parametrize(

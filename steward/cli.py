@@ -105,7 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     name = " ".join(filter(None, (args.command, getattr(args, "action", None))))
     try:
         refusal = None if name in ANY_ROLE else _not_coordinator(args.project, os.environ, Path.cwd())
-    except (OSError, RuntimeError) as error:  # a deleted or unreadable cwd, or a symlink loop before 3.13
+    except (OSError, RuntimeError, ValueError) as error:  # a deleted cwd, a symlink loop, non-UTF-8 git
         refusal = str(error)
     if refusal:
         print(f"steward {name}: {refusal}", file=sys.stderr)

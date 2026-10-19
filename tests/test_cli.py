@@ -61,8 +61,13 @@ def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
 
 @pytest.mark.parametrize(
     "script",
-    ['cd gone && rmdir "$PWD" && exec "$0" pin x', 'ln -s loop loop && exec "$0" pin x --project loop'],
-    ids=["deleted cwd", "symlink loop"],
+    [
+        'cd gone && rmdir "$PWD" && exec "$0" pin x',
+        'ln -s loop loop && exec "$0" pin x --project loop',
+        "git init -q && git config remote.origin.url \"$(printf 'https://github.com/a/b\\377')\" && "
+        'exec "$0" pin x',
+    ],
+    ids=["deleted cwd", "symlink loop", "non-UTF-8 origin URL"],
 )
 def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script):
     (tmp_path / "gone").mkdir()

@@ -208,13 +208,16 @@ belongs to a host, not a project. Everything that changes over time is an event 
   command acts for and the actor `note` records all take it from here, so a lane in its own worktree never
   writes an event as `root`, whatever its environment. Every command declares where it registers who runs it.
   A command that writes to the project is a coordinator command: it refuses, before it touches the project,
-  unless this rule, worktree lookup included, says coordinator, and its refusal names the root to run it from
-  (a coordinator outside it) or a clean environment for a scratch project (a lane). `init`, which names its
+  unless this rule, worktree lookup included, says coordinator, and its refusal names a clean environment for
+  a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane outside
+  its worktree both are, the refusal also says that a coordinator runs it from inside the root and a lane from
+  its worktree, never only the root, which would make that lane the coordinator. `init`, which names its
   own root, refuses only a lane, and only a root that is a project already. A lane's own commands
   (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch runs in the lane's
   environment) write only as a lane of the project that is not retired: the lane this rule names, or
   `lane supervise`'s argument, must have a launch record on this host that is not retired, never a lane only
   the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT` never writes to it.
+  A lane supervises only itself; the coordinator may supervise any lane of its project.
   Commands that only read (`doctor`, `now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`,
   `cache rebuild`; the cache is host-local and derived) stay open to every role, with `--project` from
   anywhere. So a lane whose environment still names its project, wherever its cwd is, never writes to it but

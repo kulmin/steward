@@ -194,8 +194,9 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         if command in WRITES:
             assert result.returncode == 1
             assert f"refused: this command writes to {lab.root}" in result.stderr
-            hint = f"Run it from inside {lab.root}." if flag else "env -i"
-            assert hint in result.stderr, result.stderr
+            # Role unknown is an Orca lane outside its worktree too: the root would make it the coordinator.
+            unknown = f"A coordinator runs it from inside {lab.root}. A lane runs steward from its worktree."
+            assert (unknown in result.stderr) == bool(flag) and "env -i" in result.stderr, result.stderr
         else:  # `lane show` of a lane the lab lacks fails, but on its own error
             assert "refused" not in result.stderr, result.stderr
             assert result.returncode == 0 or (
@@ -221,19 +222,31 @@ LANE_COMMANDS = [
 def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
     # A lane's scratch demo whose fake agent inherits the owner's STEWARD_PROJECT names a lane that is not
     # the project's, or a lane retired there: neither writes to the project. Which lanes are the project's
-    # live ones rests on the launch records alone, so a lane.started the log holds makes none.
+    # live ones rests on the launch records alone, so a lane.started the log holds makes none. A lane
+    # supervises only itself, and the coordinator any lane of its project, but never a retired one.
     lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
     lanes.write_record(
         lab.root, "lane_01R", os.environ, {"backend": "plain", "kind": "author", "retired": True}
     )
+    for live in ["lane_01A", "lane_01B"]:
+        lanes.write_record(lab.root, live, os.environ, {"backend": "plain", "kind": "author"})
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     before = tree(lab)
-    for lane, status in [("lane_01FOREIGN", "no lane"), ("lane_01R", "retired")]:
+    rows = [
+        (lab.lane_env(lane), scratch, lane, f"{lane} is {status} in {lab.root}")
+        for lane, status in [("lane_01FOREIGN", "no lane"), ("lane_01R", "retired")]
+    ]
+    if command == ["lane", "supervise"]:
+        rows += [
+            (lab.lane_env("lane_01A"), scratch, "lane_01B", "lane_01A supervises only itself, never"),
+            ({}, lab.root, "lane_01R", f"lane_01R is retired in {lab.root}"),
+        ]
+    for env, cwd, lane, says in rows:
         argv = [*command, lane] if command == ["lane", "supervise"] else command
-        result = steward(*argv, cwd=scratch, env=lab.lane_env(lane), timeout=10)
+        result = steward(*argv, cwd=cwd, env=env, timeout=10)
         assert result.returncode == 1
-        assert f"refused: {lane} is {status} in {lab.root}" in result.stderr, result.stderr
+        assert f"refused: {says}" in result.stderr, result.stderr
     assert tree(lab) == before
 
 

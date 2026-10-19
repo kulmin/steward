@@ -1011,6 +1011,34 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+def lane_with_submodules(lab, recorded="", checkout=True):
+    """An exited lane whose tree has submodule lib, with lib/inner nested in it, which its start checks out
+    (`checkout`), ignored build files beside them; `recorded` runs in lab.tmp before the seed records lib."""
+    allow = ("-c", "protocol.file.allow=always")
+    for name, sub in [("inner", None), ("lib", "inner")]:
+        repo = lab.tmp / name
+        git("init", "--quiet", str(repo), cwd=lab.tmp)
+        (repo / f"{name}.txt").write_text(f"{name}\n")
+        (repo / ".gitignore").write_text("build/\n")
+        git("add", ".", cwd=repo)
+        if sub:
+            git(*allow, "submodule", "add", "--quiet", str(lab.tmp / sub), sub, cwd=repo)
+        git("commit", "--quiet", "-m", name, cwd=repo)
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    git(*allow, "submodule", "add", "--quiet", str(lab.tmp / "lib"), "lib", cwd=lab.seed)
+    subprocess.run(["sh", "-ec", recorded], cwd=lab.tmp, check=True)
+    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    if checkout:
+        lab.set_behaviour(
+            "git -c protocol.file.allow=always submodule update --quiet --init --recursive && "
+            "mkdir lib/build lib/inner/build && touch lib/build/out lib/inner/build/out"
+        )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    return lane, worktree_of(lab, lane), lanes.owned(lab.root, lane, os.environ)
+
+
 UNPUSHED_IN_LIB = "commits or stashes not pushed in submodule lib"
 
 
@@ -1053,6 +1081,12 @@ UNPUSHED_IN_LIB = "commits or stashes not pushed in submodule lib"
             'chmod 755 "$(git rev-parse --git-dir)/modules/lib/refs"',
         ),
         (
+            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib; "
+            'chmod 000 "$(git rev-parse --git-dir)/modules/lib"',
+            "submodule lib, which cannot be checked",
+            'lib="$(git rev-parse --git-dir)/modules/lib"; chmod 755 "$lib"; rm -r "$lib"',
+        ),
+        (
             "git update-index --cacheinfo 160000,1111111111111111111111111111111111111111,lib",
             "uncommitted changes",
             "git reset -q lib",
@@ -1070,6 +1104,7 @@ UNPUSHED_IN_LIB = "commits or stashes not pushed in submodule lib"
         "untracked while status hides them",
         "unreadable checkout",
         "unreadable git directory",
+        "unreadable git directory of a deinit with a stash",
         "recorded commit missing",
     ],
 )
@@ -1077,28 +1112,7 @@ def test_retire_keeps_a_worktree_whose_submodule_holds_work(lab, work, named, di
     # Retire removes a submodule's files and its git directory with the tree, so what either holds and no
     # remote has is work; a submodule it cannot check counts as holding some. One as its recorded commit left
     # it, ignored files aside, holds none.
-    allow = ("-c", "protocol.file.allow=always")
-    for name, sub in [("inner", None), ("lib", "inner")]:
-        repo = lab.tmp / name
-        git("init", "--quiet", str(repo), cwd=lab.tmp)
-        (repo / f"{name}.txt").write_text(f"{name}\n")
-        (repo / ".gitignore").write_text("build/\n")
-        git("add", ".", cwd=repo)
-        if sub:
-            git(*allow, "submodule", "add", "--quiet", str(lab.tmp / sub), sub, cwd=repo)
-        git("commit", "--quiet", "-m", name, cwd=repo)
-    git("checkout", "--quiet", "main", cwd=lab.seed)
-    git(*allow, "submodule", "add", "--quiet", str(lab.tmp / "lib"), "lib", cwd=lab.seed)
-    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
-    git("push", "--quiet", "origin", "main", cwd=lab.seed)
-    if "notes.txt" not in work:  # else never checked out
-        lab.set_behaviour(
-            "git -c protocol.file.allow=always submodule update --quiet --init --recursive && "
-            "mkdir lib/build lib/inner/build && touch lib/build/out lib/inner/build/out"
-        )
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    worktree, launch = worktree_of(lab, lane), lanes.owned(lab.root, lane, os.environ)
+    lane, worktree, launch = lane_with_submodules(lab, checkout="notes.txt" not in work)
     as_left = lanecmd._as_left(
         launch
     )  # a refused start's tree, which retire removes unchecked while it matches
@@ -1111,6 +1125,41 @@ def test_retire_keeps_a_worktree_whose_submodule_holds_work(lab, work, named, di
         assert "lane.stopped" in lab.kinds(lane)
     finally:  # an unreadable directory left behind would fail pytest's cleanup
         subprocess.run(["sh", "-ec", discard], cwd=worktree)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+
+
+@pytest.mark.parametrize(
+    ("recorded", "since"),
+    [
+        (
+            "git config --global init.defaultRefFormat reftable",
+            "git config --global --unset init.defaultRefFormat",
+        ),
+        ("", "git config --global init.defaultObjectFormat sha256"),
+        ("", "git -C lib config core.filemode false; chmod +x lib/lib.txt"),
+        (
+            "cd seed; git config -f .gitmodules submodule.lib.shallow true; "  # a local path clones in full
+            'git config -f .gitmodules submodule.lib.url "file://$PWD/../lib"; git add .gitmodules; '
+            "git -C ../lib commit -qm tip --allow-empty",
+            "git submodule --quiet deinit --force lib",
+        ),
+        (  # lib's recorded commit only a tag reaches, and in it inner's
+            "(cd inner; git switch -qd; git commit -qm tagged --allow-empty; git tag v1; git switch -q -); "
+            "git -C lib/inner fetch -q --tags; git -C lib/inner switch -q --detach v1; "
+            "(cd lib; git switch -qd; git commit -qam tagged; git tag v1; git switch -q -); "
+            "git -C seed/lib fetch -q --tags; git -C seed/lib switch -q --detach v1; git -C seed add lib",
+            "true",
+        ),
+    ],
+    ids=["reftable", "sha256 default", "filemode off", "shallow below the tip, then deinit", "tag only"],
+)
+def test_retire_removes_a_worktree_whose_submodules_hold_no_work(lab, recorded, since):
+    # A submodule its own git finds clean, at the commit the start recorded and checked out from its remote,
+    # holds no work: whatever the owner's git defaults since, its filesystem's exec bits, or a remote ref that
+    # reaches that commit (a shallow clone's, a tag's).
+    lane, worktree, _ = lane_with_submodules(lab, recorded)
+    subprocess.run(["sh", "-ec", since], cwd=worktree, check=True)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
 

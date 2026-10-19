@@ -459,7 +459,7 @@ def _hand_over(
             if kept:
                 raise Refused(kept)
             gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-            if changes := dispatch.uncommitted(gitdir, worktree):
+            if changes := dispatch.uncommitted(gitdir, worktree, launch.get("checked_out")):
                 raise Refused(
                     f"lane {lane}'s worktree holds {', '.join(changes)}, which a resume would not carry"
                 )
@@ -658,7 +658,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                     # (`dispatch.uncommitted`), and commits no remote has (`dispatch.unpushed`).
                     left_as = launch.get("left_as")
                     if not left_as or left_as != _as_left(launch):
-                        work += dispatch.uncommitted(gitdir, worktree)
+                        work += dispatch.uncommitted(gitdir, worktree, launch.get("checked_out"))
                         unpushed = dispatch.lane_git(
                             gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)
                         )

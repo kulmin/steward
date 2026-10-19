@@ -400,9 +400,11 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   lane's git directory holds; it never runs a submodule's own git, which reads the config and hooks a lane
   wrote in the submodule's git directory, but checks each submodule, nested ones and ones no longer checked
   out too, from a scratch git directory of its own that reads the submodule's objects, HEAD, refs, stash and
-  index as data: changes in its files or its index, and commits its HEAD, branches or stash reach that none of
-  its remotes has, count as work (one holding files but no git counts as changed, and one that cannot be read
-  so counts as holding work); and fsmonitor and hooks are off.
+  index as data, in the object and ref formats and with the filesystem settings its config names, never the
+  owner's `init` defaults: changes in its files or its index, and commits its HEAD, branches or stash reach
+  that none of its remotes has, nor the commit its start checked out records for it (which its checkout
+  fetched, whether or not a remote branch reaches it), count as work (one holding files but no git counts as
+  changed, and one that cannot be read so counts as holding work); and fsmonitor and hooks are off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

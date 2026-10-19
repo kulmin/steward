@@ -347,11 +347,13 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
   worktree it made unchecked only while no agent was ever launched there, since only its setup wrote there;
-  `lane retire` removes a worktree only once the owner's checks find it clean and pushed (whatever its
-  branch holds counts as pushed while no agent was launched, as a resume's checkout of a stopped lane's
-  unpushed tip), launched or not. Nothing forces past those checks: the only way to remove a tree that holds
-  work is the owner's own, to commit and push that work or discard it, then retire the lane, as the refusal
-  says. The backend sets `launched` on the launch
+  `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not.
+  Work is what steward did not leave there: a refused start whose removal left its tree whole records that
+  tree's HEAD and every entry's path, mode, size and change time (`left_as`), and a tree that still matches
+  holds only its checkout and what its setup wrote, ignored or not, so retire removes it unchecked; anything
+  added, changed, deleted or committed there since is checked. Nothing forces past those checks: the only
+  way to remove a tree that holds work is the owner's own, to commit and push that work or discard it, then
+  retire the lane, as the refusal says. The backend sets `launched` on the launch
   record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
@@ -440,7 +442,8 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   worktree and, as git makes it, its git directory; then model, effort, argv, brief and session.
   The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
-  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, and `lane retire`
+  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch and what
+  its removal left (`left_as`), and `lane retire`
   the head it began removing the worktree at (`removing`) and that it retired. What runs and where, what is
   stopped (the supervisor, only while its start time and command line still match), which dispatch is
   messaged, judged and stopped, which worktree and repo are checked and removed, which session is resumed,

@@ -285,13 +285,17 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[str]:
 
 
 def left(worktree: Path, gitdir: Path | None, cause: str) -> str:
-    """A worktree a removal left, as its refusal names it: whether its git link (the launch record's git
-    directory and its `.git`) is whole, so what Orca or git names holds it, or gone, so only a file nobody may
-    delete holds it, and what clears it."""
-    if gitdir is not None and gitdir.is_dir() and (worktree / ".git").exists():
+    """A worktree a removal left, as its refusal names it: whether its git link is whole, so what Orca or git
+    names holds it, or gone, so only a file nobody may delete holds it, and what clears it."""
+    if whole(worktree, gitdir):
         return f"the worktree {worktree}, its git link whole: {cause}; clear that, then retire the lane"
     link = "its git link gone" if gitdir is not None else "no git directory on record"
     return f"the worktree {worktree}, {link}: {cause}; make what is left deletable, then retire the lane"
+
+
+def whole(worktree: Path, gitdir: Path | None) -> bool:
+    """Whether a lane's tree has its git link: the launch record's git directory, and its `.git`."""
+    return gitdir is not None and gitdir.is_dir() and (worktree / ".git").exists()
 
 
 def git_dirs(gitdir: Path) -> list[Path]:
@@ -334,10 +338,8 @@ def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
 
 def unpushed(record: dict) -> list[str]:
     """The revisions of a lane's work no remote has, for `lane_git`: its HEAD's commits that are on no remote,
-    nor on its branch, which steward never deletes, once a lane resumed it (`resumed_by`) and holds it now, or
-    while no agent was launched (`launched`), as a resume's checkout of a stopped lane's tip is."""
-    hold = record.get("resumed_by") or not record.get("launched", True)
-    held = [f"refs/heads/{record['branch']}"] if record["branch"] and hold else []
+    nor, once a lane resumed it (`resumed_by`), on its branch, which that lane holds now and never deletes."""
+    held = [f"refs/heads/{record['branch']}"] if record.get("resumed_by") else []
     return ["HEAD", "--not", "--remotes", *held]
 
 

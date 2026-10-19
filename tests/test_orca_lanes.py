@@ -401,9 +401,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # Orca refuses `worktree rm`, and the worktree stays whole. The refusal (in setup, before lane.started)
     # or the retire names it, the lane waits, stopped if its worker was, and once Orca lets go a plain
     # `lane retire` removes it, and a start on the same branch again reuses the branch it kept.
-    lab.configure(setup="" if removal == "retire" else "touch built; exit 4")
-    with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
-        exclude.write("built\n")  # as a repo ignores its setup's output, which is no work
+    lab.configure(setup="" if removal == "retire" else "touch built; exit 4")  # what setup left is no work
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     lab.set_behaviour("exec sleep 60")
     if removal == "retire":
@@ -425,7 +423,8 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
-    # The tree Orca kept whole is checked, launched or not, so work the owner added since is kept (#70).
+    # The tree Orca kept whole is checked, launched or not, so work the owner added since is kept (#70);
+    # what steward left there, a refused start's setup output too, is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
     held = f"not retired: the worktree {worktree} holds work (uncommitted changes); "
@@ -458,6 +457,26 @@ def test_a_refused_resume_orca_keeps_retires_though_its_branch_holds_commits_no_
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
+
+
+@pytest.mark.parametrize("change", ["edit", "commit"])
+def test_setup_output_the_owner_changed_after_a_refused_start_is_work(lab, monkeypatch, change):
+    # What a refused start's setup wrote is no work, but what the owner made of it since is (#70): an edit,
+    # even one that keeps its size, or a commit of it.
+    lab.configure(setup="echo built > built; exit 4")
+    monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
+    assert lab.start("--kind", "author").returncode == 1
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    if change == "edit":
+        (worktree / "built").write_text("owner\n")
+    else:
+        git("add", "built", cwd=worktree)
+        git("commit", "--quiet", "-m", "the owner's", cwd=worktree)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    work = "uncommitted changes" if change == "edit" else "1 commits not pushed"
+    assert kept.returncode == 1 and f"holds work ({work})" in kept.stderr and worktree.is_dir()
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

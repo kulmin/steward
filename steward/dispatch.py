@@ -56,12 +56,15 @@ class DispatchBackend(abc.ABC):
         `target.branch`; a refusal leaves no worktree behind."""
 
     @abc.abstractmethod
-    def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
-        """Remove a lane's worktree, and `branch` when given (one the start created, holding nothing new)."""
+    def remove(self, source: Path, worktree: Path, branch: str | None) -> list[str]:
+        """Remove a lane's worktree, and `branch` when given (one the start created, holding nothing new).
+        Returns what is still there, and why; empty once all of it is gone."""
 
     def retire(self, source: Path, worktree: Path) -> None:
         """Remove a retired lane's worktree; Refused when it could not, and the lane is not retired."""
-        self.remove(source, worktree, None)
+        left = self.remove(source, worktree, None)
+        if left:
+            raise Refused(f"could not remove {'; '.join(left)}")
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
@@ -262,13 +265,18 @@ def _track(path: Path, target: Target) -> bool:
     return target.mode == "new-branch" or (target.mode == "pr-branch" and target.local is None)
 
 
-def remove_worktree(source: Path, path: Path, branch: str | None) -> None:
-    """Remove a lane's worktree, and `branch` when given (one the lane start created, holding nothing new)."""
+def remove_worktree(source: Path, path: Path, branch: str | None) -> list[str]:
+    """Remove a lane's worktree, and `branch` when given (one the lane start created, holding nothing new);
+    returns what is still there (a file it cannot delete keeps the tree, a branch git keeps stays)."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     shutil.rmtree(path, ignore_errors=True)
     git("worktree", "prune", cwd=source, check=False)
     if branch:
         git("branch", "-D", branch, cwd=source, check=False)
+    left = [f"the worktree {path}"] if path.exists() else []
+    if branch and has_ref(source, f"refs/heads/{branch}"):
+        left.append(f"the branch {branch} in {source}")
+    return left
 
 
 def git_dirs(gitdir: Path) -> list[Path]:

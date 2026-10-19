@@ -344,7 +344,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         left = {"dispatch": error.dispatch} if error.dispatch else {"unfenced": True}
         raise refuse("lane.refused", str(error), **left) from None
     except Refused as error:
-        backend.remove(source, worktree, target.branch if created else None)
+        left = backend.remove(source, worktree, target.branch if created else None)
+        if left:  # not retired: `lane retire` retires it once what is left is gone
+            reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
+            raise refuse("lane.refused", reason, left=left) from None
         refusal = refuse("lane.refused", str(error))
         # Nothing of it runs or is left, so it retires now rather than wait for a `lane retire` by hand.
         lanes.update_record(root, lane, environ, retired=True)

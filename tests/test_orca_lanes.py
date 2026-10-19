@@ -382,6 +382,28 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
     assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
 
 
+def test_a_refused_start_whose_worktree_orca_keeps_waits_for_lane_retire(lab, fake_bin, monkeypatch):
+    # Refused after lane.started (Orca refuses the Run), and Orca refuses `worktree rm` too: the worktree
+    # stays whole, in Orca and on disk, and the lane is not retired until `lane retire` has Orca remove it.
+    lab.set_behaviour("exec sleep 60")
+    error = FIXTURES / "orca" / "error.json"
+    write_script(
+        fake_bin / "orca-ide",
+        f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac\n{ORCA_FAKES["stateful"]}',
+    )
+    monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
+    result = lab.start("--kind", "author", "--branch", "fix-it")
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
+    assert result.returncode == 1 and f"left for `steward lane retire {lane}`" in result.stderr
+    assert lab.kinds(lane)[-1] == "lane.refused" and lab.status(lane) == "failed" and worktree.is_dir()
+
+    monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired" and not worktree.exists()
+    assert commands(lab).count("worktree rm") == 2
+
+
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")

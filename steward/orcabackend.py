@@ -100,8 +100,8 @@ class OrcaBackend(DispatchBackend):
         try:
             created = checkout(source, made.path, target)
         except Refused:
-            self.remove(source, made.path, None)
-            self._drop_branch(source, made)
+            if not self.remove(source, made.path, None):  # a worktree Orca keeps keeps its branch
+                self._drop_branch(source, made)
             raise
         self._drop_branch(source, made)
         return made.path, created
@@ -113,16 +113,15 @@ class OrcaBackend(DispatchBackend):
         if made.branch and made.head:
             git("update-ref", "-d", made.branch, made.head, cwd=clone, check=False)
 
-    def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
-        with contextlib.suppress(orca.OrcaError):  # a refused start removes what it can
-            orca.remove_worktree(self.environ, worktree)
-        remove_worktree(source, worktree, branch)  # whatever Orca left, and the branch the start created
-
-    def retire(self, source: Path, worktree: Path) -> None:
-        """A retire refuses while Orca keeps the worktree, so it is retried rather than left in Orca."""
+    def remove(self, source: Path, worktree: Path, branch: str | None) -> list[str]:
+        """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
+        leave it registered in Orca with its directory gone."""
         if worktree.exists():
-            self._orca(orca.remove_worktree, worktree)
-        remove_worktree(source, worktree, None)  # whatever Orca left
+            try:
+                orca.remove_worktree(self.environ, worktree)
+            except orca.OrcaError as error:
+                return [f"the worktree {worktree}, which Orca keeps ({error})"]
+        return remove_worktree(source, worktree, branch)  # what Orca left, and the branch the start created
 
     # The coordinator's side.
 

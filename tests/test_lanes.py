@@ -2,6 +2,7 @@ import contextlib
 import json
 import os
 import select
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -327,6 +328,36 @@ def test_a_failing_setup_refuses_the_start_and_leaves_nothing_behind(lab):
     assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
     assert git("branch", "--list", "fix-it", cwd=lab.source) == ""
     assert lab.call(1) is None
+
+
+@pytest.mark.parametrize("removal", ["refused start", "retire"])
+def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkeypatch, removal):
+    # Its setup left a directory nothing may delete in, as a read-only module cache: neither a start refused
+    # after lane.started (tmux cannot run) nor a `lane retire` retires the lane while that worktree stays.
+    lab.configure(backend="plain", setup="mkdir cache && touch cache/module && chmod 555 cache")
+    with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
+        exclude.write("cache/\n")  # as a repo ignores its setup's output
+    if removal == "refused start":
+        tmux = lab.bin / "tmux-gone"
+        tmux.write_text("#!/nonexistent/sh\n")
+        tmux.chmod(0o755)
+        monkeypatch.setenv("STEWARD_TMUX", tmux.name)
+        result = lab.start("--kind", "investigate")
+        lane = lab.events()[0]["subject"].removeprefix("lane:")
+        expected = f"left for `steward lane retire {lane}`: the worktree"
+    else:
+        lab.set_behaviour("exec sleep 60")
+        lane = lab.started("--kind", "investigate")
+        result = steward("lane", "retire", lane, cwd=lab.root)
+        expected = "could not remove the worktree"
+    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    assert result.returncode == 1 and expected in result.stderr
+    assert lab.status(lane) != "retired" and (worktree / "cache" / "module").exists()
+
+    (worktree / "cache").chmod(0o755)
+    shutil.rmtree(worktree)  # the owner removes what is left
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired"
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):

@@ -157,8 +157,8 @@ class PlainBackend(DispatchBackend):
         worktree = worktrees_dir(self.root, self.environ) / lane
         return worktree, add_worktree(source, worktree, target)
 
-    def remove(self, source: Path, worktree: Path, branch: str | None) -> None:
-        remove_worktree(source, worktree, branch)
+    def remove(self, source: Path, worktree: Path, branch: str | None) -> list[str]:
+        return remove_worktree(source, worktree, branch)
 
     def start(self, lane: str) -> None:
         with lanes.locked(self.root, lane, self.environ):

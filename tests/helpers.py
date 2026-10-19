@@ -28,7 +28,7 @@ def write_script(path, body):
     return path
 
 
-def steward(*args, cwd=None, env=None, stdin=None, text=True):
+def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=None):
     """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment."""
     return subprocess.run(
         [CHECKOUT / "bin" / "steward", *args],
@@ -37,4 +37,5 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True):
         cwd=cwd,
         env={**os.environ, **(env or {})},
         input=stdin,
+        timeout=timeout,
     )

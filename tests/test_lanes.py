@@ -124,17 +124,21 @@ WRITES = [
     ["lane", "send", "lane_01X", "--body", "go"],
     ["lane", "reply", "lane_01X", "--body", "yes"],
     ["expect", "add", "--what", "a verdict", "--due", "1h"],
+    ["expect", "close", "exp_x"],
     ["pin", "the demo"],
+    ["unpin", "pin_x"],
     ["inbox", "drain"],
     ["blob", "put"],
+    ["watch", "inbox"],
 ]
+READS = [["now"], ["lane", "list"], ["lane", "show", "lane_01X"], ["expect", "list"]]
 
 
-@pytest.mark.parametrize("command", [*WRITES, ["now"], ["lane", "list"]], ids=" ".join)
+@pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
     # root, and an Orca worker names the project from outside its root: none may write to the project, and
-    # each may read it.
+    # each may read it. The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     caches = cache.path(lab.root, os.environ).parent  # host-local and derived, so a read may refresh them
@@ -151,14 +155,14 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
     ]:
-        result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env)
+        result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:
             assert result.returncode == 1
             assert (
                 "refused: this command writes to the project" in result.stderr and "env -i" in result.stderr
             )
-        else:
-            assert result.returncode == 0, result.stderr
+        else:  # `lane show` of a lane the lab lacks fails, but on its own error
+            assert "refused" not in result.stderr, result.stderr
     assert tree() == before
 
 

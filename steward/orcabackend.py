@@ -139,8 +139,10 @@ class OrcaBackend(DispatchBackend):
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
-        task = self._orca(orca.create_task, brief, title)
-        lanes.update_record(self.root, lane, self.environ, launched=True)
+        task, run = self._orca(orca.create_task, brief, title)
+        # The Run first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and the
+        # worker may report before `worker-start` returns.
+        lanes.update_record(self.root, lane, self.environ, launched=True, run=run)
         try:
             worker = orca.start_worker(
                 self.environ,
@@ -230,11 +232,14 @@ class OrcaBackend(DispatchBackend):
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
-    def inbox(self, interval: float, undelivered: Callable[[], bool]) -> None:
-        """Pull the coordinator's mailbox into the log, a batch at a time. Orca replays a batch until it is
-        acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
-        as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
-        not written yet holds its batch for a later pull, so it is never logged without its lane.
+    def inbox(self, run: str, interval: float, undelivered: Callable[[], bool]) -> None:
+        """Pull the mailbox of `run`, the coordinator's Run, into the log, a batch at a time. Orca gives a
+        Run's mailbox only to its coordinator's terminal and refuses any other caller before it reads or
+        acknowledges anything (`orca.check`); that refusal, like no answer, is OrcaError. Orca replays a batch
+        until it is acknowledged, and steward acknowledges one only once every message in it is logged: a
+        lane's message as the lane's event, any other as an `inbox.message`. A message of a lane whose
+        `lane.dispatched` is not written yet holds its batch for a later pull, so it is never logged without
+        its lane.
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
@@ -250,7 +255,9 @@ class OrcaBackend(DispatchBackend):
         while True:
             wait = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
-            delivery, messages = self._orca(orca.check, ack=ack, wait=wait, until=until, every=interval)
+            delivery, messages = orca.check(
+                self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
+            )
             if delivery is None or not all(self._log(message) for message in messages):
                 return
             due = due or (bool(interval) and undelivered())

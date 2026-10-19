@@ -64,11 +64,10 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = worktrees.get(lane) if role == "lane" else config.root if config else None
     chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
-    # The inbox pull's backend may differ (a live Orca lane under plain): Orca is needed while either is it.
-    pulled, pull_reason = (
-        environment.inbox_backend(config.backend, environ, config.root) if config else (None, None)
-    )
-    needs_orca = "orca" in (chosen, pulled)
+    # The coordinator's inbox pulls the Run its live Orca lanes report to, under any backend: Orca is needed
+    # while either does.
+    runs = lanes.orca_runs(config.root, environ) if config and role != "lane" else {}
+    needs_orca = chosen == "orca" or bool(runs)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
@@ -104,16 +103,16 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             )
     if chosen == "orca":
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
-    elif pulled == "orca":
+    elif runs:
         then = "`lane start` does not need Orca, the inbox does"
     else:
         then = "Orca is not needed" + (", though it answers" if reachable else "")
     check("backend", "FAIL" if chosen == "orca" and not reachable else "OK", f"{chosen} ({reason}); {then}")
-    if pulled == "orca":
-        then = "Orca answers" if reachable else "Orca does not answer, so every pull fails"
-        check("inbox", "OK" if reachable else "FAIL", f"orca ({pull_reason}); {then}")
-    elif pulled:
-        check("inbox", "OK", f"{pulled} ({pull_reason})")
+    inbox = None
+    if config and role != "lane":  # the coordinator's pull
+        status, detail = _inbox(runs, environ, reachable)
+        check("inbox", status, detail)
+        inbox = {"chosen": "orca" if runs else "plain", "reason": detail}
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -125,7 +124,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "agent": agent,
         "role": role,
         "backend": {"chosen": chosen, "reason": reason},
-        "inbox": {"chosen": pulled, "reason": pull_reason},
+        "inbox": inbox,
     }
 
 
@@ -142,6 +141,29 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
     if unchecked:
         return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
     return "OK", "worker-list" + (" and check" if environ is not None else "")
+
+
+def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, str]:
+    """What the inbox pull reads: the Run of the newest live Orca lane (`lanes.orca_runs`), which Orca gives
+    only to that Run's coordinator terminal, so whether this one is (`run-current`), as each pull does."""
+    if not runs:
+        return "OK", "plain (no live Orca lane, and a plain lane's reports are events already)"
+    *others, newest = runs
+    pulled = f"orca (Run {newest}, of {', '.join(runs[newest])})"
+    if not reachable:
+        return "FAIL", f"{pulled}; Orca does not answer, so every pull fails"
+    try:
+        current = orca.current_run(environ)
+        why = None if current == newest else f"this terminal coordinates {current or 'no Run'}"
+    except orca.OrcaError as error:
+        why = str(error)
+    problems = [f"this process cannot pull it: {why}"] if why else []
+    problems += [
+        f"{', '.join(runs[run])} report to Run {run}, which the inbox does not pull" for run in others
+    ]
+    if problems:
+        return "FAIL", f"{pulled}; {'; '.join(problems)}"
+    return "OK", f"{pulled}; this terminal coordinates it, so its pulls read it"
 
 
 def _root_repo(root: Path) -> tuple[str, str]:

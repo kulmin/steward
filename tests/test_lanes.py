@@ -611,33 +611,50 @@ def test_an_author_never_resets_an_existing_branch(lab):
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "reason"),
     [
-        ("--branch", "main"),
-        ("--branch", "trunk"),
-        ("--base", "feature", "--branch", "feature"),
-        ("--base", "feature", "--branch", "trunk"),
-        ("--branch", "@{-1}"),
-        ("--branch", "@{-1}x"),
+        (("--branch", "main"), "--branch main is a base branch"),
+        (("--branch", "trunk"), "--branch trunk is a base branch"),
+        (("--base", "feature", "--branch", "feature"), "--branch feature is a base branch"),
+        (("--base", "feature", "--branch", "trunk"), "--branch trunk is a base branch"),
+        (("--branch", "MAIN"), "--branch MAIN is a base branch"),
+        (("--pr", "8"), "PR #8's branch trunk is a base branch"),
+        (("--branch", "@{-1}"), "--branch @{-1} is not taken as given"),
+        (("--branch", "@{-1}x"), "--branch @{-1}x is not taken as given"),
+        (("--base", "@{-1}"), "--base @{-1} is not taken as given"),
+        (("--branch", "origin/main"), "--branch origin/main spells another ref"),
+        (("--branch", "heads/main"), "--branch heads/main spells another ref"),
+        (("--branch", "ORIG_HEAD"), "--branch ORIG_HEAD spells another ref"),
     ],
 )
-def test_an_author_never_works_on_a_base_branch(lab, args):
-    # origin's default branch, the configured base and --base are each refused, whatever --base says, though
-    # no worktree holds them, origin has every commit and a local branch named origin/main makes the short
-    # name of origin's default ambiguous, and so is a name git rewrites (@{-1} is main here, @{-1}x mainx):
+def test_an_author_never_works_on_a_base_branch(lab, args, reason):
+    # origin's default branch, the configured base and --base are each refused, in any case, whatever --base
+    # says and whether --branch or a PR names them, though no worktree holds them, origin has every commit and
+    # a local branch named origin/main makes the short name of origin's default ambiguous; so is a name git
+    # rewrites (@{-1} is main here, @{-1}x mainx), --base included, and a branch that spells another ref:
     # the start writes nothing.
-    git("push", "--quiet", "origin", "main:trunk", cwd=lab.seed)
+    trunk = git("commit-tree", "main^{tree}", "-p", "main", "-m", "trunk", cwd=lab.seed)
+    git("push", "--quiet", "origin", f"{trunk}:refs/heads/trunk", cwd=lab.seed)
+    git("update-ref", "refs/pull/8/head", trunk, cwd=lab.origin)
     lab.configure()
     toml = lab.root / "project.toml"
     toml.write_text(
         toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\ndefault_branch = "trunk"\n')
     )
     git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)
-    git("fetch", "--quiet", "origin", "feature:feature", cwd=lab.source)
+    git(
+        "fetch",
+        "--quiet",
+        "origin",
+        "feature:feature",
+        "trunk",
+        "pull/8/head:refs/remotes/origin/pr/8",
+        cwd=lab.source,
+    )
     git("branch", "origin/main", cwd=lab.source)
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", "author", *args)
-    assert result.returncode == 1 and f"--branch {args[-1]} is " in result.stderr
+    assert result.returncode == 1 and reason in result.stderr
     assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
 

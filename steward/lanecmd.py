@@ -6,6 +6,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -250,17 +251,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
-    if args.branch is not None:  # a lane never works on a base branch, nor pushes to one
-        # The lane's branch is exactly the name given: git expands a shorthand like @{-1} only later, into a
-        # branch this check never saw, so a name git rewrites is refused here.
-        name = dispatch.git("check-ref-format", "--branch", args.branch, cwd=source)
-        if name != args.branch:
-            raise Refused(f"--branch {args.branch} is not taken as given; git reads it as {name}")
-        # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
-        # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
-        head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
-        if args.branch in (args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")):
-            raise Refused(f"--branch {args.branch} is a base branch; a lane never works on one")
+    # A fix round's branch, which a resume takes over, is the PR's: learned here, so a refusal makes nothing.
+    pr = dispatch.pr_branch(source, args.pr) if args.kind == "author" and args.pr is not None else None
+    _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
             orca.ensure_run(environ, f"steward {root.name}")
@@ -271,7 +264,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
-    branch = args.branch or f"steward/{lane.lower()}"
+    branch = args.branch or pr or f"steward/{lane.lower()}"
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
 
     def refuse(kind: str, reason: str, **data) -> Refused:
@@ -469,6 +462,33 @@ def _hand_over(
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
+
+
+def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
+    """Refuse the start's base or branch unless the lane works on it as named, before the lane id, so a
+    refused start writes nothing. The branch is `--branch`, or `pr`, the PR's, for a fix round or a resume."""
+    what, branch = ("--branch", args.branch) if args.branch else (f"PR #{args.pr}'s branch", pr)
+    base = ("--base", args.base) if args.base else ("default_branch", repo.default_branch)
+    # git expands a shorthand like @{-1} only later, into a name this check never saw.
+    for option, name in [base, (what, branch)] if branch else [base]:
+        read = dispatch.git("check-ref-format", "--branch", name, cwd=source)
+        if read != name:
+            raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
+    if branch is None:  # a gate, or a branch the start names steward/<lane>
+        return
+    # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
+    # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
+    head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
+    bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
+    # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
+    if branch.casefold() in {each.casefold() for each in bases}:
+        raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
+    # refs/heads/origin/main makes origin/main ambiguous, refs/heads/heads/main heads/main, and a branch
+    # ORIG_HEAD the file .git/ORIG_HEAD.
+    spelled = {"refs", "heads", "tags", "remotes", *dispatch.git("remote", cwd=source).split()}
+    first = branch.split("/")[0].casefold()
+    if first in {each.casefold() for each in spelled} or re.fullmatch("[A-Z_]+", branch):
+        raise Refused(f"{what} {branch} spells another ref; a lane's branch never shadows one")
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:

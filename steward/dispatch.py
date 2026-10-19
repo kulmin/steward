@@ -152,40 +152,46 @@ def resolve_target(
 ) -> Target:
     """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
     a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree holds or that holds
-    commits the remote branch lacks. `adopt`: the branch and tip a stopped lane left (`lane start --resume`),
-    which a fix round takes over as they are, once the PR's branch is that branch and the tip holds all of
-    `origin`'s. Nothing in the source checkout's branches changes here."""
+    commits the remote branch lacks. An author with `pr` works on `branch`, the PR's (`pr_branch`). `adopt`:
+    the branch and tip a stopped lane left (`lane start --resume`), which a fix round takes over as they are,
+    once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing in the source checkout's
+    branches changes here."""
     if kind == "gate":
         sha = _fetch_pull(source, pr)
         if sha != head:
             raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
         return Target(sha, None, None, "detached")
     if pr is not None:
-        sha = _fetch_pull(source, pr)
-        heads = [
-            line.split("\t", 1)[1].removeprefix("refs/heads/")
-            for line in git("ls-remote", "origin", "refs/heads/*", cwd=source).splitlines()
-            if line.startswith(sha + "\t")
-        ]
-        if len(heads) != 1:
-            where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
-            raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
-        (name,) = heads
-        git("fetch", "--quiet", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", cwd=source)
-        remote = git("rev-parse", f"refs/remotes/origin/{name}", cwd=source)
+        remote = git("rev-parse", f"refs/remotes/origin/{branch}", cwd=source)
         if adopt is None:
-            return Target(remote, name, None, "pr-branch", _local(source, name, name))
+            return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
-        if stopped != name:
-            raise Refused(f"PR #{pr}'s branch is {name}, not {stopped}, the branch of the lane it resumes")
+        if stopped != branch:
+            raise Refused(f"PR #{pr}'s branch is {branch}, not {stopped}, the branch of the lane it resumes")
         if not _contains(source, tip, remote):
-            raise Refused(f"origin/{name} has commits that the resumed lane's {tip} lacks")
-        return Target(tip, name, None, "pr-branch", tip)
+            raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
+        return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
-    git("check-ref-format", "--branch", base, cwd=source)
     git("fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=source)
     sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
+
+
+def pr_branch(source: Path, pr: int) -> str:
+    """The branch on `origin` whose tip is PR #`pr`'s head, fetched to `origin/<branch>`: the branch an
+    author's fix round works on. Refused when no branch, or more than one, has that tip."""
+    sha = _fetch_pull(source, pr)
+    heads = [
+        line.split("\t", 1)[1].removeprefix("refs/heads/")
+        for line in git("ls-remote", "origin", "refs/heads/*", cwd=source).splitlines()
+        if line.startswith(sha + "\t")
+    ]
+    if len(heads) != 1:
+        where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
+        raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
+    (name,) = heads
+    git("fetch", "--quiet", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", cwd=source)
+    return name
 
 
 def _fetch_pull(source: Path, pr: int | None) -> str:

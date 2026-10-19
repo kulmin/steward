@@ -20,7 +20,7 @@ def test_put_then_cat_returns_the_same_bytes(project):
     assert put.returncode == 0
     ref = put.stdout.decode().strip()
     assert ref == "blob:" + hashlib.sha256(content).hexdigest()
-    assert steward("blob", "cat", ref, text=False, cwd=project).stdout == content
+    assert steward("blob", "cat", ref, "--project", str(project), text=False).stdout == content
 
 
 def test_the_same_blob_from_two_hosts_is_one_file_with_identical_bytes(tmp_path):
@@ -70,7 +70,7 @@ def test_a_symlinked_store_is_refused_for_reads_and_writes(project, tmp_path, li
 def test_cat_of_an_unknown_or_malformed_ref_fails(project):
     # `../project.toml` would resolve to the project's own project.toml if refs were not checked.
     for ref in ["blob:" + "0" * 64, "blob:../project.toml"]:
-        result = steward("blob", "cat", ref, cwd=project)
+        result = steward("blob", "cat", ref, "--project", str(project))
         assert (result.returncode, result.stdout) == (1, "")
 
 
@@ -89,7 +89,7 @@ def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
     else:
         (outside / sha).write_bytes(b"outside the store")
         target.parent.symlink_to(outside)
-    result = steward("blob", "cat", sha, cwd=project)
+    result = steward("blob", "cat", sha, "--project", str(project))
     assert (result.returncode, result.stdout) == (1, "")
     assert "refused" in result.stderr
 

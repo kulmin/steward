@@ -191,12 +191,14 @@ to a host, not a project. Everything that changes over time is an event (§3).
   lane's recorded worktree or terminal; the coordinator when the cwd is at or below the project root
   (for example `src/<repo>`) and the process is not a lane; otherwise unknown. Lane worktrees never sit under
   the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
-  that Codex workers inherit them). Every command except a lane's own (`lane done|ask|heartbeat|escalate|check`,
-  `note`, and the `lane supervise` a launch runs in the lane's environment), `doctor` and `init` is a
-  coordinator command: it refuses, before it touches the project, unless this rule (without the worktree
-  lookup, which only ever finds a lane) says coordinator. So a lane whose environment still names its project,
-  wherever its cwd is, never acts on it; the refusal says to run a scratch project's steward in a clean
-  environment from inside that root.
+  that Codex workers inherit them). Every command that writes to the project is a coordinator command: it refuses,
+  before it touches the project, unless this rule (without the worktree lookup, which only ever finds a lane)
+  says coordinator. The exceptions are a lane's own (`lane done|ask|heartbeat|escalate|check`, `note`, and the
+  `lane supervise` a launch runs in the lane's environment), `doctor` and `init`. Commands that only read
+  (`now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`, `cache rebuild`; the cache is host-local
+  and derived) stay open to every role, with `--project` from anywhere. So a lane whose environment still
+  names its project, wherever its cwd is, never writes to it; the refusal says to run a scratch project's
+  steward in a clean environment from inside that root.
 - **Backend:** the dispatch backend chosen below, and why.
 - **Project root:** whether the root is the local git repository of §5 (`root.repo`): a repository of its
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no

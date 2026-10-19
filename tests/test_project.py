@@ -92,9 +92,9 @@ def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone_even_wit
     worktree = tmp_path / "lane"
     subprocess.run(["git", "-C", str(source), "worktree", "add", "-q", str(worktree)], check=True)
     assert resolve(None, os.environ, worktree) == Resolution(two, "git remote")
-    result = steward("doctor", cwd=worktree)  # the project's own command names its config error
+    result = steward("now", cwd=worktree)  # the project's own command names its config error
     assert result.returncode == 1
-    assert "timezone is not a known time zone" in result.stdout
+    assert "timezone is not a known time zone" in result.stderr
 
 
 @pytest.mark.parametrize(

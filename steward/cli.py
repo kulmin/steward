@@ -58,12 +58,14 @@ COMMANDS: list[Command] = [
     Command("view", view.HELP, view.configure, view.run),
 ]
 # What a lane runs (its reports, `note`, `doctor`, and the supervisor its launch starts in the lane's
-# environment) and `init`, which names its own root. Every other command is the coordinator's.
+# environment), `init`, which names its own root, and every command that writes nothing to the project (the
+# cache it refreshes is host-local and derived). Every other command writes, so it is the coordinator's.
 ANY_ROLE = {
     "init",
     "doctor",
     "note",
     *(f"lane {action}" for action in ("done", "ask", "heartbeat", "escalate", "check", "supervise")),
+    *("now", "log", "view", "lane list", "lane show", "expect list", "blob cat", "cache rebuild"),
 }
 
 
@@ -101,7 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     name = " ".join(filter(None, (args.command, getattr(args, "action", None))))
-    refusal = None if name in ANY_ROLE else _not_coordinator(args.project, os.environ, Path.cwd())
+    try:
+        refusal = None if name in ANY_ROLE else _not_coordinator(args.project, os.environ, Path.cwd())
+    except (OSError, RuntimeError) as error:  # a deleted or unreadable cwd, or a symlink loop before 3.13
+        refusal = str(error)
     if refusal:
         print(f"steward {name}: {refusal}", file=sys.stderr)
         return 1
@@ -109,8 +114,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) -> str | None:
-    """Why a coordinator command refuses here, or None: it runs only where `doctor`'s role is coordinator, so
-    a lane, whose environment still names the project it belongs to, never acts on that project."""
+    """Why a command that writes to the project refuses here, or None: it runs only where `doctor`'s role is
+    coordinator, so a lane, whose environment still names the project it belongs to, never writes to it."""
     try:
         root = resolve(flag, environ, cwd).root
     except ProjectError:
@@ -120,8 +125,9 @@ def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) ->
         return None
     project = "this lane's project" if root is None else root
     return (
-        f"refused: this is a coordinator command, and the role here is {role} ({why}), so it would act on "
-        f"{project} as its coordinator, which runs at or below the project root. For a scratch project, run "
+        f"refused: this command writes to the project, so only its coordinator runs it, and the role here is "
+        f"{role} ({why}); it would write to {project}, whose coordinator runs at or below its root. For a "
+        "scratch project, run "
         "steward in a clean environment from inside its root: `cd <scratch> && env -i HOME=<scratch home> "
         'PATH="$PATH" steward …`'
     )

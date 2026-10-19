@@ -28,6 +28,7 @@ from steward.dispatch import (
     Target,
     add_worktree,
     lane_git,
+    left,
     remove_worktree,
     worktrees_dir,
 )
@@ -102,7 +103,7 @@ class OrcaBackend(DispatchBackend):
         add_worktree(source, worktree, target)
         return worktree
 
-    def remove(self, source: Path, worktree: Path) -> list[str]:
+    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[str]:
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
         leave it registered in Orca with its directory gone. One Orca never discovered, git removes. Orca's
         `worktree rm` also deletes the branch checked out there once it can tell it is merged (orca-ide
@@ -111,19 +112,17 @@ class OrcaBackend(DispatchBackend):
         as a dirty one does: steward never deletes a lane's branch. A tree with no git directory (none on
         record, as `git worktree add` never finished, or one a removal that could not delete a file pruned)
         has no branch checked out, and Orca lists no tree git does not, so git alone removes what is left."""
-        records = lanes.records(self.root, self.environ).values()
-        gitdir = next((r.get("gitdir") for r in records if r.get("worktree") == str(worktree)), None)
-        if worktree.exists() and gitdir and Path(gitdir).is_dir():
+        if worktree.exists() and gitdir and gitdir.is_dir():
             try:
-                lane_git(Path(gitdir), worktree, "checkout", "--quiet", "--detach")
+                lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
             except Refused as error:
-                return [f"the worktree {worktree}, which git could not detach from its branch ({error})"]
+                return [left(worktree, gitdir, f"git could not detach it from its branch ({error})")]
             try:
                 orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
-                if error.code != orca.NOT_FOUND:
-                    return [f"the worktree {worktree}, which Orca keeps ({error})"]
-        return remove_worktree(source, worktree)  # what Orca left
+                if error.code != orca.NOT_FOUND:  # whole, as Orca keeps it, or without the git link it took
+                    return [left(worktree, gitdir, f"Orca's `worktree rm` failed ({error})")]
+        return remove_worktree(source, worktree, gitdir)  # what Orca left
 
     # The coordinator's side.
 

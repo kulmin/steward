@@ -47,9 +47,9 @@ class DispatchBackend(abc.ABC):
         launch record before anything can refuse, so a refusal leaves it for `remove`."""
 
     @abc.abstractmethod
-    def remove(self, source: Path, worktree: Path) -> list[str]:
-        """Remove a lane's worktree, never its branch. Returns what is still there, and why; empty once it is
-        gone."""
+    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[str]:
+        """Remove a lane's worktree, never its branch; `gitdir` is its launch record's git directory. Returns
+        what is still there, and why (`left`); empty once it is gone."""
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
@@ -265,13 +265,23 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
             git("config", f"branch.{target.branch}.{key}", value, cwd=source)
 
 
-def remove_worktree(source: Path, path: Path) -> list[str]:
+def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[str]:
     """Remove a lane's worktree, never its branch. Returns it while it is still there: a file it cannot
     delete."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     shutil.rmtree(path, ignore_errors=True)
     git("worktree", "prune", cwd=source, check=False)
-    return [f"the worktree {path}"] if path.exists() else []
+    return [left(path, gitdir, "git could not delete all of it")] if path.exists() else []
+
+
+def left(worktree: Path, gitdir: Path | None, cause: str) -> str:
+    """A worktree a removal left, as its refusal names it: whether its git link (the launch record's git
+    directory and its `.git`) is whole, so what Orca or git names holds it, or gone, so only a file nobody may
+    delete holds it, and what clears it."""
+    if gitdir is not None and gitdir.is_dir() and (worktree / ".git").exists():
+        return f"the worktree {worktree}, its git link whole: {cause}; clear that, then retire the lane"
+    link = "its git link gone" if gitdir is not None else "no git directory on record"
+    return f"the worktree {worktree}, {link}: {cause}; make what is left deletable, then retire the lane"
 
 
 def git_dirs(gitdir: Path) -> list[Path]:

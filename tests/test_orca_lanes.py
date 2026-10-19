@@ -417,7 +417,9 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         named = f"left for `steward lane retire {lane}`: the "
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
-    assert result.returncode == 1 and f"{named}worktree {worktree}, which Orca keeps" in result.stderr
+    whole = f"{named}worktree {worktree}, its git link whole: Orca's `worktree rm` failed"
+    assert result.returncode == 1 and whole in result.stderr
+    assert f"{whole} (" in result.stderr and "; clear that, then retire the lane\n" in result.stderr
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
@@ -443,7 +445,8 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
     worktree, stale = Path(launch["worktree"]), Path(launch["gitdir"]) / "index.lock"
     stale.touch()
     result = steward("lane", "retire", lane, cwd=lab.root)
-    assert result.returncode == 1 and f"worktree {worktree}, which git could not detach" in result.stderr
+    whole = f"worktree {worktree}, its git link whole: git could not detach it from its branch"
+    assert result.returncode == 1 and whole in result.stderr
     assert "worktree rm" not in commands(lab) and lab.status(lane) == "stopped" and worktree.is_dir()
 
     stale.unlink()
@@ -462,9 +465,12 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
     # whether the launch record names the tree's git directory or, as a start cut off then had it, none.
     # A launched lane's retire found it clean and pushed, and its removal took the git directory but left
     # `.git` (the tree's own top level is read-only too, whatever order git deletes in): a later retire
-    # checks it no more, as git no longer can.
+    # checks it no more, as git no longer can. Each refusal names the tree, its git link gone (or none on
+    # record), and that the owner makes what is left deletable, not that Orca keeps it (#66).
     made = "mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d"
     on = git("symbolic-ref", "HEAD", cwd=lab.root)
+    deletable = "make what is left deletable, then retire the lane"
+    deleted = f"git could not delete all of it; {deletable}"
     if record == "launched":
         lab.configure(setup=f"{made} && chmod 555 .")
         with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
@@ -474,7 +480,8 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         launch = lanes.owned(lab.root, lane, os.environ)
         worktree = Path(launch["worktree"])
         result = steward("lane", "retire", lane, cwd=lab.root)
-        assert result.returncode == 1 and f"worktree {worktree}, which Orca keeps" in result.stderr
+        partial = f"worktree {worktree}, its git link gone: Orca's `worktree rm` failed"
+        assert result.returncode == 1 and partial in result.stderr and deletable in result.stderr
         assert (worktree / ".git").exists() and not Path(launch["gitdir"]).exists()
     else:
         lab.configure(setup=f"{made} && exit 4")
@@ -482,13 +489,14 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         result = lab.start("--kind", "author", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         worktree = dispatch.worktrees_dir(lab.root) / lane
-        assert (
-            result.returncode == 1 and f"left for `steward lane retire {lane}`: the worktree" in result.stderr
-        )
+        named = f"left for `steward lane retire {lane}`: the worktree {worktree}, its git link gone: "
+        assert result.returncode == 1 and f"{named}{deleted}" in result.stderr
         if record == "no gitdir":
             lanes.update_record(lab.root, lane, os.environ, gitdir=None)
     retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 1 and f"could not remove the worktree {worktree}" in retired.stderr
+    link = "no git directory on record" if record == "no gitdir" else "its git link gone"
+    named = f"could not remove the worktree {worktree}, {link}: {deleted}"
+    assert retired.returncode == 1 and named in retired.stderr
     assert git("symbolic-ref", "HEAD", cwd=lab.root) == on
 
     for cleared in (worktree, worktree / "ro" / "d"):

@@ -595,18 +595,18 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     lab.set_behaviour(
         f"""
         case "$(git branch --show-current)" in
-            stalls|dies) steward lane heartbeat --phase working; exec sleep 60 ;;
-            fails)  # as `claude -p` fails: its final result's message, then exit 1
+            steward/stalls|steward/dies) steward lane heartbeat --phase working; exec sleep 60 ;;
+            steward/fails)  # as `claude -p` fails: its final result's message, then exit 1
                 steward lane heartbeat --phase working
                 echo "You've hit your weekly limit · resets 3am"
                 exit 1 ;;
-            hangs) exec sleep 60 ;;  # hangs before its first heartbeat, so stays starting
-            asks)
+            steward/hangs) exec sleep 60 ;;  # hangs before its first heartbeat, so stays starting
+            steward/asks)
                 if [ -e {lab.tmp}/asked ]; then steward lane done --outcome succeeded --body read; exit 0; fi
                 touch {lab.tmp}/asked
                 steward lane ask --question "ok?" --wait 0
                 exec sleep 60 ;;
-            commits)
+            steward/commits)
                 git commit --quiet --allow-empty -m local
                 steward lane done --outcome succeeded --body ok ;;
         esac
@@ -614,7 +614,7 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     )
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     stalls, hangs, dies, fails, asks, commits = (
-        lab.started("--kind", "author", "--branch", name, env=old)
+        lab.started("--kind", "author", "--branch", f"steward/{name}", env=old)
         for name in ("stalls", "hangs", "dies", "fails", "asks", "commits")
     )
     for lane, kind in (

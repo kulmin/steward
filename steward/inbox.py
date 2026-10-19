@@ -108,7 +108,7 @@ def deliver(
     if pull:
         with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
             if alone:
-                chosen = environment.inbox_backend(config.load(root).backend, environ)
+                chosen, _ = environment.inbox_backend(config.load(root).backend, environ, root)
                 try:
                     lanecmd.BACKENDS[chosen](root, environ).inbox(
                         interval, lambda: bool(_fresh(root, environ))

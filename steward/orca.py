@@ -17,7 +17,7 @@ import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +49,10 @@ class Unanswered(OrcaError):
 
 class ContractError(Unanswered):
     """Orca answered in a shape steward does not read; the message names the field."""
+
+
+class Ended(Exception):
+    """A call's `until` held, so it was ended before Orca answered."""
 
 
 class StartFailed(OrcaError):
@@ -106,8 +110,16 @@ _running: set[subprocess.Popen] = set()  # the CLI processes in flight, which `c
 _cancelled = False
 
 
-def _run(command: str, args: list[str], environ: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
-    """Run the CLI in its own process group, which a timeout or `cancel` kills whole."""
+def _run(
+    command: str,
+    args: list[str],
+    environ: Mapping[str, str],
+    timeout: float,
+    until: Callable[[], bool] | None = None,
+    every: float = 0.0,
+) -> tuple[int, str, str]:
+    """Run the CLI in its own process group, which a timeout or `cancel` kills whole, and so does `until`,
+    asked every `every` seconds, once it holds (Ended)."""
     process = subprocess.Popen(
         [command, *args],
         stdin=subprocess.DEVNULL,
@@ -121,12 +133,21 @@ def _run(command: str, args: list[str], environ: Mapping[str, str], timeout: flo
     try:
         if _cancelled:  # cancelled before this process was in `_running`
             os.killpg(process.pid, signal.SIGKILL)
-        out, err = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise
-    finally:
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            try:  # a retried `communicate` loses no output
+                out, err = process.communicate(timeout=min(every, left) if until else left)
+                break
+            except subprocess.TimeoutExpired:
+                if until is None or left <= every:
+                    raise
+                if until():
+                    raise Ended from None
+    finally:  # however it is left (a timeout, Ended, `until` raising), the CLI never outlives the call
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
         _running.discard(process)
     return process.returncode, out, err
 
@@ -149,14 +170,21 @@ def probe(environ: Mapping[str, str]) -> dict | None:
         return None
 
 
-def call(environ: Mapping[str, str], *args: str, timeout: float = CALL_TIMEOUT) -> dict:
-    """Run one Orca command with `--json` and return its `result`; OrcaError when it failed."""
+def call(
+    environ: Mapping[str, str],
+    *args: str,
+    timeout: float = CALL_TIMEOUT,
+    until: Callable[[], bool] | None = None,
+    every: float = 0.0,
+) -> dict:
+    """Run one Orca command with `--json` and return its `result`; OrcaError when it failed, Ended when
+    `until` (see `_run`) ended it."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if command is None:
         raise OrcaError(f"the Orca CLI {_name(environ)} is not on PATH")
     try:
-        code, out, err = _run(command, [*args, "--json"], environ, timeout)
+        code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
     except OSError as error:
         raise OrcaError(f"{verb}: {error}") from None
     except subprocess.TimeoutExpired:
@@ -523,17 +551,27 @@ def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> st
 
 
 def check(
-    environ: Mapping[str, str], *, terminal: str | None = None, ack: str | None = None, wait: float = 0.0
+    environ: Mapping[str, str],
+    *,
+    terminal: str | None = None,
+    ack: str | None = None,
+    wait: float = 0.0,
+    until: Callable[[], bool] | None = None,
+    every: float = 0.0,
 ) -> tuple[str | None, list[Message]]:
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
     acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
-    batch is waited on for up to that many seconds."""
+    batch is waited on for up to that many seconds, or until `until`, asked every `every` seconds, holds:
+    then, as when the wait runs out, there is no batch."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += [
         *(["--ack", ack] if ack else []),
         *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
     ]
-    result = call(environ, *args, timeout=CALL_TIMEOUT + wait)
+    try:
+        result = call(environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every)
+    except Ended:
+        return None, []
     return read_delivery(result), read_messages(result)
 
 

@@ -56,10 +56,21 @@ def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tup
     return "plain", "dispatch.backend = auto, not in an Orca terminal"
 
 
-def inbox_backend(configured: str, environ: Mapping[str, str]) -> str:
-    """The backend the inbox pull (`watch inbox`, `inbox drain`) reads. It keeps the choice from before #50,
-    `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` set, so ORCA_* inherited through a multiplexer still pull
-    Orca's mailbox: which mailbox an inbox pull may read is #55's, not `backend`'s."""
+def inbox_backend(configured: str, environ: Mapping[str, str], root: Path) -> tuple[str, str]:
+    """The backend the inbox pull (`watch inbox`, `inbox drain`) reads, and why. While a lane this host
+    started on Orca is not retired, Orca's: its messages land in the Run mailbox whatever `dispatch.backend`
+    says now, and a pull that skips it leaves each one to Orca's nudge (#25). Else it keeps the choice from
+    before #50, `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` set, so ORCA_* inherited through a multiplexer
+    still pull Orca's mailbox: which mailbox an inbox pull may read is #55's, not `backend`'s."""
+    live = [
+        lane
+        for lane, launch in lanes.records(root, environ).items()
+        if launch["backend"] == "orca" and not launch.get("retired")
+    ]
+    if live:
+        return "orca", f"Orca lanes not retired: {', '.join(live)}"
     if configured != "auto":
-        return configured
-    return "orca" if environ.get("ORCA_TERMINAL_HANDLE") and environ.get("ORCA_PANE_KEY") else "plain"
+        return configured, f'dispatch.backend = "{configured}"'
+    if environ.get("ORCA_TERMINAL_HANDLE") and environ.get("ORCA_PANE_KEY"):
+        return "orca", "dispatch.backend = auto, ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY set"
+    return "plain", "dispatch.backend = auto, ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY not both set"

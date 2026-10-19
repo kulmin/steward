@@ -17,7 +17,7 @@ import pytest
 from helpers import CHECKOUT, steward
 from lanefixtures import git, orca_lab, plain_lab
 
-from steward import blobs, cache, events, lanes, process, watch
+from steward import blobs, cache, environment, events, lanes, process, watch
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
 from steward.plain import PlainBackend
@@ -847,14 +847,19 @@ def waiting(lab):
     ) > time.time() + 1
 
 
-def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coordinator(orca, watching):
+@pytest.mark.parametrize("backend", ["auto", "plain"], ids=["as-started", "plain-since"])
+def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coordinator(
+    orca, watching, backend
+):
     # Orca wakes the coordinator's terminal for a Run message while neither a waiter nor a batch with an
     # unread message holds the mailbox (#25), and marks a dispatch's heartbeats read on its worker_done. So
     # the watcher acknowledges a batch of heartbeats as its pull waits again, within the interval, and the
-    # worker_done that ends a lane finds it waiting.
+    # worker_done that ends a lane finds it waiting: also once dispatch.backend says plain, as an Orca lane
+    # started before reports to the Run all the same.
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
+    lab.configure(backend=backend)
     inbox = watching("inbox", lab.root, interval=60)
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
@@ -865,6 +870,38 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # a heartbeat is no delivery
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
     assert nudged == [("heartbeat", False), ("worker_done", False)]
+
+
+def test_the_orca_inbox_watcher_delivers_a_plain_lanes_report_within_its_interval(
+    orca, watching, monkeypatch
+):
+    # With lanes of both backends live (an Orca lane started before the project went back to plain), the
+    # pull waits on the Run's mailbox, which a plain lane's report never reaches: it is in the log alone, so
+    # it must end that wait within the interval, not when the wait or the next Orca batch does.
+    lab = orca
+    monkeypatch.setenv("TMUX_TMPDIR", str(lab.tmp))
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
+    lab.set_behaviour('[ -n "$STEWARD_LANE" ] || exec sleep 60\n')  # a plain lane's agent exits at once
+    lab.started("--kind", "investigate")
+    lab.configure(backend="plain")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.exited")
+    inbox = watching("inbox", lab.root, interval=2)  # its pull waits up to 24 s
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    done = steward("lane", "done", "--outcome", "succeeded", "--body", "found it", env=lab.lane_env(lane))
+    assert done.returncode == 0, done.stderr
+    assert masked(inbox.line(timeout=4)) == "DELIVERY d_* 1 worker_done"
+
+
+@pytest.mark.parametrize(
+    "launch", [{"backend": "orca", "retired": True}, {"backend": "plain"}], ids=["retired-orca", "live-plain"]
+)
+def test_the_inbox_pull_on_plain_counts_only_live_orca_lanes(project, launch):
+    # A launch record stays after `lane retire`, and a plain lane reports to the log: were either counted,
+    # a plain project outside an Orca terminal would pull Orca, and fail, on every tick.
+    lanes.write_record(project, "lane_x", os.environ, launch)
+    assert environment.inbox_backend("plain", {}, project)[0] == "plain"
 
 
 @pytest.mark.parametrize(

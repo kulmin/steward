@@ -15,7 +15,7 @@ def host_env(home, name, **extra):
 
 
 def log_lines(root):
-    return [json.loads(line) for line in steward("log", "--json", "--project", str(root)).stdout.splitlines()]
+    return [json.loads(line) for line in steward("log", "--json", cwd=root).stdout.splitlines()]
 
 
 def _append_many(root, count):
@@ -83,7 +83,7 @@ def test_an_appender_moves_a_dead_writers_fragment_to_a_blob(project):
     assert blobs.get(project, repair["blob"]) == fragment
     assert all(json.loads(line) for line in day.read_bytes().splitlines())
 
-    assert steward("cache", "rebuild", "--project", str(project)).returncode == 0
+    assert steward("cache", "rebuild", cwd=project).returncode == 0
     assert log_lines(project) == logged
 
 
@@ -94,7 +94,7 @@ def test_long_text_moves_to_a_blob_so_the_line_stays_short(project):
     line = day.read_bytes()
     assert len(line) <= events.MAX_LINE
     ref = json.loads(line)["data"]["text"]
-    assert steward("blob", "cat", ref, "--project", str(project)).stdout == text
+    assert steward("blob", "cat", ref, cwd=project).stdout == text
 
 
 def test_a_lane_notes_as_itself(project):

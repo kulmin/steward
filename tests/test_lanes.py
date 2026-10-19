@@ -109,6 +109,38 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
     assert lab.call(1) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["lane", "start", "--kind", "author", "--spec", "-"],
+        ["lane", "retire", "lane_01X"],
+        ["lane", "send", "lane_01X", "--body", "go"],
+        ["lane", "reply", "lane_01X", "--body", "yes"],
+        ["expect", "add", "--what", "a verdict", "--due", "1h"],
+        ["pin", "the demo"],
+        ["inbox", "drain"],
+        ["blob", "put"],
+    ],
+    ids=" ".join,
+)
+def test_a_coordinator_command_outside_the_coordinator_refuses_and_writes_nothing(lab, command):
+    # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
+    # root, and an Orca worker names the project from outside its root: none may act on the project.
+    scratch = lab.tmp / "scratch"
+    scratch.mkdir()
+    before = {path: path.read_bytes() for path in lab.tmp.rglob("*") if path.is_file()}
+    lane = lab.lane_env("lane_01X")
+    for cwd, flag, env in [
+        (scratch, [], lane),
+        (lab.root, [], lane),
+        (scratch, ["--project", str(lab.root)], {}),
+    ]:
+        result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env)
+        assert result.returncode == 1
+        assert "refused: this is a coordinator command" in result.stderr and "env -i" in result.stderr
+    assert {path: path.read_bytes() for path in lab.tmp.rglob("*") if path.is_file()} == before
+
+
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.exited")

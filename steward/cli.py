@@ -3,10 +3,28 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+import os
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from steward import __version__, blobs, cache, doctor, expect, inbox, init, lanecmd, log, now, view, watch
+from steward import (
+    __version__,
+    blobs,
+    cache,
+    doctor,
+    environment,
+    expect,
+    inbox,
+    init,
+    lanecmd,
+    log,
+    now,
+    view,
+    watch,
+)
+from steward.project import ProjectError, resolve
 
 
 @dataclass(frozen=True)
@@ -39,6 +57,14 @@ COMMANDS: list[Command] = [
     Command("unpin", now.UNPIN_HELP, now.configure_unpin, now.run_unpin),
     Command("view", view.HELP, view.configure, view.run),
 ]
+# What a lane runs (its reports, `note`, `doctor`, and the supervisor its launch starts in the lane's
+# environment) and `init`, which names its own root. Every other command is the coordinator's.
+ANY_ROLE = {
+    "init",
+    "doctor",
+    "note",
+    *(f"lane {action}" for action in ("done", "ask", "heartbeat", "escalate", "check", "supervise")),
+}
 
 
 def add_global_options(parser: argparse.ArgumentParser) -> None:
@@ -74,4 +100,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    name = " ".join(filter(None, (args.command, getattr(args, "action", None))))
+    refusal = None if name in ANY_ROLE else _not_coordinator(args.project, os.environ, Path.cwd())
+    if refusal:
+        print(f"steward {name}: {refusal}", file=sys.stderr)
+        return 1
     return args.run(args)
+
+
+def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) -> str | None:
+    """Why a coordinator command refuses here, or None: it runs only where `doctor`'s role is coordinator, so
+    a lane, whose environment still names the project it belongs to, never acts on that project."""
+    try:
+        root = resolve(flag, environ, cwd).root
+    except ProjectError:
+        root = None
+    role, why = environment.role(environ, cwd, root)
+    if role == "coordinator" or (role == "unknown" and root is None):  # no project: the command says so
+        return None
+    project = "this lane's project" if root is None else root
+    return (
+        f"refused: this is a coordinator command, and the role here is {role} ({why}), so it would act on "
+        f"{project} as its coordinator, which runs at or below the project root. For a scratch project, run "
+        "steward in a clean environment from inside its root: `cd <scratch> && env -i HOME=<scratch home> "
+        'PATH="$PATH" steward …`'
+    )

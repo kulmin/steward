@@ -59,7 +59,7 @@ def test_a_refused_note_names_the_pattern_never_the_value_and_writes_nothing(pro
 
 
 def test_a_refused_blob_is_never_stored(project):
-    result = steward("blob", "put", "--project", str(project), stdin=SECRETS["private key header"])
+    result = steward("blob", "put", stdin=SECRETS["private key header"], cwd=project)
     assert result.returncode == 1
     assert "private key header" in result.stderr
     assert not any((project / "state" / "blobs").rglob("*"))

@@ -22,7 +22,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, plain, watch
+from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, log, plain, watch
 from steward.dispatch import Refused
 from steward.project import resolve
 
@@ -82,17 +82,17 @@ def run(args: argparse.Namespace) -> int:
     for data, entries in pending:
         if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
             held = f"{data['id']} held back until all its entries sync (drain again)"
-            print(f"steward inbox {args.action}: {held}", file=sys.stderr)
+            print(log.shown(f"steward inbox {args.action}: {held}"), file=sys.stderr)
             continue
         try:
             described = [_describe(root, row) for row in entries]
         except (blobs.BlobError, OSError) as error:
             held = f"{data['id']} held back until its blob syncs (drain again)"
-            print(f"steward inbox {args.action}: {held}: {error}", file=sys.stderr)
+            print(log.shown(f"steward inbox {args.action}: {held}: {error}"), file=sys.stderr)
             continue
-        print(f"DELIVERY {data['id']} {data.get('text', '')}")
+        print(log.shown(f"DELIVERY {data['id']} {data.get('text', '')}"))
         for text in described:
-            print("  " + "\n    ".join(text.splitlines()))
+            print("  " + "\n    ".join(map(log.inert, text.splitlines())))
     return 0
 
 

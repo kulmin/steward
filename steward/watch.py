@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import cache, clock, dispatch, events, lanecmd, lanes, orca, plain, process
+from steward import cache, clock, dispatch, events, lanecmd, lanes, log, orca, plain, process
 from steward.dispatch import Refused
 from steward.lanes import Lane
 from steward.project import resolve
@@ -80,8 +80,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         return _watch(root, args.watcher, args.interval, environ)
-    except ERRORS as error:
-        print(f"steward watch {args.watcher}: {error}", file=sys.stderr)
+    except ERRORS as error:  # a refusal may name a host the log holds
+        print(log.shown(f"steward watch {args.watcher}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -149,7 +149,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         for number in (signal.SIGTERM, signal.SIGINT):
             signal.signal(number, stop)
         try:
-            print(f"START {name} {monitor['last_event'] or '-'}", flush=True)
+            print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not stops:
                 started = time.monotonic()
                 try:
@@ -185,8 +185,8 @@ def _emit(
     finally:
         connection.close()
     for row in rows:
-        text = " ".join((row["text"] or "").split())  # one line, whatever the text holds
-        print(f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {text}".rstrip(), flush=True)
+        line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
+        print(log.shown(line), flush=True)
         monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
         _save(file, monitor)
 
@@ -222,7 +222,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
         except Exception as error:
-            print(f"steward watch lanes: {lane}: {error!r}", file=sys.stderr, flush=True)
+            print(log.shown(f"steward watch lanes: {lane}: {error!r}"), file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:

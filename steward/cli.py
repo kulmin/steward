@@ -120,7 +120,7 @@ def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) ->
         root = resolve(flag, environ, cwd).root
     except ProjectError:
         root = None
-    role, why = environment.role(environ, cwd, root)
+    role, _, why = environment.role(environ, cwd, root)
     if role == "coordinator" or (role == "unknown" and root is None):  # no project: the command says so
         return None
     project = "this lane's project" if root is None else root

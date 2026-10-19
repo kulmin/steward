@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import platform
 import shutil
-import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -44,7 +42,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     git = _git_version()
     check("git", "OK" if git else "FAIL", git or "git is not on PATH")
 
-    project = config = lane = None
+    project = config = None
     worktrees: dict[str, Path] = {}
     try:
         resolution = resolve(flag, environ, cwd)
@@ -53,17 +51,15 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("project", "OK", f"{resolution.root} (from {resolution.source})")
         for key in config.unknown_keys:
             check("project", "WARN", f"project.toml: unknown key {key}")
-        with contextlib.suppress(OSError, sqlite3.Error):  # an unreadable cache only hides the lane
-            worktrees = lanes.worktrees(resolution.root, environ)
-            lane = lanes.at(resolution.root, cwd, environ)
+        worktrees = lanes.worktrees(resolution.root, environ)
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 
-    role, why = environment.role(environ, cwd, config.root if config else None, lane)
+    role, lane, why = environment.role(environ, cwd, config.root if config else None)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = config.root if config else None
     if role == "lane":
-        at = worktrees.get(environ.get("STEWARD_LANE") or lane)
+        at = worktrees.get(lane)
     chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
     needs_orca = chosen == "orca"
     cli = orca.cli(environ)
@@ -83,11 +79,21 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
     if config and git:
         check("root.repo", *_root_repo(config.root))
+    if config:
+        check("local", *_local(config.root))
+        for missing in _missing_worktrees(config.root, environ):
+            check("lane.worktree", "FAIL", missing)
     if config and reachable:
-        check("orca.project", *_orca_repo(config.root, environ, f"run `steward init {config.root}`"))
+        check(
+            "orca.project",
+            *_orca_repo(config.root, config.root, environ, f"run `steward init {config.root}`"),
+        )
         for source in clones(config):
             check(
-                "orca.repo", *_orca_repo(source, environ, "once that is fixed, `steward doctor` registers it")
+                "orca.repo",
+                *_orca_repo(
+                    config.root, source, environ, "once that is fixed, `steward doctor` registers it"
+                ),
             )
     if needs_orca:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
@@ -142,11 +148,35 @@ def _root_repo(root: Path) -> tuple[str, str]:
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 
-def _orca_repo(path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]:
+def _local(root: Path) -> tuple[str, str]:
+    """Where this host keeps the project's runtime data (DESIGN §5), which never syncs (§6.3)."""
+    local = root / "local"
+    if syncthing.synced(local):
+        return "WARN", f"a Syncthing folder may sync {local}; exclude it in that folder's .stignore"
+    return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
+
+
+def _missing_worktrees(root: Path, environ: dict[str, str]) -> list[str]:
+    """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
+    lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
+    launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
+    making it, and has no work there to lose."""
+    return [
+        f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
+        f"once that is accounted for, run `steward lane retire {lane}`"
+        for lane, launch in lanes.records(root, environ).items()
+        if launch.get("worktree")
+        and launch.get("launched", True)
+        and not launch.get("retired")
+        and not Path(launch["worktree"]).exists()
+    ]
+
+
+def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]:
     """Whether Orca has the repository at `path`, the root as the coordinator's project or a clone as a
     lane-source repo; a missing one is registered here, as `init` does (decision 22)."""
     try:
-        added = orca.ensure_repo(environ, path)
+        added = orca.ensure_repo(environ, root, path)
     except orca.OrcaError as error:
         return "WARN", f"{error}; {fix}"
     return "OK", f"{path}, registered now" if added else str(path)

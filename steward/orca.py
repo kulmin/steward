@@ -255,13 +255,12 @@ def read_delivery(result: dict, verb: str = "check") -> str | None:
 
 
 @contextlib.contextmanager
-def _alone(environ: Mapping[str, str]) -> Iterator[None]:
-    """Hold this host's lock on what steward creates in Orca, so no other steward process checks between a
-    check and the create it decides. Orca is one per host, shared by every project, and in orca-ide 1.4.223
-    neither create refuses a duplicate: two `repo add`s of one path that overlap both add it, and every
-    `run-create` makes a new Run and rebinds the coordinator to it."""
-    state_home = environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    path = Path(state_home) / "steward" / "orca.lock"
+def _alone(root: Path) -> Iterator[None]:
+    """Hold the project's lock on what steward creates in Orca, so no other steward process checks between a
+    check and the create it decides. In orca-ide 1.4.223 neither create refuses a duplicate: two `repo add`s
+    of one path that overlap both add it, and every `run-create` makes a new Run and rebinds the coordinator
+    to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too."""
+    path = root / "local" / "orca.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
@@ -274,11 +273,12 @@ def _alone(environ: Mapping[str, str]) -> Iterator[None]:
 # Repos.
 
 
-def ensure_repo(environ: Mapping[str, str], path: Path) -> bool:
-    """Register the git repository at `path` as an Orca repo unless Orca has it already; True when this call
-    added it. Only `path` is ever added, so no other Orca repo or project changes."""
+def ensure_repo(environ: Mapping[str, str], root: Path, path: Path) -> bool:
+    """Register the git repository at `path`, the project root or one of its clones, as an Orca repo unless
+    Orca has it already; True when this call added it. Only `path` is ever added, so no other Orca repo or
+    project changes."""
     verb = "repo list"
-    with _alone(environ):
+    with _alone(root):
         rows = _get(call(environ, "repo", "list"), "repos", list, verb)
         if any(
             Path(_get(row, "path", str, f"{verb}: repos[{index}]")) == path for index, row in enumerate(rows)
@@ -327,10 +327,11 @@ def current_run(environ: Mapping[str, str]) -> str | None:
     return None if run is None else _get(run, "id", str, "run-current: run")
 
 
-def ensure_run(environ: Mapping[str, str], objective: str) -> None:
-    """Create and bind a Run for the caller's coordinator terminal unless one is bound: `run-create` always
-    makes a new Run and rebinds to it, which would leave every running lane's messages in the old one."""
-    with _alone(environ):
+def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> None:
+    """Create and bind a Run for the caller's coordinator terminal of the project at `root` unless one is
+    bound: `run-create` always makes a new Run and rebinds to it, which would leave every running lane's
+    messages in the old one."""
+    with _alone(root):
         if current_run(environ) is None:
             call(environ, "orchestration", "run-create", "--objective", objective)
 

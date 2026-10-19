@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import orca
+from steward import lanes, orca
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 
@@ -19,18 +19,20 @@ def agent(environ: Mapping[str, str]) -> str:
     return "none"
 
 
-def role(
-    environ: Mapping[str, str], cwd: Path, root: Path | None, lane: str | None = None
-) -> tuple[str, str]:
-    """`lane`, `coordinator` or `unknown`, and why. `lane` is the lane whose recorded worktree holds the cwd.
-    Inherited `ORCA_*` variables alone never make a lane."""
+def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str | None, str]:
+    """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
+    write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
+    lane is `$STEWARD_LANE`, else the one whose recorded worktree holds the cwd (`lanes.at`); plain worktrees
+    are under the root, so that lookup comes before the root's. Inherited `ORCA_*` variables alone never make
+    a lane."""
     if environ.get("STEWARD_LANE"):
-        return "lane", f"STEWARD_LANE={environ['STEWARD_LANE']}"
+        return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    lane = lanes.at(root, cwd, environ) if root else None
     if lane:
-        return "lane", f"the cwd is the worktree of {lane}"
+        return "lane", lane, f"the cwd is the worktree of {lane}"
     if root is not None and cwd.is_relative_to(root):
-        return "coordinator", "the cwd is at or below the project root"
-    return "unknown", "not a lane, and the cwd is outside the project root"
+        return "coordinator", None, "the cwd is at or below the project root"
+    return "unknown", None, "not a lane, and the cwd is outside the project root"
 
 
 def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tuple[str, str]:

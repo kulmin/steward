@@ -120,11 +120,13 @@ def worktrees_dir(root: Path) -> Path:
 def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory
     that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
-    project root's repository or any other around it."""
+    project root's repository or any other around it. Nor does it start git's detached `git maintenance run
+    --auto` (after a commit, fetch or merge), which could still be writing into a .git that steward renames or
+    removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs."""
     ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash.
     result = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "maintenance.auto=false", *args],
         cwd=cwd,
         capture_output=True,
         encoding="utf-8",

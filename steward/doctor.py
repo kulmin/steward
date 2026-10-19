@@ -12,9 +12,9 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from steward import environment, lanes, orca
+from steward import environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
-from steward.init import clones
+from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
 HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
@@ -73,8 +73,14 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     role, why = environment.role(environ, cwd, config.root if config else None, lane)
     check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
-    for source in clones(config) if config and reachable else []:
-        check("orca.repo", *_orca_repo(source, environ))
+    if config and git:
+        check("root.repo", *_root_repo(config.root))
+    if config and reachable:
+        check("orca.project", *_orca_repo(config.root, environ, f"run `steward init {config.root}`"))
+        for source in clones(config):
+            check(
+                "orca.repo", *_orca_repo(source, environ, "once that is fixed, `steward doctor` registers it")
+            )
     if needs_orca:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
     else:
@@ -109,14 +115,33 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
     return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
-def _orca_repo(source: Path, environ: dict[str, str]) -> tuple[str, str]:
-    """Whether Orca has the clone as a lane-source repo; a missing one is registered here, as `init` and
-    `lane start` do."""
+def _root_repo(root: Path) -> tuple[str, str]:
+    """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
+    repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
+    out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3)."""
+    init = f"run `steward init {root}`"
+    if not (root / ".git").exists():  # none at all, or the working tree of a directory above
+        return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
+    if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
+        return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
+    problems = []
+    for remote in root_git(root, "remote", check=False).split():
+        problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
+    if syncthing.synced(root / ".git"):
+        problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")
+    if problems:
+        return "WARN", "; ".join(problems)
+    return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
+
+
+def _orca_repo(path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]:
+    """Whether Orca has the repository at `path`, the root as the coordinator's project or a clone as a
+    lane-source repo; a missing one is registered here, as `init` does (decision 22)."""
     try:
-        added = orca.ensure_repo(environ, source)
+        added = orca.ensure_repo(environ, path)
     except orca.OrcaError as error:
-        return "WARN", f"{error}; once that is fixed, `steward doctor` registers it"
-    return "OK", f"{source}, registered now" if added else str(source)
+        return "WARN", f"{error}; {fix}"
+    return "OK", f"{path}, registered now" if added else str(path)
 
 
 def _git_version() -> str | None:

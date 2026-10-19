@@ -10,9 +10,9 @@ and a clean conflict check on three different heads prove nothing about the head
 
 ## Merge readiness
 
-You run in the project root, which is not a git checkout: every `gh` command names the repository with
-`-R <owner>/<repo>`, and every `git` command runs in its checkout with `git -C src/<repo>`. Read the PR once,
-then check each item against its head SHA:
+You run in the project root, a local git repository with no remote and no code: every `gh` command names
+the repository with `-R <owner>/<repo>`, and every `git` command runs in its checkout with
+`git -C src/<repo>`. Read the PR once, then check each item against its head SHA:
 
 ```sh
 gh pr view <N> -R <owner>/<repo> --json headRefOid,baseRefName,isDraft,state,mergeStateStatus,body

@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
-from steward import config, orca, syncthing
+from steward import config, dispatch, orca, syncthing
 from steward.config import ConfigError
 from steward.project import ProjectError, register
 
-HELP = "create a project root (project.toml, state/, rules/) or register an existing one"
+HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
+# An allow-list: the code repos are their own clones, the state syncs by Syncthing and the rest (memory/,
+# local/, archive/) is no config, so the root's repository has none of them.
+GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
+COMMIT = "steward init"
+# The machine's attributes and ignore files, which git reads at their default paths even with no config file.
+UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -23,16 +30,19 @@ def run(args: argparse.Namespace) -> int:
     root = Path(os.path.expanduser(args.dir or args.project or ".")).resolve()
     try:
         return init(root, dict(os.environ))
-    except (ConfigError, ProjectError, OSError, orca.OrcaError) as error:
+    except (ConfigError, ProjectError, OSError, dispatch.Refused, orca.OrcaError) as error:
         print(f"steward init: {error}", file=sys.stderr)
         return 1
 
 
 def init(root: Path, environ: dict[str, str]) -> int:
-    # A project root is never a repo (decision 22); its code lives in src/<repo> checkouts.
-    for directory in (root, *root.parents):
+    # A project root holds no code (decision 22): its code lives in src/<repo> checkouts, and its own
+    # repository is the local one below, never a code checkout around it or in it.
+    for directory in root.parents:
         if (directory / ".git").exists():
             raise ProjectError(f"{root} is inside the git working tree at {directory}")
+    if (root / ".git").exists() and not made_by_steward(root):
+        raise ProjectError(f"{root} is a git working tree with no `{COMMIT}` commit git can read")
     toml = root / "project.toml"
     if not toml.exists():
         if syncthing.synced(root):
@@ -46,14 +56,16 @@ def init(root: Path, environ: dict[str, str]) -> int:
             file.write(config.skeleton())
         print(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}")
     project = config.load(root)
+    _repository(root)
     if register(root, environ):
         print(f"registered: {root}")
     else:
         print(f"ok: {root} is registered")
-    if orca.probe(environ) is not None:  # each clone is a lane-source Orca repo, wherever Orca runs
-        for source in clones(project):
-            added = orca.ensure_repo(environ, source)
-            print(f"registered in Orca: {source}" if added else f"ok: {source} is in Orca")
+    # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo.
+    if orca.probe(environ) is not None:
+        for path in (root, *clones(project)):
+            added = orca.ensure_repo(environ, path)
+            print(f"registered in Orca: {path}" if added else f"ok: {path} is in Orca")
     return 0
 
 
@@ -61,3 +73,50 @@ def clones(project: config.Config) -> list[Path]:
     """The `src/<repo>` clones of the project's repos on this machine, the sources of lane worktrees."""
     sources = [project.root / "src" / repo.name for repo in project.repos]
     return [source for source in sources if (source / ".git").exists()]
+
+
+def made_by_steward(root: Path) -> bool:
+    """Whether the root's repository is the one `_repository` makes: its history starts at steward's own
+    commit, never at a code checkout's or, with no commit at all, at a repository someone else began. A
+    history git cannot read (a missing object, a damaged or unreadable .git) is not steward's either."""
+    try:
+        roots = root_git(root, "log", "--max-parents=0", "--format=%s", "HEAD")
+    except dispatch.Refused:
+        return False
+    return set(roots.splitlines()) == {COMMIT}
+
+
+def root_git(root: Path, *args: str, check: bool = True) -> str:
+    """git on the project root, depending only on the root's own .git: no `GIT_*` variable of the machine's,
+    no system or global config file, and none of the machine's attributes or ignore file (`_repository`
+    also turns off git's template). So no setting of the user's (a `GIT_DIR`, an author, an output encoding,
+    a remote, a hook, an ignore pattern) changes what init makes there or what init and doctor read."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env |= {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
+    return dispatch.git(*UNSHARED, *args, cwd=root, check=check, env=env)
+
+
+def _repository(root: Path) -> None:
+    """Make the root a local git repository with a first commit, so Orca has a HEAD to host the coordinator
+    in (decision 22). It tracks only project.toml and rules/, gets no remote, and a root with a commit is
+    left as it is. It is built in a scratch git dir that becomes .git only once it has its commit, so an init
+    that stops part way leaves no .git a rerun would refuse, and the rerun starts it again. The commit is
+    steward's own: no identity, signing key or hook on this machine applies to it, since the root holds no
+    code for a hook to check and a hook that refuses would leave the root without its repository."""
+    if (root / ".git").exists():  # init accepted it, so it is one steward made
+        return
+    partial = root / ".git.partial"
+    if partial.exists():  # left by an init that stopped part way
+        shutil.rmtree(partial)
+    ignore = root / ".gitignore"
+    if not ignore.exists():  # a synced root may already have the other machine's
+        ignore.write_text(GITIGNORE)
+    tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
+    pinned = ("--git-dir", str(partial), "--work-tree", str(root))
+    own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity
+    root_git(root, *pinned, "init", "--quiet", "--template=")  # no template: no hooks, config or excludes
+    root_git(root, *pinned, "add", "--", *tracked)
+    root_git(root, *pinned, *own, "commit", "--quiet", "-m", COMMIT)
+    root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
+    partial.rename(root / ".git")
+    print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

@@ -796,13 +796,11 @@ def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters
 
 
 def test_a_new_branch_never_takes_a_branch_another_worktree_holds_in_another_case(lab):
-    # Where the filesystem ignores case (core.ignorecase), refs/heads/steward/fix is the file of a kept
-    # worktree's Steward/Fix. A symlink makes it so here: git reads steward/fix as Steward/Fix's tip, and the
-    # worktree list names Steward/Fix.
+    # Where the filesystem ignores case, refs/heads/steward/fix is the file of a kept worktree's Steward/Fix.
+    # Packed, Steward/Fix is not found by a lookup of steward/fix there either, as on any filesystem here.
     kept = lab.tmp / "kept"
     git("worktree", "add", "--quiet", "-b", "Steward/Fix", str(kept), "main", cwd=lab.source)
-    (lab.source / ".git" / "refs" / "heads" / "steward").mkdir()
-    (lab.source / ".git" / "refs" / "heads" / "steward" / "fix").symlink_to("../Steward/Fix")
+    git("pack-refs", "--all", cwd=lab.source)
     worktrees = git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", "author", "--branch", "steward/fix")
     assert result.returncode == 1 and f"steward/fix is checked out in the worktree {kept}" in result.stderr

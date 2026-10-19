@@ -205,9 +205,8 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     """The tip of the local branch `name`, which the lane may reuse (a fix round's PR branch, or a branch an
     earlier lane kept), or None when there is none. Refused while another worktree holds it, in any case, or
     while it holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
-    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
-    if local is None:
-        return None
+    # Before the lookup, which is case-sensitive for a packed ref, so a held Fix is found whether or not fix
+    # resolves.
     path = None
     for line in git("worktree", "list", "--porcelain", cwd=source).splitlines():
         if line.startswith("worktree "):
@@ -215,6 +214,9 @@ def _local(source: Path, name: str, remote: str) -> str | None:
         # Case-folded, whatever the filesystem: where it ignores case, refs/heads/Fix is fix's file.
         elif line.casefold() == f"branch refs/heads/{name}".casefold():
             raise Refused(f"branch {name} is checked out in the worktree {path}")
+    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
+    if local is None:
+        return None
     if not _contains(source, f"refs/remotes/origin/{remote}", local):
         raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
     return local

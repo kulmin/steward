@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import blobs, cache
+from steward import blobs
 from steward.config import Config, Repo
 from steward.scrub import SecretError
 
@@ -112,10 +112,9 @@ def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def worktrees_dir(root: Path, environ: Mapping[str, str]) -> Path:
-    """Machine-local: `~/.local/share/steward/worktrees/<project-id>/`, never under the project root."""
-    data_home = environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return Path(data_home) / "steward" / "worktrees" / cache.project_id(root)
+def worktrees_dir(root: Path) -> Path:
+    """The plain backend's lane worktrees and logs, machine-local: `<root>/local/worktrees/`."""
+    return root / "local" / "worktrees"
 
 
 def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
@@ -152,61 +151,72 @@ def resolve_target(
 ) -> Target:
     """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
     a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree holds or that holds
-    commits the remote branch lacks. `adopt`: the branch and tip a stopped lane left (`lane start --resume`),
-    which a fix round takes over as they are, once the PR's branch is that branch and the tip holds all of
-    `origin`'s. Nothing in the source checkout's branches changes here."""
+    commits the remote branch lacks. Any other lane with `pr` works on `branch`, the PR's (`pr_branch`).
+    `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round takes over as
+    they are, once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing in the source
+    checkout's branches changes here."""
     if kind == "gate":
-        sha = _fetch_pull(source, pr)
+        ref = f"refs/remotes/origin/pr/{pr}"
+        git("fetch", "--quiet", "origin", f"+refs/pull/{pr}/head:{ref}", cwd=source)
+        sha = git("rev-parse", f"{ref}^{{commit}}", cwd=source)
         if sha != head:
             raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
         return Target(sha, None, None, "detached")
     if pr is not None:
-        sha = _fetch_pull(source, pr)
-        heads = [
-            line.split("\t", 1)[1].removeprefix("refs/heads/")
-            for line in git("ls-remote", "origin", "refs/heads/*", cwd=source).splitlines()
-            if line.startswith(sha + "\t")
-        ]
-        if len(heads) != 1:
-            where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
-            raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
-        (name,) = heads
-        git("fetch", "--quiet", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", cwd=source)
-        remote = git("rev-parse", f"refs/remotes/origin/{name}", cwd=source)
+        git("fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=source)
+        remote = git("rev-parse", f"refs/remotes/origin/{branch}", cwd=source)
         if adopt is None:
-            return Target(remote, name, None, "pr-branch", _local(source, name, name))
+            return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
-        if stopped != name:
-            raise Refused(f"PR #{pr}'s branch is {name}, not {stopped}, the branch of the lane it resumes")
+        if stopped != branch:
+            raise Refused(f"PR #{pr}'s branch is {branch}, not {stopped}, the branch of the lane it resumes")
         if not _contains(source, tip, remote):
-            raise Refused(f"origin/{name} has commits that the resumed lane's {tip} lacks")
-        return Target(tip, name, None, "pr-branch", tip)
+            raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
+        return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
-    git("check-ref-format", "--branch", base, cwd=source)
     git("fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=source)
     sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
-def _fetch_pull(source: Path, pr: int | None) -> str:
-    ref = f"refs/remotes/origin/pr/{pr}"
-    git("fetch", "--quiet", "origin", f"+refs/pull/{pr}/head:{ref}", cwd=source)
-    return git("rev-parse", f"{ref}^{{commit}}", cwd=source)
+def pr_branch(source: Path, pr: int) -> str:
+    """The branch on `origin` whose tip is PR #`pr`'s head: the branch a lane with `pr` works on, a gate
+    excepted. Read from origin, never fetched: no ref moves before the start has checked the name
+    (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
+    pull = f"refs/pull/{pr}/head"
+    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source).splitlines()
+    refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines)}
+    if pull not in refs:
+        raise Refused(f"origin has no {pull}, PR #{pr}'s head")
+    sha = refs[pull]
+    heads = [
+        ref.removeprefix("refs/heads/")
+        for ref, tip in refs.items()
+        if tip == sha and ref.startswith("refs/heads/")
+    ]
+    if len(heads) != 1:
+        where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
+        raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
+    (name,) = heads
+    return name
 
 
 def _local(source: Path, name: str, remote: str) -> str | None:
     """The tip of the local branch `name`, which the lane may reuse (a fix round's PR branch, or a branch an
-    earlier lane kept), or None when there is none. Refused while another worktree holds it, or while it
-    holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
-    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
-    if local is None:
-        return None
+    earlier lane kept), or None when there is none. Refused while another worktree holds it, in any case, or
+    while it holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
+    # Before the lookup, which is case-sensitive for a packed ref, so a held Fix is found whether or not fix
+    # resolves.
     path = None
     for line in git("worktree", "list", "--porcelain", cwd=source).splitlines():
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ")
-        elif line == f"branch refs/heads/{name}":
+        # Case-folded, whatever the filesystem: where it ignores case, refs/heads/Fix is fix's file.
+        elif line.casefold() == f"branch refs/heads/{name}".casefold():
             raise Refused(f"branch {name} is checked out in the worktree {path}")
+    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
+    if local is None:
+        return None
     if not _contains(source, f"refs/remotes/origin/{remote}", local):
         raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
     return local
@@ -226,6 +236,8 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
     if target.local is None:
         return ["-b", target.branch], target.sha
     git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local, cwd=source)
+    # A branch name, which checkout and worktree add read as refs/heads/<branch> before a tag or any ref of
+    # that short name; refs/heads/<branch> itself would detach.
     return [], target.branch
 
 

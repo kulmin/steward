@@ -7,7 +7,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor
+from steward import doctor, lanes
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 
@@ -188,6 +188,46 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init {project}`" in detail
+
+
+def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):
+    # The owner, #59: a lost worktree surfaces in doctor, never first in the lane's escalation.
+    def checks(name):
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        return report["ok"], [
+            (check["status"], check["detail"]) for check in report["checks"] if check["name"] == name
+        ]
+
+    kept, gone = tmp_path / "kept", tmp_path / "gone"
+    kept.mkdir()
+    for lane, worktree in (("lane_01K", kept), ("lane_01G", gone)):
+        lanes.write_record(
+            project, lane, os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        )
+    # A plain start records its worktree before `git worktree add` makes it, and has launched no agent yet.
+    record = {"backend": "plain", "kind": "author", "worktree": str(tmp_path / "starting"), "launched": False}
+    lanes.write_record(project, "lane_01S", os.environ, record)
+    ok, found = checks("lane.worktree")
+    assert not ok and found == [
+        (
+            "FAIL",
+            f"lane_01G's worktree {gone} is missing, and with it any work no remote has; once that is "
+            "accounted for, run `steward lane retire lane_01G`",
+        )
+    ]
+    lanes.update_record(project, "lane_01G", os.environ, retired=True)
+    assert checks("lane.worktree") == (True, [])
+
+    assert checks("local")[1] == [
+        (
+            "OK",
+            f"{project / 'local'}: lane worktrees, logs, locks and launch records, watcher state, the cache",
+        )
+    ]
+    (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its local/
+    assert checks("local")[1] == [
+        ("WARN", f"a Syncthing folder may sync {project / 'local'}; exclude it in that folder's .stignore")
+    ]
 
 
 @pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import sqlite3
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -26,6 +25,7 @@ from steward import (
     view,
     watch,
 )
+from steward.dispatch import Refused
 from steward.project import ProjectError, resolve
 
 READ, WRITE, LANE = "read", "write", "lane"
@@ -121,9 +121,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))
     access = args.access if isinstance(args.access, str) else args.access[action]
-    try:  # a symlink loop, non-UTF-8 git output or an unreadable cache refuses on one line
+    try:  # a symlink loop, non-UTF-8 git output or a lane id no file may have refuses on one line
         refusal = _refusal(args, name, access, os.environ)
-    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+    except (OSError, RuntimeError, ValueError, Refused) as error:
         refusal = str(error)
     if refusal is not None:
         print(f"steward {name}: {refusal}", file=sys.stderr)
@@ -147,14 +147,14 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
     except ProjectError:
         return None  # no project: the command says so, or `init` makes the root one
     args.project = str(root)  # resolved once: the command acts on this root
-    if access == LANE:
-        lane = args.lane if name == "lane supervise" else environ.get("STEWARD_LANE")
-        state = lanes.read(root, lane, environ) if lane else None
-        if not lane or (state is not None and state.status != "retired"):
+    role, lane, why = environment.role(environ, cwd, root)
+    if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
+        lane = args.lane if name == "lane supervise" else lane
+        launch = lanes.record(root, lane, environ) if lane else None
+        if not lane or (launch is not None and not launch.get("retired")):
             return None
-        status = "retired" if state else "no lane"
+        status = "retired" if launch else "no lane"
         return f"refused: {lane} is {status} in {root}, so it writes nothing there. {SCRATCH}"
-    role, why, _ = environment.role(environ, cwd, root)
     if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None
     refusal = (

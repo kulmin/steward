@@ -202,8 +202,8 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
     launch = {"backend": "orca", "started_at": clock.iso(clock.now(os.environ))}
-    lanes.state_dir(lab.root, os.environ).mkdir(parents=True)
-    (lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json").write_text(json.dumps(launch))
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
@@ -282,22 +282,23 @@ def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_d
 
 
 def test_an_orca_author_branches_from_the_fetched_remote_and_never_resets_a_branch(lab):
-    git("checkout", "--quiet", "-b", "taken", cwd=lab.source)  # stale, on another branch, ahead locally
+    # stale, on another branch, ahead locally
+    git("checkout", "--quiet", "-b", "steward/taken", cwd=lab.source)
     git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
     local = git("rev-parse", "HEAD", cwd=lab.source)
     git("checkout", "--quiet", "main", cwd=lab.seed)
     git("commit", "--quiet", "--allow-empty", "-m", "newer main", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
 
-    taken = lab.start("--kind", "author", "--branch", "taken")
-    assert taken.returncode == 1 and "taken" in taken.stderr
-    assert git("rev-parse", "taken", cwd=lab.source) == local
+    taken = lab.start("--kind", "author", "--branch", "steward/taken")
+    assert taken.returncode == 1 and "steward/taken" in taken.stderr
+    assert git("rev-parse", "steward/taken", cwd=lab.source) == local
     assert "orchestration worker-start" not in commands(lab)
 
-    lane = lab.started("--kind", "author", "--branch", "new-work")
+    lane = lab.started("--kind", "author", "--branch", "steward/new-work")
     worktree = data_of(lab, lane, "lane.started")["worktree"]
     assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "main", cwd=lab.seed)
-    assert git("branch", "--show-current", cwd=worktree) == "new-work"
+    assert git("branch", "--show-current", cwd=worktree) == "steward/new-work"
 
 
 def test_an_orca_fix_round_is_on_the_pr_branch(lab):
@@ -326,7 +327,7 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
     else:
         monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
-    result = lab.start("--kind", "author", "--branch", "fix-it")
+    result = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert result.returncode == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lane in result.stderr
@@ -353,7 +354,8 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
         update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
         assert flag(update, "--status") == "failed"
     assert not list((lab.orca / "workspaces").iterdir())
-    assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == "fix-it"
+    branches = git("branch", "--list", "steward/fix-it", f"orca/{lane.lower()}", cwd=lab.source)
+    assert branches == "steward/fix-it"
 
 
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
@@ -376,21 +378,23 @@ def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
     assert order.index("orchestration run-create") < order.index("orchestration task-create")
 
 
-def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch):
+def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch, isolated_env):
     # Each start checks Orca before it creates: were the two checks not one after the other, both would see
     # nothing, Orca would add the clone twice, and the second `run-create` would rebind the coordinator,
-    # stranding the first lane's messages in a Run the coordinator no longer reads.
+    # stranding the first lane's messages in a Run the coordinator no longer reads. The lock that orders them
+    # is the project's, under its root (#59).
     monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
 
     def start():  # what a `lane start` creates in Orca, in its order
-        orca.ensure_repo(dict(os.environ), lab.source)
-        orca.ensure_run(dict(os.environ), "steward project")
+        orca.ensure_repo(dict(os.environ), lab.root, lab.source)
+        orca.ensure_run(dict(os.environ), lab.root, "steward project")
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         for started in [pool.submit(start) for _ in range(2)]:
             started.result()
     order = commands(lab)
     assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
+    assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
@@ -402,7 +406,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     lab.set_behaviour("exec sleep 60")
     if removal == "retire":
-        lane = lab.started("--kind", "author", "--branch", "fix-it")
+        lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
         result = steward("lane", "retire", lane, cwd=lab.root)
         named = "could not remove the "
         assert lab.status(lane) == "stopped"  # its worker is, so it is never taken for dead
@@ -410,7 +414,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
             watch._tick_lanes(lab.root, dict(os.environ))
         assert "lane.dead" not in lab.kinds(lane)
     else:
-        result = lab.start("--kind", "author", "--branch", "fix-it")
+        result = lab.start("--kind", "author", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         named = f"left for `steward lane retire {lane}`: the "
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
@@ -420,9 +424,10 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
-    assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == "fix-it"
+    branches = git("branch", "--list", "steward/fix-it", f"orca/{lane.lower()}", cwd=lab.source)
+    assert branches == "steward/fix-it"
     lab.configure()
-    lab.started("--kind", "author", "--branch", "fix-it")
+    lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):
@@ -711,7 +716,7 @@ def test_an_unreachable_orca_refuses_the_start_and_never_falls_back_to_plain(lab
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "Orca does not answer" in result.stderr
     assert lab.events() == [] and lab.call(1) is None
-    assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+    assert not dispatch.worktrees_dir(lab.root).exists()
 
 
 def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):

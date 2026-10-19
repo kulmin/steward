@@ -168,7 +168,7 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
     cache.refresh(project, os.environ).close()
     assert all(version(viewer, page) != before[page] for page in pages)
     # A watcher's beat changes the pages that show watchers without a byte of log, and only those.
-    watcher = cache.monitors_dir(project, os.environ) / "lanes.json"
+    watcher = cache.monitors_dir(project) / "lanes.json"
     watcher.parent.mkdir(parents=True)
     versions = []
     for beat in ("2026-10-17T00:00:00Z", T0):

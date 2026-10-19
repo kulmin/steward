@@ -11,7 +11,7 @@ import unicodedata
 import zoneinfo
 from pathlib import Path
 
-from steward import cache, clock, config, events
+from steward import cache, clock, config, environment, events, lanes
 from steward.config import ConfigError
 from steward.events import EventError
 from steward.project import ProjectError, resolve
@@ -122,10 +122,11 @@ def configure_note(parser: argparse.ArgumentParser) -> None:
 def run_note(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
+        lane = environment.role(os.environ, Path.cwd(), root)[1]
         event = events.append(
             root,
             "note",
-            actor=events.default_actor(os.environ),
+            actor=lanes.actor(lane) if lane else "root",
             subject=args.subject,
             data={"text": " ".join(args.text)},
             environ=os.environ,

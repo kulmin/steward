@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -21,21 +19,20 @@ def agent(environ: Mapping[str, str]) -> str:
     return "none"
 
 
-def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str, str | None]:
-    """`lane`, `coordinator` or `unknown`, why, and the lane: `$STEWARD_LANE`, else the lane whose recorded
-    worktree holds the cwd (an unreadable cache only hides it). Inherited `ORCA_*` variables alone never make
-    a lane. `doctor`'s role line and the gate on every command that writes both read it here."""
+def role(environ: Mapping[str, str], cwd: Path, root: Path | None) -> tuple[str, str | None, str]:
+    """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
+    write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
+    lane is `$STEWARD_LANE`, else the one whose recorded worktree holds the cwd (`lanes.at`); plain worktrees
+    are under the root, so that lookup comes before the root's. Inherited `ORCA_*` variables alone never make
+    a lane."""
     if environ.get("STEWARD_LANE"):
-        return "lane", f"STEWARD_LANE={environ['STEWARD_LANE']}", environ["STEWARD_LANE"]
-    lane = None
-    if root is not None:
-        with contextlib.suppress(OSError, sqlite3.Error):
-            lane = lanes.at(root, cwd, environ)
+        return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    lane = lanes.at(root, cwd, environ) if root else None
     if lane:
-        return "lane", f"the cwd is the worktree of {lane}", lane
+        return "lane", lane, f"the cwd is the worktree of {lane}"
     if root is not None and cwd.is_relative_to(root):
-        return "coordinator", "the cwd is at or below the project root", None
-    return "unknown", "not a lane, and the cwd is outside the project root", None
+        return "coordinator", None, "the cwd is at or below the project root"
+    return "unknown", None, "not a lane, and the cwd is outside the project root"
 
 
 def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tuple[str, str]:

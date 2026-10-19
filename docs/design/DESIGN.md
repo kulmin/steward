@@ -157,8 +157,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 
 Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
 
-**Project resolution.** The coordinator runs in the project root. Lanes run in worktrees far from it, so
-the tool looks for the project in this order:
+**Project resolution.** The coordinator runs in the project root. Lanes run in worktrees: an Orca lane's in
+Orca's managed directory, far from the root, and a plain lane's under `<root>/local/worktrees/`. So the tool
+looks for the project in this order:
 1. `--project`.
 2. `$STEWARD_PROJECT`.
 3. Walking up from the cwd to a `project.toml` (the coordinator's case).
@@ -178,8 +179,13 @@ the tool looks for the project in this order:
 - secret entry names (never values);
 - the owner's time zone, e.g. `Asia/Makassar`.
 
-Host-wide items (heavy slots, dev-stack locks) live under `~/.local/state/steward/` because RAM belongs
-to a host, not a project. Everything that changes over time is an event (§3).
+**Runtime data.** Everything steward keeps for a project on this machine lives under the project root in
+`local/`, which is machine-local and never synced (§5, §6.3, decision 24): the plain backend's lane worktrees
+with their logs and MCP configs (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the
+watcher state (`local/monitors/`), the cache (`local/cache/`) and the lock on what steward creates in Orca
+(`local/orca.lock`). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
+for its lanes. Host-wide items (heavy slots, dev-stack locks) live under `~/.local/state/steward/` because RAM
+belongs to a host, not a project. Everything that changes over time is an event (§3).
 
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
 - **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
@@ -191,21 +197,28 @@ to a host, not a project. Everything that changes over time is an event (§3).
   auto` selects Orca by the same predicate.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
-- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd or the Orca terminal handle matches a live
-  lane's recorded worktree or terminal; the coordinator when the cwd is at or below the project root
-  (for example `src/<repo>`) and the process is not a lane; otherwise unknown. Lane worktrees never sit under
-  the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
-  that Codex workers inherit them). Every command declares where it registers who runs it. A command that
-  writes to the project is a coordinator command: it refuses, before it touches the project, unless this rule
-  says coordinator, and its refusal names the root to run it from (a coordinator outside it) or a clean
-  environment for a scratch project (a lane). `init`, which names its own root, refuses only a lane, and only
-  a root that is a project already. A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`,
-  and the `lane supervise` a launch runs in the lane's environment) write only as a lane of the project that
-  is not retired: `$STEWARD_LANE`, or `lane supervise`'s argument, when set, so a scratch demo whose fake lane
-  inherits `STEWARD_PROJECT` never writes to it. Commands that only read (`doctor`, `now`, `log`, `view`,
-  `lane list|show`, `expect list`, `blob cat`, `cache rebuild`; the cache is host-local and derived) stay open
-  to every role, with `--project` from anywhere. So a lane whose environment still names its project, wherever
-  its cwd is, never writes to it but as itself.
+- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd is at or below the worktree that this host's
+  launch record of a lane not yet retired names; the coordinator when the cwd is at or below the project root
+  (for example `src/<repo>`) and the process is not a lane; otherwise unknown. A plain lane's worktree sits
+  under the root (`local/worktrees/`), so the worktree lookup comes first, and it reads the launch records
+  alone: a lane may write the log and the cache, so an event or cache row of its own never makes the root a
+  lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
+  `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit
+  them). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a lane's own
+  command acts for and the actor `note` records all take it from here, so a lane in its own worktree never
+  writes an event as `root`, whatever its environment. Every command declares where it registers who runs it.
+  A command that writes to the project is a coordinator command: it refuses, before it touches the project,
+  unless this rule, worktree lookup included, says coordinator, and its refusal names the root to run it from
+  (a coordinator outside it) or a clean environment for a scratch project (a lane). `init`, which names its
+  own root, refuses only a lane, and only a root that is a project already. A lane's own commands
+  (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch runs in the lane's
+  environment) write only as a lane of the project that is not retired: the lane this rule names, or
+  `lane supervise`'s argument, must have a launch record on this host that is not retired, never a lane only
+  the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT` never writes to it.
+  Commands that only read (`doctor`, `now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`,
+  `cache rebuild`; the cache is host-local and derived) stay open to every role, with `--project` from
+  anywhere. So a lane whose environment still names its project, wherever its cwd is, never writes to it but
+  as itself.
 - **Backend:** the dispatch backend chosen below, and why.
 - **Project root:** whether the root is the local git repository of §5 (`root.repo`): a repository of its
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no
@@ -232,7 +245,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 
 | | Orca backend | Plain backend |
 | --- | --- | --- |
-| Worktree | `orca-ide worktree create --repo name:<orca repo> --setup skip` creates it in Orca's managed directory; the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`) | steward runs `git worktree add` under `~/.local/share/steward/worktrees/<project>/<lane>` (machine-local) |
+| Worktree | `orca-ide worktree create --repo name:<orca repo> --setup skip` creates it in Orca's managed directory; the agent is dispatched into it afterwards (`worker-start --worktree path:<p>`) | steward runs `git worktree add` under `<root>/local/worktrees/<lane>` (machine-local) |
 | Agent | the Orca worker terminal | headless `claude -p` or `codex exec`, given the brief on stdin, run by a steward supervisor in a tmux session `steward-<lane>`, or as a background process with a log file when tmux is absent |
 | Lane → coordinator (`done`, `ask`, `heartbeat`, `escalate`) | Orca orchestration messages | events in steward's own log; `steward lane ask` waits briefly for the matching `lane.reply` event, then returns a resumable ask id (below) |
 | Coordinator → lane (`send`) | Orca terminal send or durable message | a `lane.message` event the lane reads at its next checkpoint (`steward lane check`); a headless agent cannot be interrupted, and one that has exited is relaunched to read it (below) |
@@ -247,7 +260,8 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
-  an author with `--pr N` (a fix round) checks out that PR's head branch, so it pushes to the same PR
+  any other lane with `--pr N` (an author's fix round, an accept, an investigate) checks out that PR's head
+  branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
   worktree). `--resume <lane>` resumes a fix round whose author stopped with unpushed commits (a paused
   round): under that lane's lock, and from this host's launch record of it (never a local branch alone), it
@@ -261,14 +275,20 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   its agent started. From then on that lane's work is what neither a remote nor its branch, which the new
   lane holds, has, so a plain `lane retire` of it removes its worktree once its commits are on the branch,
   and `watch lanes` no longer counts them as its own. The branch is the one on `origin` whose tip is
-  `refs/pull/N/head` (steward reads no GitHub API for it); it is fetched, and a local branch of that name is
-  fast-forwarded to it, or the start refuses when the local branch has commits `origin` lacks. Any other
-  author fetches the remote's default branch (or
-  `--base`) and puts the worktree on a new `<branch>` (`--branch`, default `steward/<lane id>`) at the
-  fetched SHA, never at the local checkout's branch, which may be stale or on another branch. An existing
-  `<branch>` is reused, fast-forwarded as a PR branch is, only while no worktree holds it and `origin/<base>`
-  has all its commits (an earlier lane kept it, holding nothing new); one holding other commits refuses the
-  start. An existing branch moves only by compare-and-swap from the tip the start checked, and an absent one
+  `refs/pull/N/head` (steward reads no GitHub API for it, and `ls-remote` fetches nothing); once the start has
+  checked its name it is fetched, and a local branch of that name is fast-forwarded to it, or the start
+  refuses when the local branch has commits `origin` lacks. A lane without `--pr` fetches the remote's
+  default branch (or `--base`) and puts the worktree on a new `<branch>` (`--branch`, default
+  `steward/<lane id>`) at the fetched SHA, never at the local checkout's branch, which may be stale or on
+  another branch. An existing `<branch>` is reused, fast-forwarded as a PR branch is, only while no worktree
+  holds it, in any case, and `origin/<base>` has all its commits (an earlier lane kept it, holding nothing new); one holding other commits refuses the
+  start. Before the lane id, the start refuses a `--branch` outside one allowlist, `steward/` and lowercase
+  letters and digits joined by `-`, `_` or `/`, a name that no ref or file git writes itself, no object id
+  and no shorthand ever has; a lane's branch (a PR's too) or base that git does not take as given; and a
+  branch that is a base in any case. A refused start writes or moves no ref.
+  Steward names a lane's branch as `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where git
+  reads only a branch name, so a tag or ref of the same short name never moves it. An existing branch
+  moves only by compare-and-swap from the tip the start checked, and an absent one
   is made by the checkout with `-b`, which git refuses once it exists, so neither backend ever resets a
   branch. Only the checkout differs: plain runs `git worktree add`, and Orca, whose worktree already exists,
   runs `git checkout` inside it, so the lane never stays on Orca's own branch and base. Then the repo's
@@ -329,7 +349,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Codex's writable roots are the worktree, `<project>/state`, `~/.cache/steward`, the repo's `.git/objects`,
+  Codex's writable roots are the worktree, `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`,
   `.git/refs` and `.git/logs` (what a commit and a push write), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
@@ -382,7 +402,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
   again, at most three times. A lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
-  (`~/.local/state/steward/lanes/<project-id>/<lane>.lock`); the lane's own commands never take it, so it
+  (`<root>/local/lanes/<lane>.lock`); the lane's own commands never take it, so it
   needs no place in a Codex lane's writable roots. `watch lanes` repeats the check on every tick, so a
   supervisor that was killed still leaves no unread message behind. A plain lane in `asked` with no process
   is waiting for its reply, not dead.
@@ -519,7 +539,7 @@ and never repeats an unchanged state:
   (`monitor:<name>`), and then prints every such event of this host after the watcher's cursor, moving the
   cursor past each line as it prints it.
 - Each watcher keeps a heartbeat and that cursor in a machine-local state file
-  (`~/.local/state/steward/monitors/<project-id>/<watcher>.json`, written by temporary file and rename),
+  (`<root>/local/monitors/<watcher>.json`, written by temporary file and rename),
   not in the disposable cache, so a re-arm resumes where it stopped even after a cache rebuild; the cache's
   `monitors` table is read from these files. This is required because Codex monitors end at 30 minutes and
   Claude Monitors are re-armed on expiry. A watcher killed between printing a line and saving its cursor
@@ -579,7 +599,7 @@ merged. **So the database is never synced.**
 <project>/state/
   log/<host-id>/<YYYY-MM-DD>.jsonl     # append-only events; ONLY <host-id> ever writes its directory
   blobs/<sha256[:2]>/<sha256>          # immutable content: briefs, report sections, screenshots, PR bodies
-~/.cache/steward/<project-id>.db       # derived cache, machine-local, outside ~/Projects (nothing to ignore)
+<project>/local/cache/steward.db       # derived cache, machine-local, never synced (local/ is ignored, §6.3)
 ```
 
 - **Conflict-free by construction.** Each log file has exactly one writing machine. A blob's name is its
@@ -604,9 +624,9 @@ merged. **So the database is never synced.**
   UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
   wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once into
   `~/.config/steward/host-id`.
-- **The cache.** The cache holds the tables below, at `~/.cache/steward/<project-id>.db`, where the project
-  id is the root's directory name and a hash of its path. It is refreshed incrementally by remembering each
-  file's byte offset and ingesting new lines, on start and on every CLI call and watcher tick. It is
+- **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
+  incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI
+  call and watcher tick. It is
   rebuilt from scratch when the schema version changes, when a file shrank or vanished, or when `steward
   cache rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
   JSONL; phase 1 measured 100,000 events (about 100 days) at under 4 s. The viewer and every query read the cache.
@@ -808,7 +828,7 @@ change is ON HOLD):
         legacy/fc-*-ms, fc-claimsUI, …       # the ~30 legacy repos, C# reference code, read-only (synced, without .git)
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
-      local/                                 # machine-local, never synced: dumps (legacy-prod-dump, mode 700), scratch
+      local/                                 # machine-local, never synced: steward's runtime data (§2), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
 - **Worktrees.** Orca's `workspaceDir` is global (`~/orca/workspaces`, nested by repo name) and has no
@@ -854,8 +874,8 @@ and *"so we can add write and read secret tooling"*.
 | **Syncthing** (`~/Projects`) | Event logs, blobs, `project.toml`, `rules/`, project memory, reference code under `src/` that `project.toml` does not list as a repo (without its `.git`), archive, the encrypted agent vault |
 | **git** (GitHub) | All code: the tool repo and every `src/<repo>` that `project.toml` lists (the ops repo among them). Lanes push branches; worktrees are recreated from branches; nothing unpushed survives a move. |
 | **Re-fetched** | GitHub mirrors (PRs, CI, threads, issues), the Orca worker list |
-| **Rebuilt** | The SQLite cache (`~/.cache/steward/`), `node_modules`, build outputs, dev stacks |
-| **Machine-local, never moved** | The project root's local git repository (each machine's `init` makes its own), unlocked secret sessions and key files, Orca live state (`~/.config/orca`: runs, mailboxes, terminals), worktrees (`~/orca/workspaces`), Docker and dev stacks, Claude and Codex session transcripts, `gh auth`, heavy slots and locks, `local/` (customer dumps), monitor PIDs |
+| **Rebuilt** | The SQLite cache (`local/cache/`), `node_modules`, build outputs, dev stacks |
+| **Machine-local, never moved** | The project root's local git repository (each machine's `init` makes its own), unlocked secret sessions and key files, Orca live state (`~/.config/orca`: runs, mailboxes, terminals), worktrees (`~/orca/workspaces`), Docker and dev stacks, Claude and Codex session transcripts, `gh auth`, heavy slots and locks, `local/` (steward's runtime data: plain lane worktrees, lane locks and launch records, watcher state; customer dumps), monitor PIDs |
 
 **Same path and username on every machine.** Claude Code's project memory directory and Codex's trust
 entries are derived from the absolute cwd, so every machine uses user `patrick` and the same
@@ -927,8 +947,10 @@ The repos `project.toml` lists under `src/` (the tool's own checkout and the ops
 synced, because code moves by git; syncing a live `.git` directory risks a torn index. The rest of `src/`,
 the reference code with no repo entry (FreightClaims' legacy C# sources, the knowledge base), syncs without
 its `.git`, so the project root stays self-contained (§5). The root's own `.git` is excluded too: its local
-repository is per machine, and each machine's `init` makes its own. Projects sit at different depths, so
-the exclusions are anchored per project rather than written as depth wildcards: a bare `**/src` would also
+repository is per machine, and each machine's `init` makes its own. Each project's `local` is excluded
+because it holds that machine's runtime data (§2): live lane worktrees with their git pointers, lane locks
+and the SQLite cache, which a sync would tear or carry to a machine where they mean nothing. Projects sit at
+different depths, so the exclusions are anchored per project rather than written as depth wildcards: a bare `**/src` would also
 drop the `src` folders inside the synced reference code. The file is never synced and `projects.toml` is
 machine-local, so `install`, `init` and `resume` register every `project.toml` found under `~/Projects` and
 regenerate the blocks before anything is cloned; steward's own block is always written, even before its
@@ -1351,7 +1373,8 @@ Memory defects found (to fix during the switch, not now):
 
 The owner, 2026-10-15: *"kulmin/steward are right and you decide the rest with start now"*. Questions 1 to 19
 each took the recommended default; decisions 2, 3 and 11 restate theirs for the project-root model and the
-phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same day.
+phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same day, and decision 24 from the
+owner's ruling of 2026-10-19.
 
 1. **Name:** `steward` (`steward lane start`, `steward-gate`).
 2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`
@@ -1366,7 +1389,7 @@ phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same d
 8. **Import depth:** all text from `~/freightclaims` is imported; its binaries, runtime and archive (8+ GB)
    stay as a read-only archive.
 9. **Worktree location:** Orca's global `~/orca/workspaces` (machine-local); no per-project Orca setting is
-   requested. The plain backend uses `~/.local/share/steward/worktrees/`.
+   requested. The plain backend uses `<root>/local/worktrees/` (decision 24).
 10. **Codex monitors:** the installed `codex-monitors` plugin now; the native-monitors fork later.
 11. **FreightClaims production watchers:** `prod_watch` is ported into the generic check runner as project
     plugins, in phase 1b, so that they are ready before the shadow phase.
@@ -1402,6 +1425,13 @@ phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same d
     anything; the logs sync and are append-only, so a secret written there could never be removed; the
     standard library has no encryption; and agents read state freely, while secrets must reach them only
     through `steward secret run`.
+24. **Runtime data stays in the project root:** the owner, 2026-10-19: *"yes i deleted that folder that is not
+    to be steward's home"*. Everything steward keeps for a project lives under `<root>/local/` (§2), never
+    in the XDG data, state or cache homes, and steward neither reads `XDG_*` for it nor sets them for its
+    lanes (a global override leaks into every tool a lane runs). Data under the old homes is not migrated:
+    the cache is rebuilt from the logs and watcher state starts fresh. `steward doctor` reports `local/` and
+    fails on a lane this host launched and has not retired whose worktree is missing. Only what is host-wide
+    or secret by nature (heavy slots and dev-stack locks, §2; the agent key file, §6.5) stays outside the root.
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that

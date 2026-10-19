@@ -12,7 +12,7 @@ import pytest
 from helpers import CHECKOUT, skill, steward
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanes, plain, process, watch
+from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
 
 
 @pytest.fixture
@@ -32,13 +32,12 @@ def use_tmux(monkeypatch, lab, server_env=None):
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_lane_round_trip(lab, monkeypatch, launch):
     # Inherited Orca and agent variables never reach setup or the agent, whether steward or the tmux server
-    # has them, and a tmux server started with other XDG directories never splits the lane's paths.
+    # has them.
     setup_env = lab.tmp / "setup-env"
     lab.configure(author=["touch-it-move-it", "second"], backend="plain", setup=f"env > {setup_env}")
     (lab.root / "rules" / "second.md").write_text("Second rule, verbatim.\n  ")
     if launch == "tmux":
-        stale = {name: str(lab.tmp / "stale" / name) for name in ("XDG_DATA_HOME", "XDG_STATE_HOME")}
-        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1", **stale})
+        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1"})
     go = lab.tmp / "go"
     lab.set_behaviour(
         f"""
@@ -116,7 +115,7 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "absent" in result.stderr
     assert lab.events() == []
-    assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+    assert not dispatch.worktrees_dir(lab.root).exists()
     assert lab.call(1) is None
 
 
@@ -149,7 +148,7 @@ READS = [
 
 def tree(lab):
     """Every path under the lab and each file's bytes, but the host-local, derived cache a read refreshes."""
-    caches = cache.path(lab.root, os.environ).parents[1]
+    caches = cache.path(lab.root).parent
     paths = [path for path in lab.tmp.rglob("*") if not path.is_relative_to(caches)]
     return {path: path.read_bytes() if path.is_file() else None for path in paths}
 
@@ -157,12 +156,18 @@ def tree(lab):
 @pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
-    # root, and a coordinator names the project from outside its root: none may write to the project, and
-    # each may read it. The timeout bounds a watcher that is let through.
+    # root, an Orca worker or a coordinator names the project from outside its root, and a plain lane's
+    # command without STEWARD_LANE finds the root above its worktree: none may write to the project, and each
+    # may read it. The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
     lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
+    (worktree / "src").mkdir(parents=True)
+    lanes.write_record(
+        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
     blobs.put(lab.root, SEED)
     before = tree(lab)
     lane = lab.lane_env("lane_01X")
@@ -170,6 +175,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
+        (worktree / "src", [], {}),
     ]:
         if command[0] == "view":  # it serves until stopped, once it prints its URL
             with subprocess.Popen(
@@ -188,7 +194,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         if command in WRITES:
             assert result.returncode == 1
             assert f"refused: this command writes to {lab.root}" in result.stderr
-            hint = "env -i" if env else f"Run it from inside {lab.root}."
+            hint = f"Run it from inside {lab.root}." if flag else "env -i"
             assert hint in result.stderr, result.stderr
         else:  # `lane show` of a lane the lab lacks fails, but on its own error
             assert "refused" not in result.stderr, result.stderr
@@ -214,11 +220,12 @@ LANE_COMMANDS = [
 @pytest.mark.parametrize("command", LANE_COMMANDS, ids=" ".join)
 def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
     # A lane's scratch demo whose fake agent inherits the owner's STEWARD_PROJECT names a lane that is not
-    # the project's, or a lane retired there: neither writes to the project.
-    for kind in ("lane.started", "lane.retired"):
-        lanes.append(
-            lab.root, "lane_01R", kind, {"backend": "plain", "agent": "claude"}, os.environ, by="root"
-        )
+    # the project's, or a lane retired there: neither writes to the project. Which lanes are the project's
+    # live ones rests on the launch records alone, so a lane.started the log holds makes none.
+    lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
+    lanes.write_record(
+        lab.root, "lane_01R", os.environ, {"backend": "plain", "kind": "author", "retired": True}
+    )
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     before = tree(lab)
@@ -239,6 +246,50 @@ def test_a_lane_initialises_a_new_root_but_never_its_own_project(lab):
     made = steward("init", str(scratch), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
     assert made.returncode == 0, made.stderr
     assert (scratch / "project.toml").is_file()
+
+
+@pytest.mark.parametrize("tamper", ["forged lane.started", "cache update", "unreadable cache"])
+def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
+    # A lane may write the log and the cache, never the launch records: what it writes there never makes the
+    # root a lane's or its worktree the coordinator's, for the write gate, `doctor` or a lane's own commands,
+    # and an unreadable cache crashes none of them.
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
+    (worktree / "src").mkdir(parents=True)
+    lanes.write_record(
+        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
+    started = {"kind": "author", "worktree": str(worktree)}
+    lanes.append(lab.root, "lane_01W", "lane.started", started, os.environ, by="root")
+    if tamper == "forged lane.started":
+        forged = {"kind": "author", "worktree": str(lab.root)}
+        lanes.append(lab.root, "lane_01W", "lane.started", forged, os.environ, by=lanes.actor("lane_01W"))
+    elif tamper == "cache update":
+        connection = cache.refresh(lab.root, os.environ)
+        connection.execute("UPDATE lanes SET worktree_path = ? WHERE id = 'lane_01W'", (str(lab.root),))
+        connection.close()
+    else:
+        cache.path(lab.root).parent.mkdir(parents=True)
+        cache.path(lab.root).write_bytes(b"not a database\n" * 512)
+    for cwd, role, terminal in [(lab.root, "coordinator", lab.root), (worktree / "src", "lane", worktree)]:
+        added = steward("expect", "add", "--what", "a verdict", "--due", "1h", cwd=cwd)
+        orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "1"}
+        doctor = steward("doctor", "--json", cwd=cwd, env={**orca, "ORCA_WORKTREE_ID": f"repo::{terminal}"})
+        assert "Traceback" not in added.stderr + doctor.stderr
+        assert added.returncode == (0 if role == "coordinator" else 1), added.stderr
+        checks = {check["name"]: check["detail"] for check in json.loads(doctor.stdout)["checks"]}
+        assert checks["role"].startswith(role), checks["role"]
+        assert checks["orca.in_terminal"].startswith("yes"), checks["orca.in_terminal"]  # its lane's worktree
+    beat = steward("lane", "heartbeat", "--phase", "testing", cwd=worktree / "src")
+    if tamper == "unreadable cache":  # the heartbeat folds the lane from the cache: one line, no traceback
+        assert beat.stderr == "steward lane heartbeat: file is not a database\n"
+        cache.path(lab.root).unlink()  # derived, so the lab's own reads rebuild it from the log
+    else:
+        assert beat.returncode == 0, beat.stderr
+        assert lab.kinds("lane_01W")[-1] == "lane.heartbeat"
+    for cwd, actor in [(lab.root, "root"), (worktree / "src", "lane:lane_01W")]:  # who the note says wrote it
+        noted = steward("note", "who wrote this", cwd=cwd)
+        assert noted.returncode == 0, noted.stderr
+        assert [event["actor"] for event in lab.events() if event["id"] == noted.stdout.strip()] == [actor]
 
 
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):
@@ -329,6 +380,11 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         writable = [launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"]
         common = str(lab.source / ".git")
         assert common not in writable and f"{common}/objects" in writable and f"{common}/refs" in writable
+        # The cache's own directory, never one holding the launch records or the watchers' check copies.
+        local = lab.root / "local"
+        assert str(local / "cache") in writable and not [
+            path for path in writable if local.is_relative_to(path)
+        ]
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
 
@@ -485,7 +541,7 @@ def worktree_of(lab, lane):
 
 def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_next_start_reuses(lab):
     lab.configure(setup="echo setup broke; exit 4")
-    result = lab.start("--kind", "author", "--branch", "fix-it")
+    result = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert result.returncode == 1
     event, retired = lab.events()
     lane = event["subject"].removeprefix("lane:")
@@ -493,19 +549,21 @@ def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_
     assert event["kind"] == "lane.setup_failed" and event["data"]["code"] == 4
     assert retired["kind"] == "lane.retired"  # nothing is left, so nothing waits for `lane retire`
     assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
-    assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
+    assert list(dispatch.worktrees_dir(lab.root).iterdir()) == []
     # Steward never deletes a lane's branch: it names it, and one holding nothing the base lacks is reused.
-    assert retired["data"]["branch"] == "fix-it" and git("branch", "--list", "fix-it", cwd=lab.source)
+    assert retired["data"]["branch"] == "steward/fix-it" and git(
+        "branch", "--list", "steward/fix-it", cwd=lab.source
+    )
     assert lab.call(1) is None
     lab.configure()
-    lane = lab.started("--kind", "author", "--branch", "fix-it")
-    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "fix-it"
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "steward/fix-it"
     # Held by that lane, it is neither reused nor moved, though the base moved on.
-    tip = git("rev-parse", "fix-it", cwd=lab.source)
+    tip = git("rev-parse", "steward/fix-it", cwd=lab.source)
     git("push", "--quiet", "origin", "feature:main", cwd=lab.seed)
-    held = lab.start("--kind", "author", "--branch", "fix-it")
+    held = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert held.returncode == 1 and worktree_of(lab, lane) in held.stderr
-    assert git("rev-parse", "fix-it", cwd=lab.source) == tip
+    assert git("rev-parse", "steward/fix-it", cwd=lab.source) == tip
 
 
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
@@ -556,11 +614,11 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     lab.set_behaviour("exec sleep 60")
     if removal == "refused start":
         tmux_gone(lab, monkeypatch)
-        result = lab.start("--kind", "investigate", "--branch", "fix-it")
+        result = lab.start("--kind", "investigate", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         expected = f"left for `steward lane retire {lane}`: the worktree"
     else:
-        lane = lab.started("--kind", "investigate", "--branch", "fix-it")
+        lane = lab.started("--kind", "investigate", "--branch", "steward/fix-it")
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
@@ -570,13 +628,13 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
 
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     lab.configure(backend="plain")
-    second = worktree_of(lab, lab.started("--kind", "investigate", "--branch", "fix-it"))
+    second = worktree_of(lab, lab.started("--kind", "investigate", "--branch", "steward/fix-it"))
     (worktree / "cache").chmod(0o755)
     shutil.rmtree(worktree)  # the owner removes what is left
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired"
-    assert git("branch", "--show-current", cwd=second) == "fix-it"
-    assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
+    assert git("branch", "--show-current", cwd=second) == "steward/fix-it"
+    assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
 
 
 def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(
@@ -614,13 +672,22 @@ def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(l
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):
         cli.main(
-            ["lane", "start", "--kind", "author", "--branch", "fix-it", "--spec", str(lab.tmp / "spec.md")]
+            [
+                "lane",
+                "start",
+                "--kind",
+                "author",
+                "--branch",
+                "steward/fix-it",
+                "--spec",
+                str(lab.tmp / "spec.md"),
+            ]
         )
     (lane,) = lanes.records(lab.root, os.environ)
     worktree = lanes.owned(lab.root, lane, os.environ)["worktree"]
     assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
-    lab.started("--kind", "author", "--branch", "fix-it")
+    lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
@@ -648,7 +715,7 @@ def test_a_gate_whose_setup_changes_its_checkout_refuses(lab, setup):
     head = git("rev-parse", "feature", cwd=lab.seed)
     result = lab.start("--kind", "gate", "--pr", "7", "--head", head)
     assert result.returncode == 1 and "setup changed the checkout" in result.stderr
-    assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
+    assert list(dispatch.worktrees_dir(lab.root).iterdir()) == []
 
 
 def test_an_author_branches_from_the_remote_default_branch_not_the_stale_checkout(lab):
@@ -661,52 +728,151 @@ def test_an_author_branches_from_the_remote_default_branch_not_the_stale_checkou
     fresh = git("rev-parse", "main", cwd=lab.seed)
     assert fresh != stale
 
-    lane = lab.started("--kind", "author", "--branch", "new-work")
+    lane = lab.started("--kind", "author", "--branch", "steward/new-work")
     worktree = worktree_of(lab, lane)
     assert git("rev-parse", "HEAD", cwd=worktree) == fresh
-    assert git("branch", "--show-current", cwd=worktree) == "new-work"
+    assert git("branch", "--show-current", cwd=worktree) == "steward/new-work"
 
 
 def test_an_author_never_resets_an_existing_branch(lab):
-    git("checkout", "--quiet", "-b", "taken", cwd=lab.source)
+    git("checkout", "--quiet", "-b", "steward/taken", cwd=lab.source)
     git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
     local = git("rev-parse", "HEAD", cwd=lab.source)
     git("checkout", "--quiet", "main", cwd=lab.source)
-    result = lab.start("--kind", "author", "--branch", "taken")
-    assert result.returncode == 1 and "taken" in result.stderr
-    assert git("rev-parse", "taken", cwd=lab.source) == local
+    result = lab.start("--kind", "author", "--branch", "steward/taken")
+    assert result.returncode == 1 and "steward/taken" in result.stderr
+    assert git("rev-parse", "steward/taken", cwd=lab.source) == local
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        ("--branch", "main"),
-        ("--branch", "trunk"),
-        ("--base", "feature", "--branch", "feature"),
-        ("--base", "feature", "--branch", "trunk"),
-        ("--branch", "@{-1}"),
-        ("--branch", "@{-1}x"),
-    ],
-)
-def test_an_author_never_works_on_a_base_branch(lab, args):
-    # origin's default branch, the configured base and --base are each refused, whatever --base says, though
-    # no worktree holds them, origin has every commit and a local branch named origin/main makes the short
-    # name of origin's default ambiguous, and so is a name git rewrites (@{-1} is main here, @{-1}x mainx):
-    # the start writes nothing.
-    git("push", "--quiet", "origin", "main:trunk", cwd=lab.seed)
+NOT_A_LANE_BRANCH = "is not a new lane branch: steward/ and lowercase letters and digits joined by -, _ or /"
+
+
+def names_lab(lab):
+    """The names table's lab: on origin, trunk (the default_branch), TRUNK, HOTFIX, -x, stash and HEAD, each a
+    commit of its own and the head of PR #8, #10, #9, #12, #13 and #14, and main's tip PR #11's head. The
+    source clone fetches only trunk, so a ref a start writes or moves shows. In the source clone the ref
+    refs/stash and the tag origin/stash at trunk's tip, and the branches stash and steward/kept at main,
+    behind origin's stash and trunk. Returns the source's refs and worktrees."""
+    for pr, name in ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash"), (14, "HEAD")):
+        tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", name, cwd=lab.seed)
+        git("push", "--quiet", "origin", f"{tip}:refs/heads/{name}", cwd=lab.seed)
+        git("update-ref", f"refs/pull/{pr}/head", tip, cwd=lab.origin)
+    git("update-ref", "refs/pull/11/head", "main", cwd=lab.origin)
     lab.configure()
     toml = lab.root / "project.toml"
     toml.write_text(
         toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\ndefault_branch = "trunk"\n')
     )
-    git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)
-    git("fetch", "--quiet", "origin", "feature:feature", cwd=lab.source)
-    git("branch", "origin/main", cwd=lab.source)
-    refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+    git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)  # @{-1} is main
+    git("fetch", "--quiet", "origin", "+refs/heads/trunk:refs/remotes/origin/trunk", cwd=lab.source)
+    git("update-ref", "refs/stash", "refs/remotes/origin/trunk", cwd=lab.source)
+    git("tag", "origin/stash", "refs/remotes/origin/trunk", cwd=lab.source)
+    git("branch", "stash", "main", cwd=lab.source)
+    git("branch", "steward/kept", "main", cwd=lab.source)
+    return git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        # A base branch, in any case, whether --branch or a PR names it.
+        pytest.param(("--pr", "11"), "PR #11's branch main is a base branch", id="base-origin-head"),
+        pytest.param(("--pr", "8"), "PR #8's branch trunk is a base branch", id="base-default"),
+        pytest.param(("--pr", "10"), "PR #10's branch TRUNK is a base branch", id="base-any-case"),
+        pytest.param(("--base", "steward/b", "--branch", "steward/b"), "is a base branch", id="base-option"),
+        # A base or PR branch git rewrites or refuses, or an empty base.
+        pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
+        pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
+        pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
+        # origin's branch HEAD: fetched to origin/HEAD, it would move origin/main, the symref's target.
+        pytest.param(("--pr", "14"), "'HEAD' is not a valid branch name", id="as-given-pr-branch-head"),
+        # A new branch outside the allowlist, matched whole (the pattern's edges: LANE_BRANCH's table below).
+        pytest.param(("--branch", "steward/v1.0"), NOT_A_LANE_BRANCH, id="not-a-lane-branch"),
+    ],
+)
+def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, reason):
+    # A new branch (--branch) must be a lane branch, steward/ and lowercase words; a PR's branch is origin's,
+    # and only a base or a name git rewrites is refused. A refused start writes nothing and moves no ref, not
+    # even the PR branch's origin/<name>, which the lab never fetched.
+    refs = names_lab(lab)
     result = lab.start("--kind", "author", *args)
-    assert result.returncode == 1 and f"--branch {args[-1]} is " in result.stderr
+    assert result.returncode == 1 and reason in result.stderr
     assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
+
+
+@pytest.mark.parametrize(
+    ("args", "branch"),
+    [
+        pytest.param(("--branch", "steward/kept"), "steward/kept", id="kept-beside-a-fetched-tag"),
+        pytest.param(("--pr", "9"), "HOTFIX", id="pr-branch-any-name"),
+        pytest.param(("--pr", "13"), "stash", id="pr-branch-beside-refs-stash"),
+    ],
+)
+def test_a_lane_starts_on_its_branch_whatever_else_has_that_short_name(lab, args, branch):
+    # Steward names the branch fully qualified, or where git reads only a branch name, so a ref or a tag of
+    # the same short name never moves the lane: refs/stash beside the kept local branch stash, the tag
+    # origin/stash beside origin's, and a tag steward/kept that the start's own fetch brings beside the kept
+    # branch steward/kept.
+    names_lab(lab)
+    git("tag", "steward/kept", "trunk", cwd=lab.origin)
+    lane = lab.started("--kind", "author", *args)
+    worktree = worktree_of(lab, lane)
+    tip = git("rev-parse", f"refs/heads/{branch if args[0] == '--pr' else 'trunk'}", cwd=lab.origin)
+    assert git("branch", "--show-current", cwd=worktree) == branch
+    assert git("rev-parse", "HEAD", cwd=worktree) == tip
+    assert git("tag", "--list", "steward/kept", cwd=lab.source) == "steward/kept"
+
+
+@pytest.mark.parametrize(
+    ("name", "allowed"),
+    [
+        # Every name an earlier round or gate found shadowing a ref, a file in .git or an object, or in real
+        # use, that a pattern without its steward/ prefix would let through.
+        *(
+            pytest.param(name, False, id=name)
+            for name in (
+                *["main", "trunk", "feature", "s8-viewer", "fix-inbox-orca-consumer"],
+                *["kulmin/steward-26-retire-retained", "fix-origin", "origin/main", "origin/x", "heads/main"],
+                *["team/upstream/main", "orig_head", "head", "fetch_head", "origin", "fix-login", "refs"],
+                *["patrick/fix-login", "heads", "headsup", "tags", "tagsfix", "v1", "remotes"],
+                *["remotes/origin/feature", "heads/feature", "notes", "notes/commits", "team"],
+                *["team/upstream", "origin-fix", "x/y", "stash", "bisect/bad", "bisect/good-0123abc"],
+                *["rewritten/onto", "prefetch/remotes/origin/main", "original/refs/heads/main"],
+                *["replace/0123456789abcdef0123456789abcdef01234567", "worktrees/lane_1/refs/bisect/bad"],
+                *["main-worktree/refs/bisect/bad", "fix_head", "detached_head", "update-readme_head"],
+                *["deadbeef", "cafe", "0123456789abcdef0123456789abcdef01234567", "shallow", "info/refs"],
+                *["logs/refs/heads/x", "worktrees/foo", "main-worktree/foo", "config", "refs/later"],
+                *["heads/later", "tags/later", "remotes/later", "team/upstream/later", "feature/x"],
+                *["feature-x", "release", "steward", "xsteward/x"],
+            )
+        ),
+        # The pattern's edges.
+        pytest.param("steward/Fix", False, id="uppercase"),
+        pytest.param("steward/v1.0", False, id="dot"),
+        pytest.param("steward/-x", False, id="leading-joiner"),
+        pytest.param("steward/x/", False, id="trailing-joiner"),
+        pytest.param("steward/" + "a" * 93, False, id="101-characters"),
+        pytest.param("steward/" + "a" * 92, True, id="100-characters"),
+        pytest.param("steward/fix-53", True, id="dash"),
+        pytest.param("steward/lane_01abc", True, id="underscore-as-steward-lane"),
+        pytest.param("steward/team/fix", True, id="slash"),
+    ],
+)
+def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters(name, allowed):
+    assert bool(lanecmd.LANE_BRANCH.fullmatch(name)) is allowed
+
+
+def test_a_new_branch_never_takes_a_branch_another_worktree_holds_in_another_case(lab):
+    # Where the filesystem ignores case, refs/heads/steward/fix is the file of a kept worktree's Steward/Fix.
+    # Packed, Steward/Fix is not found by a lookup of steward/fix there either, as on any filesystem here.
+    kept = lab.tmp / "kept"
+    git("worktree", "add", "--quiet", "-b", "Steward/Fix", str(kept), "main", cwd=lab.source)
+    git("pack-refs", "--all", cwd=lab.source)
+    worktrees = git("worktree", "list", cwd=lab.source)
+    result = lab.start("--kind", "author", "--branch", "steward/fix")
+    assert result.returncode == 1 and f"steward/fix is checked out in the worktree {kept}" in result.stderr
+    assert git("worktree", "list", cwd=lab.source) == worktrees
 
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
@@ -730,6 +896,12 @@ def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
     git("update-ref", "refs/pull/7/head", after, cwd=lab.origin)
     again = lab.start("--kind", "author", "--pr", "7")
     assert again.returncode == 1 and worktree in again.stderr
+
+
+@pytest.mark.parametrize("kind", ["accept", "investigate"])
+def test_every_lane_but_a_gate_works_on_the_pr_branch(lab, kind):
+    lane = lab.started("--kind", kind, "--pr", "7")
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "feature"
 
 
 @pytest.mark.parametrize("local", ["behind", "ahead"])
@@ -794,7 +966,7 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
 
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
-    lane = lab.started("--kind", "author", "--branch", "fix-it")
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "1 commits are not pushed" in kept.stderr
@@ -802,7 +974,9 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "fix-it", cwd=lab.origin)
+    assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
+        "rev-parse", "steward/fix-it", cwd=lab.origin
+    )
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):
@@ -1037,7 +1211,7 @@ def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab)
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree = Path(started_data(lab, lane)["worktree"])
-    record = lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json"
+    record = lanes.state_dir(lab.root) / f"{lane}.launch.json"
     record.unlink()  # started by an older steward, or on another host
 
     for action in (["retire", lane], ["send", lane, "--body", "hello"]):

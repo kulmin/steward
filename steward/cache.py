@@ -1,4 +1,4 @@
-"""The cache (DESIGN §3): a disposable SQLite projection of the event logs at `~/.cache/steward/<id>.db`.
+"""The cache (DESIGN §3): a disposable SQLite projection of the event logs at `<root>/local/cache/steward.db`.
 
 It ingests each day file incrementally from the byte offset it reached, and it rebuilds from scratch when its
 schema version differs, when a file shrank or vanished, or on `steward cache rebuild`. It is never synced.
@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
-import re
 import sqlite3
 import sys
 import time
@@ -54,21 +52,14 @@ INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
 PROJECTIONS: dict[str, Callable[[sqlite3.Connection, dict], None]] = {}
 
 
-def project_id(root: Path) -> str:
-    """The project's machine-local id: its directory name and a hash of its path."""
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("-.") or "project"
-    return f"{name}-{hashlib.sha256(str(root).encode()).hexdigest()[:12]}"
+def path(root: Path) -> Path:
+    """In a directory of its own, the one under `local/` a Codex lane may write (`plain.launch_args`)."""
+    return root / "local" / "cache" / "steward.db"
 
 
-def path(root: Path, environ: Mapping[str, str]) -> Path:
-    cache_home = environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return Path(cache_home) / "steward" / f"{project_id(root)}.db"
-
-
-def monitors_dir(root: Path, environ: Mapping[str, str]) -> Path:
-    """Machine-local watcher state, outside the disposable cache: `~/.local/state/steward/monitors/<id>/`."""
-    state_home = environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    return Path(state_home) / "steward" / "monitors" / project_id(root)
+def monitors_dir(root: Path) -> Path:
+    """Machine-local watcher state, outside the disposable cache: `<root>/local/monitors/`."""
+    return root / "local" / "monitors"
 
 
 def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) -> sqlite3.Connection:
@@ -77,7 +68,7 @@ def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) ->
     # cache, projects every kind: an event ingested once is never projected later.
     from steward import expect, lanes, now  # noqa: F401
 
-    database = path(root, environ)
+    database = path(root)
     database.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(database, isolation_level=None, timeout=30)
     connection.row_factory = sqlite3.Row
@@ -88,7 +79,7 @@ def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) ->
         if rebuild or not current or not _ingest(connection, root):
             _reset(connection)
             _ingest(connection, root)
-        _read_monitors(connection, monitors_dir(root, environ))
+        _read_monitors(connection, monitors_dir(root))
         connection.execute("COMMIT")
     except BaseException:
         connection.execute("ROLLBACK")
@@ -299,5 +290,5 @@ def run(args: argparse.Namespace) -> int:
     count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
     files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
     elapsed = time.perf_counter() - started
-    print(f"rebuilt {path(root, os.environ)}: {count} events from {files} files in {elapsed:.2f}s")
+    print(f"rebuilt {path(root)}: {count} events from {files} files in {elapsed:.2f}s")
     return 0

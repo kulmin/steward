@@ -98,14 +98,13 @@ def test_long_text_moves_to_a_blob_so_the_line_stays_short(project):
 
 
 def test_a_lane_notes_as_itself(project):
-    lanes.append(project, "lane_01X", "lane.started", {}, os.environ, by="root")
+    lanes.write_record(project, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
     assert (
         steward("note", "lane says", "--project", str(project), env={"STEWARD_LANE": "lane_01X"}).returncode
         == 0
     )
     assert steward("note", "root says", cwd=project).returncode == 0
-    notes = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
-    assert notes == ["lane:lane_01X", "root"]
+    assert [event["actor"] for event in log_lines(project)] == ["lane:lane_01X", "root"]
 
 
 @pytest.mark.parametrize("escaped", ["a\\nghp_", "\\u0067hp_"], ids=["newline", "unicode"])

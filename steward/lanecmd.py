@@ -213,7 +213,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
     agent = args.agent or project.agent
-    chosen, reason = environment.backend(project.backend, environ)
+    chosen, reason = environment.backend(project.backend, environ, root)
     if chosen == "orca":
         if args.effort and not args.model:
             raise UsageError("--effort needs --model on the orca backend")

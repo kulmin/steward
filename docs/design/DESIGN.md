@@ -184,7 +184,11 @@ to a host, not a project. Everything that changes over time is an event (§3).
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
 - **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
   whether it is reachable (a read-only `worker-list` call that answers), and whether this process runs in an
-  Orca terminal (`ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set).
+  Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
+  (`TMUX` and `STY` are unset; a tmux or screen server started from an Orca terminal hands its `ORCA_*` to every
+  later session), and `ORCA_WORKTREE_ID`'s path is the project root, or for a lane its recorded worktree. When
+  it is not, doctor says why and names the terminal and worktree the variables point at. `dispatch.backend =
+  auto` selects Orca by the same predicate.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
 - **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd or the Orca terminal handle matches a live
@@ -232,7 +236,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 | Liveness | Orca worker list | the supervisor's PID verified by its start time, plus the last heartbeat |
 
 - **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
-  the coordinator runs in an Orca terminal, and plain otherwise. Reachability never changes the choice: when
+  the coordinator runs in an Orca terminal at the project root (§2), and plain otherwise. Reachability never changes the choice: when
   the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
   slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
   `lane.started` event for its whole life.

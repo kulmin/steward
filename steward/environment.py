@@ -33,10 +33,11 @@ def role(
     return "unknown", "not a lane, and the cwd is outside the project root"
 
 
-def backend(configured: str, environ: Mapping[str, str]) -> tuple[str, str]:
-    """The backend `dispatch.backend` selects, and why. `auto` reads the terminal, never reachability."""
+def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tuple[str, str]:
+    """The backend `dispatch.backend` selects, and why. `auto` reads the terminal (an Orca terminal at `at`,
+    see `orca.in_terminal`), never reachability."""
     if configured != "auto":
         return configured, f'dispatch.backend = "{configured}"'
-    if orca.in_terminal(environ):
+    if orca.in_terminal(environ, at)[0]:
         return "orca", "dispatch.backend = auto, in an Orca terminal"
     return "plain", "dispatch.backend = auto, not in an Orca terminal"

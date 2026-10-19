@@ -157,8 +157,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 
 Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
 
-**Project resolution.** The coordinator runs in the project root. Lanes run in worktrees far from it, so
-the tool looks for the project in this order:
+**Project resolution.** The coordinator runs in the project root. Lanes run in worktrees: an Orca lane's in
+Orca's managed directory, far from the root, and a plain lane's under `<root>/local/worktrees/`. So the tool
+looks for the project in this order:
 1. `--project`.
 2. `$STEWARD_PROJECT`.
 3. Walking up from the cwd to a `project.toml` (the coordinator's case).
@@ -196,18 +197,21 @@ belongs to a host, not a project. Everything that changes over time is an event 
   auto` selects Orca by the same predicate.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
-- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd or the Orca terminal handle matches a live
-  lane's recorded worktree or terminal; the coordinator when the cwd is at or below the project root
-  (for example `src/<repo>`) and the process is not a lane; otherwise unknown. Lane worktrees never sit under
-  the project root. Inherited `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found
-  that Codex workers inherit them). Every command that writes to the project is a coordinator command: it refuses,
-  before it touches the project, unless this rule (without the worktree lookup, which only ever finds a lane)
-  says coordinator. The exceptions are a lane's own (`lane done|ask|heartbeat|escalate|check`, `note`, and the
-  `lane supervise` a launch runs in the lane's environment), `doctor` and `init`. Commands that only read
-  (`now`, `log`, `view`, `lane list|show`, `expect list`, `blob cat`, `cache rebuild`; the cache is host-local
-  and derived) stay open to every role, with `--project` from anywhere. So a lane whose environment still
-  names its project, wherever its cwd is, never writes to it; the refusal says to run a scratch project's
-  steward in a clean environment from inside that root.
+- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd is at or below the worktree that this host's
+  launch record of a lane not yet retired names; the coordinator when the cwd is at or below the project root
+  (for example `src/<repo>`) and the process is not a lane; otherwise unknown. A plain lane's worktree sits
+  under the root (`local/worktrees/`), so the worktree lookup comes first, and it reads the launch records
+  alone: a lane may write the log and the cache, so an event or cache row of its own never makes the root a
+  lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
+  `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit
+  them). Every command that writes to the project is a coordinator command: it refuses, before it touches the
+  project, unless this rule, worktree lookup included, says coordinator. The exceptions are a lane's own
+  (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch runs in the lane's
+  environment), `doctor` and `init`. Commands that only read (`now`, `log`, `view`, `lane list|show`,
+  `expect list`, `blob cat`, `cache rebuild`; the cache is host-local and derived) stay open to every role,
+  with `--project` from anywhere. So a lane whose environment still names its project, wherever its cwd is,
+  never writes to it; the refusal says to run a scratch project's steward in a clean environment from inside
+  that root.
 - **Backend:** the dispatch backend chosen below, and why.
 - **Project root:** whether the root is the local git repository of §5 (`root.repo`): a repository of its
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no

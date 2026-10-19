@@ -231,19 +231,18 @@ def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping
 
 
 def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:
-    """Lane id → worktree, for every lane not yet retired."""
-    connection = cache.refresh(root, environ)
-    try:
-        rows = connection.execute(
-            "SELECT id, worktree_path FROM lanes WHERE status != 'retired' AND worktree_path IS NOT NULL"
-        ).fetchall()
-    finally:
-        connection.close()
-    return {row["id"]: Path(row["worktree_path"]) for row in rows}
+    """Lane id → worktree, for every lane this host launched and has not retired. From the launch records,
+    never the log or the cache, which a lane may write: a role rests on these (the module docstring)."""
+    return {
+        lane: Path(launch["worktree"])
+        for lane, launch in records(root, environ).items()
+        if launch.get("worktree") and not launch.get("retired")
+    }
 
 
 def at(root: Path, cwd: Path, environ: Mapping[str, str]) -> str | None:
-    """The lane whose recorded worktree holds `cwd`, if any."""
+    """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for the write gate, `doctor`
+    and a lane's own commands without `STEWARD_LANE`."""
     return next((lane for lane, path in worktrees(root, environ).items() if cwd.is_relative_to(path)), None)
 
 

@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import platform
 import shutil
-import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -53,9 +51,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("project", "OK", f"{resolution.root} (from {resolution.source})")
         for key in config.unknown_keys:
             check("project", "WARN", f"project.toml: unknown key {key}")
-        with contextlib.suppress(OSError, sqlite3.Error):  # an unreadable cache only hides the lane
-            worktrees = lanes.worktrees(resolution.root, environ)
-            lane = lanes.at(resolution.root, cwd, environ)
+        worktrees = lanes.worktrees(resolution.root, environ)
+        lane = lanes.at(resolution.root, cwd, environ)
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 

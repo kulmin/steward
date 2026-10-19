@@ -147,14 +147,9 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
     lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
-    worktree.mkdir(parents=True)
-    lanes.append(
-        lab.root,
-        "lane_01W",
-        "lane.started",
-        {"kind": "author", "worktree": str(worktree)},
-        os.environ,
-        by="root",
+    (worktree / "src").mkdir(parents=True)
+    lanes.write_record(
+        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
 
     def tree():
@@ -168,7 +163,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
-        (worktree, [], {}),
+        (worktree / "src", [], {}),
     ]:
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:
@@ -183,6 +178,44 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
             ), result.stderr
             assert command != ["now"] or "lane_01X  author  -" in result.stdout
     assert tree() == before
+
+
+@pytest.mark.parametrize("tamper", ["forged lane.started", "cache update", "unreadable cache"])
+def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
+    # A lane may write the log and the cache, never the launch records: what it writes there never makes the
+    # root a lane's or its worktree the coordinator's, for the write gate, `doctor` or a lane's own commands,
+    # and an unreadable cache crashes none of them.
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
+    (worktree / "src").mkdir(parents=True)
+    lanes.write_record(
+        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
+    started = {"kind": "author", "worktree": str(worktree)}
+    lanes.append(lab.root, "lane_01W", "lane.started", started, os.environ, by="root")
+    if tamper == "forged lane.started":
+        forged = {"kind": "author", "worktree": str(lab.root)}
+        lanes.append(lab.root, "lane_01W", "lane.started", forged, os.environ, by=lanes.actor("lane_01W"))
+    elif tamper == "cache update":
+        connection = cache.refresh(lab.root, os.environ)
+        connection.execute("UPDATE lanes SET worktree_path = ? WHERE id = 'lane_01W'", (str(lab.root),))
+        connection.close()
+    else:
+        cache.path(lab.root).parent.mkdir(parents=True)
+        cache.path(lab.root).write_bytes(b"not a database\n" * 512)
+    for cwd, role in [(lab.root, "coordinator"), (worktree / "src", "lane")]:
+        added = steward("expect", "add", "--what", "a verdict", "--due", "1h", cwd=cwd)
+        doctor = steward("doctor", "--json", cwd=cwd)
+        assert "Traceback" not in added.stderr + doctor.stderr
+        assert added.returncode == (0 if role == "coordinator" else 1), added.stderr
+        checks = {check["name"]: check["detail"] for check in json.loads(doctor.stdout)["checks"]}
+        assert checks["role"].startswith(role), checks["role"]
+    beat = steward("lane", "heartbeat", "--phase", "testing", cwd=worktree / "src")
+    if tamper == "unreadable cache":  # the heartbeat folds the lane from the cache: one line, no traceback
+        assert beat.stderr == "steward lane heartbeat: file is not a database\n"
+        cache.path(lab.root).unlink()  # derived, so the lab's own reads rebuild it from the log
+    else:
+        assert beat.returncode == 0, beat.stderr
+        assert lab.kinds("lane_01W")[-1] == "lane.heartbeat"
 
 
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):

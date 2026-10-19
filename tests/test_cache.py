@@ -134,7 +134,7 @@ def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env)
     search = connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall()
     connection.close()
 
-    cache.path(project, os.environ).unlink()
+    cache.path(project).unlink()
     assert cached(project) == before
     assert [row["text"] for row in before] == ["one", "two", "three", "four"]
     assert len(events.log_files(project)) == 3
@@ -161,7 +161,7 @@ def test_a_file_that_shrank_or_vanished_rebuilds_the_cache(project, change):
 def test_a_cache_from_another_schema_version_is_rebuilt(project):
     note(project, "kept")
     cached(project)
-    with sqlite3.connect(cache.path(project, os.environ)) as connection:
+    with sqlite3.connect(cache.path(project)) as connection:
         connection.execute("DROP TABLE events")
         connection.execute("PRAGMA user_version = 0")
     assert [row["text"] for row in cached(project)] == ["kept"]

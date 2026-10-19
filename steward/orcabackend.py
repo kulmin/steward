@@ -94,7 +94,7 @@ class OrcaBackend(DispatchBackend):
     # The worktree.
 
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
-        self._orca(orca.ensure_repo, source)  # a repo added to project.toml since Orca last saw it
+        self._orca(orca.ensure_repo, self.root, source)  # a repo added to project.toml since Orca last saw it
         made = self._orca(orca.create_worktree, source, lane.lower())
         lanes.update_record(self.root, lane, self.environ, worktree=str(made.path))
         try:

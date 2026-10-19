@@ -202,8 +202,8 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
     launch = {"backend": "orca", "started_at": clock.iso(clock.now(os.environ))}
-    lanes.state_dir(lab.root, os.environ).mkdir(parents=True)
-    (lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json").write_text(json.dumps(launch))
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
@@ -378,21 +378,23 @@ def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
     assert order.index("orchestration run-create") < order.index("orchestration task-create")
 
 
-def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch):
+def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch, isolated_env):
     # Each start checks Orca before it creates: were the two checks not one after the other, both would see
     # nothing, Orca would add the clone twice, and the second `run-create` would rebind the coordinator,
-    # stranding the first lane's messages in a Run the coordinator no longer reads.
+    # stranding the first lane's messages in a Run the coordinator no longer reads. The lock that orders them
+    # is the project's, under its root (#59).
     monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
 
     def start():  # what a `lane start` creates in Orca, in its order
-        orca.ensure_repo(dict(os.environ), lab.source)
-        orca.ensure_run(dict(os.environ), "steward project")
+        orca.ensure_repo(dict(os.environ), lab.root, lab.source)
+        orca.ensure_run(dict(os.environ), lab.root, "steward project")
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         for started in [pool.submit(start) for _ in range(2)]:
             started.result()
     order = commands(lab)
     assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
+    assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
@@ -714,7 +716,7 @@ def test_an_unreachable_orca_refuses_the_start_and_never_falls_back_to_plain(lab
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "Orca does not answer" in result.stderr
     assert lab.events() == [] and lab.call(1) is None
-    assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+    assert not dispatch.worktrees_dir(lab.root).exists()
 
 
 def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):

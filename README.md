@@ -18,6 +18,14 @@ changing nothing more, when one of those paths exists and is not a symlink. It t
 `steward init ~/Projects/steward`, which creates or registers the project root, and ends with `steward doctor --project ~/Projects/steward`, whose
 exit code it returns. Update with `git pull` followed by `install`.
 
+## Where steward keeps its data
+
+Everything steward keeps for a project lives inside the project root. `state/` (the event logs and blobs)
+syncs between machines. `local/` is machine-local and never synced: it holds the plain backend's lane
+worktrees and logs (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the watcher state
+(`local/monitors/`) and the cache (`local/cache/`), which is rebuilt from the logs. Steward creates no
+directory under `~/.local/share`, `~/.local/state` or `~/.cache`, and `XDG_*` never moves a project's data.
+
 ## Development
 
 ```sh

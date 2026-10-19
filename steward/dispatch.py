@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import blobs, cache
+from steward import blobs
 from steward.config import Config, Repo
 from steward.scrub import SecretError
 
@@ -112,10 +112,9 @@ def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def worktrees_dir(root: Path, environ: Mapping[str, str]) -> Path:
-    """Machine-local: `~/.local/share/steward/worktrees/<project-id>/`, never under the project root."""
-    data_home = environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return Path(data_home) / "steward" / "worktrees" / cache.project_id(root)
+def worktrees_dir(root: Path) -> Path:
+    """The plain backend's lane worktrees and logs, machine-local: `<root>/local/worktrees/`."""
+    return root / "local" / "worktrees"
 
 
 def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:

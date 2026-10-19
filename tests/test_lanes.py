@@ -31,13 +31,12 @@ def use_tmux(monkeypatch, lab, server_env=None):
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_lane_round_trip(lab, monkeypatch, launch):
     # Inherited Orca and agent variables never reach setup or the agent, whether steward or the tmux server
-    # has them, and a tmux server started with other XDG directories never splits the lane's paths.
+    # has them.
     setup_env = lab.tmp / "setup-env"
     lab.configure(author=["touch-it-move-it", "second"], backend="plain", setup=f"env > {setup_env}")
     (lab.root / "rules" / "second.md").write_text("Second rule, verbatim.\n  ")
     if launch == "tmux":
-        stale = {name: str(lab.tmp / "stale" / name) for name in ("XDG_DATA_HOME", "XDG_STATE_HOME")}
-        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1", **stale})
+        use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1"})
     go = lab.tmp / "go"
     lab.set_behaviour(
         f"""
@@ -115,7 +114,7 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "absent" in result.stderr
     assert lab.events() == []
-    assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
+    assert not dispatch.worktrees_dir(lab.root).exists()
     assert lab.call(1) is None
 
 
@@ -139,13 +138,19 @@ READS = [["now"], ["lane", "list"], ["lane", "show", "lane_01X"], ["expect", "li
 @pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
-    # root, and an Orca worker names the project from outside its root: none may write to the project, and
-    # each may read it. The timeout bounds a watcher that is let through.
+    # root, an Orca worker names the project from outside its root, and a plain lane's command without
+    # STEWARD_LANE finds the root above its worktree: none may write to the project, and each may read it.
+    # The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
-    caches = cache.path(lab.root, os.environ).parent  # host-local and derived, so a read may refresh them
+    caches = cache.path(lab.root).parent  # host-local and derived, so a read may refresh them
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
     lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
+    (worktree / "src").mkdir(parents=True)
+    lanes.write_record(
+        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
 
     def tree():
         return {
@@ -158,6 +163,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
+        (worktree / "src", [], {}),
     ]:
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:
@@ -172,6 +178,50 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
             ), result.stderr
             assert command != ["now"] or "lane_01X  author  -" in result.stdout
     assert tree() == before
+
+
+@pytest.mark.parametrize("tamper", ["forged lane.started", "cache update", "unreadable cache"])
+def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
+    # A lane may write the log and the cache, never the launch records: what it writes there never makes the
+    # root a lane's or its worktree the coordinator's, for the write gate, `doctor` or a lane's own commands,
+    # and an unreadable cache crashes none of them.
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
+    (worktree / "src").mkdir(parents=True)
+    lanes.write_record(
+        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
+    started = {"kind": "author", "worktree": str(worktree)}
+    lanes.append(lab.root, "lane_01W", "lane.started", started, os.environ, by="root")
+    if tamper == "forged lane.started":
+        forged = {"kind": "author", "worktree": str(lab.root)}
+        lanes.append(lab.root, "lane_01W", "lane.started", forged, os.environ, by=lanes.actor("lane_01W"))
+    elif tamper == "cache update":
+        connection = cache.refresh(lab.root, os.environ)
+        connection.execute("UPDATE lanes SET worktree_path = ? WHERE id = 'lane_01W'", (str(lab.root),))
+        connection.close()
+    else:
+        cache.path(lab.root).parent.mkdir(parents=True)
+        cache.path(lab.root).write_bytes(b"not a database\n" * 512)
+    for cwd, role, terminal in [(lab.root, "coordinator", lab.root), (worktree / "src", "lane", worktree)]:
+        added = steward("expect", "add", "--what", "a verdict", "--due", "1h", cwd=cwd)
+        orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "1"}
+        doctor = steward("doctor", "--json", cwd=cwd, env={**orca, "ORCA_WORKTREE_ID": f"repo::{terminal}"})
+        assert "Traceback" not in added.stderr + doctor.stderr
+        assert added.returncode == (0 if role == "coordinator" else 1), added.stderr
+        checks = {check["name"]: check["detail"] for check in json.loads(doctor.stdout)["checks"]}
+        assert checks["role"].startswith(role), checks["role"]
+        assert checks["orca.in_terminal"].startswith("yes"), checks["orca.in_terminal"]  # its lane's worktree
+    beat = steward("lane", "heartbeat", "--phase", "testing", cwd=worktree / "src")
+    if tamper == "unreadable cache":  # the heartbeat folds the lane from the cache: one line, no traceback
+        assert beat.stderr == "steward lane heartbeat: file is not a database\n"
+        cache.path(lab.root).unlink()  # derived, so the lab's own reads rebuild it from the log
+    else:
+        assert beat.returncode == 0, beat.stderr
+        assert lab.kinds("lane_01W")[-1] == "lane.heartbeat"
+    for cwd, actor in [(lab.root, "root"), (worktree / "src", "lane:lane_01W")]:  # who the note says wrote it
+        noted = steward("note", "who wrote this", cwd=cwd)
+        assert noted.returncode == 0, noted.stderr
+        assert [event["actor"] for event in lab.events() if event["id"] == noted.stdout.strip()] == [actor]
 
 
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):
@@ -262,6 +312,11 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         writable = [launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"]
         common = str(lab.source / ".git")
         assert common not in writable and f"{common}/objects" in writable and f"{common}/refs" in writable
+        # The cache's own directory, never one holding the launch records or the watchers' check copies.
+        local = lab.root / "local"
+        assert str(local / "cache") in writable and not [
+            path for path in writable if local.is_relative_to(path)
+        ]
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
 
@@ -426,7 +481,7 @@ def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_
     assert event["kind"] == "lane.setup_failed" and event["data"]["code"] == 4
     assert retired["kind"] == "lane.retired"  # nothing is left, so nothing waits for `lane retire`
     assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
-    assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
+    assert list(dispatch.worktrees_dir(lab.root).iterdir()) == []
     # Steward never deletes a lane's branch: it names it, and one holding nothing the base lacks is reused.
     assert retired["data"]["branch"] == "steward/fix-it" and git(
         "branch", "--list", "steward/fix-it", cwd=lab.source
@@ -592,7 +647,7 @@ def test_a_gate_whose_setup_changes_its_checkout_refuses(lab, setup):
     head = git("rev-parse", "feature", cwd=lab.seed)
     result = lab.start("--kind", "gate", "--pr", "7", "--head", head)
     assert result.returncode == 1 and "setup changed the checkout" in result.stderr
-    assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
+    assert list(dispatch.worktrees_dir(lab.root).iterdir()) == []
 
 
 def test_an_author_branches_from_the_remote_default_branch_not_the_stale_checkout(lab):
@@ -1090,7 +1145,7 @@ def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab)
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree = Path(started_data(lab, lane)["worktree"])
-    record = lanes.state_dir(lab.root, os.environ) / f"{lane}.launch.json"
+    record = lanes.state_dir(lab.root) / f"{lane}.launch.json"
     record.unlink()  # started by an older steward, or on another host
 
     for action in (["retire", lane], ["send", lane, "--body", "hello"]):

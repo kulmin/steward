@@ -56,7 +56,6 @@ def launch_args(
     mcp: Path,
     model: str | None,
     effort: str | None,
-    environ: Mapping[str, str],
     git_dirs: list[Path],
 ) -> list[str]:
     """The agent's launch arguments: the narrowest permissions that still run headless (DESIGN §2)."""
@@ -92,7 +91,7 @@ def launch_args(
         "--add-dir",
         str(config.root / "state"),
         "--add-dir",
-        str(cache.path(config.root, environ).parent),
+        str(cache.path(config.root).parent),
         *(part for directory in git_dirs for part in ("--add-dir", str(directory))),
         "-c",
         "sandbox_workspace_write.network_access=true",
@@ -119,8 +118,8 @@ def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
     return [*argv, "resume", session, "-"]
 
 
-def log_path(root: Path, lane: str, environ: Mapping[str, str]) -> Path:
-    return worktrees_dir(root, environ) / f"{lane}.log"
+def log_path(root: Path, lane: str) -> Path:
+    return worktrees_dir(root) / f"{lane}.log"
 
 
 def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, str]:
@@ -155,7 +154,7 @@ class PlainBackend(DispatchBackend):
         return found
 
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
-        worktree = worktrees_dir(self.root, self.environ) / lane
+        worktree = worktrees_dir(self.root) / lane
         # Recorded first: a failed `worktree add` may leave part of it.
         lanes.update_record(self.root, lane, self.environ, worktree=str(worktree))
         add_worktree(source, worktree, target)
@@ -248,7 +247,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     ]
     supervise += [lane, "--relaunch"] if relaunch else [lane]
     worktree = Path(lanes.owned(root, lane, environ)["worktree"])
-    log = log_path(root, lane, environ)
+    log = log_path(root, lane)
     command = tmux(environ)
     if command:
         session = f"steward-{lane}"
@@ -293,7 +292,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:
     """Run the lane's agent until nothing unread is left for it (DESIGN §2): `steward lane supervise`."""
-    log = log_path(root, lane, environ)
+    log = log_path(root, lane)
     with log.open("ab") as output:
         try:
             return _supervise(root, lane, environ, relaunch, output)

@@ -87,7 +87,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if lane and lanes.read(root, lane, environ) is None:
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:
-        path = _check_path(root, environ, ident)
+        path = _check_path(root, ident)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w") as file:
@@ -105,7 +105,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    with watch.locked(_lock_path(root, environ)):  # never between the watcher's look and its MET or OVERDUE
+    with watch.locked(_lock_path(root)):  # never between the watcher's look and its MET or OVERDUE
         state = _state(root, environ, args.id)
         if state is None:
             raise Refused(f"no expectation {args.id}")
@@ -117,7 +117,7 @@ def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
     """Close the open and overdue expectations of a lane `lane retire` or a `lane start --resume` stopped, so
     none is OVERDUE later."""
-    with watch.locked(_lock_path(root, environ)):
+    with watch.locked(_lock_path(root)):
         connection = cache.refresh(root, environ)
         try:
             rows = connection.execute(
@@ -143,8 +143,8 @@ def _state(root: Path, environ: Mapping[str, str], ident: str) -> str | None:
     return row["state"] if row else None
 
 
-def _lock_path(root: Path, environ: Mapping[str, str]) -> Path:
-    return cache.monitors_dir(root, environ) / "expectations.state.lock"
+def _lock_path(root: Path) -> Path:
+    return cache.monitors_dir(root) / "expectations.state.lock"
 
 
 def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -184,10 +184,10 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
         met = None
         if row["lane"] and lanes.subject(row["lane"]) in done:
             met = "its lane reported done"
-        elif row["check_cmd"] and _passes(root, _check_path(root, environ, row["id"]), environ):
+        elif row["check_cmd"] and _passes(root, _check_path(root, row["id"]), environ):
             met = "its check passed"
         # Decided on the state as it is now, under the lock `expect close` takes: a check may run a minute.
-        with watch.locked(_lock_path(root, environ)):
+        with watch.locked(_lock_path(root)):
             state = _state(root, environ, row["id"])
             if met and state in ("open", "overdue"):
                 _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
@@ -196,12 +196,12 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
                 _write(root, environ, "expect.overdue", row["id"], text)
 
 
-def _check_path(root: Path, environ: Mapping[str, str], ident: str) -> Path | None:
+def _check_path(root: Path, ident: str) -> Path | None:
     """This host's copy of an expectation's check command, beside the watchers' cursors. None for an id that
     `expect add` never makes, such as `/abs/file` or `../x` in a forged line: it would name a lane's file."""
     if not IDENT.fullmatch(ident):
         return None
-    return cache.monitors_dir(root, environ) / "checks" / ident
+    return cache.monitors_dir(root) / "checks" / ident
 
 
 def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:

@@ -267,7 +267,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
-            orca.ensure_run(environ, f"steward {root.name}")
+            orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refused(f"Orca: {error}") from None
     resumed = lanes.resolve(root, args.resume, environ) if args.resume else None
@@ -359,7 +359,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 mcp=dispatch.write_mcp_config(worktree),
                 model=args.model,
                 effort=args.effort,
-                environ=environ,
                 git_dirs=dispatch.git_dirs(gitdir),
             )
         preamble = dispatch.preamble(
@@ -521,8 +520,8 @@ def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
 
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
-    """Inside a lane: `$STEWARD_LANE`, else the lane whose worktree holds the cwd."""
-    lane = environ.get("STEWARD_LANE") or lanes.at(root, Path.cwd(), environ)
+    """Inside a lane: the lane `environment.role` names."""
+    lane = environment.role(environ, Path.cwd(), root)[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane

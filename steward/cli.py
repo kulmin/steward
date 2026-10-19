@@ -3,10 +3,28 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+import os
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from steward import __version__, blobs, cache, doctor, expect, inbox, init, lanecmd, log, now, view, watch
+from steward import (
+    __version__,
+    blobs,
+    cache,
+    doctor,
+    environment,
+    expect,
+    inbox,
+    init,
+    lanecmd,
+    log,
+    now,
+    view,
+    watch,
+)
+from steward.project import ProjectError, resolve
 
 
 @dataclass(frozen=True)
@@ -39,6 +57,16 @@ COMMANDS: list[Command] = [
     Command("unpin", now.UNPIN_HELP, now.configure_unpin, now.run_unpin),
     Command("view", view.HELP, view.configure, view.run),
 ]
+# What a lane runs (its reports, `note`, `doctor`, and the supervisor its launch starts in the lane's
+# environment), `init`, which names its own root, and every command that writes nothing to the project (the
+# cache it refreshes is host-local and derived). Every other command writes, so it is the coordinator's.
+ANY_ROLE = {
+    "init",
+    "doctor",
+    "note",
+    *(f"lane {action}" for action in ("done", "ask", "heartbeat", "escalate", "check", "supervise")),
+    *("now", "log", "view", "lane list", "lane show", "expect list", "blob cat", "cache rebuild"),
+}
 
 
 def add_global_options(parser: argparse.ArgumentParser) -> None:
@@ -74,4 +102,32 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    name = " ".join(filter(None, (args.command, getattr(args, "action", None))))
+    try:
+        refusal = None if name in ANY_ROLE else _not_coordinator(args.project, os.environ, Path.cwd())
+    except (OSError, RuntimeError, ValueError) as error:  # a deleted cwd, a symlink loop, non-UTF-8 git
+        refusal = str(error)
+    if refusal:
+        print(f"steward {name}: {refusal}", file=sys.stderr)
+        return 1
     return args.run(args)
+
+
+def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) -> str | None:
+    """Why a command that writes to the project refuses here, or None: it runs only where `doctor`'s role is
+    coordinator, so a lane, whose environment still names the project it belongs to, never writes to it."""
+    try:
+        root = resolve(flag, environ, cwd).root
+    except ProjectError:
+        root = None
+    role, why = environment.role(environ, cwd, root)
+    if role == "coordinator" or (role == "unknown" and root is None):  # no project: the command says so
+        return None
+    project = "this lane's project" if root is None else root
+    return (
+        f"refused: this command writes to the project, so only its coordinator runs it, and the role here is "
+        f"{role} ({why}); it would write to {project}, whose coordinator runs at or below its root. For a "
+        "scratch project, run "
+        "steward in a clean environment from inside its root: `cd <scratch> && env -i HOME=<scratch home> "
+        'PATH="$PATH" steward …`'
+    )

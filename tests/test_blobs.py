@@ -16,7 +16,7 @@ def stored(root):
 
 def test_put_then_cat_returns_the_same_bytes(project):
     content = bytes(range(256)) * 4
-    put = steward("blob", "put", "--project", str(project), stdin=content, text=False)
+    put = steward("blob", "put", stdin=content, text=False, cwd=project)
     assert put.returncode == 0
     ref = put.stdout.decode().strip()
     assert ref == "blob:" + hashlib.sha256(content).hexdigest()

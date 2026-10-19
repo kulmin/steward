@@ -11,7 +11,7 @@ import pytest
 from helpers import skill, steward
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, orca_lab, plain_lab
 
-from steward import blobs, cli, dispatch, lanes, plain, process, watch
+from steward import blobs, cache, cli, dispatch, lanes, plain, process, watch
 
 
 @pytest.fixture
@@ -43,6 +43,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
         f"""
         while [ ! -e {go} ]; do sleep 0.05; done
         steward lane heartbeat --phase implementing
+        steward lane escalate --body "need a token"
         steward lane ask --question "Which way?" --options left,right --wait 30 > {lab.tmp}/answer
         steward lane done --outcome succeeded --body "did it"
         """
@@ -63,9 +64,17 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     kinds = [
         kind
         for kind in lab.kinds(lane)
-        if kind in ("lane.started", "lane.heartbeat", "lane.ask", "lane.reply", "lane.done")
+        if kind
+        in ("lane.started", "lane.heartbeat", "lane.escalation", "lane.ask", "lane.reply", "lane.done")
     ]
-    assert kinds == ["lane.started", "lane.heartbeat", "lane.ask", "lane.reply", "lane.done"]
+    assert kinds == [
+        "lane.started",
+        "lane.heartbeat",
+        "lane.escalation",
+        "lane.ask",
+        "lane.reply",
+        "lane.done",
+    ]
     ask_id = next(event["id"] for event in lab.events(lane) if event["kind"] == "lane.ask")
     assert (lab.tmp / "answer").read_text() == f"{ask_id}\nleft\n"
 
@@ -108,6 +117,60 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
     assert lab.events() == []
     assert not dispatch.worktrees_dir(lab.root, os.environ).exists()
     assert lab.call(1) is None
+
+
+WRITES = [
+    ["lane", "start", "--kind", "author", "--spec", "-"],
+    ["lane", "retire", "lane_01X"],
+    ["lane", "send", "lane_01X", "--body", "go"],
+    ["lane", "reply", "lane_01X", "--body", "yes"],
+    ["expect", "add", "--what", "a verdict", "--due", "1h"],
+    ["expect", "close", "exp_x"],
+    ["pin", "the demo"],
+    ["unpin", "pin_x"],
+    ["inbox", "drain"],
+    ["blob", "put"],
+    ["watch", "inbox"],
+]
+READS = [["now"], ["lane", "list"], ["lane", "show", "lane_01X"], ["expect", "list"]]
+
+
+@pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
+def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
+    # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
+    # root, and an Orca worker names the project from outside its root: none may write to the project, and
+    # each may read it. The timeout bounds a watcher that is let through.
+    scratch = lab.tmp / "scratch"
+    scratch.mkdir()
+    caches = cache.path(lab.root, os.environ).parent  # host-local and derived, so a read may refresh them
+    # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
+    lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
+
+    def tree():
+        return {
+            path: path.read_bytes() for path in lab.tmp.rglob("*") if path.is_file() and path.parent != caches
+        }
+
+    before = tree()
+    lane = lab.lane_env("lane_01X")
+    for cwd, flag, env in [
+        (scratch, [], lane),
+        (lab.root, [], lane),
+        (scratch, ["--project", str(lab.root)], {}),
+    ]:
+        result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
+        if command in WRITES:
+            assert result.returncode == 1
+            assert (
+                "refused: this command writes to the project" in result.stderr and "env -i" in result.stderr
+            )
+        else:  # `lane show` of a lane the lab lacks fails, but on its own error
+            assert "refused" not in result.stderr, result.stderr
+            assert result.returncode == 0 or (
+                command[:2] == ["lane", "show"] and "no lane" in result.stderr
+            ), result.stderr
+            assert command != ["now"] or "lane_01X  author  -" in result.stdout
+    assert tree() == before
 
 
 def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(lab):

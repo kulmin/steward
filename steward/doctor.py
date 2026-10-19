@@ -65,7 +65,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     at = worktrees.get(lane) if role == "lane" else config.root if config else None
     chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
     # The inbox pull's backend may differ (a live Orca lane under plain): Orca is needed while either is it.
-    pulled, why = environment.inbox_backend(config.backend, environ, config.root) if config else (None, None)
+    pulled, pull_reason = (
+        environment.inbox_backend(config.backend, environ, config.root) if config else (None, None)
+    )
     needs_orca = "orca" in (chosen, pulled)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
@@ -109,9 +111,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("backend", "FAIL" if chosen == "orca" and not reachable else "OK", f"{chosen} ({reason}); {then}")
     if pulled == "orca":
         then = "Orca answers" if reachable else "Orca does not answer, so every pull fails"
-        check("inbox", "OK" if reachable else "FAIL", f"orca ({why}); {then}")
+        check("inbox", "OK" if reachable else "FAIL", f"orca ({pull_reason}); {then}")
     elif pulled:
-        check("inbox", "OK", f"{pulled} ({why})")
+        check("inbox", "OK", f"{pulled} ({pull_reason})")
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -123,7 +125,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "agent": agent,
         "role": role,
         "backend": {"chosen": chosen, "reason": reason},
-        "inbox": {"chosen": pulled, "reason": why},
+        "inbox": {"chosen": pulled, "reason": pull_reason},
     }
 
 

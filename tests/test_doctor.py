@@ -7,7 +7,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor, lanes
+from steward import doctor, environment, lanes
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 
@@ -79,13 +79,21 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
         ({**IN_ORCA, "STEWARD_LANE": "lane_1"}, "src/app", "lane"),
         ({"STEWARD_LANE": "lane_1"}, "..", "lane"),
         (IN_ORCA, "..", "unknown"),
+        ({}, "local/stray", "unknown"),
     ],
-    ids=["orca-at-root", "orca-in-src", "lane-in-src", "lane-outside", "orca-outside"],
+    ids=["orca-at-root", "orca-in-src", "lane-in-src", "lane-outside", "orca-outside", "in-local"],
 )
 def test_role(project, environ, where, role):
+    # The role line gives the role's own reason, so an unknown one says why the cwd was refused.
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
-    assert doctor.diagnose(str(project), {**os.environ, **environ}, cwd)["role"] == role
+    environ = {**os.environ, **environ}
+    report = doctor.diagnose(str(project), environ, cwd)
+    line = next(check for check in report["checks"] if check["name"] == "role")
+    assert (report["role"], line["detail"]) == (
+        role,
+        f"{role} ({environment.role(environ, cwd, project)[2]})",
+    )
 
 
 def test_role_reads_the_root_of_a_project_whose_toml_does_not_load(project):

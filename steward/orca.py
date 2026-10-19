@@ -143,14 +143,11 @@ def _run(
                 if until is None or left <= every:
                     raise
                 if until():
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
                     raise Ended from None
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise
-    finally:
+    finally:  # however it is left (a timeout, Ended, `until` raising), the CLI never outlives the call
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
         _running.discard(process)
     return process.returncode, out, err
 

@@ -610,37 +610,73 @@ def test_an_author_never_resets_an_existing_branch(lab):
     assert git("rev-parse", "taken", cwd=lab.source) == local
 
 
+REFUSED = "spells or collides with another ref"
+
+
 @pytest.mark.parametrize(
     ("args", "reason"),
     [
-        (("--branch", "main"), "--branch main is a base branch"),
-        (("--branch", "trunk"), "--branch trunk is a base branch"),
-        (("--base", "feature", "--branch", "feature"), "--branch feature is a base branch"),
-        (("--base", "feature", "--branch", "trunk"), "--branch trunk is a base branch"),
-        (("--branch", "MAIN"), "--branch MAIN is a base branch"),
-        (("--pr", "8"), "PR #8's branch trunk is a base branch"),
-        (("--branch", "@{-1}"), "--branch @{-1} is not taken as given"),
-        (("--branch", "@{-1}x"), "--branch @{-1}x is not taken as given"),
-        (("--base", "@{-1}"), "--base @{-1} is not taken as given"),
-        (("--branch", "origin/main"), "--branch origin/main spells another ref"),
-        (("--branch", "heads/main"), "--branch heads/main spells another ref"),
-        (("--branch", "ORIG_HEAD"), "--branch ORIG_HEAD spells another ref"),
-        (("--branch", "notes/commits"), "--branch notes/commits spells another ref"),
-        (("--branch", "v1.0"), "--branch v1.0 spells another ref"),
-        (("--branch", "team/upstream/main"), "--branch team/upstream/main spells another ref"),
-        (("--branch", ""), "'' is not a valid branch name"),
-        (("--base", ""), "'' is not a valid branch name"),
-        (("--branch", "CI_FIX"), None),
-        (("--pr", "9"), None),
+        # A base branch, in any case, whether --branch, --base or a PR names it.
+        pytest.param(("--branch", "main"), "--branch main is a base branch", id="base-origin-head"),
+        pytest.param(("--branch", "trunk"), "--branch trunk is a base branch", id="base-default"),
+        pytest.param(("--base", "feature", "--branch", "feature"), "is a base branch", id="base-option"),
+        pytest.param(("--base", "feature", "--branch", "trunk"), "is a base branch", id="base-default-too"),
+        pytest.param(("--branch", "MAIN"), "--branch MAIN is a base branch", id="base-any-case"),
+        pytest.param(("--pr", "8"), "PR #8's branch trunk is a base branch", id="base-pr-branch"),
+        # A name git rewrites, or an empty one.
+        pytest.param(("--branch", "@{-1}"), "--branch @{-1} is not taken as given", id="as-given"),
+        pytest.param(("--branch", "@{-1}x"), "--branch @{-1}x is not taken as given", id="as-given-inside"),
+        pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
+        pytest.param(("--branch", ""), "'' is not a valid branch name", id="empty"),
+        pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
+        # git's rule $GIT_DIR/<n>: a file there that git reads now, a root ref git writes, in any case and as
+        # another worktree's, and refs/<n>; never a file that holds no ref, nor an all-caps name no root ref.
+        pytest.param(("--branch", "logs/HEAD"), REFUSED, id="1-file-git-reads"),
+        pytest.param(("--branch", "ORIG_HEAD"), REFUSED, id="1-root-ref"),
+        pytest.param(("--branch", "orig_head"), REFUSED, id="1-root-ref-any-case"),
+        pytest.param(("--branch", "AUTO_MERGE"), REFUSED, id="1-root-ref-irregular"),
+        pytest.param(("--branch", "worktrees/lane_1/HEAD"), REFUSED, id="1-root-ref-of-a-worktree"),
+        pytest.param(("--branch", "refs/later"), REFUSED, id="1-ref"),
+        pytest.param(("--branch", "config"), None, id="1-file-without-a-ref"),
+        pytest.param(("--branch", "CI_FIX"), None, id="1-no-root-ref"),
+        pytest.param(("--pr", "9"), None, id="1-no-root-ref-pr-branch"),
+        # refs/<n>: a ref there is, in any case, and heads/<x> for the branch x git may make; never a ref's
+        # parent, nor a bare namespace word.
+        pytest.param(("--branch", "Notes/Commits"), REFUSED, id="2-ref"),
+        pytest.param(("--branch", "heads/later"), REFUSED, id="2-heads"),
+        pytest.param(("--branch", "notes"), None, id="2-parent-of-a-ref"),
+        pytest.param(("--branch", "refs"), None, id="2-word-refs"),
+        pytest.param(("--branch", "heads"), None, id="2-word-heads"),
+        # refs/tags/<n>: a tag there is, in any case, and tags/<x> for a tag x a fetch may bring; never a
+        # tag's prefix.
+        pytest.param(("--branch", "v1.0"), REFUSED, id="3-tag-in-another-case"),
+        pytest.param(("--branch", "tags/later"), REFUSED, id="3-tags"),
+        pytest.param(("--branch", "v1"), None, id="3-prefix-of-a-tag"),
+        pytest.param(("--branch", "tags"), None, id="3-word-tags"),
+        # refs/heads/<n>, the branch's own: never one git cannot make beside a branch there is.
+        pytest.param(("--branch", "Feature"), REFUSED, id="4-branch-in-another-case"),
+        pytest.param(("--branch", "feature/x"), REFUSED, id="4-under-a-branch"),
+        pytest.param(("--branch", "release"), REFUSED, id="4-over-a-branch"),
+        pytest.param(("--branch", "feature-x"), None, id="4-beside-a-branch"),
+        # refs/remotes/<n>: a remote's ref there is, in any case, and <remote>/<x> or remotes/<x> for what a
+        # fetch may bring; never a name that only starts like a remote.
+        pytest.param(("--branch", "Stale/Main"), REFUSED, id="5-remote-ref"),
+        pytest.param(("--branch", "remotes/later"), REFUSED, id="5-remotes"),
+        pytest.param(("--branch", "origin/later"), REFUSED, id="5-remote"),
+        pytest.param(("--branch", "team/upstream/later"), REFUSED, id="5-remote-with-a-slash"),
+        pytest.param(("--branch", "remotes"), None, id="5-word-remotes"),
+        pytest.param(("--branch", "origin-fix"), None, id="5-prefix-of-a-remote"),
+        pytest.param(("--branch", "team"), None, id="5-part-of-a-remote"),
+        # refs/remotes/<n>/HEAD: one there is, in any case, and a remote's name.
+        pytest.param(("--branch", "STALE"), REFUSED, id="6-remote-head"),
+        pytest.param(("--branch", "team/upstream"), REFUSED, id="6-remote"),
     ],
 )
-def test_an_author_never_works_on_a_base_branch(lab, args, reason):
-    # origin's default branch, the configured base and --base are each refused, in any case, whatever --base
-    # says and whether --branch or a PR names them, though no worktree holds them, origin has every commit and
-    # a local branch named origin/main makes the short name of origin's default ambiguous; so is a name git
-    # rewrites (@{-1} is main here, @{-1}x mainx) or an empty one, --base included, and a branch that spells
-    # another ref (refs/<name>, a tag, a remote's, a root ref of git's): the start writes nothing. An all-caps
-    # name that is no root ref (CI_FIX, PR #9's HOTFIX) starts.
+def test_a_lane_branch_starts_iff_git_reads_its_name_as_that_branch_alone(lab, args, reason):
+    # One invariant, whether --branch or a PR names the branch: a start refuses a base branch, a name git
+    # rewrites, and a name that git's rev-parse rules (gitrevisions(7)) read as another ref, now or once git
+    # writes the refs it writes on its own, in any case, as a case-insensitive filesystem would, or that
+    # collides with a branch there is; a refused start writes nothing. Every other name starts.
     trunk = git("commit-tree", "main^{tree}", "-p", "main", "-m", "trunk", cwd=lab.seed)
     git("push", "--quiet", "origin", f"{trunk}:refs/heads/trunk", cwd=lab.seed)
     git("update-ref", "refs/pull/8/head", trunk, cwd=lab.origin)
@@ -662,9 +698,12 @@ def test_an_author_never_works_on_a_base_branch(lab, args, reason):
         "pull/8/head:refs/remotes/origin/pr/8",
         cwd=lab.source,
     )
-    git("branch", "origin/main", cwd=lab.source)
+    git("branch", "origin/main", cwd=lab.source)  # makes origin's default ambiguous as a short name
+    git("branch", "release/1", cwd=lab.source)
     git("update-ref", "refs/notes/commits", "main", cwd=lab.source)
-    git("tag", "v1.0", cwd=lab.source)
+    git("tag", "V1.0", cwd=lab.source)
+    git("update-ref", "refs/remotes/stale/main", "main", cwd=lab.source)  # a remote since removed
+    git("symbolic-ref", "refs/remotes/stale/HEAD", "refs/remotes/stale/main", cwd=lab.source)
     git("remote", "add", "team/upstream", str(lab.origin), cwd=lab.source)
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", "author", *args)

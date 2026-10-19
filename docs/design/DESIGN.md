@@ -244,7 +244,8 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
-  an author with `--pr N` (a fix round) checks out that PR's head branch, so it pushes to the same PR
+  any other lane with `--pr N` (an author's fix round, an accept, an investigate) checks out that PR's head
+  branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
   worktree). `--resume <lane>` resumes a fix round whose author stopped with unpushed commits (a paused
   round): under that lane's lock, and from this host's launch record of it (never a local branch alone), it
@@ -259,13 +260,16 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   lane holds, has, so a plain `lane retire` of it removes its worktree once its commits are on the branch,
   and `watch lanes` no longer counts them as its own. The branch is the one on `origin` whose tip is
   `refs/pull/N/head` (steward reads no GitHub API for it); it is fetched, and a local branch of that name is
-  fast-forwarded to it, or the start refuses when the local branch has commits `origin` lacks. Any other
-  author fetches the remote's default branch (or
+  fast-forwarded to it, or the start refuses when the local branch has commits `origin` lacks. A lane
+  without `--pr` fetches the remote's default branch (or
   `--base`) and puts the worktree on a new `<branch>` (`--branch`, default `steward/<lane id>`) at the
   fetched SHA, never at the local checkout's branch, which may be stale or on another branch. An existing
   `<branch>` is reused, fast-forwarded as a PR branch is, only while no worktree holds it and `origin/<base>`
   has all its commits (an earlier lane kept it, holding nothing new); one holding other commits refuses the
-  start. An existing branch moves only by compare-and-swap from the tip the start checked, and an absent one
+  start. Before the lane id, the start refuses a lane's branch (a PR's too) or base that git does not take as
+  given, a branch that is a base in any case, and one that git's rev-parse rules read as another ref, now or once
+  git writes the refs it writes on its own, in any case, or that collides with a branch. An existing branch
+  moves only by compare-and-swap from the tip the start checked, and an absent one
   is made by the checkout with `-b`, which git refuses once it exists, so neither backend ever resets a
   branch. Only the checkout differs: plain runs `git worktree add`, and Orca, whose worktree already exists,
   runs `git checkout` inside it, so the lane never stays on Orca's own branch and base. Then the repo's

@@ -1011,17 +1011,72 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+UNPUSHED_IN_LIB = "commits or stashes not pushed in submodule lib"
+
+
 @pytest.mark.parametrize(
-    ("checked_out", "edited", "named"),
+    ("work", "named", "discard"),
     [
-        (True, "lib/lib.txt", "lib"),
-        (True, "lib/inner/inner.txt", "lib/inner"),
-        (False, "lib/notes.txt", "lib"),
+        ("echo edit > lib/lib.txt", "uncommitted changes in submodule lib", "git -C lib checkout lib.txt"),
+        ("echo edit > lib/inner/inner.txt", "changes in submodule lib/inner", "git -C lib/inner checkout ."),
+        ("echo edit > lib/notes.txt", "uncommitted changes in submodule lib", "rm lib/notes.txt"),  # no git
+        ("echo edit > lib/lib.txt; git -C lib stash -q", UNPUSHED_IN_LIB, "git -C lib stash drop -q"),
+        (
+            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
+            UNPUSHED_IN_LIB,
+            'rm -r "$(git rev-parse --git-dir)/modules/lib"',
+        ),
+        (
+            "cd lib; git switch -qc side; git commit -qm side --allow-empty; git switch -q --detach -",
+            UNPUSHED_IN_LIB,
+            "git -C lib branch -qD side",
+        ),
+        (
+            "git -C lib commit -qm next --allow-empty; git commit -qam next; git push -q origin HEAD",
+            UNPUSHED_IN_LIB,
+            "git -C lib push -q origin HEAD:refs/heads/next",
+        ),
+        (
+            "echo edit > lib/lib.txt; git -C lib add .; echo lib > lib/lib.txt",
+            "changes in submodule lib",
+            "git -C lib reset -q",
+        ),
+        (
+            "git config --global status.showUntrackedFiles no; touch new.txt lib/new.txt",
+            "uncommitted changes, uncommitted changes in submodule lib",
+            "rm new.txt lib/new.txt",
+        ),
+        ("chmod 000 lib/inner", "submodule lib/inner, which cannot be checked", "chmod 755 lib/inner"),
+        (
+            'chmod 000 "$(git rev-parse --git-dir)/modules/lib/refs"',
+            "submodule lib, which cannot be checked",
+            'chmod 755 "$(git rev-parse --git-dir)/modules/lib/refs"',
+        ),
+        (
+            "git update-index --cacheinfo 160000,1111111111111111111111111111111111111111,lib",
+            "uncommitted changes",
+            "git reset -q lib",
+        ),
+    ],
+    ids=[
+        "edit",
+        "nested edit",
+        "never checked out",
+        "stash",
+        "stash, then deinit",
+        "branch commit then switched back",
+        "recorded commit pushed nowhere",
+        "staged then reverted",
+        "untracked while status hides them",
+        "unreadable checkout",
+        "unreadable git directory",
+        "recorded commit missing",
     ],
 )
-def test_retire_keeps_a_worktree_whose_submodule_holds_uncommitted_changes(lab, checked_out, edited, named):
-    # Retire removes the submodules with the tree, so an owner's edit in one is work, nested or never
-    # checked out; a submodule as its commit left it, ignored files aside, is not.
+def test_retire_keeps_a_worktree_whose_submodule_holds_work(lab, work, named, discard):
+    # Retire removes a submodule's files and its git directory with the tree, so what either holds and no
+    # remote has is work; a submodule it cannot check counts as holding some. One as its recorded commit left
+    # it, ignored files aside, holds none.
     allow = ("-c", "protocol.file.allow=always")
     for name, sub in [("inner", None), ("lib", "inner")]:
         repo = lab.tmp / name
@@ -1036,20 +1091,26 @@ def test_retire_keeps_a_worktree_whose_submodule_holds_uncommitted_changes(lab, 
     git(*allow, "submodule", "add", "--quiet", str(lab.tmp / "lib"), "lib", cwd=lab.seed)
     git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
-    if checked_out:
+    if "notes.txt" not in work:  # else never checked out
         lab.set_behaviour(
             "git -c protocol.file.allow=always submodule update --quiet --init --recursive && "
             "mkdir lib/build lib/inner/build && touch lib/build/out lib/inner/build/out"
         )
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    path = Path(worktree_of(lab, lane), edited)
-    original = path.read_text() if checked_out else None
-    path.write_text("the owner's edit\n")
+    worktree, launch = worktree_of(lab, lane), lanes.owned(lab.root, lane, os.environ)
+    as_left = lanecmd._as_left(
+        launch
+    )  # a refused start's tree, which retire removes unchecked while it matches
+    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True)
+    assert lanecmd._as_left(launch) != as_left
 
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and f"(uncommitted changes in submodule {named})" in kept.stderr
-    path.write_text(original) if original else path.unlink()
+    try:
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and "holds work (" in kept.stderr and named in kept.stderr, kept.stderr
+        assert "lane.stopped" in lab.kinds(lane)
+    finally:  # an unreadable directory left behind would fail pytest's cleanup
+        subprocess.run(["sh", "-ec", discard], cwd=worktree)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
 

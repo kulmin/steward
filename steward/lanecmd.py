@@ -670,8 +670,8 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                             "discard it yourself, then retire the lane"
                         )
                     head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-                except Refused as error:
-                    reasons.append(str(error))
+                except Exception as error:  # whatever it was, a refusal, so the stop below is still recorded
+                    reasons.append(str(error) or repr(error))
         if not reasons:
             reasons = [f"could not remove {what}" for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
@@ -721,8 +721,9 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
 def _as_left(launch: dict) -> str | None:
     """The lane's tree as it is, for `lane retire` to tell it from what a refused start's removal left
     (`left_as`): its HEAD, its index and submodules' commits as `git status` shows them, and every entry's
-    path, mode and content, ignored or not, so any change since tells, whatever the clock. None for a tree
-    without its git link, or one the owner cannot read in full, which retire then checks in full."""
+    path, mode and content, ignored or not, in the tree and in its submodules' git directories (`modules`),
+    which go with it, so any change since tells, whatever the clock. None for a tree without its git link, or
+    one the owner cannot read in full, which retire then checks in full."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
     if not dispatch.whole(worktree, gitdir):
         return None
@@ -731,19 +732,20 @@ def _as_left(launch: dict) -> str | None:
         raise error
 
     try:
-        found = []
-        for directory, dirs, files in os.walk(worktree, onerror=unreadable):
-            for name in dirs + files:
-                path = Path(directory, name)
-                entry = path.lstat()
-                if stat.S_ISREG(entry.st_mode):
-                    with path.open("rb") as file:
-                        content = hashlib.file_digest(file, "sha256").hexdigest()
-                else:
-                    content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
-                found.append(repr((str(path.relative_to(worktree)), entry.st_mode, content)))
+        found, modules = [], gitdir / "modules"
+        for top in (worktree, modules) if modules.exists() else (worktree,):
+            for directory, dirs, files in os.walk(top, onerror=unreadable):
+                for name in dirs + files:
+                    path = Path(directory, name)
+                    entry = path.lstat()
+                    if stat.S_ISREG(entry.st_mode):
+                        with path.open("rb") as file:
+                            content = hashlib.file_digest(file, "sha256").hexdigest()
+                    else:
+                        content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
+                    found.append(repr((str(path), entry.st_mode, content)))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-        status = dispatch.lane_git(gitdir, worktree, "status", "--porcelain=v2", "--ignore-submodules=dirty")
+        status = dispatch.lane_git(gitdir, worktree, *dispatch.STATUS, "--porcelain=v2")
     except (Refused, OSError):
         return None
     return hashlib.sha256("\n".join([head, status, *sorted(found)]).encode()).hexdigest()

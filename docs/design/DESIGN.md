@@ -353,10 +353,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not.
   Work is what steward did not leave there: a refused start whose removal left its tree whole records that
   tree's HEAD, its index and submodules' commits as `git status` shows them, and every entry's path, mode and
-  content, ignored or not (`left_as`), and a tree that still matches holds only its checkout and what its
-  setup wrote, so retire removes it unchecked; anything added, changed, deleted, staged or committed there
-  since is checked, by the one rule every tree has: uncommitted changes in it or its submodules, ignored files aside, and commits no
-  remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`). Nothing forces past those checks: the only
+  content, ignored or not, in the tree and in its submodules' git directories (`left_as`), and a tree that
+  still matches holds only its checkout and what its setup wrote, so retire removes it unchecked; anything
+  added, changed, deleted, staged or committed there since is checked, by the one rule every tree has:
+  uncommitted changes, new files counted whatever `status.showUntrackedFiles` says and ignored ones aside, and
+  commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`), in the
+  tree and in each submodule, whose git directory goes with it. Nothing forces past those checks: the only
   way to remove a tree that holds work is the owner's own, to commit and push that work or discard it, then
   retire the lane, as the refusal says. The backend sets `launched` on the launch
   record, under the lane's lock, just
@@ -393,11 +395,11 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   repo's own, never what the worktree's `.git` pointer or its `commondir` name, which a lane may flip at any
   moment. It refuses a repo whose worktrees read their own config (`extensions.worktreeConfig`), which the
   lane's git directory holds; it never runs a submodule's own git, which reads the config and hooks a lane
-  wrote in the submodule's git directory, but checks each submodule checked out there, nested ones too, from a
-  scratch git directory of its own that borrows only the submodule's objects, against the commit the tree
-  records (one holding files but no git counts as changed); and fsmonitor and hooks are off. A submodule's
-  commits count only through the tree: a HEAD off its recorded commit is a change, and a commit recording it
-  is unpushed until pushed.
+  wrote in the submodule's git directory, but checks each submodule, nested ones and ones no longer checked
+  out too, from a scratch git directory of its own that reads the submodule's objects, HEAD, refs, stash and
+  index as data: changes in its files or its index, and commits its HEAD, branches or stash reach that none of
+  its remotes has, count as work (one holding files but no git counts as changed, and one that cannot be read
+  so counts as holding work); and fsmonitor and hooks are off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

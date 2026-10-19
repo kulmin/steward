@@ -13,7 +13,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, cli, clock, dispatch, lanes, orca, watch
+from steward import blobs, cli, dispatch, lanes, orca, watch
 from steward.orcabackend import OrcaBackend
 
 
@@ -95,14 +95,12 @@ def test_an_orca_lane_round_trip(lab):
     mailbox = json.loads((lab.orca / "state.json").read_text())["messages"].values()
     assert all(entry["read"] for entry in mailbox if entry["to_handle"] == f"dispatch:{dispatch_id}")
 
-    # Orca made the worktree first and the worker was dispatched into it, on steward's branch, not Orca's.
-    order = commands(lab)
-    assert order.index("worktree create") < order.index("orchestration worker-start")
+    # Steward made the worktree under the root, as the plain backend does, and dispatched the worker into it.
     worktree = data_of(lab, lane, "lane.started")["worktree"]
+    assert worktree == str(dispatch.worktrees_dir(lab.root) / lane)
     start = next(call["argv"] for call in orca_calls(lab) if "worker-start" in call["argv"])
     assert flag(start, "--worktree") == f"path:{worktree}"
     assert git("branch", "--show-current", cwd=worktree) == f"steward/{lane.lower()}"
-    assert git("branch", "--list", f"orca/{lane.lower()}", cwd=lab.source) == ""
 
     # Every lane message carries both ids and goes out as the worker's terminal.
     terminal = dispatched["terminal"]
@@ -197,29 +195,30 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
 
 
 def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
-    # worker-start has not returned yet: the lane's launch record and lane.started are written, its dispatch
-    # is not.
+    # The start has not recorded its dispatch yet, however long ago it began (Orca's rescan and the agent's
+    # readiness have no bound steward sets): the lane's launch record and lane.started are written, its
+    # dispatch is not, and the start holds the lane's lock.
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
-    launch = {"backend": "orca", "started_at": clock.iso(clock.now(os.environ))}
     lanes.state_dir(lab.root).mkdir(parents=True)
-    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps({"backend": "orca"}))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
     raw("orchestration", "send", *elsewhere)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
-    held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
-    assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
-    assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
-    assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
+    with lanes.locked(lab.root, lane, os.environ):
+        held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+        assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
+        assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
+        assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
 
-    # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
-    dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
-    lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
-    assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
-    lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
+        # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
+        dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+        lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
+        assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
+        lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
     assert drained[:3] == held  # the replayed message is not logged again
     assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", drained[3]) and drained[4:] == [
@@ -319,10 +318,11 @@ def worker_running(lab):
 
 
 @pytest.mark.parametrize("failure", ["setup", "worker-start", "malformed"])
-def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkeypatch, failure):
+def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failure):
     lab.set_behaviour("exec sleep 60")
     if failure == "setup":
         lab.configure(setup="exit 4")
+        monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")  # Orca never found the worktree, so git removes it
     elif failure == "worker-start":  # as recorded: Orca's own readiness wait timed out, and it says so
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
     else:
@@ -339,7 +339,7 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
     assert again.returncode == 0 and "already retired" in again.stdout
     assert lab.kinds(lane).count("lane.retired") == 1
     order = commands(lab)
-    assert "worktree rm" in order and order.index("worktree create") < order.index("worktree rm")
+    assert "worktree rm" in order
     if failure == "setup":
         assert "orchestration task-create" not in order and "orchestration worker-start" not in order
     else:  # no usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes
@@ -353,9 +353,8 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
         assert not worker_running(lab)
         update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
         assert flag(update, "--status") == "failed"
-    assert not list((lab.orca / "workspaces").iterdir())
-    branches = git("branch", "--list", "steward/fix-it", f"orca/{lane.lower()}", cwd=lab.source)
-    assert branches == "steward/fix-it"
+    assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
@@ -366,7 +365,7 @@ def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(l
     write_script(fake_bin / "orca-ide", f"{refuses}\n{ORCA_FAKES['stateful']}")
     result = lab.start("--kind", "investigate")
     assert result.returncode == 1 and "Orca" in result.stderr
-    assert lab.events() == [] and "worktree create" not in commands(lab) and not ran.exists()
+    assert lab.events() == [] and not dispatch.worktrees_dir(lab.root).exists() and not ran.exists()
 
 
 def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
@@ -393,7 +392,7 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
         for started in [pool.submit(start) for _ in range(2)]:
             started.result()
     order = commands(lab)
-    assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
+    assert order.count("repo add") == order.count("repo set") == order.count("orchestration run-create") == 1
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
 
 
@@ -422,24 +421,119 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    if removal == "retire":  # the tree Orca kept whole is checked again, so work added since is kept
+        (worktree / "notes").write_text("the owner's\n")
+        again = steward("lane", "retire", lane, cwd=lab.root)
+        assert again.returncode == 1 and "uncommitted changes" in again.stderr and worktree.is_dir()
+        (worktree / "notes").unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
-    branches = git("branch", "--list", "steward/fix-it", f"orca/{lane.lower()}", cwd=lab.source)
-    assert branches == "steward/fix-it"
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
     lab.configure()
     lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
+def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):
+    # A killed agent's interrupted `git add` leaves a stale index.lock, so git cannot detach the worktree from
+    # its branch, which Orca's `worktree rm` would then delete, as it is merged. The retire leaves the tree
+    # and names it, as a dirty one, and once the lock is gone a `lane retire` removes it.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+    launch = lanes.owned(lab.root, lane, os.environ)
+    worktree, stale = Path(launch["worktree"]), Path(launch["gitdir"]) / "index.lock"
+    stale.touch()
+    result = steward("lane", "retire", lane, cwd=lab.root)
+    assert result.returncode == 1 and f"worktree {worktree}, which git could not detach" in result.stderr
+    assert "worktree rm" not in commands(lab) and lab.status(lane) == "stopped" and worktree.is_dir()
+
+    stale.unlink()
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not worktree.exists()
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+@pytest.mark.parametrize("record", ["gitdir", "no gitdir", "launched"])
+def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once_cleared(
+    lab, monkeypatch, record
+):
+    # Setup made a directory nothing may delete in, as a root-owned build does, so the refused start's
+    # removal leaves the tree without its `.git` and its git directory. A retire runs no git there, which
+    # would find the project root's repository, and once the owner clears the directory a retire removes it,
+    # whether the launch record names the tree's git directory or, as a start cut off then had it, none.
+    # A launched lane's retire found it clean and pushed, and its removal took the git directory but left
+    # `.git` (the tree's own top level is read-only too, whatever order git deletes in): a later retire
+    # checks it no more, as git no longer can.
+    made = "mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d"
+    on = git("symbolic-ref", "HEAD", cwd=lab.root)
+    if record == "launched":
+        lab.configure(setup=f"{made} && chmod 555 .")
+        with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("ro/\n")  # as a repo ignores its setup's output
+        lab.set_behaviour("exec sleep 60")
+        lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+        launch = lanes.owned(lab.root, lane, os.environ)
+        worktree = Path(launch["worktree"])
+        result = steward("lane", "retire", lane, cwd=lab.root)
+        assert result.returncode == 1 and f"worktree {worktree}, which Orca keeps" in result.stderr
+        assert (worktree / ".git").exists() and not Path(launch["gitdir"]).exists()
+    else:
+        lab.configure(setup=f"{made} && exit 4")
+        monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")
+        result = lab.start("--kind", "author", "--branch", "steward/fix-it")
+        lane = lab.events()[0]["subject"].removeprefix("lane:")
+        worktree = dispatch.worktrees_dir(lab.root) / lane
+        assert (
+            result.returncode == 1 and f"left for `steward lane retire {lane}`: the worktree" in result.stderr
+        )
+        if record == "no gitdir":
+            lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 1 and f"could not remove the worktree {worktree}" in retired.stderr
+    assert git("symbolic-ref", "HEAD", cwd=lab.root) == on
+
+    for cleared in (worktree, worktree / "ro" / "d"):
+        cleared.chmod(0o755)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
+
+
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):
     # Its launch record names no dispatch, and never will: a message of a dispatch no lane owns is logged at
-    # once, not held for a lane that may still be in `worker-start`.
+    # once, not held for a lane that may still be in `worker-start`. Nor is it held for a start interrupted
+    # in `prepare` or `setup` (Ctrl-C, SIGKILL), whose record has no lane lock beside it.
     lab.configure(setup="exit 4")
     assert lab.start("--kind", "investigate").returncode == 1
+    (lanes.state_dir(lab.root) / "lane_interrupted.launch.json").write_text(json.dumps({"backend": "orca"}))
     send = ["orchestration", "send", "--type", "status", "--subject", "aside", "--dispatch-id", "ctx_other"]
     subprocess.run(["orca-ide", *send, "--task-id", "task_other", "--json"], check=True, capture_output=True)
     OrcaBackend(lab.root, os.environ).inbox(0, lambda: False)
     (logged,) = [event["data"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged["subject"] == "aside"
+
+
+def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_the_lanes(lab, monkeypatch):
+    # The inbox found no lane for the message, then the start recorded its dispatch and released its lock
+    # before the inbox probed it: the message is the lane's, not an `inbox.message`.
+    lane, held, ended = "lane_starting", lanes.held, []
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps({"backend": "orca"}))
+    lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
+
+    def start_ended_first(root, lane, environ):
+        if not ended:
+            dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+            lanes.update_record(root, lane, environ, **dispatched)  # as `start` does, before its event
+            lanes.append(root, lane, "lane.dispatched", dispatched, environ, by=lanes.actor(lane))
+            ended.append(lane)
+        return held(root, lane, environ)
+
+    monkeypatch.setattr(lanes, "held", start_ended_first)
+    ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
+    OrcaBackend(lab.root, os.environ).inbox(0, lambda: False)
+    assert ended and "inbox.message" not in [event["kind"] for event in lab.events()]
+    assert data_of(lab, lane, "lane.escalation")["body"] == "early"
 
 
 @pytest.mark.parametrize("second", ["start", "retire"])
@@ -636,14 +730,24 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
-def test_a_lane_start_registers_a_clone_orca_lacks_once_and_makes_the_worktree_from_it(lab):
-    # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet.
+def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_orca_found_the_tree(
+    lab, monkeypatch
+):
+    # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet. Orca
+    # hides a repo's worktrees it did not make until the repo shows them, and finds a new one only when it
+    # rescans, refusing `worker-start` on it until then. A clone Orca has keeps the owner's setting, even
+    # `hide`.
+    monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "1.5")
     lab.started("--kind", "investigate")
+    raw("repo", "set", "--repo", f"path:{lab.source}", "--external-worktree-visibility", "hide")
     lab.started("--kind", "investigate")
     argvs = [call["argv"] for call in orca_calls(lab)]
     assert [flag(argv, "--path") for argv in argvs if argv[:2] == ["repo", "add"]] == [str(lab.source)]
-    created = [flag(argv, "--repo") for argv in argvs if argv[:2] == ["worktree", "create"]]
-    assert created == [f"path:{lab.source}"] * 2
+    shown = [argv for argv in argvs if argv[:2] == ["repo", "set"]]
+    assert [(flag(argv, "--repo"), flag(argv, "--external-worktree-visibility")) for argv in shown] == [
+        (f"path:{lab.source}", "show"),
+        (f"path:{lab.source}", "hide"),
+    ]
 
 
 def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, monkeypatch):

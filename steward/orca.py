@@ -16,6 +16,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,8 @@ ASK_TIMEOUT_MS = 100  # the first `ask` returns its message id at once, timed ou
 # Seconds an `ask` may take beyond its own timeout: the CLI's start and the round trip, never the general
 # timeout, so a hanging Orca cannot hold the ask id past the agent's tool timeout.
 ASK_MARGIN = 10.0
+SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
+NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 
 
 class OrcaError(Exception):
@@ -273,45 +276,49 @@ def _alone(root: Path) -> Iterator[None]:
 # Repos.
 
 
-def ensure_repo(environ: Mapping[str, str], root: Path, path: Path) -> bool:
+def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: bool = False) -> str:
     """Register the git repository at `path`, the project root or one of its clones, as an Orca repo unless
-    Orca has it already; True when this call added it. Only `path` is ever added, so no other Orca repo or
-    project changes."""
+    Orca has it already. Orca hides a repo's worktrees it did not make, so a clone this call adds is set to
+    show them, and the lane worktrees steward makes under the root appear under it; a clone Orca had keeps
+    the owner's setting unless `show`, which only `steward init`, the owner's setup step, passes. Returns
+    `added`; for a clone Orca had, `shown` when this call set it to show, `hidden` while it hides; else `ok`.
+    Only `path` is ever added or set, so no other Orca repo or project changes."""
     verb = "repo list"
     with _alone(root):
         rows = _get(call(environ, "repo", "list"), "repos", list, verb)
-        if any(
-            Path(_get(row, "path", str, f"{verb}: repos[{index}]")) == path for index, row in enumerate(rows)
-        ):
-            return False
-        call(environ, "repo", "add", "--path", str(path))
-    return True
+        paths = [Path(_get(row, "path", str, f"{verb}: repos[{index}]")) for index, row in enumerate(rows)]
+        added = path not in paths
+        if added:
+            row = _get(call(environ, "repo", "add", "--path", str(path)), "repo", dict, "repo add")
+        else:
+            row = rows[paths.index(path)]
+        if path == root or row.get("externalWorktreeVisibility") == "show":
+            return "added" if added else "ok"
+        if not (added or show):
+            return "hidden"
+        call(environ, "repo", "set", "--repo", f"path:{path}", "--external-worktree-visibility", "show")
+    return "added" if added else "shown"
 
 
-# Worktrees.
+# Worktrees: steward makes each with git under the root, and Orca discovers it.
 
 
-@dataclass(frozen=True)
-class Worktree:
-    path: Path
-    branch: str | None  # Orca's own branch for it, `refs/heads/…`
-    head: str | None
-
-
-def create_worktree(environ: Mapping[str, str], source: Path, name: str) -> Worktree:
-    """A new Orca-managed worktree of the Orca repo at the clone `source`, with no agent and no setup (steward
-    runs both)."""
-    verb = "worktree create"
-    args = ["worktree", "create", "--repo", f"path:{source}", "--name", name, "--setup", "skip"]
-    result = call(environ, *args)
-    return Worktree(
-        Path(_get(result, "worktree.path", str, verb)),
-        _get(result, "worktree.branch", str, verb, optional=True),
-        _get(result, "worktree.head", str, verb, optional=True),
-    )
+def await_worktree(environ: Mapping[str, str], path: Path) -> None:
+    """Wait until Orca has discovered the worktree at `path`, which `worker-start` refuses until then: Orca
+    rescans a repo's worktrees once its scan is SCAN_TTL old (orca-ide 1.4.223)."""
+    deadline = time.monotonic() + SCAN_TTL + REACH_TIMEOUT
+    while True:
+        try:
+            call(environ, "worktree", "show", "--worktree", f"path:{path}")
+            return
+        except OrcaError as error:
+            if error.code != NOT_FOUND or time.monotonic() > deadline:
+                raise
+        time.sleep(1.0)
 
 
 def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
+    """Remove the worktree from Orca and git; OrcaError with code NOT_FOUND when Orca has no record of it."""
     call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
 
 

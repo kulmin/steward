@@ -173,12 +173,15 @@ def _missing_worktrees(root: Path, environ: dict[str, str]) -> list[str]:
 
 def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]:
     """Whether Orca has the repository at `path`, the root as the coordinator's project or a clone as a
-    lane-source repo; a missing one is registered here, as `init` does (decision 22)."""
+    lane-source repo; a missing one is registered here, as `init` does (decision 22). A clone Orca had keeps
+    its setting: doctor only names one that hides the lane worktrees."""
     try:
-        added = orca.ensure_repo(environ, root, path)
+        outcome = orca.ensure_repo(environ, root, path)
     except orca.OrcaError as error:
         return "WARN", f"{error}; {fix}"
-    return "OK", f"{path}, registered now" if added else str(path)
+    if outcome == "hidden":
+        return "WARN", f"{path} hides its lane worktrees in Orca; `steward init {root}` shows them"
+    return "OK", f"{path}, registered now" if outcome == "added" else str(path)
 
 
 def _orca_run(environ: dict[str, str]) -> tuple[str, str]:

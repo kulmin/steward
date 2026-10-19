@@ -1,0 +1,31 @@
+{
+  "id": "022dbce5-e221-42a8-b6e1-534334786a14",
+  "ok": true,
+  "result": {
+    "repo": {
+      "id": "095a8ff6-421a-439c-9496-2e34c3616d9e",
+      "path": "/Projects/project/src/app",
+      "displayName": "src",
+      "badgeColor": "#737373",
+      "addedAt": 1792417322425,
+      "kind": "git",
+      "externalWorktreeVisibilityLegacy": false,
+      "externalWorktreeVisibility": "show",
+      "upstream": null,
+      "gitRemoteIdentity": null,
+      "gitUsername": "",
+      "hookSettings": {
+        "mode": "auto",
+        "setupRunPolicy": "run-by-default",
+        "setupAgentStartupPolicy": "start-immediately",
+        "scripts": {
+          "setup": "",
+          "archive": ""
+        }
+      }
+    }
+  },
+  "_meta": {
+    "runtimeId": "2871f0b5-e449-4c6a-b6b5-3d253a386b75"
+  }
+}

@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 import select
-import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -624,7 +623,8 @@ def tmux_gone(lab, monkeypatch):
 def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkeypatch, removal):
     # Its setup left a directory nothing may delete in, as a read-only module cache: neither a start refused
     # after lane.started (tmux cannot run) nor a `lane retire` retires the lane while that worktree stays,
-    # and the branch it kept serves a second lane, whatever the first one's later retire does.
+    # and the branch it kept serves a second lane, whatever the first one's later retire does. The removal
+    # took the tree's git link, so once the owner frees the cache, a retire removes the rest unchecked.
     lab.configure(backend="plain", setup="mkdir cache && touch cache/module && chmod 555 cache")
     with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("cache/\n")  # as a repo ignores its setup's output
@@ -647,11 +647,20 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     lab.configure(backend="plain")
     second = worktree_of(lab, lab.started("--kind", "investigate", "--branch", "steward/fix-it"))
     (worktree / "cache").chmod(0o755)
-    shutil.rmtree(worktree)  # the owner removes what is left
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert lab.status(lane) == "retired"
+    assert lab.status(lane) == "retired" and not worktree.exists()
     assert git("branch", "--show-current", cwd=second) == "steward/fix-it"
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
+
+
+def test_steward_git_never_reaches_a_repository_above_the_directory_it_names(tmp_path):
+    # A lane's tree a removal left without its `.git` lies inside the project root's repository: git run
+    # there refuses, rather than act on the root's.
+    git("init", "--quiet", cwd=tmp_path)
+    tree = dispatch.worktrees_dir(tmp_path) / "lane"
+    tree.mkdir(parents=True)
+    with pytest.raises(dispatch.Refused, match="not a git repository"):
+        dispatch.git("checkout", "--quiet", "--detach", cwd=tree)
 
 
 def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(

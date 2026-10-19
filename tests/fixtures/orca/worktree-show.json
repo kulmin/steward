@@ -1,0 +1,56 @@
+{
+  "id": "dab4c97d-e0ae-4d0e-b040-50e418191f3d",
+  "ok": true,
+  "result": {
+    "worktree": {
+      "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+      "identity": {
+        "key": "wt2:local:a61e8a1c-09a2-4bec-bb91-f40cedb56595",
+        "executionHostId": "local",
+        "instanceId": "a61e8a1c-09a2-4bec-bb91-f40cedb56595"
+      },
+      "instanceId": "a61e8a1c-09a2-4bec-bb91-f40cedb56595",
+      "repoId": "095a8ff6-421a-439c-9496-2e34c3616d9e",
+      "hostId": "local",
+      "path": "/Projects/project/local/worktrees/lane_01X",
+      "head": "cd051e46c0d5044017d772206f0961cee8f7fc35",
+      "branch": "refs/heads/steward/lane_01x",
+      "isBare": false,
+      "isMainWorktree": false,
+      "displayName": "steward/lane_01x",
+      "displayNameMode": "automatic",
+      "comment": "",
+      "linkedIssue": null,
+      "linkedPR": null,
+      "linkedLinearIssue": null,
+      "linkedLinearIssueWorkspaceId": null,
+      "linkedLinearIssueOrganizationUrlKey": null,
+      "linkedGitLabMR": null,
+      "linkedGitLabIssue": null,
+      "linkedBitbucketPR": null,
+      "linkedAzureDevOpsPR": null,
+      "linkedGiteaPR": null,
+      "linkedWorkItem": null,
+      "linkedTaskSourceContext": null,
+      "isArchived": false,
+      "isUnread": false,
+      "isPinned": false,
+      "sortOrder": 1792417322656,
+      "lastActivityAt": 0,
+      "workspaceStatus": "in-progress",
+      "parentWorktreeId": null,
+      "childWorktreeIds": [],
+      "lineage": null,
+      "git": {
+        "path": "/Projects/project/local/worktrees/lane_01X",
+        "head": "cd051e46c0d5044017d772206f0961cee8f7fc35",
+        "branch": "refs/heads/steward/lane_01x",
+        "isBare": false,
+        "isMainWorktree": false
+      }
+    }
+  },
+  "_meta": {
+    "runtimeId": "2871f0b5-e449-4c6a-b6b5-3d253a386b75"
+  }
+}

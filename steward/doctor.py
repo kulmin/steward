@@ -162,12 +162,17 @@ def _local(root: Path) -> tuple[str, str]:
 
 def _missing_worktrees(root: Path, environ: dict[str, str]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
-    lane escalates. The launch record names the worktree, as for every owner-side action."""
+    lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
+    launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
+    making it, and has no work there to lose."""
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
         for lane, launch in lanes.records(root, environ).items()
-        if launch.get("worktree") and not launch.get("retired") and not Path(launch["worktree"]).exists()
+        if launch.get("worktree")
+        and launch.get("launched", True)
+        and not launch.get("retired")
+        and not Path(launch["worktree"]).exists()
     ]
 
 

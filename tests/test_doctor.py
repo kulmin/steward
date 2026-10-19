@@ -197,6 +197,9 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         lanes.write_record(
             project, lane, os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
         )
+    # A plain start records its worktree before `git worktree add` makes it, and has launched no agent yet.
+    record = {"backend": "plain", "kind": "author", "worktree": str(tmp_path / "starting"), "launched": False}
+    lanes.write_record(project, "lane_01S", os.environ, record)
     ok, found = checks("lane.worktree")
     assert not ok and found == [
         (

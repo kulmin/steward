@@ -138,13 +138,24 @@ READS = [["now"], ["lane", "list"], ["lane", "show", "lane_01X"], ["expect", "li
 @pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
-    # root, and an Orca worker names the project from outside its root: none may write to the project, and
-    # each may read it. The timeout bounds a watcher that is let through.
+    # root, an Orca worker names the project from outside its root, and a plain lane's command without
+    # STEWARD_LANE finds the root above its worktree: none may write to the project, and each may read it.
+    # The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     caches = cache.path(lab.root).parent  # host-local and derived, so a read may refresh them
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
     lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
+    worktree.mkdir(parents=True)
+    lanes.append(
+        lab.root,
+        "lane_01W",
+        "lane.started",
+        {"kind": "author", "worktree": str(worktree)},
+        os.environ,
+        by="root",
+    )
 
     def tree():
         return {
@@ -157,6 +168,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
+        (worktree, [], {}),
     ]:
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:

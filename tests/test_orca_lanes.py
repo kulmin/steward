@@ -376,10 +376,11 @@ def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
     assert order.index("orchestration run-create") < order.index("orchestration task-create")
 
 
-def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch):
+def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch, isolated_env):
     # Each start checks Orca before it creates: were the two checks not one after the other, both would see
     # nothing, Orca would add the clone twice, and the second `run-create` would rebind the coordinator,
-    # stranding the first lane's messages in a Run the coordinator no longer reads.
+    # stranding the first lane's messages in a Run the coordinator no longer reads. The lock that orders them
+    # is the project's, under its root (#59).
     monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
 
     def start():  # what a `lane start` creates in Orca, in its order
@@ -391,6 +392,7 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
             started.result()
     order = commands(lab)
     assert order.count("repo add") == 1 and order.count("orchestration run-create") == 1
+    assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])

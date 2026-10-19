@@ -677,10 +677,12 @@ search USING fts5(kind, ref, text)
 - root's pins.
 
 Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
-reads `steward now`, not a summary. Every terminal surface (`steward now`, `log`, `lane show` and `list`,
-`expect list`, `inbox drain` and the watchers' lines) prints lane text through one routine, which also shows
-each other control character as its escape (`\x1b`), so no CSI, OSC 8 link or C1 control reaches the
-terminal; the log keeps the raw text.
+reads `steward now`, not a summary. Every line steward prints from the log or a launch record, to stdout or
+stderr (`steward now`, `log`, `lane show` and `list`, `expect list`, `inbox drain`, the watchers' lines and
+their errors), prints through one routine, which also shows each other control character (Unicode Cc and
+Cf) as its escape (`\x1b`, `‮`), so no CSI, OSC 8 link, C1 control, bidi or zero-width mark reaches
+the terminal; the log keeps the raw text. `inbox drain` alone keeps a text's own lines, each indented, with
+their indentation and a tab raw: a tab only moves to a tab stop, and only an ESC sets one.
 
 **When state is recorded:**
 

@@ -7,6 +7,7 @@ import datetime
 import os
 import sqlite3
 import sys
+import unicodedata
 import zoneinfo
 from pathlib import Path
 
@@ -68,16 +69,22 @@ def fields(row: sqlite3.Row, zone: zoneinfo.ZoneInfo) -> tuple[str, ...]:
     return tuple(map(str, values))
 
 
-# Every C0 and C1 control, as the escape a reader sees: ESC, so every CSI and OSC sequence, and the rest.
-_INERT = {code: repr(chr(code))[1:-1] for code in (*range(0x20), *range(0x7F, 0xA0))}
-
-
 def shown(text: str) -> str:
     """Text as a terminal shows it, inert on one line. A lane writes text steward prints, so a line break in
-    it (a `\\r` too) never adds or overwrites a line root takes for steward's, and no other control (a CSI, an
-    OSC 8 link, a C1) moves the cursor, recolours or links: each shows as its escape, `\\x1b` say. The log
-    keeps the raw text; every surface that prints for a terminal prints through this."""
-    return " ".join(filter(None, map(str.strip, text.splitlines()))).translate(_INERT)
+    it (a `\\r` too) never adds or overwrites a line root takes for steward's, and no other control moves the
+    cursor, recolours, links or reorders (`inert`); a tab shows as `\\t` too. The log keeps the raw text;
+    every surface that prints for a terminal prints through this, or `inert` for a text's own lines."""
+    return inert(" ".join(filter(None, map(str.strip, text.splitlines())))).replace("\t", "\\t")
+
+
+def inert(line: str) -> str:
+    """A line with every control character (Unicode Cc and Cf) as the escape a reader sees: ESC, so every CSI
+    and OSC 8 sequence, a C1, and a bidi or zero-width mark, which would make a text read as other than it is.
+    All but a tab, which only moves to a tab stop: only an ESC sets one."""
+    return "".join(
+        repr(char)[1:-1] if char != "\t" and unicodedata.category(char) in ("Cc", "Cf") else char
+        for char in line
+    )
 
 
 def parse_since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:

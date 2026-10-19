@@ -80,8 +80,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         return _watch(root, args.watcher, args.interval, environ)
-    except ERRORS as error:
-        print(f"steward watch {args.watcher}: {error}", file=sys.stderr)
+    except ERRORS as error:  # a refusal may name a host the log holds
+        print(log.shown(f"steward watch {args.watcher}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -149,7 +149,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         for number in (signal.SIGTERM, signal.SIGINT):
             signal.signal(number, stop)
         try:
-            print(f"START {name} {monitor['last_event'] or '-'}", flush=True)
+            print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not stops:
                 started = time.monotonic()
                 try:
@@ -222,7 +222,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
         except Exception as error:
-            print(f"steward watch lanes: {lane}: {error!r}", file=sys.stderr, flush=True)
+            print(log.shown(f"steward watch lanes: {lane}: {error!r}"), file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:

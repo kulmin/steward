@@ -186,8 +186,8 @@ def run(args: argparse.Namespace) -> int:
     except UsageError as error:
         print(f"steward lane {args.action}: {error}", file=sys.stderr)
         return 2
-    except (*ERRORS, ValueError) as error:
-        print(f"steward lane {args.action}: {error}", file=sys.stderr)
+    except (*ERRORS, ValueError) as error:  # a refusal may name a launch record's branch
+        print(log.shown(f"steward lane {args.action}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -620,7 +620,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             reason = "; ".join(reasons)
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
-            print(f"steward lane retire: stopped {lane}, not retired: {reason}", file=sys.stderr)
+            print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
             return 1
         lanes.update_record(root, lane, environ, retired=True)
         receipt = {"worktree": launch.get("worktree"), "head": head, "branch": launch.get("branch")}

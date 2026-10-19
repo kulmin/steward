@@ -19,18 +19,26 @@ from steward import (
     inbox,
     init,
     lanecmd,
+    lanes,
     log,
     now,
     view,
     watch,
 )
+from steward.dispatch import Refused
 from steward.project import ProjectError, resolve
+
+READ, WRITE, LANE = "read", "write", "lane"
 
 
 @dataclass(frozen=True)
 class Command:
     """One subcommand: `configure` adds its arguments, `run` executes it and returns the exit code.
 
+    `access` says who runs it, one per action for a command with actions: READ anyone, since it writes
+    nothing to the project (the cache it refreshes is host-local and derived); WRITE only the project's
+    coordinator; LANE anyone, but a caller that names a lane (`$STEWARD_LANE`, or `lane supervise`'s argument)
+    only as a lane of the project that is not retired, and only the coordinator supervises another lane.
     `configure` must not add a global option such as `--project`: every subparser already has them.
     """
 
@@ -38,35 +46,43 @@ class Command:
     help: str
     configure: Callable[[argparse.ArgumentParser], None]
     run: Callable[[argparse.Namespace], int]
+    access: str | Mapping[str, str]
 
 
 # Every subcommand registers here; later slices append theirs.
 COMMANDS: list[Command] = [
-    Command("init", init.HELP, init.configure, init.run),
-    Command("doctor", doctor.HELP, doctor.configure, doctor.run),
-    Command("log", log.HELP, log.configure, log.run),
-    Command("note", log.NOTE_HELP, log.configure_note, log.run_note),
-    Command("cache", cache.HELP, cache.configure, cache.run),
-    Command("blob", blobs.HELP, blobs.configure, blobs.run),
-    Command("lane", lanecmd.HELP, lanecmd.configure, lanecmd.run),
-    Command("watch", watch.HELP, watch.configure, watch.run),
-    Command("inbox", inbox.HELP, inbox.configure, inbox.run),
-    Command("expect", expect.HELP, expect.configure, expect.run),
-    Command("now", now.HELP, lambda parser: None, now.run),
-    Command("pin", now.PIN_HELP, now.configure_pin, now.run_pin),
-    Command("unpin", now.UNPIN_HELP, now.configure_unpin, now.run_unpin),
-    Command("view", view.HELP, view.configure, view.run),
+    Command("init", init.HELP, init.configure, init.run, WRITE),  # a lane inits only a root not yet a project
+    Command("doctor", doctor.HELP, doctor.configure, doctor.run, READ),
+    Command("log", log.HELP, log.configure, log.run, READ),
+    Command("note", log.NOTE_HELP, log.configure_note, log.run_note, LANE),  # by `$STEWARD_LANE` when set
+    Command("cache", cache.HELP, cache.configure, cache.run, {"rebuild": READ}),
+    Command("blob", blobs.HELP, blobs.configure, blobs.run, {"put": WRITE, "cat": READ}),
+    Command(
+        "lane",
+        lanecmd.HELP,
+        lanecmd.configure,
+        lanecmd.run,
+        {
+            **dict.fromkeys(("start", "send", "reply", "retire"), WRITE),
+            **dict.fromkeys(("list", "show"), READ),
+            **dict.fromkeys(("done", "ask", "heartbeat", "escalate", "check", "supervise"), LANE),
+        },
+    ),
+    Command("watch", watch.HELP, watch.configure, watch.run, WRITE),
+    Command("inbox", inbox.HELP, inbox.configure, inbox.run, {"drain": WRITE}),
+    Command(
+        "expect", expect.HELP, expect.configure, expect.run, {"add": WRITE, "close": WRITE, "list": READ}
+    ),
+    Command("now", now.HELP, lambda parser: None, now.run, READ),
+    Command("pin", now.PIN_HELP, now.configure_pin, now.run_pin, WRITE),
+    Command("unpin", now.UNPIN_HELP, now.configure_unpin, now.run_unpin, WRITE),
+    Command("view", view.HELP, view.configure, view.run, READ),
 ]
-# What a lane runs (its reports, `note`, `doctor`, and the supervisor its launch starts in the lane's
-# environment), `init`, which names its own root, and every command that writes nothing to the project (the
-# cache it refreshes is host-local and derived). Every other command writes, so it is the coordinator's.
-ANY_ROLE = {
-    "init",
-    "doctor",
-    "note",
-    *(f"lane {action}" for action in ("done", "ask", "heartbeat", "escalate", "check", "supervise")),
-    *("now", "log", "view", "lane list", "lane show", "expect list", "blob cat", "cache rebuild"),
-}
+# The hint of every refusal of a lane: a scratch project runs apart from the lane's own.
+SCRATCH = (
+    "For a scratch project, run steward in a clean environment from inside its root: `cd <scratch> && env -i "
+    'HOME=<scratch home> PATH="$PATH" steward …`'
+)
 
 
 def add_global_options(parser: argparse.ArgumentParser) -> None:
@@ -96,38 +112,64 @@ def build_parser() -> argparse.ArgumentParser:
             command.name, help=command.help, description=command.help, parents=[global_options()]
         )
         command.configure(subparser)
-        subparser.set_defaults(run=command.run)
+        subparser.set_defaults(run=command.run, access=command.access)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    name = " ".join(filter(None, (args.command, getattr(args, "action", None))))
-    try:
-        refusal = None if name in ANY_ROLE else _not_coordinator(args.project, os.environ, Path.cwd())
-    except (OSError, RuntimeError, ValueError) as error:  # a deleted cwd, a symlink loop, non-UTF-8 git
+    action = getattr(args, "action", None)
+    name = " ".join(filter(None, (args.command, action)))
+    access = args.access if isinstance(args.access, str) else args.access[action]
+    try:  # a symlink loop, non-UTF-8 git output or a lane id no file may have refuses on one line
+        refusal = _refusal(args, name, access, os.environ)
+    except (OSError, RuntimeError, ValueError, Refused) as error:
         refusal = str(error)
-    if refusal:
-        print(f"steward {name}: {refusal}", file=sys.stderr)
+    if refusal is not None:
+        print(log.shown(f"steward {name}: {refusal}"), file=sys.stderr)  # it may name a lane's own text
         return 1
     return args.run(args)
 
 
-def _not_coordinator(flag: str | None, environ: Mapping[str, str], cwd: Path) -> str | None:
-    """Why a command that writes to the project refuses here, or None: it runs only where `doctor`'s role is
-    coordinator, so a lane, whose environment still names the project it belongs to, never writes to it."""
+def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[str, str]) -> str | None:
+    """Why the command refuses here, or None. A WRITE runs only where `doctor`'s role is coordinator, so a
+    lane, whose environment still names the project it belongs to, never writes to it; a LANE command writes
+    only as a lane of the project, so a scratch demo's fake lane that inherits STEWARD_PROJECT never does."""
+    try:
+        cwd = Path.cwd()
+    except FileNotFoundError:
+        return "the cwd no longer exists"
+    if access == READ:
+        return None
+    flag = (args.dir or args.project or ".") if args.command == "init" else args.project  # init's own root
     try:
         root = resolve(flag, environ, cwd).root
     except ProjectError:
-        root = None
-    role, _, why = environment.role(environ, cwd, root)
-    if role == "coordinator" or (role == "unknown" and root is None):  # no project: the command says so
+        return None  # no project: the command says so, or `init` makes the root one
+    args.project = str(root)  # resolved once: the command acts on this root
+    role, lane, why = environment.role(environ, cwd, root)
+    if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
+        if name == "lane supervise":  # role unknown, under local/ or outside the root, is no coordinator
+            if role != "coordinator" and lane != args.lane:
+                return (
+                    f"refused: a lane supervises only itself, and only the coordinator of {root} another "
+                    f"lane; the role here is {role} ({why}). {SCRATCH}"
+                )
+            lane = args.lane
+        launch = lanes.record(root, lane, environ) if lane else None
+        if not lane or (launch is not None and not launch.get("retired")):
+            return None
+        status = "retired" if launch else "no lane"
+        return f"refused: {lane} is {status} in {root}, so it writes nothing there. {SCRATCH}"
+    if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None
-    project = "this lane's project" if root is None else root
-    return (
-        f"refused: this command writes to the project, so only its coordinator runs it, and the role here is "
-        f"{role} ({why}); it would write to {project}, whose coordinator runs at or below its root. For a "
-        "scratch project, run "
-        "steward in a clean environment from inside its root: `cd <scratch> && env -i HOME=<scratch home> "
-        'PATH="$PATH" steward …`'
+    refusal = (
+        f"refused: this command writes to {root}, so only its coordinator runs it, at or below its root but "
+        f"outside its local/, and the role here is {role} ({why})."
     )
+    if role == "unknown":  # an Orca lane under local/ or outside the root too, so name a lane's place as well
+        refusal += (
+            f" A coordinator runs it from {root} or below, outside {root / 'local'}. "
+            "A lane runs steward from its worktree."
+        )
+    return f"{refusal} {SCRATCH}"

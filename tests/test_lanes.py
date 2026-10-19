@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import json
 import os
 import select
@@ -7,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from helpers import skill, steward
+from helpers import CHECKOUT, skill, steward
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
@@ -131,18 +132,35 @@ WRITES = [
     ["blob", "put"],
     ["watch", "inbox"],
 ]
-READS = [["now"], ["lane", "list"], ["lane", "show", "lane_01X"], ["expect", "list"]]
+SEED = b"a blob a lane reads"
+READS = [
+    ["now"],
+    ["log"],
+    ["view", "--port", "0"],
+    ["lane", "list"],
+    ["lane", "show", "lane_01X"],
+    ["expect", "list"],
+    ["blob", "cat", f"blob:{hashlib.sha256(SEED).hexdigest()}"],
+    ["cache", "rebuild"],
+]
+
+
+def tree(lab):
+    """Every path under the lab and each file's bytes, but the host-local, derived cache a read refreshes."""
+    caches = cache.path(lab.root).parent
+    paths = [path for path in lab.tmp.rglob("*") if not path.is_relative_to(caches)]
+    return {path: path.read_bytes() if path.is_file() else None for path in paths}
 
 
 @pytest.mark.parametrize("command", WRITES + READS, ids=" ".join)
 def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, command):
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
-    # root, an Orca worker names the project from outside its root, and a plain lane's command without
-    # STEWARD_LANE finds the root above its worktree: none may write to the project, and each may read it.
+    # root, an Orca worker or a coordinator names the project from outside its root, a plain lane's command
+    # without STEWARD_LANE finds the root above its worktree, and an Orca lane, which has no STEWARD_LANE, may
+    # cd up out of its worktree to local/: none may write to the project, and each may read it.
     # The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
-    caches = cache.path(lab.root).parent  # host-local and derived, so a read may refresh them
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
     lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
@@ -150,33 +168,105 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     lanes.write_record(
         lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
-
-    def tree():
-        return {
-            path: path.read_bytes() for path in lab.tmp.rglob("*") if path.is_file() and path.parent != caches
-        }
-
-    before = tree()
+    blobs.put(lab.root, SEED)
+    before = tree(lab)
     lane = lab.lane_env("lane_01X")
+    above = [lab.root / "local", dispatch.worktrees_dir(lab.root)]  # under the root, in no lane's worktree
     for cwd, flag, env in [
         (scratch, [], lane),
         (lab.root, [], lane),
         (scratch, ["--project", str(lab.root)], {}),
         (worktree / "src", [], {}),
+        *[(cwd, [], {}) for cwd in above],
     ]:
+        if command[0] == "view":  # it serves until stopped, once it prints its URL
+            with subprocess.Popen(
+                [CHECKOUT / "bin" / "steward", *command, *flag],
+                cwd=cwd,
+                env={**os.environ, **env},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as served:
+                url = served.stdout.readline()
+                served.kill()
+                assert url.startswith("http://127.0.0.1:"), served.stderr.read()
+            continue
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:
             assert result.returncode == 1
-            assert (
-                "refused: this command writes to the project" in result.stderr and "env -i" in result.stderr
-            )
+            where = "only its coordinator runs it, at or below its root but outside its local/"
+            assert f"refused: this command writes to {lab.root}, so {where}" in result.stderr
+            # Role unknown may be an Orca lane, under local/ or outside the root: the hint names its place.
+            unknown = f"from {lab.root} or below, outside {lab.root / 'local'}. A lane runs steward from its"
+            hinted = bool(flag) or cwd in above
+            assert (unknown in result.stderr) == hinted and "env -i" in result.stderr, result.stderr
         else:  # `lane show` of a lane the lab lacks fails, but on its own error
             assert "refused" not in result.stderr, result.stderr
             assert result.returncode == 0 or (
                 command[:2] == ["lane", "show"] and "no lane" in result.stderr
             ), result.stderr
             assert command != ["now"] or "lane_01X  author  -" in result.stdout
-    assert tree() == before
+            assert command[:2] != ["blob", "cat"] or result.stdout == SEED.decode()
+    assert tree(lab) == before
+
+
+LANE_COMMANDS = [
+    ["lane", "done", "--outcome", "succeeded", "--body", "did it"],
+    ["lane", "ask", "--question", "Which way?", "--wait", "0"],
+    ["lane", "heartbeat", "--phase", "demo"],
+    ["lane", "escalate", "--body", "need a token"],
+    ["lane", "check"],
+    ["lane", "supervise"],
+    ["note", "a demo's note"],
+]
+
+
+@pytest.mark.parametrize("command", LANE_COMMANDS, ids=" ".join)
+def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
+    # A lane's scratch demo whose fake agent inherits the owner's STEWARD_PROJECT names a lane that is not
+    # the project's, or a lane retired there: neither writes to the project. Which lanes are the project's
+    # live ones rests on the launch records alone, so a lane.started the log holds makes none. A lane
+    # supervises only itself, and only the coordinator any lane of its project, but never a retired one: role
+    # unknown, which an Orca lane under local/ or outside the root is too, is no coordinator.
+    lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
+    lanes.write_record(
+        lab.root, "lane_01R", os.environ, {"backend": "plain", "kind": "author", "retired": True}
+    )
+    for live in ["lane_01A", "lane_01B"]:
+        lanes.write_record(lab.root, live, os.environ, {"backend": "plain", "kind": "author"})
+    scratch = lab.tmp / "scratch"
+    scratch.mkdir()
+    before = tree(lab)
+    rows = [
+        (lab.lane_env(lane), scratch, lane, f"{lane} is {status} in {lab.root}")
+        for lane, status in [("lane_01FOREIGN", "no lane"), ("lane_01R", "retired")]
+    ]
+    if command == ["lane", "supervise"]:
+        only = f"a lane supervises only itself, and only the coordinator of {lab.root} another lane; the role"
+        rows += [
+            (lab.lane_env("lane_01A"), scratch, "lane_01B", f"{only} here is lane (STEWARD_LANE=lane_01A)"),
+            ({}, lab.root, "lane_01R", f"lane_01R is retired in {lab.root}"),
+            ({}, scratch, "lane_01B", f"{only} here is unknown"),
+            ({}, scratch, "", f"{only} here is unknown"),
+        ]
+    for env, cwd, lane, says in rows:  # the lanes' STEWARD_PROJECT names the same root as --project
+        argv = [*command, lane, "--project", str(lab.root)] if command == ["lane", "supervise"] else command
+        result = steward(*argv, cwd=cwd, env=env, timeout=10)
+        assert result.returncode == 1
+        assert f"refused: {says}" in result.stderr, result.stderr
+    assert tree(lab) == before
+
+
+def test_a_lane_initialises_a_new_root_but_never_its_own_project(lab):
+    before = tree(lab)
+    refused = steward("init", str(lab.root), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
+    assert refused.returncode == 1 and f"refused: this command writes to {lab.root}" in refused.stderr
+    assert tree(lab) == before
+    scratch = lab.tmp / "scratch"
+    made = steward("init", str(scratch), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
+    assert made.returncode == 0, made.stderr
+    assert (scratch / "project.toml").is_file()
 
 
 @pytest.mark.parametrize("tamper", ["forged lane.started", "cache update", "unreadable cache"])

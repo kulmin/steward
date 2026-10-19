@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from helpers import steward
 
-from steward import blobs, events
+from steward import blobs, events, lanes
 
 
 def host_env(home, name, **extra):
@@ -98,6 +98,7 @@ def test_long_text_moves_to_a_blob_so_the_line_stays_short(project):
 
 
 def test_a_lane_notes_as_itself(project):
+    lanes.write_record(project, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
     assert (
         steward("note", "lane says", "--project", str(project), env={"STEWARD_LANE": "lane_01X"}).returncode
         == 0

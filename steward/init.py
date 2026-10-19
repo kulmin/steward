@@ -128,7 +128,8 @@ def _repository(root: Path) -> None:
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity
     root_git(root, *pinned, "init", "--quiet", "--template=")  # no template: no hooks, config or excludes
     root_git(root, *pinned, "add", "--", *tracked)
-    root_git(root, *pinned, *own, "commit", "--quiet", "-m", COMMIT)
+    # No `git maintenance run --auto --detach` after the commit, writing into the git dir as it becomes .git.
+    root_git(root, *pinned, *own, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", COMMIT)
     root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
     partial.rename(root / ".git")
     print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")

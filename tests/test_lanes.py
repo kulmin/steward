@@ -661,50 +661,39 @@ def names_lab(lab):
         pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
         pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
         pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
-        # A new branch outside the allowlist: every name an earlier round found shadowing a ref, a file in
-        # .git or an object, now or once git or a fetch writes it, each refused by the pattern alone.
+        # A new branch outside the allowlist: every name an earlier round or gate found shadowing a ref, a
+        # file in .git or an object, now or once git or a fetch writes it, or ruled to start, and names in
+        # real use, each refused by the pattern alone.
         *(
             pytest.param(("--branch", name), NOT_A_LANE_BRANCH, id=name or "empty")
             for name in (
                 "",
-                "@{-1}",
-                "main",
-                "MAIN",
-                "trunk",
-                "HOTFIX",
-                "CI_FIX",
-                "s8-viewer",
-                "ORIG_HEAD",
-                "orig_head",
-                "fix_head",
-                "AUTO_MERGE",
-                "logs/HEAD",
-                "worktrees/lane_1/HEAD",
-                "config",
-                "stash",
-                "notes/commits",
-                "bisect/bad",
-                "refs",
-                "refs/later",
-                "heads",
-                "heads/later",
-                "tags",
-                "tags/later",
-                "remotes",
-                "remotes/later",
-                "origin/main",
-                "team/upstream/later",
-                "v1.0",
-                "v2.1",
-                "deadbeef",
-                "0123456789abcdef0123456789abcdef01234567",
-                "feature/x",
-                "steward",
-                "xsteward/x",
-                "steward/Fix",
-                "steward/v1.0",
-                "steward/-x",
-                "steward/x/",
+                # rounds 1 and 2, and names in real use
+                *["@{-1}", "@{-1}x", "main", "MAIN", "trunk", "feature", "s8-viewer"],
+                *["fix-inbox-orca-consumer", "kulmin/steward-26-retire-retained"],
+                # gate r1
+                *["HOTFIX", "CI_FIX", "WIP", "Main", "Main-fix", "feature-MAIN", "fix-origin", "MY-HEAD"],
+                *["ORIG_HEAD", "AUTO_MERGE", "BISECT_EXPECTED_REV", "MERGE_AUTOSTASH", "NOTES_MERGE_PARTIAL"],
+                *["NOTES_MERGE_REF", "origin/main", "origin/x", "Origin/x", "heads/main", "v1.0"],
+                *["team/upstream/main"],
+                # gate r2
+                *["orig_head", "head", "fetch_head", "origin", "fix-login", "patrick/fix-login", "refs"],
+                *["heads", "headsup", "tags", "tagsfix", "tags/v1.0", "v1", "v1.0-fix", "remotes"],
+                *["remotes/origin/feature", "heads/feature", "notes", "notes/commits", "Notes/Commits"],
+                *["team", "team/upstream", "origin-fix", "x/y"],
+                # gate r3
+                *["stash", "Stash", "bisect/bad", "bisect/good-0123abc", "rewritten/onto"],
+                *["prefetch/remotes/origin/main", "original/refs/heads/main"],
+                *["replace/0123456789abcdef0123456789abcdef01234567", "worktrees/lane_1/refs/bisect/bad"],
+                *["main-worktree/refs/bisect/bad", "v2.1", "fix_head", "detached_head", "update-readme_head"],
+                *["FOO_HEAD", "DEPLOY_HEAD", "deadbeef", "cafe", "0123456789abcdef0123456789abcdef01234567"],
+                *["shallow", "info/refs", "logs/refs/heads/x", "worktrees/foo", "main-worktree/foo", "@"],
+                # round 4
+                *["logs/HEAD", "worktrees/lane_1/HEAD", "config", "refs/later", "heads/later", "tags/later"],
+                *["remotes/later", "team/upstream/later", "Feature", "feature/x", "feature-x", "release"],
+                *["Stale/Main", "STALE"],
+                # the pattern's edges
+                *["steward", "xsteward/x", "steward/Fix", "steward/v1.0", "steward/-x", "steward/x/"],
                 "steward/" + "a" * 93,
             )
         ),
@@ -724,7 +713,9 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
     ("args", "branch"),
     [
         pytest.param(("--branch", "steward/fix-53"), "steward/fix-53", id="lane-branch"),
-        pytest.param(("--branch", "steward/a_b"), "steward/a_b", id="lane-branch-as-steward-lane"),
+        pytest.param(
+            ("--branch", "steward/lane_01abc"), "steward/lane_01abc", id="lane-branch-as-steward-lane"
+        ),
         pytest.param(("--branch", "steward/team/fix"), "steward/team/fix", id="lane-branch-with-a-slash"),
         pytest.param(("--branch", "steward/" + "a" * 92), "steward/" + "a" * 92, id="lane-branch-100"),
         pytest.param(("--branch", "steward/kept"), "steward/kept", id="kept-beside-a-fetched-tag"),

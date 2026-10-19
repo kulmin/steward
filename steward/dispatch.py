@@ -8,10 +8,12 @@ after the lane id exists is an event of the lane.
 from __future__ import annotations
 
 import abc
+import functools
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +33,8 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
 # GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
+# What the owner's git in a lane's tree runs with, so it runs no fsmonitor or hook found there.
+NOTHING_RUNS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
@@ -331,9 +335,55 @@ def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
         "GIT_COMMON_DIR": str(common),
         "GIT_WORK_TREE": str(worktree),
     }
-    return git(
-        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree, env=pinned
-    )
+    return git(*NOTHING_RUNS, *args, cwd=worktree, env=pinned)
+
+
+def uncommitted(gitdir: Path, worktree: Path) -> list[str]:
+    """The uncommitted changes in a lane's tree, ignored files aside, for `lane retire` and `lane start
+    --resume` to name: the tree's own (a submodule's HEAD off its recorded commit among them), and each
+    submodule's whose files are not that commit's (`_changed_submodules`)."""
+    found = []
+    if lane_git(gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"):
+        found.append("uncommitted changes")
+    found += [
+        f"uncommitted changes in submodule {name}"
+        for name in _changed_submodules(worktree, functools.partial(lane_git, gitdir, worktree))
+    ]
+    return found
+
+
+def _changed_submodules(tree: Path, tree_git: Callable[..., str], prefix: str = "") -> list[str]:
+    """The submodules checked out in `tree`, nested ones too, whose files are not the commit `tree` records:
+    changed, deleted or new, ignored files aside. A submodule's own git runs with the config and hooks a lane
+    wrote in its git directory, so each is checked from a scratch git directory of the owner's that borrows
+    only its objects, at that commit. One holding files but no git counts; one never checked out is empty."""
+    changed = []
+    for entry in tree_git("ls-files", "--stage", "-z").split("\0"):
+        info, _, path = entry.partition("\t")
+        if not info.startswith("160000 "):  # a gitlink: mode, commit, stage
+            continue
+        sub, name = tree / path, prefix + path
+        if not sub.is_dir() or not any(sub.iterdir()):
+            continue
+        link = sub / ".git"
+        if link.is_file() and (text := link.read_text(errors="replace")).startswith("gitdir: "):
+            objects = sub / text.removeprefix("gitdir: ").strip() / "objects"
+        elif link.is_dir():
+            objects = link / "objects"
+        else:
+            changed.append(name)
+            continue
+        with tempfile.TemporaryDirectory() as scratch:
+            git("init", "--quiet", "--bare", "--template=", scratch, cwd=sub)
+            Path(scratch, "objects", "info", "alternates").write_text(f"{objects.resolve()}\n")
+            env = {**os.environ, "GIT_DIR": scratch, "GIT_WORK_TREE": str(sub)}
+            sub_git = functools.partial(git, *NOTHING_RUNS, cwd=sub, env=env)
+            sub_git("update-ref", "--no-deref", "HEAD", info.split()[1])
+            sub_git("read-tree", "HEAD")
+            if sub_git("status", "--porcelain", "--ignore-submodules=dirty"):
+                changed.append(name)
+            changed += _changed_submodules(sub, sub_git, f"{name}/")
+    return changed
 
 
 def unpushed(record: dict) -> list[str]:

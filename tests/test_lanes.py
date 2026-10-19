@@ -1011,6 +1011,49 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+@pytest.mark.parametrize(
+    ("checked_out", "edited", "named"),
+    [
+        (True, "lib/lib.txt", "lib"),
+        (True, "lib/inner/inner.txt", "lib/inner"),
+        (False, "lib/notes.txt", "lib"),
+    ],
+)
+def test_retire_keeps_a_worktree_whose_submodule_holds_uncommitted_changes(lab, checked_out, edited, named):
+    # Retire removes the submodules with the tree, so an owner's edit in one is work, nested or never
+    # checked out; a submodule as its commit left it, ignored files aside, is not.
+    allow = ("-c", "protocol.file.allow=always")
+    for name, sub in [("inner", None), ("lib", "inner")]:
+        repo = lab.tmp / name
+        git("init", "--quiet", str(repo), cwd=lab.tmp)
+        (repo / f"{name}.txt").write_text(f"{name}\n")
+        (repo / ".gitignore").write_text("build/\n")
+        git("add", ".", cwd=repo)
+        if sub:
+            git(*allow, "submodule", "add", "--quiet", str(lab.tmp / sub), sub, cwd=repo)
+        git("commit", "--quiet", "-m", name, cwd=repo)
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    git(*allow, "submodule", "add", "--quiet", str(lab.tmp / "lib"), "lib", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    if checked_out:
+        lab.set_behaviour(
+            "git -c protocol.file.allow=always submodule update --quiet --init --recursive && "
+            "mkdir lib/build lib/inner/build && touch lib/build/out lib/inner/build/out"
+        )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    path = Path(worktree_of(lab, lane), edited)
+    original = path.read_text() if checked_out else None
+    path.write_text("the owner's edit\n")
+
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and f"(uncommitted changes in submodule {named})" in kept.stderr
+    path.write_text(original) if original else path.unlink()
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+
+
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):
     lab = either_lab
     lab.set_behaviour(

@@ -355,7 +355,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   tree's HEAD, its index and submodules' commits as `git status` shows them, and every entry's path, mode and
   content, ignored or not (`left_as`), and a tree that still matches holds only its checkout and what its
   setup wrote, so retire removes it unchecked; anything added, changed, deleted, staged or committed there
-  since is checked, by the one rule every tree has: uncommitted changes, ignored files aside, and commits no
+  since is checked, by the one rule every tree has: uncommitted changes in it or its submodules, ignored files aside, and commits no
   remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`). Nothing forces past those checks: the only
   way to remove a tree that holds work is the owner's own, to commit and push that work or discard it, then
   retire the lane, as the refusal says. The backend sets `launched` on the launch
@@ -392,8 +392,12 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and the
   repo's own, never what the worktree's `.git` pointer or its `commondir` name, which a lane may flip at any
   moment. It refuses a repo whose worktrees read their own config (`extensions.worktreeConfig`), which the
-  lane's git directory holds; it never checks a submodule's content, whose git reads the submodule's own
-  config; and fsmonitor and hooks are off.
+  lane's git directory holds; it never runs a submodule's own git, which reads the config and hooks a lane
+  wrote in the submodule's git directory, but checks each submodule checked out there, nested ones too, from a
+  scratch git directory of its own that borrows only the submodule's objects, against the commit the tree
+  records (one holding files but no git counts as changed); and fsmonitor and hooks are off. A submodule's
+  commits count only through the tree: a HEAD off its recorded commit is a change, and a commit recording it
+  is unpushed until pushed.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

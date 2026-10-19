@@ -459,9 +459,9 @@ def _hand_over(
             if kept:
                 raise Refused(kept)
             gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-            if dispatch.lane_git(gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"):
+            if changes := dispatch.uncommitted(gitdir, worktree):
                 raise Refused(
-                    f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
+                    f"lane {lane}'s worktree holds {', '.join(changes)}, which a resume would not carry"
                 )
             head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
             tip = dispatch.git(
@@ -654,15 +654,11 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 try:
                     # Work is what steward did not leave there: a refused start's tree just as its removal
                     # left it (`abandon`) holds only its checkout and what its setup wrote. Any other tree
-                    # holds what git counts: uncommitted changes, ignored files aside, and commits no remote
-                    # has (`dispatch.unpushed`).
+                    # holds what git counts: uncommitted changes in it or its submodules, ignored files aside
+                    # (`dispatch.uncommitted`), and commits no remote has (`dispatch.unpushed`).
                     left_as = launch.get("left_as")
                     if not left_as or left_as != _as_left(launch):
-                        # Not into submodules: a submodule's git runs with its own config, which a lane wrote.
-                        if dispatch.lane_git(
-                            gitdir, worktree, "status", "--porcelain", "--ignore-submodules=dirty"
-                        ):
-                            work.append("uncommitted changes")
+                        work += dispatch.uncommitted(gitdir, worktree)
                         unpushed = dispatch.lane_git(
                             gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)
                         )

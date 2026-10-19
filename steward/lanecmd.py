@@ -413,6 +413,8 @@ def _hand_over(
     record's, so the commits taken over are the lane's own, never a local branch's that no lane of steward's
     held. A start refused after this leaves the lane detached, with nothing lost, and a second `--resume` of
     it goes on from there."""
+    from steward import expect  # which imports this module
+
     backend = _owner_backend(root, lane, environ)
     with lanes.locked(root, lane, environ):  # as `lane retire`, so neither acts on a tree the other changes
         launch = lanes.owned(root, lane, environ)
@@ -453,6 +455,7 @@ def _hand_over(
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped
             data = {"reason": reason, "worktree": str(worktree)}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
+            expect.close_lane(root, environ, lane)
     return branch, tip
 
 

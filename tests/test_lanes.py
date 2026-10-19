@@ -738,15 +738,19 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
 
 
 def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_beside_the_new_one(lab):
-    # A message to an exited lane relaunches its agent, in a tree whose commits another lane now holds.
-    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
+    # Its agent, running or relaunched by a message, would write in a tree whose commits another lane holds.
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed" && touch stray && exec sleep 60')
     paused = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(paused, "lane.exited")
     stray = Path(worktree_of(lab, paused)) / "stray"
-    stray.write_text("draft\n")
-    dirty = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    lab.wait(stray.exists, what="the stray file")
+    supervisor = lanes.record(lab.root, paused, os.environ)["supervisor"]
+    assert paused in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
+    # The owner's word that the agent is stopped never skips the stop its record makes possible.
+    dirty = lab.start("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
     assert dirty.returncode == 1 and "uncommitted changes" in dirty.stderr
+    assert not process.alive(supervisor["pid"], supervisor["pid_start"])
     assert lab.kinds(paused)[-1] == "lane.stopped"
+    assert steward("expect", "list", cwd=lab.root).stdout == ""  # so `watch expectations` never says OVERDUE
 
     stray.unlink()
     lab.set_behaviour("exec sleep 60")

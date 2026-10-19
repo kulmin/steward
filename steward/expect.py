@@ -115,7 +115,8 @@ def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
-    """Close the open and overdue expectations of a lane `lane retire` stopped, so none is OVERDUE later."""
+    """Close the open and overdue expectations of a lane `lane retire` or a `lane start --resume` stopped, so
+    none is OVERDUE later."""
     with watch.locked(_lock_path(root, environ)):
         connection = cache.refresh(root, environ)
         try:
@@ -125,7 +126,7 @@ def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
         finally:
             connection.close()
         for row in rows:
-            _close(root, environ, row["id"], "closed by lane retire")
+            _close(root, environ, row["id"], "closed: its lane is stopped")
 
 
 def _close(root: Path, environ: Mapping[str, str], ident: str, reason: str) -> None:

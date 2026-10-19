@@ -248,7 +248,7 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   on record names it), refuses unless the lane is an author of the repo whose worktree is clean and at the
   tip of its branch, and detaches that worktree there. Whatever follows the stop, the lane is recorded
   stopped (`lane.stopped`, with why), so neither `lane send`, a relaunch nor `watch lanes` ever runs or
-  judges it again beside the new lane. The new lane then checks the branch out at that tip, once it is the
+  judges it again beside the new lane, and its expectations are closed, as `lane retire` closes them. The new lane then checks the branch out at that tip, once it is the
   PR's branch and holds all of `origin`'s, and records `resumed_by` on the stopped lane's launch record once
   its agent started. From then on that lane's work is what neither a remote nor its branch, which the new
   lane holds, has, so a plain `lane retire` of it removes its worktree once its commits are on the branch,
@@ -685,7 +685,7 @@ reads `steward now`, not a summary.
 | --- | --- |
 | `lane start` → lane event, brief blob, a default expectation "worker_done by due" | `note`: a judgement or owner statement worth keeping |
 | inbox watcher → worker_done, question and escalation events; lane status | `decide`: an owner ruling (verbatim quote, scope, what it supersedes) |
-| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations | `ask-owner` / `answered`: open owner questions |
+| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
 | expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |

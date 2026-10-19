@@ -20,7 +20,6 @@ from steward import cache, dispatch, lanes, process
 
 HAS_TMUX = shutil.which("tmux") is not None
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
-REMOTE = "git@github.com:kulmin/app.git"
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -196,10 +195,6 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch):
         "ORCA_WORKTREE_ID": f"repo_root::{project}",
     }.items():
         monkeypatch.setenv(name, str(value))
-    # As in a real Orca worktree, a lane finds its project from its GitHub remote, with no flag or variable,
-    # though its repo was added to project.toml after `steward init`; Orca has the repo once a lane starts.
-    git("config", "remote.origin.url", REMOTE, cwd=lab.source)
-    git("config", f"url.{lab.origin}.insteadOf", REMOTE, cwd=lab.source)
     yield lab
     state = lab.orca / "state.json"
     for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:

@@ -113,14 +113,23 @@ def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
 
 
 def worktrees_dir(root: Path) -> Path:
-    """The plain backend's lane worktrees and logs, machine-local: `<root>/local/worktrees/`."""
+    """Every backend's lane worktrees, and plain lanes' logs, machine-local: `<root>/local/worktrees/`."""
     return root / "local" / "worktrees"
 
 
 def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
+    """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory
+    that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
+    project root's repository or any other around it."""
+    ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash.
     result = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", env=env
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**(os.environ if env is None else env), **ceiling},
     )
     if check and result.returncode != 0:
         raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
@@ -242,22 +251,10 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
 
 
 def add_worktree(source: Path, path: Path, target: Target) -> None:
-    """The plain backend's checkout: `git worktree add` at `path`."""
+    """The lane's checkout: `git worktree add` at `path`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     git("worktree", "add", "--quiet", *options, str(path), start, cwd=source)
-    _track(path, target)
-
-
-def checkout(source: Path, path: Path, target: Target) -> None:
-    """The Orca backend's checkout, in the worktree Orca already made at `path`: `git checkout`, so the lane
-    never stays on Orca's own branch and base."""
-    options, start = _at(source, target)
-    git("checkout", "--quiet", *options, start, cwd=path)
-    _track(path, target)
-
-
-def _track(path: Path, target: Target) -> None:
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says.
         for key, value in (
@@ -265,7 +262,7 @@ def _track(path: Path, target: Target) -> None:
             ("pushRemote", "origin"),
             ("merge", f"refs/heads/{target.branch}"),
         ):
-            git("config", f"branch.{target.branch}.{key}", value, cwd=path)
+            git("config", f"branch.{target.branch}.{key}", value, cwd=source)
 
 
 def remove_worktree(source: Path, path: Path) -> list[str]:

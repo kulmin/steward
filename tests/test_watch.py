@@ -184,7 +184,7 @@ def test_a_delivery_whose_blob_has_not_synced_is_held_back_until_it_has(project)
 
 def test_a_delivery_whose_entries_have_not_all_synced_is_held_back_until_they_have(project, tmp_path):
     def host(name):
-        return {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / name), "XDG_CACHE_HOME": str(tmp_path / name)}
+        return {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / name)}
 
     lane, theirs = host("lane-host"), host("drain-host")
     lanes.append(project, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, lane, by="root")
@@ -217,7 +217,7 @@ def logged(root, kind):
 
 def test_one_inbox_watcher_per_project(project, watching):
     # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
-    with watch.locked(cache.monitors_dir(project, os.environ) / "inbox.lock"):
+    with watch.locked(cache.monitors_dir(project) / "inbox.lock"):
         first = watching("inbox", project)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == "START inbox -"
@@ -350,7 +350,7 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
             return super().write(text)
 
     monitor = {"host": events.host_id(environ), "cursor": None}
-    file = cache.monitors_dir(project, environ) / "expectations.json"
+    file = cache.monitors_dir(project) / "expectations.json"
     with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
         watch._emit(project, environ, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)
 
@@ -456,7 +456,7 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
         errors = steward(*surface, cwd=project).stderr
     else:  # the lanes watcher fails on the forged lane each tick, and starts from a cursor a forged line set
         monitor = {"last_event": f"ev_{FORGED}", "cursor": None}
-        directory = cache.monitors_dir(project, os.environ)
+        directory = cache.monitors_dir(project)
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "lanes.json").write_text(json.dumps(monitor))
         watcher = watching("lanes", project, LATER)
@@ -561,6 +561,33 @@ def last_line_event(root):
 @pytest.fixture
 def plain(project, tmp_path, fake_bin, monkeypatch):
     yield from plain_lab(project, tmp_path, fake_bin, monkeypatch)
+
+
+def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project_root(
+    plain, watching, isolated_env
+):
+    # The owner, #59: everything steward keeps for a project lives under `<root>/local/`, and nothing under
+    # the data, state or cache home, which the owner removed while lanes ran in worktrees under it.
+    lab, local = plain, plain.root / "local"
+    lab.set_behaviour("steward lane done --outcome succeeded --body ok\n")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    for name in ("inbox", "expectations", "lanes"):
+        watcher = watching(name, lab.root)
+        assert watcher.line().startswith(f"START {name} ")
+        watcher.stop()
+    assert steward("doctor", cwd=lab.root).returncode == 0
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+
+    assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
+    assert lanes.record(lab.root, lane, os.environ)["worktree"] == str(local / "worktrees" / lane)
+    assert not (local / "worktrees" / lane).exists()
+    assert (local / "worktrees" / f"{lane}.log").is_file()
+    assert {f"{lane}.lock", f"{lane}.launch.json"} <= {path.name for path in (local / "lanes").iterdir()}
+    assert {"inbox.json", "expectations.json", "lanes.json"} <= {
+        path.name for path in (local / "monitors").iterdir()
+    }
+    assert (local / "cache" / "steward.db").is_file()
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):
@@ -750,7 +777,7 @@ def test_a_lane_id_a_lane_forged_never_names_a_file_outside_the_lane_state(proje
     lane = "../../escape"  # a lane.started under `lane:../../escape`, as a lane may write
     report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
     watch._tick_lanes(project, dict(os.environ))
-    state = lanes.state_dir(project, os.environ)
+    state = lanes.state_dir(project)
     assert not (state / f"{lane}.lock").exists() and not list(state.parent.parent.glob("escape*"))
 
 

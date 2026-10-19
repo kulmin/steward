@@ -247,10 +247,9 @@ def at(root: Path, cwd: Path, environ: Mapping[str, str]) -> str | None:
     return next((lane for lane, path in worktrees(root, environ).items() if cwd.is_relative_to(path)), None)
 
 
-def state_dir(root: Path, environ: Mapping[str, str]) -> Path:
-    """Machine-local lane state (the lane locks): `~/.local/state/steward/lanes/<project-id>/`."""
-    state_home = environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    return Path(state_home) / "steward" / "lanes" / cache.project_id(root)
+def state_dir(root: Path) -> Path:
+    """Machine-local lane state (the lane locks and launch records): `<root>/local/lanes/`."""
+    return root / "local" / "lanes"
 
 
 @contextlib.contextmanager
@@ -273,7 +272,7 @@ def _local(root: Path, lane: str, environ: Mapping[str, str], suffix: str) -> Pa
     """A machine-local file of the lane; a lane id of a forged event could otherwise be `../../x`."""
     if not NAME.fullmatch(lane):
         raise Refused(f"not a lane id: {lane!r}")
-    return state_dir(root, environ) / f"{lane}{suffix}"
+    return state_dir(root) / f"{lane}{suffix}"
 
 
 # This host's launch record of a lane: written by `lane start`; the supervisor steward spawned, the Orca
@@ -336,7 +335,7 @@ def owned(root: Path, lane: str, environ: Mapping[str, str]) -> dict:
 
 def records(root: Path, environ: Mapping[str, str]) -> dict[str, dict]:
     """Lane id → launch record, for every lane this host has one of."""
-    directory, found = state_dir(root, environ), {}
+    directory, found = state_dir(root), {}
     for path in sorted(directory.glob("*.launch.json")) if directory.is_dir() else ():
         lane = path.name.removesuffix(".launch.json")
         if NAME.fullmatch(lane) and (launch := record(root, lane, environ)) is not None:

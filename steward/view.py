@@ -130,7 +130,7 @@ class Viewer(http.server.ThreadingHTTPServer):
         self.root, self.environ = root, environ
         self.zone = zoneinfo.ZoneInfo(config.load(root).timezone)
         cache.refresh(root, environ).close()  # so the cache exists; commands and watchers keep it current
-        self.database = cache.path(root, environ)
+        self.database = cache.path(root)
         super().__init__((HOST, port), Handler)
         port = self.server_address[1]
         # A page only for a request that names this server: a DNS-rebound name never reaches one.

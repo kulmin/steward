@@ -104,7 +104,7 @@ def deliver(
     own lock, so two pulls never log one message twice and a watcher and a drain never deliver one entry
     twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never waits for
     a watcher's pull, which may wait for minutes."""
-    directory = cache.monitors_dir(root, environ)
+    directory = cache.monitors_dir(root)
     if pull:
         with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
             if alone:

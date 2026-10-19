@@ -263,7 +263,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             raise Refused(f"--branch {args.branch} is a base branch; a lane never works on one")
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
-            orca.ensure_run(environ, f"steward {root.name}")
+            orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refused(f"Orca: {error}") from None
     resumed = lanes.resolve(root, args.resume, environ) if args.resume else None
@@ -355,7 +355,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 mcp=dispatch.write_mcp_config(worktree),
                 model=args.model,
                 effort=args.effort,
-                environ=environ,
                 git_dirs=dispatch.git_dirs(gitdir),
             )
         preamble = dispatch.preamble(

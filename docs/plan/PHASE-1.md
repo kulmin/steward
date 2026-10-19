@@ -135,7 +135,7 @@ disposable SQLite cache.
 - Blobs: `state/blobs/<sha[:2]>/<sha256>`, written through a temporary file and a rename.
 - A secret scrubber on every write path: a write containing a secret-shaped string (a private key header or
   a known token prefix) is refused, and the error names the pattern, never the value.
-- The cache at `~/.cache/steward/<project-id>.db`: incremental ingest by byte offset per file; a full rebuild
+- The cache at `<root>/local/cache/steward.db`: incremental ingest by byte offset per file; a full rebuild
   when the schema version changes, a file shrank, or on `steward cache rebuild`. Phase 1 tables: `events`,
   `lanes`, `expectations`, `monitors`, `pins`, plus FTS5 `search` when the SQLite build has it.
 - Commands: `steward log [--kind --subject --host --actor --since] [--json]`, `steward note <text>`,
@@ -169,7 +169,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   the plain implementation:
   - the lane id: `lane start` makes `lane_<ulid>` first, before any worktree, on both backends (DESIGN §2),
     and every event of the lane, refusals included, names it;
-  - the worktree: `git worktree add ~/.local/share/steward/worktrees/<project>/<lane>`. The checkout step is
+  - the worktree: `git worktree add <root>/local/worktrees/<lane>`. The checkout step is
     backend-independent (DESIGN §2), so S5 reuses it: a gate (`--kind gate --pr N --head <sha>`; a gate
     without both refuses) fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly
     that SHA; an author with `--pr N` (a fix round after a gate) checks out that PR's head branch, so its
@@ -186,7 +186,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     --allowedTools <the lane kind's list> --session-id <uuid> --mcp-config <worktree>.mcp.json
     --strict-mcp-config --setting-sources "" --settings '{"disableClaudeAiConnectors":true}'` or `codex exec --json
     --ignore-user-config -m <model> -c model_reasoning_effort=<effort> -s workspace-write --add-dir
-    <project>/state --add-dir ~/.cache/steward --add-dir <repo git dir>/{objects,refs,logs} --add-dir <worktree git dir>
+    <project>/state --add-dir <project>/local/cache --add-dir <repo git dir>/{objects,refs,logs} --add-dir <worktree git dir>
     -c sandbox_workspace_write.network_access=true` (`--ignore-user-config` skips `~/.codex/config.toml`,
     so neither its `[mcp_servers.*]` nor the MCP servers of the plugins it enables reach the lane; auth still
     comes from `CODEX_HOME`), with the brief on stdin, so the lane can run steward, git, the tests
@@ -202,7 +202,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     both before every liveness check or signal, so a reused PID is never taken for the lane.
     The tmux session gets the background path's environment (the coordinator's, scrubbed, plus
     `STEWARD_PROJECT` and `STEWARD_LANE`) with `-e`, so a tmux server started earlier with another `HOME`,
-    `XDG_*` or agent auth never splits the lane's lock, cache or log paths. Because the session still inherits
+    `XDG_*` or agent auth never reaches the lane (its lock, cache and log paths derive from the root alone). Because the session still inherits
     the rest of the server's global environment (which holds `ORCA_*` when the first lane was started from an
     Orca terminal), the supervisor builds the agent's environment from its own minus every `ORCA_*` name;
   - the messages: events in steward's log;
@@ -455,7 +455,7 @@ read-only cases, rendering against fixtures.
 ## Later
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
-- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. The lane lock lives there too, but only the coordinator side and the supervisor take it (DESIGN §2). Grant only the heavy slots, never the whole directory: `monitors/<id>/checks/`, the cursors and `lanes/<id>/` must stay outside every lane-writable root, or a lane could rewrite a real expectation's check copy and run it on the host, or its own launch record, which every owner-side action reads.
+- Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. Grant only the heavy slots, never a parent of `<root>/local/` or `local/` itself: `local/monitors/checks/`, the cursors and `local/lanes/` (the lane locks, which only the coordinator side and the supervisor take, and the launch records) must stay outside every lane-writable root, or a lane could rewrite a real expectation's check copy and run it on the host, or its own launch record, which every owner-side action reads.
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
 - S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.

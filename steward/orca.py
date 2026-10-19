@@ -529,8 +529,6 @@ def check(
     return read_delivery(result), read_messages(result)
 
 
-def messages(environ: Mapping[str, str], *, unread: bool = False) -> list[Message]:
-    """Every message of the caller's mailbox (with `unread`, those not read yet), without marking any read,
-    acknowledging any or holding the mailbox."""
-    mode = "--peek" if unread else "--all"
-    return read_messages(call(environ, "orchestration", "check", mode), f"check {mode}")
+def messages(environ: Mapping[str, str]) -> list[Message]:
+    """Every message of the caller's mailbox, without marking any read."""
+    return read_messages(call(environ, "orchestration", "check", "--all"), "check --all")

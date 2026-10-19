@@ -33,6 +33,7 @@ ERRORS = (*lanecmd.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
+PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 
 
@@ -106,9 +107,20 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
         os.close(descriptor)
 
 
+def running(root: Path, environ: dict[str, str], name: str) -> bool:
+    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs. The probe holds
+    that lock for an instant, so a starting watcher retries it for PROBED seconds before it refuses."""
+    with locked(_lock(root, environ, name), timeout=0) as alone:
+        return not alone
+
+
+def _lock(root: Path, environ: dict[str, str], name: str) -> Path:
+    return cache.monitors_dir(root, environ) / f"{name}.lock"
+
+
 def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
     watcher, directory = WATCHERS[name], cache.monitors_dir(root, environ)
-    with locked(directory / f"{name}.lock", timeout=0) as alone:
+    with locked(_lock(root, environ, name), timeout=PROBED) as alone:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         reason = watcher.refuse(root, environ) if watcher.refuse else None

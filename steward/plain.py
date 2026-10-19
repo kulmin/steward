@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from steward import blobs, cache, lanes, process, scrub
@@ -198,6 +198,9 @@ class PlainBackend(DispatchBackend):
 
     def reply(self, lane: str, ask: str, text: str) -> str:
         return self._deliver(lane, "lane.reply", {"ask": ask, "text": text})
+
+    def inbox(self, interval: float, undelivered: Callable[[], bool]) -> None:
+        """A plain lane's reports are events already."""
 
     def report(self, lane: str, kind: str, data: dict) -> str:
         state = self._lane(lane)

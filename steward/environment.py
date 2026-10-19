@@ -41,3 +41,12 @@ def backend(configured: str, environ: Mapping[str, str], at: Path | None) -> tup
     if orca.in_terminal(environ, at)[0]:
         return "orca", "dispatch.backend = auto, in an Orca terminal"
     return "plain", "dispatch.backend = auto, not in an Orca terminal"
+
+
+def inbox_backend(configured: str, environ: Mapping[str, str]) -> str:
+    """The backend the inbox pull (`watch inbox`, `inbox drain`) reads. It keeps the choice from before #50,
+    `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` set, so ORCA_* inherited through a multiplexer still pull
+    Orca's mailbox: which mailbox an inbox pull may read is #55's, not `backend`'s."""
+    if configured != "auto":
+        return configured
+    return "orca" if environ.get("ORCA_TERMINAL_HANDLE") and environ.get("ORCA_PANE_KEY") else "plain"

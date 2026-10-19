@@ -210,7 +210,10 @@ def logged(root, kind):
 
 
 def test_one_inbox_watcher_per_project(project, watching):
-    first = watching("inbox", project)
+    # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
+    with watch.locked(cache.monitors_dir(project, os.environ) / "inbox.lock"):
+        first = watching("inbox", project)
+        time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == "START inbox -"
     second = watching("inbox", project)
     lines, errors = second.rest()
@@ -717,135 +720,26 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     assert lanes.read(lab.root, lane, os.environ).phase == "probing"
     orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
     assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # a heartbeat is no delivery
-    # Until its next pull the watcher holds the mailbox with that batch, which a drain leaves to it.
-    assert steward("inbox", "drain", cwd=lab.root).returncode == 0
-    orca_send(lab, lane, "heartbeat", "--subject", "alive", "--phase", "ending")
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
-    assert nudged == [("heartbeat", False), ("worker_done", False), ("heartbeat", False)]
+    assert nudged == [("heartbeat", False), ("worker_done", False)]
 
 
-TMUX = {"TMUX": "/tmp/tmux-1/default,1,0"}  # a tmux started from the coordinator's Orca terminal (#50)
-
-
-def plain_pull(lab, lane, what):
-    """What a plain pull in that tmux says of its miss."""
-    return (
-        f"{what}; this pull reads the plain backend (dispatch.backend = auto, not in an Orca terminal: "
-        f"ORCA_* inherited through tmux ($TMUX is set); they name term_coordinator at {lab.root}); `steward "
-        "inbox drain` in the coordinator's Orca terminal at the project root pulls it"
-    )
-
-
-def test_a_drain_in_the_coordinators_orca_terminal_pulls_beside_a_plain_watcher(orca, watching):
-    # The watcher in that tmux pulls plain, which reads no Orca mailbox, so a message only Orca holds (one
-    # sent with `orca-ide` directly) is pulled by a drain in the coordinator's Orca terminal.
+@pytest.mark.parametrize(
+    "variables", [{}, {"TMUX": "/tmp/tmux-1/default,1,0"}], ids=["orca-terminal", "tmux"]
+)
+def test_the_inbox_pull_reads_orca_wherever_the_orca_variables_are_set(orca, variables):
+    # The pull keeps its choice from before #50 (a tmux started from the coordinator's Orca terminal still
+    # pulls Orca's mailbox) until #55 decides which mailbox a pull may read: here a message only Orca holds.
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
-    inbox = watching("inbox", lab.root, env=TMUX)
-    assert inbox.line() == "START inbox -"
     orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
-    drain = steward("inbox", "drain", cwd=lab.root)
+    drain = steward("inbox", "drain", cwd=lab.root, env=variables)
     assert drain.returncode == 0, drain.stderr
     assert re.fullmatch(
         rf"DELIVERY d_\w+ 1 worker_done\n  {lane} worker_done succeeded: found it\n", drain.stdout
     )
     assert acknowledged(lab)
-
-
-def test_a_watcher_whose_pull_is_no_longer_orcas_leaves_the_mailbox_to_a_drain(orca, watching):
-    lab = orca
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "investigate")
-    lab.configure(backend="orca")  # its pull is Orca's in the tmux too, until the setting changes
-    lock = cache.monitors_dir(lab.root, os.environ) / "inbox.pull.lock"
-
-    def free():
-        with watch.locked(lock, timeout=0) as alone:
-            return alone
-
-    inbox = watching("inbox", lab.root, env=TMUX)
-    assert inbox.line() == "START inbox -"
-    lab.wait(lambda: not free(), what="the watcher keeping the pull lock")
-    lab.configure(backend="auto")
-    lab.wait(free, what="the watcher, now plain, letting it go")
-    orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
-    drain = steward("inbox", "drain", cwd=lab.root)
-    assert re.match(r"DELIVERY d_\w+ 1 worker_done\n", drain.stdout), drain.stderr
-
-
-def test_a_plain_pull_names_a_message_only_orca_holds_once_and_a_rearm_repeats_nothing(orca, watching):
-    lab = orca
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "investigate")
-    orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
-    message = next(entry["id"] for entry in run_mailbox(lab) if entry["type"] == "worker_done")
-    why = plain_pull(lab, lane, f"{lane} worker_done has no event and is unread in Orca")
-    drain = steward("inbox", "drain", cwd=lab.root, env=TMUX)
-    assert (drain.returncode, drain.stdout, drain.stderr) == (
-        0,
-        "",
-        f"steward inbox drain: {message} {why}\n",
-    )
-    inbox = watching("inbox", lab.root, env=TMUX)
-    assert inbox.line() == "START inbox -"
-    assert inbox.line() == f"UNPULLED {message} {why}"
-    inbox.quiet()
-    inbox.stop()
-    inbox = watching("inbox", lab.root, env=TMUX)
-    assert inbox.line().startswith("START inbox ")
-    inbox.quiet()  # announced once, by the log, so a re-arm repeats nothing
-    assert not any(entry["read"] for entry in run_mailbox(lab)) and not fake_orca(lab)["deliveries"]
-
-
-def test_a_plain_pull_names_nothing_when_nothing_is_missed(orca, watching):
-    # A lane's own report reaches the log on either backend.
-    lab = orca
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "investigate")
-    escalated = steward("lane", "escalate", "--body", "need a key", env=lab.lane_env(lane))
-    assert escalated.returncode == 0, escalated.stderr
-    inbox = watching("inbox", lab.root, env=TMUX)
-    assert inbox.line() == "START inbox -"
-    assert masked(inbox.line()) == "DELIVERY d_* 1 escalation"
-    inbox.quiet()
-    inbox.stop()
-    # `dispatch.backend = "plain"` asks for no Orca pull, so even a message only Orca holds is no miss.
-    lab.configure(backend="plain")
-    orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
-    drain = steward("inbox", "drain", cwd=lab.root)
-    assert (drain.returncode, drain.stderr) == (0, "")
-    inbox = watching("inbox", lab.root)
-    assert inbox.line().startswith("START inbox ")
-    inbox.quiet()
-
-
-def test_a_plain_pull_that_cannot_read_the_orca_mailbox_says_so_once_until_it_reads_it(orca, watching):
-    lab = orca
-    lab.set_behaviour("exec sleep 60")
-    first = lab.started("--kind", "investigate")
-    unreadable = {**TMUX, "ORCA_CLI_COMMAND": "orca-gone"}
-
-    def why(lane):
-        return plain_pull(
-            lab,
-            lane,
-            "the coordinator's Orca mailbox cannot be read (Orca: the Orca CLI orca-gone is not on PATH), so "
-            f"a message of {lane} that has no event stays there unnamed",
-        )
-
-    inbox = watching("inbox", lab.root, env=unreadable)
-    assert inbox.line() == "START inbox -"
-    assert inbox.line() == f"UNPULLED mailbox {why(first)}"
-    inbox.stop()
-    inbox = watching("inbox", lab.root, env=unreadable)
-    assert inbox.line().startswith("START inbox ")
-    inbox.quiet()  # a re-arm repeats nothing
-    done = steward("lane", "done", "--outcome", "succeeded", "--body", "found it", env=lab.lane_env(first))
-    assert done.returncode == 0, done.stderr
-    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # no live Orca lane: nothing to read
-    second = lab.started("--kind", "investigate")
-    assert inbox.line() == f"UNPULLED mailbox {why(second)}"
 
 
 def test_the_orca_inbox_watcher_delivers_a_replayed_report_its_lane_logged_at_once(orca, watching):

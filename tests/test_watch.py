@@ -88,12 +88,8 @@ def masked(line):
     return re.sub(r"\bd_\w+", "d_*", line)
 
 
-@pytest.fixture(params=["plain", "orca"])
-def lab(request, project, tmp_path, fake_bin, monkeypatch):
-    yield from (plain_lab if request.param == "plain" else orca_lab)(project, tmp_path, fake_bin, monkeypatch)
-
-
-def test_watch_inbox_delivers_the_same_lines_for_a_round_trip_on_either_backend(lab, watching):
+def test_watch_inbox_delivers_the_same_lines_for_a_round_trip_on_either_backend(either_lab, watching):
+    lab = either_lab
     go = lab.tmp / "go"
     lab.set_behaviour(
         f"""

@@ -121,6 +121,7 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
 
 WRITES = [
     ["lane", "start", "--kind", "author", "--spec", "-"],
+    ["lane", "start", "--kind", "author", "--pr", "7", "--resume", "lane_01X", "--spec", "-"],
     ["lane", "retire", "lane_01X"],
     ["lane", "send", "lane_01X", "--body", "go"],
     ["lane", "reply", "lane_01X", "--body", "yes"],
@@ -703,6 +704,84 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "fix-it", cwd=lab.origin)
+
+
+def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):
+    lab = either_lab
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m one && git commit --quiet --allow-empty -m two
+        steward lane done --outcome succeeded --body paused
+        """
+    )
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    kept = steward("lane", "retire", paused, cwd=lab.root)
+    assert kept.returncode == 1 and "2 commits are not pushed" in kept.stderr
+    old = worktree_of(lab, paused)
+    commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=old).split()
+    # Without --resume the start refuses, as for any local branch origin lacks; and only a lane steward
+    # launched here can be resumed.
+    assert lab.start("--kind", "author", "--pr", "7").returncode == 1
+    assert lab.start("--kind", "author", "--pr", "7", "--resume", "lane_NONE").returncode == 1
+
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    worktree = worktree_of(lab, lane)
+    assert git("branch", "--show-current", cwd=worktree) == "feature"
+    assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree).split() == commits
+
+    retired = steward("lane", "retire", paused, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not os.path.exists(old) and lab.status(paused) == "retired"
+    assert git("rev-list", "feature", "--not", "--remotes", cwd=lab.source).split() == commits
+
+
+def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_beside_the_new_one(lab):
+    # Its agent, running or relaunched by a message, would write in a tree whose commits another lane holds.
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed" && touch stray && exec sleep 60')
+    paused = lab.started("--kind", "author", "--pr", "7")
+    stray = Path(worktree_of(lab, paused)) / "stray"
+    lab.wait(stray.exists, what="the stray file")
+    supervisor = lanes.record(lab.root, paused, os.environ)["supervisor"]
+    assert paused in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
+    # The owner's word that the agent is stopped never skips the stop its record makes possible.
+    dirty = lab.start("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
+    assert dirty.returncode == 1 and "uncommitted changes" in dirty.stderr
+    assert not process.alive(supervisor["pid"], supervisor["pid_start"])
+    assert lab.kinds(paused)[-1] == "lane.stopped"
+    assert steward("expect", "list", cwd=lab.root).stdout == ""  # so `watch expectations` never says OVERDUE
+
+    stray.unlink()
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    assert lab.kinds(paused).count("lane.stopped") == 2
+    sent = steward("lane", "send", paused, "--body", "go on", cwd=lab.root)
+    assert sent.returncode == 1 and "stopped" in sent.stderr
+
+
+def test_a_lane_cut_off_in_its_launch_resumes_once_the_owner_stopped_its_agent(lab):
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m "not pushed"
+        steward lane done --outcome succeeded --body paused
+        """
+    )
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.exited")
+    commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, paused)).split()
+    # A start not launched yet launches under the lane's lock, so a resume never takes its tree first.
+    lanes.update_record(lab.root, paused, os.environ, launched=False)
+    launching = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert launching.returncode == 1 and "launched no agent" in launching.stderr
+    # A start cut off once launched: nothing on record here names the agent it may have started.
+    lanes.update_record(lab.root, paused, os.environ, launched=True, supervisor=None)
+    refused = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
+
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
+    assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, lane)).split() == commits
 
 
 @pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])

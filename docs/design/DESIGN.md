@@ -245,9 +245,21 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
   an author with `--pr N` (a fix round) checks out that PR's head branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
-  worktree). The branch is the one on `origin` whose tip is `refs/pull/N/head` (steward reads no GitHub API
-  for it); it is fetched, and a local branch of that name is fast-forwarded to it, or the start refuses when
-  the local branch has commits `origin` lacks. Any other author fetches the remote's default branch (or
+  worktree). `--resume <lane>` resumes a fix round whose author stopped with unpushed commits (a paused
+  round): under that lane's lock, and from this host's launch record of it (never a local branch alone), it
+  refuses a lane whose start has not launched its agent (that start launches under the same lock, so it
+  never launches after this), stops the lane's agent as `lane retire` does (`--agent-stopped` when nothing
+  on record names it), refuses unless the lane is an author of the repo whose worktree is clean and at the
+  tip of its branch, and detaches that worktree there. Whatever follows the stop, the lane is recorded
+  stopped (`lane.stopped`, with why), so neither `lane send`, a relaunch nor `watch lanes` ever runs or
+  judges it again beside the new lane, and its expectations are closed, as `lane retire` closes them. The new lane then checks the branch out at that tip, once it is the
+  PR's branch and holds all of `origin`'s, and records `resumed_by` on the stopped lane's launch record once
+  its agent started. From then on that lane's work is what neither a remote nor its branch, which the new
+  lane holds, has, so a plain `lane retire` of it removes its worktree once its commits are on the branch,
+  and `watch lanes` no longer counts them as its own. The branch is the one on `origin` whose tip is
+  `refs/pull/N/head` (steward reads no GitHub API for it); it is fetched, and a local branch of that name is
+  fast-forwarded to it, or the start refuses when the local branch has commits `origin` lacks. Any other
+  author fetches the remote's default branch (or
   `--base`) and puts the worktree on a new `<branch>` (`--branch`, default `steward/<lane id>`) at the
   fetched SHA, never at the local checkout's branch, which may be stale or on another branch. An existing
   `<branch>` is reused, fast-forwarded as a PR branch is, only while no worktree holds it and `origin/<base>`
@@ -677,7 +689,7 @@ reads `steward now`, not a summary.
 | --- | --- |
 | `lane start` → lane event, brief blob, a default expectation "worker_done by due" | `note`: a judgement or owner statement worth keeping |
 | inbox watcher → worker_done, question and escalation events; lane status | `decide`: an owner ruling (verbatim quote, scope, what it supersedes) |
-| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations | `ask-owner` / `answered`: open owner questions |
+| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
 | expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |

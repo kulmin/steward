@@ -2,6 +2,7 @@ import os
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
+from lanefixtures import orca_lab, plain_lab
 
 from steward import orca
 
@@ -48,3 +49,9 @@ def project(tmp_path):
     root = tmp_path / "project"
     assert steward("init", str(root)).returncode == 0
     return root
+
+
+@pytest.fixture(params=["plain", "orca"])
+def either_lab(request, project, tmp_path, fake_bin, monkeypatch):
+    """A lane lab on each backend: plain, and Orca through the fake."""
+    yield from (plain_lab if request.param == "plain" else orca_lab)(project, tmp_path, fake_bin, monkeypatch)

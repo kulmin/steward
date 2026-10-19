@@ -11,7 +11,7 @@ import pytest
 from helpers import skill, steward
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanes, plain, process, watch
+from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
 
 
 @pytest.fixture
@@ -625,11 +625,12 @@ NOT_A_LANE_BRANCH = "is not a new lane branch: steward/ and lowercase letters an
 
 
 def names_lab(lab):
-    """The names table's lab: on origin, trunk (the default_branch), TRUNK, HOTFIX, -x and stash, each a
-    commit of its own and the head of PR #8, #10, #9, #12 and #13, and main's tip PR #11's head, all fetched.
-    In the source clone the ref refs/stash and the tag origin/stash at trunk's tip, and the branches stash and
-    steward/kept at main, behind origin's stash and trunk. Returns the source's refs and worktrees."""
-    for pr, name in ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash")):
+    """The names table's lab: on origin, trunk (the default_branch), TRUNK, HOTFIX, -x, stash and HEAD, each a
+    commit of its own and the head of PR #8, #10, #9, #12, #13 and #14, and main's tip PR #11's head. The
+    source clone fetches only trunk, so a ref a start writes or moves shows. In the source clone the ref
+    refs/stash and the tag origin/stash at trunk's tip, and the branches stash and steward/kept at main,
+    behind origin's stash and trunk. Returns the source's refs and worktrees."""
+    for pr, name in ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash"), (14, "HEAD")):
         tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", name, cwd=lab.seed)
         git("push", "--quiet", "origin", f"{tip}:refs/heads/{name}", cwd=lab.seed)
         git("update-ref", f"refs/pull/{pr}/head", tip, cwd=lab.origin)
@@ -640,8 +641,7 @@ def names_lab(lab):
         toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\ndefault_branch = "trunk"\n')
     )
     git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)  # @{-1} is main
-    heads, pulls = "+refs/heads/*:refs/remotes/origin/*", "+refs/pull/*/head:refs/remotes/origin/pr/*"
-    git("fetch", "--quiet", "origin", heads, pulls, cwd=lab.source)
+    git("fetch", "--quiet", "origin", "+refs/heads/trunk:refs/remotes/origin/trunk", cwd=lab.source)
     git("update-ref", "refs/stash", "refs/remotes/origin/trunk", cwd=lab.source)
     git("tag", "origin/stash", "refs/remotes/origin/trunk", cwd=lab.source)
     git("branch", "stash", "main", cwd=lab.source)
@@ -661,47 +661,16 @@ def names_lab(lab):
         pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
         pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
         pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
-        # A new branch outside the allowlist: every name an earlier round or gate found shadowing a ref, a
-        # file in .git or an object, now or once git or a fetch writes it, or ruled to start, and names in
-        # real use, each refused by the pattern alone.
-        *(
-            pytest.param(("--branch", name), NOT_A_LANE_BRANCH, id=name or "empty")
-            for name in (
-                "",
-                # rounds 1 and 2, and names in real use
-                *["@{-1}", "@{-1}x", "main", "MAIN", "trunk", "feature", "s8-viewer"],
-                *["fix-inbox-orca-consumer", "kulmin/steward-26-retire-retained"],
-                # gate r1
-                *["HOTFIX", "CI_FIX", "WIP", "Main", "Main-fix", "feature-MAIN", "fix-origin", "MY-HEAD"],
-                *["ORIG_HEAD", "AUTO_MERGE", "BISECT_EXPECTED_REV", "MERGE_AUTOSTASH", "NOTES_MERGE_PARTIAL"],
-                *["NOTES_MERGE_REF", "origin/main", "origin/x", "Origin/x", "heads/main", "v1.0"],
-                *["team/upstream/main"],
-                # gate r2
-                *["orig_head", "head", "fetch_head", "origin", "fix-login", "patrick/fix-login", "refs"],
-                *["heads", "headsup", "tags", "tagsfix", "tags/v1.0", "v1", "v1.0-fix", "remotes"],
-                *["remotes/origin/feature", "heads/feature", "notes", "notes/commits", "Notes/Commits"],
-                *["team", "team/upstream", "origin-fix", "x/y"],
-                # gate r3
-                *["stash", "Stash", "bisect/bad", "bisect/good-0123abc", "rewritten/onto"],
-                *["prefetch/remotes/origin/main", "original/refs/heads/main"],
-                *["replace/0123456789abcdef0123456789abcdef01234567", "worktrees/lane_1/refs/bisect/bad"],
-                *["main-worktree/refs/bisect/bad", "v2.1", "fix_head", "detached_head", "update-readme_head"],
-                *["FOO_HEAD", "DEPLOY_HEAD", "deadbeef", "cafe", "0123456789abcdef0123456789abcdef01234567"],
-                *["shallow", "info/refs", "logs/refs/heads/x", "worktrees/foo", "main-worktree/foo", "@"],
-                # round 4
-                *["logs/HEAD", "worktrees/lane_1/HEAD", "config", "refs/later", "heads/later", "tags/later"],
-                *["remotes/later", "team/upstream/later", "Feature", "feature/x", "feature-x", "release"],
-                *["Stale/Main", "STALE"],
-                # the pattern's edges
-                *["steward", "xsteward/x", "steward/Fix", "steward/v1.0", "steward/-x", "steward/x/"],
-                "steward/" + "a" * 93,
-            )
-        ),
+        # origin's branch HEAD: fetched to origin/HEAD, it would move origin/main, the symref's target.
+        pytest.param(("--pr", "14"), "'HEAD' is not a valid branch name", id="as-given-pr-branch-head"),
+        # A new branch outside the allowlist, matched whole (the pattern's edges: LANE_BRANCH's table below).
+        pytest.param(("--branch", "steward/v1.0"), NOT_A_LANE_BRANCH, id="not-a-lane-branch"),
     ],
 )
 def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, reason):
     # A new branch (--branch) must be a lane branch, steward/ and lowercase words; a PR's branch is origin's,
-    # and only a base or a name git rewrites is refused. A refused start writes nothing.
+    # and only a base or a name git rewrites is refused. A refused start writes nothing and moves no ref, not
+    # even the PR branch's origin/<name>, which the lab never fetched.
     refs = names_lab(lab)
     result = lab.start("--kind", "author", *args)
     assert result.returncode == 1 and reason in result.stderr
@@ -712,12 +681,6 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
 @pytest.mark.parametrize(
     ("args", "branch"),
     [
-        pytest.param(("--branch", "steward/fix-53"), "steward/fix-53", id="lane-branch"),
-        pytest.param(
-            ("--branch", "steward/lane_01abc"), "steward/lane_01abc", id="lane-branch-as-steward-lane"
-        ),
-        pytest.param(("--branch", "steward/team/fix"), "steward/team/fix", id="lane-branch-with-a-slash"),
-        pytest.param(("--branch", "steward/" + "a" * 92), "steward/" + "a" * 92, id="lane-branch-100"),
         pytest.param(("--branch", "steward/kept"), "steward/kept", id="kept-beside-a-fetched-tag"),
         pytest.param(("--pr", "9"), "HOTFIX", id="pr-branch-any-name"),
         pytest.param(("--pr", "13"), "stash", id="pr-branch-beside-refs-stash"),
@@ -736,6 +699,59 @@ def test_a_lane_starts_on_its_branch_whatever_else_has_that_short_name(lab, args
     assert git("branch", "--show-current", cwd=worktree) == branch
     assert git("rev-parse", "HEAD", cwd=worktree) == tip
     assert git("tag", "--list", "steward/kept", cwd=lab.source) == "steward/kept"
+
+
+@pytest.mark.parametrize(
+    ("name", "allowed"),
+    [
+        # Every name an earlier round or gate found shadowing a ref, a file in .git or an object, or in real
+        # use, that a pattern without its steward/ prefix would let through.
+        *(
+            pytest.param(name, False, id=name)
+            for name in (
+                *["main", "trunk", "feature", "s8-viewer", "fix-inbox-orca-consumer"],
+                *["kulmin/steward-26-retire-retained", "fix-origin", "origin/main", "origin/x", "heads/main"],
+                *["team/upstream/main", "orig_head", "head", "fetch_head", "origin", "fix-login", "refs"],
+                *["patrick/fix-login", "heads", "headsup", "tags", "tagsfix", "v1", "remotes"],
+                *["remotes/origin/feature", "heads/feature", "notes", "notes/commits", "team"],
+                *["team/upstream", "origin-fix", "x/y", "stash", "bisect/bad", "bisect/good-0123abc"],
+                *["rewritten/onto", "prefetch/remotes/origin/main", "original/refs/heads/main"],
+                *["replace/0123456789abcdef0123456789abcdef01234567", "worktrees/lane_1/refs/bisect/bad"],
+                *["main-worktree/refs/bisect/bad", "fix_head", "detached_head", "update-readme_head"],
+                *["deadbeef", "cafe", "0123456789abcdef0123456789abcdef01234567", "shallow", "info/refs"],
+                *["logs/refs/heads/x", "worktrees/foo", "main-worktree/foo", "config", "refs/later"],
+                *["heads/later", "tags/later", "remotes/later", "team/upstream/later", "feature/x"],
+                *["feature-x", "release", "steward", "xsteward/x"],
+            )
+        ),
+        # The pattern's edges.
+        pytest.param("steward/Fix", False, id="uppercase"),
+        pytest.param("steward/v1.0", False, id="dot"),
+        pytest.param("steward/-x", False, id="leading-joiner"),
+        pytest.param("steward/x/", False, id="trailing-joiner"),
+        pytest.param("steward/" + "a" * 93, False, id="101-characters"),
+        pytest.param("steward/" + "a" * 92, True, id="100-characters"),
+        pytest.param("steward/fix-53", True, id="dash"),
+        pytest.param("steward/lane_01abc", True, id="underscore-as-steward-lane"),
+        pytest.param("steward/team/fix", True, id="slash"),
+    ],
+)
+def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters(name, allowed):
+    assert bool(lanecmd.LANE_BRANCH.fullmatch(name)) is allowed
+
+
+def test_a_new_branch_never_takes_a_branch_another_worktree_holds_in_another_case(lab):
+    # Where the filesystem ignores case (core.ignorecase), refs/heads/steward/fix is the file of a kept
+    # worktree's Steward/Fix. A symlink makes it so here: git reads steward/fix as Steward/Fix's tip, and the
+    # worktree list names Steward/Fix.
+    kept = lab.tmp / "kept"
+    git("worktree", "add", "--quiet", "-b", "Steward/Fix", str(kept), "main", cwd=lab.source)
+    (lab.source / ".git" / "refs" / "heads" / "steward").mkdir()
+    (lab.source / ".git" / "refs" / "heads" / "steward" / "fix").symlink_to("../Steward/Fix")
+    worktrees = git("worktree", "list", cwd=lab.source)
+    result = lab.start("--kind", "author", "--branch", "steward/fix")
+    assert result.returncode == 1 and f"steward/fix is checked out in the worktree {kept}" in result.stderr
+    assert git("worktree", "list", cwd=lab.source) == worktrees
 
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):

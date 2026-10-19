@@ -232,6 +232,8 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
     if target.local is None:
         return ["-b", target.branch], target.sha
     git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local, cwd=source)
+    # A branch name, which checkout and worktree add read as refs/heads/<branch> before a tag or any ref of
+    # that short name; refs/heads/<branch> itself would detach.
     return [], target.branch
 
 

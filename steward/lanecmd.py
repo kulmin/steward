@@ -63,15 +63,11 @@ STARTED_INLINE = (
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
-# git's root refs (refs.c, is_root_ref), files in .git that a branch of the same name makes ambiguous, also as
-# another worktree's; in any case, which a case-insensitive filesystem folds
-ROOT_REF = re.compile(
-    "(?:main-worktree/|worktrees/[^/]+/)?"
-    "(?:[A-Z_-]*_HEAD|HEAD|AUTO_MERGE|BISECT_EXPECTED_REV|MERGE_AUTOSTASH|NOTES_MERGE_PARTIAL|NOTES_MERGE_REF)",
-    re.IGNORECASE,
-)
-# git's rev-parse rules (refs.c, ref_rev_parse_rules) but $GIT_DIR/<n> and the branch's own refs/heads/<n>
-REF_RULES = ("refs/(.+)", "refs/tags/(.+)", "refs/remotes/(.+)", "refs/remotes/(.+)/HEAD")
+# A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
+# itself, no object id and no shorthand git expands ever has (#53); one from elsewhere never moves it
+# (_check_names)
+LANE_BRANCH = re.compile(r"(?=.{1,100}\Z)steward/[a-z0-9]+(?:[-_/][a-z0-9]+)*")
+LANE_BRANCH_IS = "steward/ and lowercase letters and digits joined by -, _ or /, at most 100 characters"
 
 
 class UsageError(ValueError):
@@ -108,7 +104,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     start.add_argument("--head", help="a gate's exact PR head SHA (required with --kind gate)")
     start.add_argument("--base", help="the remote branch a new branch starts from (default: the repo's)")
-    start.add_argument("--branch", help="the branch of a lane without --pr (default: steward/<lane id>)")
+    start.add_argument(
+        "--branch", help=f"the branch of a lane without --pr, {LANE_BRANCH_IS} (default: steward/<lane id>)"
+    )
     start.add_argument(
         "--resume",
         metavar="<lane>",
@@ -479,58 +477,29 @@ def _hand_over(
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
     """Refuse the start's base or branch unless the lane works on it as named, before the lane id, so a
-    refused start writes nothing. The branch is `--branch`, or `pr`, the PR's, for any lane but a gate."""
+    refused start writes nothing. The branch is `--branch`, a new lane branch (`LANE_BRANCH`), or `pr`, for
+    any lane but a gate: origin's `refs/heads/<pr>` (`pr_branch`). Steward's own git names the branch as
+    `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where git reads only a branch name, so no
+    other ref of its short name, now or once a fetch or the lane makes one, changes what steward reads."""
+    if args.branch is not None and not LANE_BRANCH.fullmatch(args.branch):
+        raise Refused(f"--branch {args.branch} is not a new lane branch: {LANE_BRANCH_IS}")
     what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
     base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
-    # git expands a shorthand like @{-1} only later, into a name this check never saw; an empty name is
-    # refused, never read as absent.
+    # The base, and a PR's branch: git expands a shorthand like @{-1} only later, into a name this check never
+    # saw, and refuses a name like -x or an empty one, which is never read as absent.
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         read = dispatch.git("check-ref-format", "--branch", name, cwd=source)
         if read != name:
             raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
-    if branch is None:  # a gate, or a branch the start names steward/<lane>
+    if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
         return
     # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
     head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
-    folded = branch.casefold()
-    if folded in {each.casefold() for each in bases}:
+    if branch.casefold() in {each.casefold() for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
-    # git reads a name <n> as the first of $GIT_DIR/<n>, refs/<n>, refs/tags/<n>, refs/heads/<n>,
-    # refs/remotes/<n> and refs/remotes/<n>/HEAD that exists, and as ambiguous when two exist
-    # (gitrevisions(7)). So the branch is refused when git reads its name as anything but refs/heads/<n>, now
-    # or once git fills what it fills on its own, in any case; and when refs/heads/<n> collides with a branch.
-    meant = dispatch.git(
-        "rev-parse", "--verify", "--quiet", "--symbolic-full-name", branch, cwd=source, check=False
-    )
-    refs = dispatch.git("for-each-ref", "--format=%(refname)", cwd=source).split()
-    names = {match[1].casefold() for ref in refs for rule in REF_RULES if (match := re.fullmatch(rule, ref))}
-    heads = [
-        ref.removeprefix("refs/heads/").casefold()
-        for ref in refs
-        if ref.startswith("refs/heads/") and ref != f"refs/heads/{branch}"  # an existing branch is reused
-    ]
-    remotes = [each.casefold() for each in dispatch.git("remote", cwd=source).split()]
-    if (
-        # git's own reading, as this filesystem has it now; the one to see a file such as .git/logs/HEAD
-        meant not in ("", f"refs/heads/{branch}")
-        # $GIT_DIR/<n> once git writes it: a root ref, such as ORIG_HEAD
-        or ROOT_REF.fullmatch(branch)
-        # the other rules, by the refs there are: refs/notes/commits answers to notes/commits, the tag v1.0 to
-        # v1.0, refs/remotes/x/main to x/main and refs/remotes/x/HEAD to x
-        or folded in names
-        # the names that git's own writes make ambiguous: refs/<x> by the ref refs/<x>, heads/<x> by a branch
-        # x, tags/<x> by a fetched tag, remotes/<x>, <remote>/<x> and <remote> by a fetch or <remote>/HEAD
-        or any(folded.startswith(each + "/") for each in ("refs", "heads", "tags", "remotes", *remotes))
-        or folded in remotes
-        # refs/heads/<n> collides with another branch: the same in another case, one over <n> or one under it
-        or any(
-            folded == head or folded.startswith(head + "/") or head.startswith(folded + "/") for head in heads
-        )
-    ):
-        raise Refused(f"{what} {branch} spells or collides with another ref; a lane's branch never does")
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:

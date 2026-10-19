@@ -418,7 +418,7 @@ def worktree_of(lab, lane):
 
 def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_next_start_reuses(lab):
     lab.configure(setup="echo setup broke; exit 4")
-    result = lab.start("--kind", "author", "--branch", "fix-it")
+    result = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert result.returncode == 1
     event, retired = lab.events()
     lane = event["subject"].removeprefix("lane:")
@@ -428,17 +428,19 @@ def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_
     assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
     assert list(dispatch.worktrees_dir(lab.root, os.environ).iterdir()) == []
     # Steward never deletes a lane's branch: it names it, and one holding nothing the base lacks is reused.
-    assert retired["data"]["branch"] == "fix-it" and git("branch", "--list", "fix-it", cwd=lab.source)
+    assert retired["data"]["branch"] == "steward/fix-it" and git(
+        "branch", "--list", "steward/fix-it", cwd=lab.source
+    )
     assert lab.call(1) is None
     lab.configure()
-    lane = lab.started("--kind", "author", "--branch", "fix-it")
-    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "fix-it"
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "steward/fix-it"
     # Held by that lane, it is neither reused nor moved, though the base moved on.
-    tip = git("rev-parse", "fix-it", cwd=lab.source)
+    tip = git("rev-parse", "steward/fix-it", cwd=lab.source)
     git("push", "--quiet", "origin", "feature:main", cwd=lab.seed)
-    held = lab.start("--kind", "author", "--branch", "fix-it")
+    held = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert held.returncode == 1 and worktree_of(lab, lane) in held.stderr
-    assert git("rev-parse", "fix-it", cwd=lab.source) == tip
+    assert git("rev-parse", "steward/fix-it", cwd=lab.source) == tip
 
 
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
@@ -489,11 +491,11 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     lab.set_behaviour("exec sleep 60")
     if removal == "refused start":
         tmux_gone(lab, monkeypatch)
-        result = lab.start("--kind", "investigate", "--branch", "fix-it")
+        result = lab.start("--kind", "investigate", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         expected = f"left for `steward lane retire {lane}`: the worktree"
     else:
-        lane = lab.started("--kind", "investigate", "--branch", "fix-it")
+        lane = lab.started("--kind", "investigate", "--branch", "steward/fix-it")
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
@@ -503,13 +505,13 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
 
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     lab.configure(backend="plain")
-    second = worktree_of(lab, lab.started("--kind", "investigate", "--branch", "fix-it"))
+    second = worktree_of(lab, lab.started("--kind", "investigate", "--branch", "steward/fix-it"))
     (worktree / "cache").chmod(0o755)
     shutil.rmtree(worktree)  # the owner removes what is left
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired"
-    assert git("branch", "--show-current", cwd=second) == "fix-it"
-    assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
+    assert git("branch", "--show-current", cwd=second) == "steward/fix-it"
+    assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
 
 
 def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(
@@ -547,13 +549,22 @@ def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(l
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):
         cli.main(
-            ["lane", "start", "--kind", "author", "--branch", "fix-it", "--spec", str(lab.tmp / "spec.md")]
+            [
+                "lane",
+                "start",
+                "--kind",
+                "author",
+                "--branch",
+                "steward/fix-it",
+                "--spec",
+                str(lab.tmp / "spec.md"),
+            ]
         )
     (lane,) = lanes.records(lab.root, os.environ)
     worktree = lanes.owned(lab.root, lane, os.environ)["worktree"]
     assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
-    lab.started("--kind", "author", "--branch", "fix-it")
+    lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
@@ -594,125 +605,141 @@ def test_an_author_branches_from_the_remote_default_branch_not_the_stale_checkou
     fresh = git("rev-parse", "main", cwd=lab.seed)
     assert fresh != stale
 
-    lane = lab.started("--kind", "author", "--branch", "new-work")
+    lane = lab.started("--kind", "author", "--branch", "steward/new-work")
     worktree = worktree_of(lab, lane)
     assert git("rev-parse", "HEAD", cwd=worktree) == fresh
-    assert git("branch", "--show-current", cwd=worktree) == "new-work"
+    assert git("branch", "--show-current", cwd=worktree) == "steward/new-work"
 
 
 def test_an_author_never_resets_an_existing_branch(lab):
-    git("checkout", "--quiet", "-b", "taken", cwd=lab.source)
+    git("checkout", "--quiet", "-b", "steward/taken", cwd=lab.source)
     git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
     local = git("rev-parse", "HEAD", cwd=lab.source)
     git("checkout", "--quiet", "main", cwd=lab.source)
-    result = lab.start("--kind", "author", "--branch", "taken")
-    assert result.returncode == 1 and "taken" in result.stderr
-    assert git("rev-parse", "taken", cwd=lab.source) == local
+    result = lab.start("--kind", "author", "--branch", "steward/taken")
+    assert result.returncode == 1 and "steward/taken" in result.stderr
+    assert git("rev-parse", "steward/taken", cwd=lab.source) == local
 
 
-REFUSED = "spells or collides with another ref"
+NOT_A_LANE_BRANCH = "is not a new lane branch: steward/ and lowercase letters and digits joined by -, _ or /"
 
 
-@pytest.mark.parametrize(
-    ("args", "reason"),
-    [
-        # A base branch, in any case, whether --branch, --base or a PR names it.
-        pytest.param(("--branch", "main"), "--branch main is a base branch", id="base-origin-head"),
-        pytest.param(("--branch", "trunk"), "--branch trunk is a base branch", id="base-default"),
-        pytest.param(("--base", "feature", "--branch", "feature"), "is a base branch", id="base-option"),
-        pytest.param(("--base", "feature", "--branch", "trunk"), "is a base branch", id="base-default-too"),
-        pytest.param(("--branch", "MAIN"), "--branch MAIN is a base branch", id="base-any-case"),
-        pytest.param(("--pr", "8"), "PR #8's branch trunk is a base branch", id="base-pr-branch"),
-        # A name git rewrites, or an empty one.
-        pytest.param(("--branch", "@{-1}"), "--branch @{-1} is not taken as given", id="as-given"),
-        pytest.param(("--branch", "@{-1}x"), "--branch @{-1}x is not taken as given", id="as-given-inside"),
-        pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
-        pytest.param(("--branch", ""), "'' is not a valid branch name", id="empty"),
-        pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
-        # git's rule $GIT_DIR/<n>: a file there that git reads now, a root ref git writes, in any case and as
-        # another worktree's, and refs/<n>; never a file that holds no ref, nor an all-caps name no root ref.
-        pytest.param(("--branch", "logs/HEAD"), REFUSED, id="1-file-git-reads"),
-        pytest.param(("--branch", "ORIG_HEAD"), REFUSED, id="1-root-ref"),
-        pytest.param(("--branch", "orig_head"), REFUSED, id="1-root-ref-any-case"),
-        pytest.param(("--branch", "AUTO_MERGE"), REFUSED, id="1-root-ref-irregular"),
-        pytest.param(("--branch", "worktrees/lane_1/HEAD"), REFUSED, id="1-root-ref-of-a-worktree"),
-        pytest.param(("--branch", "refs/later"), REFUSED, id="1-ref"),
-        pytest.param(("--branch", "config"), None, id="1-file-without-a-ref"),
-        pytest.param(("--branch", "CI_FIX"), None, id="1-no-root-ref"),
-        pytest.param(("--pr", "9"), None, id="1-no-root-ref-pr-branch"),
-        # refs/<n>: a ref there is, in any case, and heads/<x> for the branch x git may make; never a ref's
-        # parent, nor a bare namespace word.
-        pytest.param(("--branch", "Notes/Commits"), REFUSED, id="2-ref"),
-        pytest.param(("--branch", "heads/later"), REFUSED, id="2-heads"),
-        pytest.param(("--branch", "notes"), None, id="2-parent-of-a-ref"),
-        pytest.param(("--branch", "refs"), None, id="2-word-refs"),
-        pytest.param(("--branch", "heads"), None, id="2-word-heads"),
-        # refs/tags/<n>: a tag there is, in any case, and tags/<x> for a tag x a fetch may bring; never a
-        # tag's prefix.
-        pytest.param(("--branch", "v1.0"), REFUSED, id="3-tag-in-another-case"),
-        pytest.param(("--branch", "tags/later"), REFUSED, id="3-tags"),
-        pytest.param(("--branch", "v1"), None, id="3-prefix-of-a-tag"),
-        pytest.param(("--branch", "tags"), None, id="3-word-tags"),
-        # refs/heads/<n>, the branch's own: never one git cannot make beside a branch there is.
-        pytest.param(("--branch", "Feature"), REFUSED, id="4-branch-in-another-case"),
-        pytest.param(("--branch", "feature/x"), REFUSED, id="4-under-a-branch"),
-        pytest.param(("--branch", "release"), REFUSED, id="4-over-a-branch"),
-        pytest.param(("--branch", "feature-x"), None, id="4-beside-a-branch"),
-        # refs/remotes/<n>: a remote's ref there is, in any case, and <remote>/<x> or remotes/<x> for what a
-        # fetch may bring; never a name that only starts like a remote.
-        pytest.param(("--branch", "Stale/Main"), REFUSED, id="5-remote-ref"),
-        pytest.param(("--branch", "remotes/later"), REFUSED, id="5-remotes"),
-        pytest.param(("--branch", "origin/later"), REFUSED, id="5-remote"),
-        pytest.param(("--branch", "team/upstream/later"), REFUSED, id="5-remote-with-a-slash"),
-        pytest.param(("--branch", "remotes"), None, id="5-word-remotes"),
-        pytest.param(("--branch", "origin-fix"), None, id="5-prefix-of-a-remote"),
-        pytest.param(("--branch", "team"), None, id="5-part-of-a-remote"),
-        # refs/remotes/<n>/HEAD: one there is, in any case, and a remote's name.
-        pytest.param(("--branch", "STALE"), REFUSED, id="6-remote-head"),
-        pytest.param(("--branch", "team/upstream"), REFUSED, id="6-remote"),
-    ],
-)
-def test_a_lane_branch_starts_iff_git_reads_its_name_as_that_branch_alone(lab, args, reason):
-    # One invariant, whether --branch or a PR names the branch: a start refuses a base branch, a name git
-    # rewrites, and a name that git's rev-parse rules (gitrevisions(7)) read as another ref, now or once git
-    # writes the refs it writes on its own, in any case, as a case-insensitive filesystem would, or that
-    # collides with a branch there is; a refused start writes nothing. Every other name starts.
-    trunk = git("commit-tree", "main^{tree}", "-p", "main", "-m", "trunk", cwd=lab.seed)
-    git("push", "--quiet", "origin", f"{trunk}:refs/heads/trunk", cwd=lab.seed)
-    git("update-ref", "refs/pull/8/head", trunk, cwd=lab.origin)
-    hotfix = git("commit-tree", "main^{tree}", "-p", "main", "-m", "hotfix", cwd=lab.seed)
-    git("push", "--quiet", "origin", f"{hotfix}:refs/heads/HOTFIX", cwd=lab.seed)
-    git("update-ref", "refs/pull/9/head", hotfix, cwd=lab.origin)
+def names_lab(lab):
+    """The names table's lab: on origin, trunk (the default_branch), TRUNK, HOTFIX, -x and stash, each a
+    commit of its own and the head of PR #8, #10, #9, #12 and #13, and main's tip PR #11's head, all fetched.
+    In the source clone the ref refs/stash and the tag origin/stash at trunk's tip, and the branches stash and
+    steward/kept at main, behind origin's stash and trunk. Returns the source's refs and worktrees."""
+    for pr, name in ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash")):
+        tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", name, cwd=lab.seed)
+        git("push", "--quiet", "origin", f"{tip}:refs/heads/{name}", cwd=lab.seed)
+        git("update-ref", f"refs/pull/{pr}/head", tip, cwd=lab.origin)
+    git("update-ref", "refs/pull/11/head", "main", cwd=lab.origin)
     lab.configure()
     toml = lab.root / "project.toml"
     toml.write_text(
         toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\ndefault_branch = "trunk"\n')
     )
-    git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)
-    git(
-        "fetch",
-        "--quiet",
-        "origin",
-        "feature:feature",
-        "trunk",
-        "pull/8/head:refs/remotes/origin/pr/8",
-        cwd=lab.source,
-    )
-    git("branch", "origin/main", cwd=lab.source)  # makes origin's default ambiguous as a short name
-    git("branch", "release/1", cwd=lab.source)
-    git("update-ref", "refs/notes/commits", "main", cwd=lab.source)
-    git("tag", "V1.0", cwd=lab.source)
-    git("update-ref", "refs/remotes/stale/main", "main", cwd=lab.source)  # a remote since removed
-    git("symbolic-ref", "refs/remotes/stale/HEAD", "refs/remotes/stale/main", cwd=lab.source)
-    git("remote", "add", "team/upstream", str(lab.origin), cwd=lab.source)
-    refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+    git("checkout", "--quiet", "-b", "elsewhere", cwd=lab.source)  # @{-1} is main
+    heads, pulls = "+refs/heads/*:refs/remotes/origin/*", "+refs/pull/*/head:refs/remotes/origin/pr/*"
+    git("fetch", "--quiet", "origin", heads, pulls, cwd=lab.source)
+    git("update-ref", "refs/stash", "refs/remotes/origin/trunk", cwd=lab.source)
+    git("tag", "origin/stash", "refs/remotes/origin/trunk", cwd=lab.source)
+    git("branch", "stash", "main", cwd=lab.source)
+    git("branch", "steward/kept", "main", cwd=lab.source)
+    return git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        # A base branch, in any case, whether --branch or a PR names it.
+        pytest.param(("--pr", "11"), "PR #11's branch main is a base branch", id="base-origin-head"),
+        pytest.param(("--pr", "8"), "PR #8's branch trunk is a base branch", id="base-default"),
+        pytest.param(("--pr", "10"), "PR #10's branch TRUNK is a base branch", id="base-any-case"),
+        pytest.param(("--base", "steward/b", "--branch", "steward/b"), "is a base branch", id="base-option"),
+        # A base or PR branch git rewrites or refuses, or an empty base.
+        pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
+        pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
+        pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
+        # A new branch outside the allowlist: every name an earlier round found shadowing a ref, a file in
+        # .git or an object, now or once git or a fetch writes it, each refused by the pattern alone.
+        *(
+            pytest.param(("--branch", name), NOT_A_LANE_BRANCH, id=name or "empty")
+            for name in (
+                "",
+                "@{-1}",
+                "main",
+                "MAIN",
+                "trunk",
+                "HOTFIX",
+                "CI_FIX",
+                "s8-viewer",
+                "ORIG_HEAD",
+                "orig_head",
+                "fix_head",
+                "AUTO_MERGE",
+                "logs/HEAD",
+                "worktrees/lane_1/HEAD",
+                "config",
+                "stash",
+                "notes/commits",
+                "bisect/bad",
+                "refs/later",
+                "heads/later",
+                "tags/later",
+                "remotes/later",
+                "origin/main",
+                "team/upstream/later",
+                "v1.0",
+                "v2.1",
+                "0123456789abcdef0123456789abcdef01234567",
+                "feature/x",
+                "steward",
+                "xsteward/x",
+                "steward/Fix",
+                "steward/v1.0",
+                "steward/-x",
+                "steward/x/",
+                "steward/" + "a" * 93,
+            )
+        ),
+    ],
+)
+def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, reason):
+    # A new branch (--branch) must be a lane branch, steward/ and lowercase words; a PR's branch is origin's,
+    # and only a base or a name git rewrites is refused. A refused start writes nothing.
+    refs = names_lab(lab)
     result = lab.start("--kind", "author", *args)
-    if reason is None:
-        assert result.returncode == 0, result.stderr
-        return
     assert result.returncode == 1 and reason in result.stderr
     assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
+
+
+@pytest.mark.parametrize(
+    ("args", "branch"),
+    [
+        pytest.param(("--branch", "steward/fix-53"), "steward/fix-53", id="lane-branch"),
+        pytest.param(("--branch", "steward/a_b"), "steward/a_b", id="lane-branch-as-steward-lane"),
+        pytest.param(("--branch", "steward/team/fix"), "steward/team/fix", id="lane-branch-with-a-slash"),
+        pytest.param(("--branch", "steward/" + "a" * 92), "steward/" + "a" * 92, id="lane-branch-100"),
+        pytest.param(("--branch", "steward/kept"), "steward/kept", id="kept-beside-a-fetched-tag"),
+        pytest.param(("--pr", "9"), "HOTFIX", id="pr-branch-any-name"),
+        pytest.param(("--pr", "13"), "stash", id="pr-branch-beside-refs-stash"),
+    ],
+)
+def test_a_lane_starts_on_its_branch_whatever_else_has_that_short_name(lab, args, branch):
+    # Steward names the branch fully qualified, or where git reads only a branch name, so a ref or a tag of
+    # the same short name never moves the lane: refs/stash beside the kept local branch stash, the tag
+    # origin/stash beside origin's, and a tag steward/kept that the start's own fetch brings beside the kept
+    # branch steward/kept.
+    names_lab(lab)
+    git("tag", "steward/kept", "trunk", cwd=lab.origin)
+    lane = lab.started("--kind", "author", *args)
+    worktree = worktree_of(lab, lane)
+    tip = git("rev-parse", f"refs/heads/{branch if args[0] == '--pr' else 'trunk'}", cwd=lab.origin)
+    assert git("branch", "--show-current", cwd=worktree) == branch
+    assert git("rev-parse", "HEAD", cwd=worktree) == tip
+    assert git("tag", "--list", "steward/kept", cwd=lab.source) == "steward/kept"
 
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
@@ -806,7 +833,7 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
 
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
-    lane = lab.started("--kind", "author", "--branch", "fix-it")
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "1 commits are not pushed" in kept.stderr
@@ -814,7 +841,9 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert git("rev-parse", "fix-it", cwd=lab.source) == git("rev-parse", "fix-it", cwd=lab.origin)
+    assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
+        "rev-parse", "steward/fix-it", cwd=lab.origin
+    )
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):

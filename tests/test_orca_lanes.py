@@ -282,22 +282,23 @@ def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_d
 
 
 def test_an_orca_author_branches_from_the_fetched_remote_and_never_resets_a_branch(lab):
-    git("checkout", "--quiet", "-b", "taken", cwd=lab.source)  # stale, on another branch, ahead locally
+    # stale, on another branch, ahead locally
+    git("checkout", "--quiet", "-b", "steward/taken", cwd=lab.source)
     git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
     local = git("rev-parse", "HEAD", cwd=lab.source)
     git("checkout", "--quiet", "main", cwd=lab.seed)
     git("commit", "--quiet", "--allow-empty", "-m", "newer main", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
 
-    taken = lab.start("--kind", "author", "--branch", "taken")
-    assert taken.returncode == 1 and "taken" in taken.stderr
-    assert git("rev-parse", "taken", cwd=lab.source) == local
+    taken = lab.start("--kind", "author", "--branch", "steward/taken")
+    assert taken.returncode == 1 and "steward/taken" in taken.stderr
+    assert git("rev-parse", "steward/taken", cwd=lab.source) == local
     assert "orchestration worker-start" not in commands(lab)
 
-    lane = lab.started("--kind", "author", "--branch", "new-work")
+    lane = lab.started("--kind", "author", "--branch", "steward/new-work")
     worktree = data_of(lab, lane, "lane.started")["worktree"]
     assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "main", cwd=lab.seed)
-    assert git("branch", "--show-current", cwd=worktree) == "new-work"
+    assert git("branch", "--show-current", cwd=worktree) == "steward/new-work"
 
 
 def test_an_orca_fix_round_is_on_the_pr_branch(lab):
@@ -326,7 +327,7 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
     else:
         monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
-    result = lab.start("--kind", "author", "--branch", "fix-it")
+    result = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert result.returncode == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lane in result.stderr
@@ -353,7 +354,8 @@ def test_a_refused_orca_start_leaves_no_worktree_task_or_orca_branch(lab, monkey
         update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
         assert flag(update, "--status") == "failed"
     assert not list((lab.orca / "workspaces").iterdir())
-    assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == "fix-it"
+    branches = git("branch", "--list", "steward/fix-it", f"orca/{lane.lower()}", cwd=lab.source)
+    assert branches == "steward/fix-it"
 
 
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
@@ -402,7 +404,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     lab.set_behaviour("exec sleep 60")
     if removal == "retire":
-        lane = lab.started("--kind", "author", "--branch", "fix-it")
+        lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
         result = steward("lane", "retire", lane, cwd=lab.root)
         named = "could not remove the "
         assert lab.status(lane) == "stopped"  # its worker is, so it is never taken for dead
@@ -410,7 +412,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
             watch._tick_lanes(lab.root, dict(os.environ))
         assert "lane.dead" not in lab.kinds(lane)
     else:
-        result = lab.start("--kind", "author", "--branch", "fix-it")
+        result = lab.start("--kind", "author", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         named = f"left for `steward lane retire {lane}`: the "
     worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
@@ -420,9 +422,10 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
-    assert git("branch", "--list", "fix-it", f"orca/{lane.lower()}", cwd=lab.source) == "fix-it"
+    branches = git("branch", "--list", "steward/fix-it", f"orca/{lane.lower()}", cwd=lab.source)
+    assert branches == "steward/fix-it"
     lab.configure()
-    lab.started("--kind", "author", "--branch", "fix-it")
+    lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):

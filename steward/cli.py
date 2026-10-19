@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -120,9 +121,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))
     access = args.access if isinstance(args.access, str) else args.access[action]
-    try:
+    try:  # a symlink loop, non-UTF-8 git output or an unreadable cache refuses on one line
         refusal = _refusal(args, name, access, os.environ)
-    except (OSError, RuntimeError, ValueError) as error:  # a symlink loop, non-UTF-8 git, an unreadable cache
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
         refusal = str(error)
     if refusal is not None:
         print(f"steward {name}: {refusal}", file=sys.stderr)

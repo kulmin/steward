@@ -625,6 +625,7 @@ def test_an_author_never_resets_an_existing_branch(lab):
         (("--branch", "origin/main"), "--branch origin/main spells another ref"),
         (("--branch", "heads/main"), "--branch heads/main spells another ref"),
         (("--branch", "ORIG_HEAD"), "--branch ORIG_HEAD spells another ref"),
+        (("--branch", "notes/commits"), "--branch notes/commits spells another ref"),
         (("--branch", "v1.0"), "--branch v1.0 spells another ref"),
         (("--branch", "team/upstream/main"), "--branch team/upstream/main spells another ref"),
         (("--branch", ""), "'' is not a valid branch name"),
@@ -638,8 +639,8 @@ def test_an_author_never_works_on_a_base_branch(lab, args, reason):
     # says and whether --branch or a PR names them, though no worktree holds them, origin has every commit and
     # a local branch named origin/main makes the short name of origin's default ambiguous; so is a name git
     # rewrites (@{-1} is main here, @{-1}x mainx) or an empty one, --base included, and a branch that spells
-    # another ref (a tag, a remote's, a root ref of git's): the start writes nothing. An all-caps name that is
-    # no root ref (CI_FIX, PR #9's HOTFIX) starts.
+    # another ref (refs/<name>, a tag, a remote's, a root ref of git's): the start writes nothing. An all-caps
+    # name that is no root ref (CI_FIX, PR #9's HOTFIX) starts.
     trunk = git("commit-tree", "main^{tree}", "-p", "main", "-m", "trunk", cwd=lab.seed)
     git("push", "--quiet", "origin", f"{trunk}:refs/heads/trunk", cwd=lab.seed)
     git("update-ref", "refs/pull/8/head", trunk, cwd=lab.origin)
@@ -662,6 +663,7 @@ def test_an_author_never_works_on_a_base_branch(lab, args, reason):
         cwd=lab.source,
     )
     git("branch", "origin/main", cwd=lab.source)
+    git("update-ref", "refs/notes/commits", "main", cwd=lab.source)
     git("tag", "v1.0", cwd=lab.source)
     git("remote", "add", "team/upstream", str(lab.origin), cwd=lab.source)
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)

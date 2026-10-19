@@ -490,14 +490,15 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     folded = branch.casefold()
     if folded in {each.casefold() for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
-    # refs/heads/origin/main makes origin/main ambiguous, refs/heads/heads/main heads/main, and so do a tag
-    # v1.0 the branch v1.0, a remote team/upstream the branch team/upstream/main, and git's root ref ORIG_HEAD
-    # (the file .git/ORIG_HEAD) the branch ORIG_HEAD.
+    # refs/heads/origin/main makes origin/main ambiguous, refs/heads/heads/main heads/main, and so do an
+    # existing ref refs/notes/commits the branch notes/commits, a tag v1.0 the branch v1.0, a remote
+    # team/upstream the branch team/upstream/main, and git's root ref ORIG_HEAD (the file .git/ORIG_HEAD) the
+    # branch ORIG_HEAD.
     prefixes = ["refs", "heads", "tags", "remotes", *dispatch.git("remote", cwd=source).split()]
-    tags = dispatch.git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/tags", cwd=source).split()
+    refs = dispatch.git("for-each-ref", "--format=%(refname:lstrip=1)", cwd=source).split()
     if (
         any(folded == each.casefold() or folded.startswith(each.casefold() + "/") for each in prefixes)
-        or folded in {each.casefold() for each in tags}
+        or folded in {each.casefold() for ref in refs for each in (ref, ref.removeprefix("tags/"))}
         or ROOT_REF.fullmatch(branch)
     ):
         raise Refused(f"{what} {branch} spells another ref; a lane's branch never shadows one")

@@ -345,7 +345,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup
   that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while git lists it,
   its directory gone too, which also drops Orca's record of it; with git alone for one Orca has not discovered
-  or git no longer lists) and returns what is still there. The
+  or git no longer lists) and returns what is still there. Orca removes a tree in the background, so git
+  takes what Orca's removal left only once that removal is done, as Orca's `worktree list` shows the tree
+  again or its git directory is gone, and a removal Orca has not finished after 60 s is named, never raced
+  (#118). A tree git keeps locked (`git worktree lock`) is removed by neither backend, and the refusal names
+  the lock. The
   lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,
   which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
   Orca's `worktree rm` deletes the branch checked out in the worktree once it can tell it is merged

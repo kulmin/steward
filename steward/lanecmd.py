@@ -856,14 +856,16 @@ def _stop(
 def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None) -> list[tuple[str, ...]]:
     """Remove the lane's worktree, as this host's launch record names it, never its branch. Returns what is
     still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
-    of every refused start and every retire. The record holds the tree's `head` as `removing` while the
-    removal runs, and after it only once the removal took the tree's git link, so a retire trusts a lost link
-    only when a removal took it."""
+    of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it.
+    The record holds the tree's `head` as `removing` while the removal runs, and after it only once the
+    removal took the tree's git link, so a retire trusts a lost link only when a removal took it."""
     launch = lanes.owned(root, lane)
     backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
+    if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
+        return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
     left = backend.remove(root / "src" / launch["repo"], Path(worktree), gitdir)
     if left and dispatch.whole(Path(worktree), gitdir):

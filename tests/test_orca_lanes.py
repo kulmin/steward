@@ -604,12 +604,24 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
 
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, worktree, gitdir)
-    late = (
-        f"the worktree {worktree}, its git link whole: Orca had not removed it 0.2 s after its `worktree rm`"
-    )
+    late = f"the worktree {worktree}, its git link whole: Orca was still removing it 0.2 s after its "
     assert "".join(left).startswith(late)
     lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
+
+
+def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monkeypatch):
+    # The tree's `.git` is gone, its directory there: git refuses to remove the tree, so Orca's removal fails,
+    # in the background and late, and its git directory stays. Once Orca is done, steward removes what is
+    # left, rather than wait for that git directory to go (#118).
+    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    lab.set_behaviour("exec sleep 60")
+    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    (worktree / ".git").unlink()
+
+    assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, worktree, gitdir) == []
+    assert not worktree.exists() and not gitdir.exists()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")

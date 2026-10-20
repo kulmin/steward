@@ -382,7 +382,8 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     or deleted, and finds none at `path` once the lane moved it or rewrote where git records it; so once the
     directory is gone, the launch record's git directory, which is the tree's registration, is deleted as a
     prune deletes one, that alone, unless git records it at a tree that is there, never by a path git reads
-    from a file the lane may write. Returns what is still there: a file it cannot delete, or that tree."""
+    from a file the lane may write; a locked tree, which git keeps, never comes here (`lanecmd._remove`).
+    Returns what is still there: a file it cannot delete, or that tree."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     shutil.rmtree(path, ignore_errors=True)
     if path.exists():
@@ -390,11 +391,11 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     if gitdir is None or not gitdir.is_dir():
         return []
     try:  # the tree's `.git`, as git records it, relative to the git directory or not
-        recorded = gitdir / os.fsdecode((gitdir / "gitdir").read_bytes().strip())
-    except OSError:  # none: git counts it prunable too
-        recorded = None
-    if recorded is not None and recorded.exists():
-        return [left(path, gitdir, f"at {recorded.parent}, which is there")]
+        recorded = os.fsdecode((gitdir / "gitdir").read_bytes().strip())
+    except OSError:
+        recorded = ""
+    if recorded and (gitdir / recorded).exists():  # none, or empty, git counts prunable too
+        return [left(path, gitdir, f"at {(gitdir / recorded).parent}, which is there")]
     shutil.rmtree(gitdir, ignore_errors=True)
     return [left(path, gitdir, "its git directory could not be deleted")] if gitdir.exists() else []
 

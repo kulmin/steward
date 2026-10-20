@@ -1185,14 +1185,20 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'
-TOKEN = "ghp_" + "a" * 36  # shaped like a GitHub token, which the event log refuses
-# A hand-written index, its gitlink xy/lib named as git never writes one
+GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
+# Shaped like keys the event log refuses, the second and third each guarded by the one before it
+TOKEN = GOOGLE + AWS + GOOGLE
+# A hand-written index, its gitlink xy/lib in place of the gitlinks it names, as git never writes them
 FORGED = """python3 -c 'import hashlib, sys
-index, name = open(sys.argv[1], "rb").read()[:-20], sys.argv[2].encode()
+index, names = open(sys.argv[1], "rb").read()[:-20], [name.encode() for name in sys.argv[2:]]
 at = index.index(b"xy/lib\\0")  # its entry: 62 bytes, the name (its length in the flags), 1 to 8 NULs
-flags = int.from_bytes(index[at - 2 : at]) & 0xF000 | len(name)
-entry = index[at - 62 : at - 2] + flags.to_bytes(2) + name + bytes(8 - (62 + len(name)) % 8)
-index = index[: at - 62] + entry + index[at + 10 :]
+flags = int.from_bytes(index[at - 2 : at]) & 0xF000
+entries = b"".join(
+    index[at - 62 : at - 2] + (flags | len(name)).to_bytes(2) + name + bytes(8 - (62 + len(name)) % 8)
+    for name in names
+)
+count = int.from_bytes(index[8:12]) + len(names) - 1
+index = index[:8] + count.to_bytes(4) + index[12 : at - 62] + entries + index[at + 10 :]
 open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
 
 
@@ -1229,15 +1235,19 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ("retire", "a/lib", False, "echo edit > a/lib/notes.txt; chmod 000 a", "(a/lib)"),
         ("retire", "lib", False, f"for i in $(seq 12); do mkdir -p {MODULES}/m$i; done", "m7 and 2 more)"),
         ("retire", "lib", False, "rmdir lib; mkfifo lib", "empty directories (lib)"),
-        ("retire", "lib", False, 'rm -r lib; ln -s "$OUT" lib', "through a symlink (lib)"),
-        ("retire", "a/lib", False, 'rm -r a; ln -s "$OUT" a', "through a symlink (a/lib)"),
-        ("retire", "xy/lib", False, FORGED + "/z/lib", "through a symlink (/z/lib)"),
-        ("retire", "xy/lib", False, FORGED + '"/$OUT/lib"', "through a symlink (//"),
-        ("retire", "xy/lib", False, FORGED + "../lib", "through a symlink (../lib)"),
+        ("retire", "lib", False, "rmdir lib", "empty directories (lib)"),
+        ("retire", "lib", False, 'rm -r lib; ln -s "$OUT" lib', "inside it clears (lib)"),
+        ("retire", "a/lib", False, 'rm -r a; ln -s "$OUT" a', "inside it clears (a/lib)"),
+        ("retire", "xy/lib", False, FORGED + "/z/lib", "inside it clears (/z/lib)"),
+        ("retire", "xy/lib", False, FORGED + '"/$OUT/lib"', "inside it clears (//"),
+        ("retire", "xy/lib", False, FORGED + "../lib", "inside it clears (../lib)"),
+        ("retire", "xy/lib", False, FORGED + "xy/lib xy/lib/sub", "git never writes (xy/lib)"),
+        ("retire", "xy/lib", False, FORGED + ".git", "inside it clears (.git)"),
+        ("retire", "xy/lib", False, FORGED + "xy/" + "n" * 300, "n" * 300 + ")"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
         ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
-        ("retire", TOKEN, True, "true", "empty directories ([GitHub token])"),
+        ("retire", TOKEN, True, "true", "withheld"),
         (
             "retire",
             "lib",
@@ -1256,7 +1266,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
             "/modules (lib)",
         ),
-        ("resume", TOKEN, True, "true", "empty directories ([GitHub token])"),
+        ("resume", TOKEN, True, "true", "withheld"),
     ],
     ids=[
         "checked out",
@@ -1267,18 +1277,22 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "under an unreadable directory",
         "more than ten",
         "a pipe for a gitlink",
+        "nothing at a gitlink path",
         "a gitlink through a symlink out of the tree",
         "a gitlink under a symlink out of the tree",
         "a gitlink absolute in a hand-written index",
         "a gitlink under // in a hand-written index",
         "a gitlink through .. in a hand-written index",
+        "a gitlink under a gitlink in a hand-written index",
+        "a gitlink at .git in a hand-written index",
+        "a gitlink longer than a name can be in a hand-written index",
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
-        "checked out, its path shaped like a token",
+        "checked out, its path shaped like keys",
         "unreadable index, its error not UTF-8",
         "worktrees that read their own config",
         "resume, deinit'd with a stash",
-        "resume, its path shaped like a token",
+        "resume, its path shaped like keys",
     ],
 )
 def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_removes_it(
@@ -1310,7 +1324,8 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
         assert kept.returncode == 1 and named in kept.stderr, kept.stderr
         assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
-        assert TOKEN not in kept.stderr + json.dumps(lab.events(lane))
+        shown = kept.stderr + json.dumps(lab.events(lane))
+        assert GOOGLE not in shown and AWS not in shown, shown
         if "remove the worktree yourself" in kept.stderr:  # no step clears it
             shutil.rmtree(worktree)
         else:  # the owner kept what they need, then takes each step: the command from the project root

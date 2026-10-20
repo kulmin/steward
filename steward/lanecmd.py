@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ import sys
 import time
 import uuid
 from collections.abc import Mapping
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from steward import (
     blobs,
@@ -478,16 +479,28 @@ def _hand_over(
             if head != tip:
                 raise Refused(f"lane {lane}'s worktree is at {head}, not at the tip of its branch {branch}")
             dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
-        except Refused as error:  # whose text, a lane's paths or what git said of its files, may hold a token
+        except Refused as error:
             reason += f", which refused: {error}"
-            raise Refused(scrub.redact(str(error))) from None
+            raise Refused(_recordable(str(error))) from None
         else:
             reason += f": its worktree is detached at {tip}, and its branch {branch} handed over"
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
-            data = {"reason": scrub.redact(reason), "worktree": str(worktree)}
+            data = {"reason": _recordable(reason), "worktree": str(worktree)}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
+
+
+def _recordable(reason: str) -> str:
+    """`reason`, which may name a lane's paths and what git said of its files, or, when it holds a
+    secret-shaped string, a fixed one that holds nothing of it, so the record lands and shows no secret. None
+    of it is kept: what is left of a text once a secret is cut out can complete another."""
+    if name := scrub.found(reason):
+        return (
+            f"steward withheld the reason, which holds a secret-shaped string ({name}); inspect the "
+            "worktree, keep what you need, remove the worktree yourself, then retire the lane"
+        )
+    return reason
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -709,7 +722,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         if not reasons:
             reasons = [f"could not remove {what}" for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
-            reason = scrub.redact("; ".join(reasons))  # recorded whatever a lane's paths or git's errors hold
+            reason = _recordable("; ".join(reasons))
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
@@ -765,13 +778,14 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     paths and directory listings, never as git config or options, a gitlink path is clear only as an empty
     directory reached inside the tree one component at a time, none of them a symlink, which is never
     followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds nothing.
-    Nothing outside the tree is looked up: a gitlink path that leads out of it (absolute or through `..`, as
-    written) is held unread. What cannot be read counts as held. Paths stay the bytes they are, UTF-8 or not
-    (surrogate escapes), and the refusal names them readably (backslash escapes), at most ten of a kind. Each
-    place gets one step, whose command names only the launch record's paths, never a lane's; the lane's own
-    retire or resume then checks and removes the rest, through its backend. What no step clears, an index
-    steward cannot list or a gitlink that leads out of the tree, the refusal says so and leaves the tree to
-    the owner."""
+    Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the bytes they
+    are, UTF-8 or not (surrogate escapes), and the refusal names them readably (backslash escapes), at most
+    ten of a kind. A step is named only for what it clears, its command naming only the launch record's paths,
+    never a lane's; the lane's own retire or resume then checks and removes the rest, through its backend. A
+    gitlink path gets one only where a readable, empty directory made there clears it: a path of names a
+    directory can take (none empty, `..` or `.git`), reached inside the tree with no symlink on the way, that
+    is there, missing or unreadable, in an index that puts no path under another, as git never does. What
+    else is held, no step clears: the refusal says so and leaves the tree to the owner."""
     by_hand = (
         "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
         "the lane"
@@ -780,24 +794,27 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:  # whatever refused: git, or a repo whose worktrees read their own config
         raise Refused(f"steward cannot list lane {lane}'s worktree {worktree}: {error}; {by_hand}") from None
-    held, astray, named, modules = set(), set(), set(), gitdir / "modules"
+    entries = [entry.partition("\t") for entry in listed.split("\0") if entry]
+    indexed = {path for _, _, path in entries}
+    clash = indexed & {path[:at] for path in indexed for at in range(len(path)) if path[at] == "/"}
+    held, stuck, named, modules = set(), set(), set(), gitdir / "modules"
 
     def kind(path: str) -> set[str] | None:
         """Where a gitlink path is held, unless it is an empty directory inside the tree."""
-        parts = PurePosixPath(path).parts
-        if not parts or path.startswith("/") or ".." in parts:
-            return astray
+        names = path.split("/")
+        if any(name in ("", "..", ".git") for name in names):  # absolute, out of the tree, or git's own
+            return stuck
         here = worktree
         try:
-            for part in parts:
-                here = here / part
+            for name in names:
+                here = here / name
                 if stat.S_ISLNK(mode := os.lstat(here).st_mode):
-                    return astray
+                    return stuck
             return None if stat.S_ISDIR(mode) and not os.listdir(here) else held
-        except OSError:  # missing or unreadable
-            return held
+        except OSError as error:  # a step clears a path that is missing or unreadable, not one too long
+            return held if error.errno in (errno.ENOENT, errno.EACCES) else stuck
 
-    for info, _, path in (entry.partition("\t") for entry in listed.split("\0")):
+    for info, _, path in entries:
         if info.startswith("160000 ") and (where := kind(path)) is not None:
             where.add(path)
     trouble = None
@@ -815,13 +832,14 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         names = sorted(os.fsencode(path).decode(errors="backslashreplace") for path in paths)
         return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
 
-    found = [f"gitlinks that lead out of it or through a symlink ({shown(astray)})"] if astray else []
+    found = [f"gitlink paths no empty directory inside it clears ({shown(stuck)})"] if stuck else []
+    found += [f"index paths with others under them, which git never writes ({shown(clash)})"] if clash else []
     found += [f"gitlink paths that are not readable, empty directories ({shown(held)})"] if held else []
     found += [f"submodules' git directories in {modules} ({shown(named)})"] if named else []
     found += [f"{modules}, {trouble}"] if trouble else []
     if not found:
         return
-    if astray:
+    if stuck or clash:
         raise Refused(f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}; {by_hand}")
     quoted = shlex.quote(str(modules))
     clear = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too

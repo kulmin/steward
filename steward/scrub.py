@@ -32,23 +32,13 @@ class SecretError(ValueError):
     """A write held a secret-shaped string. The message names the pattern, never the value."""
 
 
+def found(content: bytes | str) -> str | None:
+    """The name of the first pattern that matches `content`, or None when it holds no secret-shaped string."""
+    data = content.encode() if isinstance(content, str) else content
+    return next((name for name, pattern in PATTERNS if pattern.search(data)), None)
+
+
 def check(content: bytes | str) -> None:
     """Raise SecretError when `content` holds a secret-shaped string."""
-    data = content.encode() if isinstance(content, str) else content
-    for name, pattern in PATTERNS:
-        if pattern.search(data):
-            raise SecretError(f"refused: the content holds a secret-shaped string ({name})")
-
-
-def redact(text: str) -> str:
-    """`text` with each secret-shaped string replaced by its pattern's name, for a record that must be written
-    whatever a lane put in it. Again until no pattern matches, so `check` passes it: a replacement can drop
-    the guard that kept the next string from matching (`AKIA…sk-ant-…`). Each name is shorter than anything
-    its pattern matches, so this ends."""
-    data, found = text.encode(), True
-    while found:
-        found = False
-        for name, pattern in PATTERNS:
-            data, count = pattern.subn(f"[{name}]".encode(), data)
-            found = found or count > 0
-    return data.decode()
+    if name := found(content):
+        raise SecretError(f"refused: the content holds a secret-shaped string ({name})")

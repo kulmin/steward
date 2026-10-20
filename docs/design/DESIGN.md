@@ -394,11 +394,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   with submodules, to inspect them, keep what they need, and take the refusal's step for each place (make
   each gitlink path a readable, empty directory; run its `find … chmod u+rwx` and `rm -rf` of
   `<gitdir>/modules`, which name only the launch record's path), then retire or resume the lane, whose own
-  checks and backend remove the tree. An index steward cannot list, whatever refused, or a gitlink that leads
-  out of the tree, no step clears: the refusal names the cause and says so, and the owner removes the tree
-  before retiring the lane. A refusal's text, which names a lane's paths and what git said of its files, is
-  recorded with each secret-shaped string replaced by its pattern's name, until none is left. The backend sets
-  `launched` on the launch record, under the lane's lock, just
+  checks and backend remove the tree. A gitlink path gets that step only where an empty directory made there
+  clears it: a path of names a directory can take (none empty, `..` or `.git`), reached inside the tree with
+  no symlink on the way, in an index that puts no path under another, as git never does. Whatever else is
+  held, and an index steward cannot list, whatever refused, no step clears: the refusal names the cause and
+  says so, and the owner removes the tree before retiring the lane. A refusal's text, which names a lane's
+  paths and what git said of its files, is recorded and printed as it is, or, when it holds a secret-shaped
+  string, as a fixed reason that names the pattern, says steward withheld the text and holds none of it. The
+  backend sets `launched` on the launch record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
   worktree and names it, for `lane retire` and its checks; with

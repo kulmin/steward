@@ -169,6 +169,11 @@ under `<root>/local/worktrees/`. So the tool looks for the project in this order
    misroutes another's lookup; a project whose config does not validate still resolves, and its commands
    report the error.
 
+A root whose path is not UTF-8 is refused in one line, by `steward init` and by every source above, before
+anything is written: `projects.toml` and each lane's brief hold the root as UTF-8 text. Every source returns
+its root through one check, made on the path a registered root's link leads to too, and the refusal shows each
+byte that is not UTF-8 and each control character as an escape, so it stays one inert line wherever it prints.
+
 **Configuration.** `project.toml` holds the static project config:
 - repos: GitHub slug, role, remote, default branch, setup command;
 - the dispatch backend (`auto`, `orca` or `plain`) and the rule snippets per lane kind (§1);

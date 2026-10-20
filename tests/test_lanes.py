@@ -1416,7 +1416,7 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and "(1 commits not pushed)" in kept.stderr
+    assert kept.returncode == 1 and "(1 commits not pushed, at HEAD " in kept.stderr
     worktree = worktree_of(lab, lane)
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
@@ -1431,7 +1431,7 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     [
         (
             "git checkout --quiet --detach && git commit --quiet --allow-empty -m mine",
-            "(1 commits not pushed)",
+            "(1 commits not pushed, at HEAD ",
         ),
         ("echo staged > staged && git add staged", "(uncommitted changes)"),
         ('mkdir -p "$(git rev-parse --git-dir)/modules/lib"', "/modules (lib)"),
@@ -1470,7 +1470,11 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
         assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
         assert lab.status(lane) == "stopped" and gitdir.is_dir()
         if "commits" in refused:
-            assert f"the worktree {worktree}, its directory gone, at {head}, holds work" in kept.stderr
+            gone = (
+                f"the worktree {worktree}, its directory gone, holds work; its removal deletes the work "
+                f"there (1 commits not pushed, at HEAD {head})"
+            )
+            assert gone in kept.stderr, kept.stderr
         command = kept.stderr.partition("`")[2].partition("`")[0]
         subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
     retired = steward("lane", "retire", lane, cwd=lab.root)
@@ -1493,6 +1497,11 @@ entries = b"".join(
 count = int.from_bytes(index[8:12]) + len(names) - 1
 index = index[:8] + count.to_bytes(4) + index[12 : at - 62] + entries + index[at + 10 :]
 open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
+# An index extension git does not know, as a lane may write one, its name with Latin-1's é
+UNKNOWN = """python3 -c 'import hashlib, sys
+index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
+open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
+DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m mine; echo mine > notes"
 
 
 @pytest.mark.parametrize("project", ["my pro'j $x"], indirect=True)  # a root a pasted command must quote
@@ -1500,6 +1509,14 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
     ("stop", "path", "checkout", "work", "named"),
     [
         ("retire", "lib", True, "echo edit > lib/lib.txt", "empty directories (lib)"),
+        # what the step deletes besides, named first: a commit only its HEAD holds, and a new file
+        (
+            "retire",
+            "lib",
+            True,
+            DETACHED,
+            "the work there (uncommitted changes, 1 commits not pushed, at HEAD ",
+        ),
         (
             "retire",
             "lib",
@@ -1562,12 +1579,11 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "retire",
             "lib",
             True,
-            # an index extension git does not know, as a lane may write one, its name with Latin-1's é
-            """python3 -c 'import hashlib, sys
-index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
-open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """,
+            UNKNOWN,
             "index uses �abc extension",
         ),
+        # what git can still read, named, and what it cannot, said so
+        ("retire", "lib", True, f"{DETACHED}; {UNKNOWN}", ", 1 commits not pushed, at HEAD "),
         ("retire", "lib", False, "git config extensions.worktreeConfig true", "cannot list lane"),
         (
             "retire",
@@ -1585,9 +1601,17 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "/modules (lib)",
         ),
         ("resume", TOKEN, True, "true", "withheld"),
+        (
+            "resume",
+            "lib",
+            True,
+            DETACHED,
+            "the work there (uncommitted changes, 1 commits not pushed, at HEAD ",
+        ),
     ],
     ids=[
         "checked out",
+        "checked out, a commit only its HEAD holds and a new file",
         "deinit'd with a stash",
         "files but never checked out",
         "git directories a link out of the tree",
@@ -1608,10 +1632,12 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "files but never checked out, its path not UTF-8 and shaped like keys",
         "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
+        "unreadable index, a commit only its HEAD holds",
         "worktrees that read their own config",
         "unlistable, git's error shaped like keys",
         "resume, deinit'd with a stash",
         "resume, its path shaped like keys",
+        "resume, a commit only its HEAD holds and a new file",
     ],
 )
 def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_removes_it(
@@ -1690,7 +1716,8 @@ def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(
 for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-parse HEAD),$path"; done
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
-lanecmd._no_submodules("lane_X", Path("r/.git/worktrees/t").absolute(), Path("t").absolute())'"""
+tree = {"gitdir": Path("r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
+lanecmd._no_submodules("lane_X", tree)'"""
     if casefold:
         if not shutil.which("unshare"):
             pytest.skip("no unshare here, to mount a casefold tmpfs")
@@ -1726,7 +1753,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     status = time.monotonic() - start
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
-        lanecmd._no_submodules("lane_X", repo / ".git" / "worktrees" / "tree", tree)
+        lanecmd._no_submodules("lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree})
     assert time.monotonic() - start < 5 * status + 1, status
 
 
@@ -1741,7 +1768,7 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
     kept = steward("lane", "retire", paused, cwd=lab.root)
-    assert kept.returncode == 1 and "(2 commits not pushed)" in kept.stderr
+    assert kept.returncode == 1 and "(2 commits not pushed, at HEAD " in kept.stderr
     old = worktree_of(lab, paused)
     commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=old).split()
     # Without --resume the start refuses, as for any local branch origin lacks; and only a lane steward

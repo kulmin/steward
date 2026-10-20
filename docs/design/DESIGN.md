@@ -398,9 +398,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   owner's own, to commit and push that work or keep what they need and discard it, then retire the lane, as the
   refusal says; for one with submodules, to inspect them and keep what they need. To discard it, every refusal
   of a tree prints one command, run from anywhere, that removes the tree's directory and its git directory,
-  each that is there: a `find … chmod u+rwx` and `rm -rf` of them, naming only the launch record's paths, so
-  the next retire finds no tree to check. Removing the directory alone would leave the git directory, which
-  that retire checks. Where only `<gitdir>/modules` holds submodules, the refusal's step is the same command
+  whichever of them is still there when the owner runs it: a `find … chmod u+rwx` of each that is there and an
+  `rm -rf` of both, naming only the launch record's paths, so the next retire finds no tree to check. Removing
+  the directory alone would leave the git directory, which that retire checks. Before that command, the
+  refusal names what it deletes that a retire refuses to, as the launch record's git directory reads it
+  whatever else refused (a held submodule, an index steward cannot list, a lost git link): uncommitted
+  changes, read as the index stages them and, with the directory there, as they differ from the index or are
+  new, never through a submodule's git, and the commits no remote has, with HEAD; what git cannot read, it
+  says it could not check, with what git said. Where only `<gitdir>/modules` holds submodules, the refusal's step is the same command
   for it alone, then a retire or resume of the lane, whose own checks and backend remove the tree; a held
   gitlink path, and an index steward cannot list, whatever refused, no step short of the tree's removal clears:
   the refusal names the cause, says so and prints that removal. Whatever refuses, the refusal names what

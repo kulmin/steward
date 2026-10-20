@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -539,6 +540,33 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
 
     stale.unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not worktree.exists()
+    assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
+
+
+def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes_it(lab, monkeypatch):
+    # The owner deleted the lane's directory by hand; git lists the tree until it prunes it, and Orca keeps
+    # its record of it until its `worktree rm` (#103). The retire asks Orca all the same, and while Orca
+    # refuses it says so and names the tree; once Orca lets go, a retire removes it, and its branch, which
+    # Orca's `worktree rm` would delete as it is merged, is kept.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
+
+    def orca_has():
+        return str(worktree) in json.loads((lab.orca / "state.json").read_text())["worktrees"]
+
+    assert orca_has()
+    shutil.rmtree(worktree)
+    monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    named = (
+        f"could not remove the worktree {worktree}, its directory gone, git still lists it: Orca's `worktree"
+    )
+    assert refused.returncode == 1 and named in refused.stderr and orca_has()
+
+    monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert lab.status(lane) == "retired" and not orca_has()
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 

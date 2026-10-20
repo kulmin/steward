@@ -176,7 +176,7 @@ def _root_repo(root: Path) -> tuple[str, str]:
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     problems = []
-    for remote in root_git(root, "remote", check=False).split():
+    for remote in filter(None, root_git(root, "remote", check=False).split("\n")):  # a name may hold U+00A0
         problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")

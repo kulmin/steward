@@ -509,14 +509,19 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
     head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
-    # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
-    if branch.casefold() in {each.casefold() for each in bases}:
+    # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
+    if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
-    # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip.
-    heads = dispatch.git("for-each-ref", "--format=%(refname:strip=2)", "refs/heads/", cwd=source)
-    for name in heads.split():
-        if name != branch and name.casefold() == branch.casefold():
-            raise Refused(f"{what} {branch} differs only in case from the local branch {name}")
+    # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
+    # names come NUL-ended, as data, since one may hold any other whitespace. A folding filesystem keeps the
+    # case of a ref directory as the first ref in it made it, so the lane's own branch lists under any case
+    # of its directories, but its file keeps the name the branch was written by.
+    heads = dispatch.git("for-each-ref", "--format=%(refname)%00", "refs/heads/", cwd=source)
+    for name in (ref.lstrip("\n").removeprefix("refs/heads/") for ref in heads.split("\0")):
+        if dispatch.folded(name) == dispatch.folded(branch) and name.split("/")[-1] != branch.split("/")[-1]:
+            raise Refused(
+                f"{what} {branch} differs only in case or normalization from the local branch {name}"
+            )
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -139,7 +140,8 @@ def git(
     if check and result.returncode != 0:
         said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
         raise Refused(f"git {' '.join(args)} failed: {said}")
-    return result.stdout.decode(errors=errors).strip()
+    # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
+    return result.stdout.decode(errors=errors).removesuffix("\n")
 
 
 @dataclass(frozen=True)
@@ -199,8 +201,9 @@ def pr_branch(source: Path, pr: int) -> str:
     excepted. Read from origin, never fetched: no ref moves before the start has checked the name
     (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
     pull = f"refs/pull/{pr}/head"
-    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source).splitlines()
-    refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines)}
+    # Lines split on \n alone, which no ref name holds: one may hold any other line break.
+    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source).split("\n")
+    refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines if line)}
     if pull not in refs:
         raise Refused(f"origin has no {pull}, PR #{pr}'s head")
     sha = refs[pull]
@@ -222,12 +225,14 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     while it holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
     # Before the lookup, which is case-sensitive for a packed ref, so a held Fix is found whether or not fix
     # resolves.
+    # Lines split on \n alone, which no branch name holds: -z needs git 2.36. A path that holds a \n reads as
+    # more lines, never fewer, so at worst a name made of its tail is refused as held.
     path = None
-    for line in git("worktree", "list", "--porcelain", cwd=source).splitlines():
+    for line in git("worktree", "list", "--porcelain", cwd=source).split("\n"):
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ")
-        # Case-folded, whatever the filesystem: where it ignores case, refs/heads/Fix is fix's file.
-        elif line.casefold() == f"branch refs/heads/{name}".casefold():
+        # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
+        elif folded(line) == folded(f"branch refs/heads/{name}"):
             raise Refused(f"branch {name} is checked out in the worktree {path}")
     local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
     if local is None:
@@ -235,6 +240,13 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     if not _contains(source, f"refs/remotes/origin/{remote}", local):
         raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
     return local
+
+
+def folded(name: str) -> str:
+    """`name` as a case- and normalization-insensitive filesystem compares it (Linux casefold: NFD and full
+    case folding), segment by segment, since no segment's fold crosses a `/`: two ref names that fold alike
+    are one file there."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:

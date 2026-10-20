@@ -6,12 +6,12 @@ import os
 import re
 import subprocess
 import tomllib
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from steward.config import ConfigError, read
-from steward.dispatch import escaped
 
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
 GITHUB_REMOTE = re.compile(
@@ -28,14 +28,24 @@ class Resolution:
     root: Path
     source: str  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
 
+    def __post_init__(self) -> None:
+        utf8(self.root.resolve())  # whatever the source, a registered root that links to such a path too
+
 
 def utf8(root: Path) -> Path:
     """`root`, refused when its path is not UTF-8: projects.toml and every lane's brief hold it as UTF-8 text,
-    so such a root is refused before anything is written, rather than carried by its bytes through each."""
+    so such a root is refused before anything is written, rather than carried by its bytes through each. The
+    refusal is inert on one line wherever it is printed: each byte that is not UTF-8 and each control
+    character (Unicode Cc and Cf, a line break and ESC among them) shows as its backslash escape."""
+    name = os.fsencode(root)  # its bytes, under any locale
     try:
-        str(root).encode()
-    except UnicodeEncodeError:
-        raise ProjectError(f"{escaped(str(root))} is not UTF-8, as a project root must be") from None
+        name.decode()
+    except UnicodeDecodeError:
+        shown = "".join(
+            repr(char)[1:-1] if unicodedata.category(char) in ("Cc", "Cf") else char
+            for char in name.decode(errors="backslashreplace")
+        )
+        raise ProjectError(f"{shown} is not UTF-8, as a project root must be") from None
     return root
 
 
@@ -86,10 +96,10 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
             root = (cwd / os.path.expanduser(value)).resolve()
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
-            return Resolution(utf8(root), source)
+            return Resolution(root, source)
     for directory in (cwd, *cwd.parents):
         if (directory / "project.toml").is_file():
-            return Resolution(utf8(directory), "cwd")
+            return Resolution(directory, "cwd")
     slug = remote_slug(cwd)
     if slug is None:
         raise ProjectError(

@@ -139,20 +139,23 @@ def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(l
 
 
 def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_writes(lab, tmp_path):
+    # A line break and ESC in the root too, which the one line shows as escapes.
     registry = Path(os.environ["XDG_CONFIG_HOME"], "steward")
     kept = {path.name: path.read_bytes() for path in registry.iterdir()}
-    fresh = tmp_path / "fresh\udcff"
+    fresh = tmp_path / "fresh\n\x1b[31m\udcff"
     result = steward("init", str(fresh))
     assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr == f"steward init: {tmp_path}/fresh\\xff is not UTF-8, as a project root must be\n"
+    assert result.stderr == (
+        f"steward init: {tmp_path}/fresh\\n\\x1b[31m\\xff is not UTF-8, as a project root must be\n"
+    )
     assert not fresh.exists()
     assert {path.name: path.read_bytes() for path in registry.iterdir()} == kept
 
-    moved = lab.root.rename(tmp_path / "project\udcff")  # a project moved under such a path
+    moved = lab.root.rename(tmp_path / "project\n\x1b[31m\udcff")  # a project moved under such a path
     result = steward("lane", "start", "--kind", "author", "--spec", "-", cwd=moved, stdin="Do the thing.")
     assert (result.returncode, result.stdout) == (1, "")
     assert result.stderr == (
-        f"steward lane start: {tmp_path}/project\\xff is not UTF-8, as a project root must be\n"
+        f"steward lane start: {tmp_path}/project\\n\\x1b[31m\\xff is not UTF-8, as a project root must be\n"
     )
     assert list((moved / "state" / "log").iterdir()) == []
     assert not (moved / "local").exists()

@@ -1008,6 +1008,48 @@ def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once(orc
     watcher.quiet()  # several ticks, each refused as a new request: once
 
 
+@pytest.mark.parametrize("terminal", [{}, OTHER], ids=["the-older-lanes", "the-newer-lanes"])
+def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(orca, terminal):
+    # Gate r1 on PR #84: a coordinator that moved terminals got a new Run, so its live lanes report to two,
+    # each of which Orca gives only to its own terminal. A pull reads the Run its terminal coordinates,
+    # whichever lane is newer, and names the other with its lane, so neither goes silent.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    older = lab.started("--kind", "investigate")
+    newer = lab.started("--kind", "investigate", env=OTHER)
+    for lane in (older, newer):
+        orca_send(lab, lane, "worker_done", "--subject", "done", "--body", lane, "--outcome", "succeeded")
+    run = {lane: lanes.record(lab.root, lane, os.environ)["run"] for lane in (older, newer)}
+    mine, other = (newer, older) if terminal else (older, newer)
+    drain = steward("inbox", "drain", cwd=lab.root, env=terminal)
+    assert drain.returncode == 0, drain.stderr
+    assert re.fullmatch(
+        rf"DELIVERY d_\w+ 1 worker_done\n  {mine} worker_done succeeded: {mine}\n", drain.stdout
+    )
+    assert drain.stderr == (
+        f"steward inbox drain: Orca's Run {run[other]}: {other} report there, and this process cannot pull "
+        f"it: this terminal coordinates {run[mine]}\n"
+    )
+
+
+def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answer(project, monkeypatch):
+    # Gate r1's probe on PR #84: refused, then unanswered, then refused again was said twice, each a line
+    # that wakes the coordinator. A pull Orca did not answer tells nothing about the Run.
+    lanes.write_record(project, "lane_x", os.environ, {"backend": "orca", "run": "run_a"})
+    answers = iter(
+        [inbox.orca.OrcaError("refused"), inbox.orca.Unanswered("none"), inbox.orca.OrcaError("refused")]
+    )
+
+    def check(*args, **kwargs):
+        raise next(answers)
+
+    monkeypatch.setattr(inbox.orca, "check", check)
+    monkeypatch.setattr(inbox, "_SAID", set())
+    for _ in range(3):
+        inbox._tick(project, dict(os.environ), 0.0)
+    assert [event["subject"] for event in logged(project, "inbox.nopull")] == ["run:run_a"]
+
+
 def test_a_pull_takes_every_batch_of_the_run_however_many_messages_wait(orca):
     # Gate r3's probe 2 on PR #51: Orca hands a pull 50 messages a batch at most (its peek, 100), so a lane's
     # report behind another lane's heartbeats is in a later batch, and still delivered.
@@ -1048,7 +1090,7 @@ def test_a_report_the_pull_meets_before_its_lane_logged_it_is_logged_and_deliver
         data = {"outcome": "succeeded", "body": "found it", "message": message["id"]}
         lanes.append(lab.root, lane, "lane.done", data, os.environ, by=lanes.actor(lane))
     pull.join(timeout=20)
-    assert said == [{}] and lab.kinds(lane).count("lane.done") == 1 and acknowledged(lab)
+    assert said == [({}, True)] and lab.kinds(lane).count("lane.done") == 1 and acknowledged(lab)
     assert [event["data"]["text"] for event in logged(lab.root, "inbox.delivery")] == ["1 worker_done"]
 
 

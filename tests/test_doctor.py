@@ -130,37 +130,58 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert report["backend"]["reason"] in checks["backend"]["detail"]
 
 
+CANNOT = f"and this process cannot pull it: this terminal coordinates {FIXTURE_RUN}"
+
+
 @pytest.mark.parametrize(
-    ("run", "fake", "status", "then"),
+    ("runs", "fake", "status", "detail"),
     [
-        (FIXTURE_RUN, "answers", "OK", "this terminal coordinates it, so its pulls read it"),
-        (FIXTURE_RUN, "fails", "FAIL", "Orca does not answer, so every pull fails"),
         (
-            "run_other",
+            [FIXTURE_RUN],
+            "answers",
+            "OK",
+            f"orca (Run {FIXTURE_RUN}, of lane_01O); this terminal coordinates it, so its pulls read it",
+        ),
+        (
+            [FIXTURE_RUN],
+            "fails",
+            "FAIL",
+            f"orca (Runs {FIXTURE_RUN}); Orca does not answer, so every pull fails",
+        ),
+        (["run_other"], "answers", "FAIL", f"orca; lane_01O report to Run run_other, {CANNOT}"),
+        (
+            ["run_older", FIXTURE_RUN],
             "answers",
             "FAIL",
-            f"this process cannot pull it: this terminal coordinates {FIXTURE_RUN}",
+            f"orca (Run {FIXTURE_RUN}, of lane_01P); lane_01O report to Run run_older, {CANNOT}",
+        ),
+        (
+            [FIXTURE_RUN, "run_newer"],
+            "answers",
+            "FAIL",
+            f"orca (Run {FIXTURE_RUN}, of lane_01O); lane_01P report to Run run_newer, {CANNOT}",
         ),
     ],
-    ids=["its-coordinator", "orca-does-not-answer", "another-runs-terminal"],
+    ids=["its-coordinator", "orca-does-not-answer", "another-runs-terminal", "an-older-run", "a-newer-run"],
 )
 def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
-    project, fake_bin, run, fake, status, then
+    project, fake_bin, runs, fake, status, detail
 ):
     # `lane start` picks plain, but the inbox pulls the Run a live Orca lane recorded at its start (#25),
     # which Orca gives only to that Run's coordinator's terminal (#55): doctor needs Orca, and says whether
-    # this process is that terminal.
+    # this process is that terminal. A coordinator that moved terminals has lanes on several Runs: each
+    # other one is named, whichever lane is newer.
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', 'backend = "plain"'))
-    lanes.write_record(project, "lane_01O", os.environ, {"backend": "orca", "kind": "author", "run": run})
+    for lane, run in zip(["lane_01O", "lane_01P"], runs, strict=False):
+        lanes.write_record(project, lane, os.environ, {"backend": "orca", "kind": "author", "run": run})
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
     checks = {check["name"]: check for check in report["checks"]}
     assert report["ok"] is (status == "OK")
     assert report["backend"]["chosen"] == "plain"
     assert checks["backend"]["detail"].endswith("`lane start` does not need Orca, the inbox does")
     assert checks["orca.reachable"]["status"] == ("OK" if fake == "answers" else "FAIL")
-    detail = f"orca (Run {run}, of lane_01O); {then}"
     assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == (status, detail)
 
 

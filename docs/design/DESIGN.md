@@ -263,16 +263,19 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the coordinator runs in an Orca terminal at the project root (§2), and plain otherwise. The inbox pull
   follows the lanes, not the setting or the terminal: it reads Orca while a lane this host started on Orca is
   not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
-  takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`
-  (the newest such lane's, when lanes recorded several). Orca gives a Run's mailbox only to that Run's
-  coordinator terminal (`check --run`), and refuses any other caller before it reads or acknowledges
-  anything, so a pull never reads another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from
-  a tmux started in the coordinator's terminal it still pulls. A process that cannot pull says why once (a
-  watcher's `NOPULL` line, a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run
-  (`run-current`); `doctor` treats Orca as needed while such a lane is live (#55). Reachability never changes
-  the choice: when the chosen backend does not answer,
-  `lane start` refuses with the reason instead of falling back, so one slow probe cannot put a headless lane
-  into an Orca run. A lane keeps the backend recorded on its `lane.started` event for its whole life.
+  takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
+  When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
+  caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
+  those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,
+  named, until the lane retires. Orca gives a Run's mailbox only to that Run's coordinator terminal
+  (`check --run`), and refuses any other caller before it reads or acknowledges anything, so a pull never reads
+  another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
+  coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,
+  a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run (`run-current`);
+  `doctor` treats Orca as needed while such a lane is live (#55). Reachability never changes the choice: when
+  the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
+  slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
+  `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
@@ -610,9 +613,10 @@ and never repeats an unchanged state:
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
-  per Run and reason when it cannot pull the Run of live Orca lanes (above). An inbox entry is a lane's `lane.done`,
-  `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca the watcher first pulls the
-  coordinator's mailbox into the log (above), so both backends deliver the same lines. A delivery
+  per Run, until a pull Orca answered leaves it out, when it cannot pull the Run of live Orca lanes (above).
+  An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca
+  the watcher first pulls the coordinator's mailbox into the log (above), so both backends deliver the same
+  lines. A delivery
   (`inbox.delivery`) groups the entries no earlier one holds. `steward inbox drain [--ack <delivery>…]`
   acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
   entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that

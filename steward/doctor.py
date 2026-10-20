@@ -144,22 +144,22 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
 
 
 def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, str]:
-    """What the inbox pull reads: the Run of the newest live Orca lane (`lanes.orca_runs`), which Orca gives
-    only to that Run's coordinator terminal, so whether this one is (`run-current`), as each pull does."""
+    """What the inbox pull reads: of the Runs live Orca lanes recorded (`lanes.orca_runs`), the one this
+    terminal coordinates (`run-current`), as Orca gives a Run only to its coordinator's terminal."""
     if not runs:
         return "OK", "plain (no live Orca lane, and a plain lane's reports are events already)"
-    *others, newest = runs
-    pulled = f"orca (Run {newest}, of {', '.join(runs[newest])})"
     if not reachable:
-        return "FAIL", f"{pulled}; Orca does not answer, so every pull fails"
+        return "FAIL", f"orca (Runs {', '.join(runs)}); Orca does not answer, so every pull fails"
     try:
         current = orca.current_run(environ)
-        why = None if current == newest else f"this terminal coordinates {current or 'no Run'}"
+        why = f"this terminal coordinates {current or 'no Run'}"
     except orca.OrcaError as error:
-        why = str(error)
-    problems = [f"this process cannot pull it: {why}"] if why else []
-    problems += [
-        f"{', '.join(runs[run])} report to Run {run}, which the inbox does not pull" for run in others
+        current, why = None, str(error)
+    pulled = f"orca (Run {current}, of {', '.join(runs[current])})" if current in runs else "orca"
+    problems = [
+        f"{', '.join(names)} report to Run {run}, and this process cannot pull it: {why}"
+        for run, names in runs.items()
+        if run != current
     ]
     if problems:
         return "FAIL", f"{pulled}; {'; '.join(problems)}"

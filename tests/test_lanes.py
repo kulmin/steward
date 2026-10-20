@@ -895,15 +895,30 @@ def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters
     assert bool(lanecmd.LANE_BRANCH.fullmatch(name)) is allowed
 
 
-def test_a_new_branch_never_takes_a_branch_another_worktree_holds_in_another_case(lab):
-    # Where the filesystem ignores case, refs/heads/steward/fix is the file of a kept worktree's Steward/Fix.
-    # Packed, Steward/Fix is not found by a lookup of steward/fix there either, as on any filesystem here.
-    kept = lab.tmp / "kept"
-    git("worktree", "add", "--quiet", "-b", "Steward/Fix", str(kept), "main", cwd=lab.source)
-    git("pack-refs", "--all", cwd=lab.source)
-    worktrees = git("worktree", "list", cwd=lab.source)
-    result = lab.start("--kind", "author", "--branch", "steward/fix")
-    assert result.returncode == 1 and f"steward/fix is checked out in the worktree {kept}" in result.stderr
+@pytest.mark.parametrize(
+    ("start", "twin", "held", "packed"),
+    [
+        pytest.param(["--branch", "steward/fix"], "Steward/Fix", False, True, id="packed"),
+        pytest.param(["--branch", "steward/fix"], "Steward/Fix", False, False, id="loose"),
+        pytest.param(["--branch", "steward/fix"], "Steward/Fix", True, True, id="held-packed"),
+        pytest.param(["--pr", "7"], "Feature", False, True, id="pr-branch"),
+    ],
+)
+def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab, start, twin, held, packed):
+    # Where the filesystem ignores case, refs/heads/steward/fix is the file of a kept Steward/Fix: -b would
+    # replace its tip. Packed, Steward/Fix is not found by a lookup of steward/fix there either.
+    git("commit", "--quiet", "--allow-empty", "-m", "unpushed", cwd=lab.source)
+    if held:
+        git("worktree", "add", "--quiet", "-b", twin, str(lab.tmp / "kept"), "main", cwd=lab.source)
+    else:
+        git("branch", twin, "main", cwd=lab.source)
+    if packed:
+        git("pack-refs", "--all", cwd=lab.source)
+    refs, worktrees = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+    result = lab.start("--kind", "author", *start)
+    (line,) = result.stderr.splitlines()
+    assert result.returncode == 1 and line.endswith(f"differs only in case from the local branch {twin}")
+    assert git("for-each-ref", cwd=lab.source) == refs
     assert git("worktree", "list", cwd=lab.source) == worktrees
 
 

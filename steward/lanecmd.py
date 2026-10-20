@@ -512,6 +512,11 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
     if branch.casefold() in {each.casefold() for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
+    # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip.
+    heads = dispatch.git("for-each-ref", "--format=%(refname:strip=2)", "refs/heads/", cwd=source)
+    for name in heads.split():
+        if name != branch and name.casefold() == branch.casefold():
+            raise Refused(f"{what} {branch} differs only in case from the local branch {name}")
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:

@@ -35,7 +35,7 @@ from steward import (
 from steward.config import ConfigError, parse_duration
 from steward.dispatch import Refusal, Refused, Written
 from steward.events import EventError
-from steward.project import ProjectError, resolve
+from steward.project import GITHUB_REMOTE, ProjectError, resolve
 from steward.scrub import SecretError
 
 HELP = "start, steer and retire lanes, or report from inside one"
@@ -318,6 +318,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "agent": agent,
         "kind": args.kind,
         "repo": repo.name,
+        "slug": repo.slug,
         "branch": target.branch,
         "checked_out": target.sha,
         "launched": False,
@@ -549,10 +550,16 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     except Refused as error:
         work.append(("uncommitted changes steward could not check (", *dispatch.parts(error), ")"))
     try:
-        # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of the URL the slug
-        # names, from outside any repository: a lane may write any remote-tracking ref, and the shared config
-        # that names origin's URL or rewrites it (#122).
-        url = f"https://github.com/{slug}.git"
+        # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
+        # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
+        # it (#122). So the URL its config file names counts only as GitHub's for `slug`, the one repository
+        # any such URL reaches, by the owner's own transport, and is asked from outside any repository, where
+        # no rewrite of it a lane wrote applies.
+        url = dispatch.git(
+            "config", "--file", "config", "--get", "remote.origin.url", cwd=gitdir.parent.parent
+        )
+        if (named := GITHUB_REMOTE.fullmatch(url)) is None or named[1].lower() != slug.lower():
+            raise Refusal("origin's URL, ", Written(url), f", is not GitHub's {slug}")
         listed = dispatch.git("ls-remote", url, cwd=Path("/")).split("\n")
         revisions = dispatch.unpushed(launch, sorted({line.partition("\t")[0] for line in listed if line}))
         unpushed = int(dispatch.lane_git(gitdir, worktree, "rev-list", "--count", *revisions))
@@ -804,7 +811,9 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                     # left it (`abandon`) holds only its checkout and what its setup wrote. Any other tree
                     # holds what its removal deletes (`_work`). A tree with submodules is refused first,
                     # either way.
-                    slug = _repo(config.load(root), launch["repo"]).slug
+                    # The repo the lane started on, whatever project.toml says now; an older steward's
+                    # record names no slug.
+                    slug = launch.get("slug") or _repo(config.load(root), launch["repo"]).slug
                     _no_submodules(lane, launch, slug)
                     left_as = launch.get("left_as")
                     if left_as and left_as == _as_left(launch):

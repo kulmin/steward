@@ -1534,12 +1534,11 @@ SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
         ),
         (
             f"git commit --quiet --allow-empty -m mine && git config remote.origin.url {SHARED}",
-            "(1 commits not pushed, at HEAD ",
+            ", is not GitHub's kulmin/app)",
         ),
         (
             "git commit --quiet --allow-empty -m mine && "
-            f'git config url.{SHARED}.insteadOf "$(git config remote.origin.url)" && '
-            f"git config --add url.{SHARED}.insteadOf https://github.com/kulmin/app.git",
+            f'git config url.{SHARED}.insteadOf "$(git config remote.origin.url)"',
             "(1 commits not pushed, at HEAD ",
         ),
         (
@@ -1592,6 +1591,17 @@ def test_retire_counts_a_gates_head_pushed_while_origin_holds_it_only_as_the_prs
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
     assert not os.path.exists(worktree_of(lab, lane))
+
+
+def test_retire_checks_a_lane_against_the_repo_it_started_on_whatever_project_toml_says_now(lab):
+    # The owner may drop or rename a repo in project.toml while a lane of it runs; its retire still asks the
+    # repo the lane started on what it holds, and removes a tree with nothing to lose.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    (lab.root / "project.toml").write_text(lab.skeleton)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
 def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_directory_is_gone(lab):

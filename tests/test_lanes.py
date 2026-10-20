@@ -7,7 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
-import tracemalloc
+import time
 from pathlib import Path
 
 import pytest
@@ -1189,17 +1189,13 @@ MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it
 TOKEN = GOOGLE + AWS + GOOGLE
-# A hand-written index, its gitlink xy/lib in place of the gitlinks it names, as git never writes them; a
-# name of 0xFFF bytes or more says so in its flags, its NUL its only end
+# A hand-written index, its gitlink xy/lib in place of the gitlinks it names, as git never writes them
 FORGED = """python3 -c 'import hashlib, sys
 index, names = open(sys.argv[1], "rb").read()[:-20], [name.encode() for name in sys.argv[2:]]
 at = index.index(b"xy/lib\\0")  # its entry: 62 bytes, the name (its length in the flags), 1 to 8 NULs
 flags = int.from_bytes(index[at - 2 : at]) & 0xF000
 entries = b"".join(
-    index[at - 62 : at - 2]
-    + (flags | min(len(name), 0xFFF)).to_bytes(2)
-    + name
-    + bytes(8 - (62 + len(name)) % 8)
+    index[at - 62 : at - 2] + (flags | len(name)).to_bytes(2) + name + bytes(8 - (62 + len(name)) % 8)
     for name in names
 )
 count = int.from_bytes(index[8:12]) + len(names) - 1
@@ -1241,32 +1237,11 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ("retire", "lib", False, f"for i in $(seq 12); do mkdir -p {MODULES}/m$i; done", "m7 and 2 more)"),
         ("retire", "lib", False, "rmdir lib; mkfifo lib", "empty directories (lib)"),
         ("retire", "lib", False, "rmdir lib", "empty directories (lib)"),
-        ("retire", "lib", False, 'rm -r lib; ln -s "$OUT" lib', "inside it clears (lib)"),
-        ("retire", "a/lib", False, 'rm -r a; ln -s "$OUT" a', "inside it clears (a/lib)"),
-        ("retire", "xy/lib", False, FORGED + "/z/lib", "inside it clears (/z/lib)"),
-        ("retire", "xy/lib", False, FORGED + '"/$OUT/lib"', "inside it clears (//"),
-        ("retire", "xy/lib", False, FORGED + "../lib", "inside it clears (../lib)"),
-        ("retire", "xy/lib", False, FORGED + "xy/lib xy/lib/sub", "git never writes (xy/lib)"),
-        ("retire", "xy/lib", False, FORGED + ".git", "inside it clears (.git)"),
-        # macOS's filesystem reads it as .git: ignoring case and, on HFS+, a zero-width non-joiner
-        ("retire", "xy/lib", False, FORGED + ".G\u200cIT", r"inside it clears (.G\u200cIT)"),
-        ("retire", "xy/lib", False, FORGED + ".", "inside it clears (.)"),
-        ("retire", "xy/lib", False, FORGED + "xy/" + "n" * 300, "n" * 300 + ")"),
-        ("retire", "xy/lib", False, FORGED + "missing/" + "n" * 300, "clears (missing/" + "n" * 300 + ")"),
-        (
-            "retire",
-            "xy/lib",
-            False,
-            f"{FORGED} d/{'n' * 300}; mkdir d; chmod 000 d",
-            "clears (d/" + "n" * 300,
-        ),
-        (
-            "retire",
-            "xy/lib",
-            False,
-            FORGED + "/".join(["n" * 200] * 25),
-            "clears (" + "/".join(["n" * 200] * 25),
-        ),
+        # each out of the tree to an empty directory, which never clears it
+        ("retire", "lib", False, 'rm -r lib; mkdir "$OUT/e"; ln -s "$OUT/e" lib', "empty directories (lib)"),
+        ("retire", "a/lib", False, 'rm -r a; mkdir -p "$OUT/e/lib"; ln -s "$OUT/e" a', "directories (a/lib)"),
+        ("retire", "xy/lib", False, FORGED + '"/$OUT/e"; mkdir "$OUT/e"', "empty directories (//"),
+        ("retire", "xy/lib", False, FORGED + "../e; mkdir ../e", "empty directories (../e)"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
         ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
@@ -1303,17 +1278,8 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "nothing at a gitlink path",
         "a gitlink through a symlink out of the tree",
         "a gitlink under a symlink out of the tree",
-        "a gitlink absolute in a hand-written index",
-        "a gitlink under // in a hand-written index",
+        "a gitlink absolute, under //, in a hand-written index",
         "a gitlink through .. in a hand-written index",
-        "a gitlink under a gitlink in a hand-written index",
-        "a gitlink at .git in a hand-written index",
-        "a gitlink at .git in another case, as macOS reads it, in a hand-written index",
-        "a gitlink at the tree itself in a hand-written index",
-        "a gitlink longer than a name can be in a hand-written index",
-        "a gitlink longer than a name can be under a missing directory in a hand-written index",
-        "a gitlink longer than a name can be under an unreadable directory in a hand-written index",
-        "a gitlink longer than a path can be in a hand-written index",
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
         "checked out, its path shaped like keys",
@@ -1361,9 +1327,6 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
             command = kept.stderr.partition("`")[2].partition("`")[0]
             if command:
                 subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
-            if "a readable, empty directory" in kept.stderr:
-                empty = """find . -type d -exec chmod u+rwx {} ';'; rm -rf -- "$SUB"; mkdir -- "$SUB" """
-                subprocess.run(["sh", "-ec", empty], cwd=worktree, check=True, env=env)
             if stop == "resume":
                 lab.set_behaviour("exec sleep 60")
                 lab.started(*resume)
@@ -1373,25 +1336,65 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
 
 
-def test_a_lane_written_index_costs_its_check_memory_linear_in_it(tmp_path, monkeypatch):
-    # A lane writes its index, and a path there may be as long as it likes: one gitlink a/a/…/a of 16 KB
-    # costs the coordinator's retire or resume no more than a few times that, never every prefix of it.
+@pytest.mark.parametrize(
+    ("gitlinks", "casefold", "held"),
+    [
+        (["ü.git", "deps/第三方.git"], False, None),
+        (["A", "a/b"], True, "(A)"),
+        (["\u00e9", "e\u0301/b"], True, "(\u00e9)"),
+    ],
+    ids=["names no rule compares", "under another in another case", "under another in another normalization"],
+)
+def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(
+    tmp_path, monkeypatch, gitlinks, casefold, held
+):
+    # Uninitialised gitlinks, each an empty directory once the tree is made, its paths in index order. Only
+    # the tree's filesystem says what a name reaches: one that folds case or Unicode normalization (macOS's,
+    # or a casefold tmpfs, mounted here in a user and mount namespace) puts a/b in A, which then holds it.
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    tree = """git init -q r && git -C r commit -q --allow-empty -m base && git -C r worktree add -q ../t
+for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-parse HEAD),$path"; done
+for path; do mkdir -p "t/$path"; done
+exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
+lanecmd._no_submodules("lane_X", Path("r/.git/worktrees/t").absolute(), Path("t").absolute())'"""
+    if casefold:
+        if not shutil.which("unshare"):
+            pytest.skip("no unshare here, to mount a casefold tmpfs")
+        mount = 'mount -t tmpfs -o casefold tmpfs . && cd "$PWD" && mkdir f && chattr +F f && cd f || exit 77'
+        tree = f"{mount}\n{tree}"
+    env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
+    command = (["unshare", "-rm"] if casefold else []) + ["sh", "-ec", tree, "sh", *gitlinks]
+    checked = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, env=env)
+    if casefold and (checked.returncode == 77 or checked.stderr.startswith("unshare:")):
+        pytest.skip(f"no casefold tmpfs in a user namespace here: {checked.stderr}")
+    if held is None:
+        assert checked.returncode == 0, checked.stderr
+    else:
+        assert f"not readable, empty directories {held}; no step" in checked.stderr, checked.stderr
+
+
+def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
+    # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, 1,900 deep, nothing at
+    # them, cost the coordinator's retire or resume about what `git status` costs there, never a lookup of
+    # every prefix (161 s where `git status` took 0.76 s, on the walk that did).
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     repo, tree = tmp_path / "repo", tmp_path / "tree"
     git("init", "--quiet", str(repo), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
     git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
-    gitlink = f"160000,{git('rev-parse', 'HEAD', cwd=repo)},{'/'.join(['a'] * 8000)}"
-    git("update-index", "--add", "--cacheinfo", gitlink, cwd=tree)
-    tracemalloc.start()
-    try:
-        with pytest.raises(dispatch.Refused):
-            lanecmd._no_submodules("lane_X", repo / ".git" / "worktrees" / "tree", tree)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < 2**24, peak
+    chain, head = "/".join(["a"] * 1900), git("rev-parse", "HEAD", cwd=repo)
+    subprocess.run(["mkdir", "-p", chain], cwd=tree, check=True)
+    index = "".join(f"160000 {head}\t{chain}/x{i}\n" for i in range(100))
+    subprocess.run(["git", "update-index", "--index-info"], cwd=tree, input=index, text=True, check=True)
+    start = time.monotonic()
+    git("status", "--porcelain", cwd=tree)
+    status = time.monotonic() - start
+    start = time.monotonic()
+    with pytest.raises(dispatch.Refused):
+        lanecmd._no_submodules("lane_X", repo / ".git" / "worktrees" / "tree", tree)
+    assert time.monotonic() - start < 5 * status + 1, status
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):

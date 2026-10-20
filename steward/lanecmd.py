@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import bisect
 import datetime
-import errno
 import hashlib
 import json
 import os
@@ -776,20 +774,16 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
 def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
     the config and hooks a lane wrote in its git directory, and those go with the tree. Read as the index's
-    paths and directory listings, never as git config or options, a gitlink path is clear only as an empty
-    directory reached inside the tree one component at a time, none of them a symlink, which is never
-    followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds nothing.
-    Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the bytes they
-    are, UTF-8 or not (surrogate escapes), and the refusal names them readably (backslash escapes), at most
-    ten of a kind. A step is named only for what it clears, its command naming only the launch record's paths,
-    never a lane's; the lane's own retire or resume then checks and removes the rest, through its backend. A
-    gitlink path gets one only where a readable, empty directory made there clears it: a path of names a
-    directory can take, decided from the path alone before any lookup (none empty, `.`, `..`, `.git` as a
-    filesystem that ignores case or code points may read it, or longer than the tree's filesystem takes a
-    name, nor the whole path longer than it takes one), reached inside the tree with no symlink on the way,
-    that is there, missing or unreadable, in an index that puts no path under another, as git never does. What
-    else is held, no step clears: the refusal says so and leaves the tree to the owner. Nothing a lane writes
-    costs more than time and memory linear in it, give or take a sort."""
+    paths and what the filesystem reports, never as git config or options, nor by comparing names, which no
+    rule makes agree with every filesystem: a gitlink path is clear only as an empty directory the tree's
+    filesystem reaches one component at a time, each opened in the one before, none of them a symlink, which
+    is never followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds
+    nothing. Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the
+    bytes they are, UTF-8 or not (surrogate escapes), and the refusal names them readably (backslash escapes),
+    at most ten of a kind. A held gitlink path goes to the owner, who removes the tree; only `modules` gets a
+    step, its command naming only the launch record's path, never a lane's, and the lane's own retire or
+    resume then checks and removes the rest, through its backend. Each component costs one call, so nothing
+    a lane writes costs more than time and memory linear in it."""
     by_hand = (
         "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
         "the lane"
@@ -798,43 +792,30 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:  # whatever refused: git, or a repo whose worktrees read their own config
         raise Refused(f"steward cannot list lane {lane}'s worktree {worktree}: {error}; {by_hand}") from None
-    entries = [entry.partition("\t") for entry in listed.split("\0") if entry]
-    indexed = sorted({path for _, _, path in entries})
-    # The paths under one sort right after `path/`, so the first at or after it tells, in linear memory
-    clash = {
-        path
-        for path in indexed
-        if (at := bisect.bisect_left(indexed, path + "/")) < len(indexed)
-        and indexed[at].startswith(path + "/")
-    }
-    held, stuck, named, modules = set(), set(), set(), gitdir / "modules"
-    name_max, path_max = os.pathconf(worktree, "PC_NAME_MAX"), os.pathconf(worktree, "PC_PATH_MAX")
+    held, named, modules = set(), set(), gitdir / "modules"
 
-    def kind(path: str) -> set[str] | None:
-        """Where a gitlink path is held, unless it is an empty directory inside the tree."""
-        names = path.split("/")
-        if len(os.fsencode(worktree / path)) >= path_max or any(
-            # absolute, the tree itself or out of it, git's own (as macOS may read it, any case, code points
-            # it ignores), or a name no directory takes
-            name in ("", ".", "..")
-            or name.encode("ascii", "ignore").lower() == b".git"
-            or len(os.fsencode(name)) > name_max
-            for name in names
-        ):
-            return stuck
-        here = worktree
+    def clear(path: str) -> bool:
+        """Whether a gitlink path is an empty directory inside the tree."""
+        if ".." in path.split("/"):  # out of the tree, never looked up
+            return False
+        fd = None
         try:
-            for name in names:
-                here = here / name
-                if stat.S_ISLNK(mode := os.lstat(here).st_mode):
-                    return stuck
-            return None if stat.S_ISDIR(mode) and not os.listdir(here) else held
-        except OSError as error:  # a step clears a path missing or unreadable, nothing else the lookup says
-            return held if error.errno in (errno.ENOENT, errno.EACCES) else stuck
+            fd = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
+            for name in path.split("/"):  # an empty name, as in an absolute path, is never found
+                fd, parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+                os.close(parent)
+            with os.scandir(fd) as entries:
+                return next(entries, None) is None
+        except OSError:
+            return False
+        finally:
+            if fd is not None:
+                os.close(fd)
 
-    for info, _, path in entries:
-        if info.startswith("160000 ") and (where := kind(path)) is not None:
-            where.add(path)
+    for entry in listed.split("\0"):
+        info, _, path = entry.partition("\t")
+        if info.startswith("160000 ") and not clear(path):
+            held.add(path)
     trouble = None
     try:
         if stat.S_ISDIR(os.lstat(modules).st_mode):  # a link there is never followed, only removed
@@ -850,22 +831,18 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         names = sorted(os.fsencode(path).decode(errors="backslashreplace") for path in paths)
         return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
 
-    found = [f"gitlink paths no empty directory inside it clears ({shown(stuck)})"] if stuck else []
-    found += [f"index paths with others under them, which git never writes ({shown(clash)})"] if clash else []
-    found += [f"gitlink paths that are not readable, empty directories ({shown(held)})"] if held else []
+    found = [f"gitlink paths that are not readable, empty directories ({shown(held)})"] if held else []
     found += [f"submodules' git directories in {modules} ({shown(named)})"] if named else []
     found += [f"{modules}, {trouble}"] if trouble else []
     if not found:
         return
-    if stuck or clash:
+    if held:
         raise Refused(f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}; {by_hand}")
     quoted = shlex.quote(str(modules))
-    clear = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too
-    do = ["make each gitlink path a readable, empty directory"] if held else []
-    do += [f"run {clear}"] if named or trouble else []
+    command = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too
     raise Refused(
         f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}, and steward does not check submodules; "
-        f"inspect them and keep what you need, then {', '.join(do)}, and retire or resume the lane again"
+        f"inspect them and keep what you need, then run {command}, and retire or resume the lane again"
     )
 
 

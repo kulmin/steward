@@ -162,11 +162,8 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
             return (
                 f"refused: the role here is {role} ({why}); a lane runs steward from its worktree. {SCRATCH}"
             )
-        launch = lanes.record(root, lane, environ) if lane else None
-        if not lane or (launch is not None and not launch.get("retired")):
-            return None
-        status = "retired" if launch else "no lane"
-        return f"refused: {lane} is {status} in {root}, so it writes nothing there. {SCRATCH}"
+        refused = lanes.write_gate(root, lane, environ)[1] if lane else None
+        return f"refused: {refused}. {SCRATCH}" if refused else None
     if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None
     refusal = (

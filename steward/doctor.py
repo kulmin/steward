@@ -70,9 +70,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # any backend. A caller of unknown role does neither, and none of its commands use Orca.
     refused = None
     if role == "lane":
-        launch = lanes.record(root, lane, environ) if root else None
-        if root and (launch is None or launch.get("retired")):  # the write gate's refusal, cli.py
-            refused = f"{lane} is {'retired' if launch else 'no lane'} in {root}, so it writes nothing there"
+        launch, refused = lanes.write_gate(root, lane, environ) if root else (None, None)
         chosen, reason = (
             (launch["backend"], f"{lane} started on it")
             if launch
@@ -100,7 +98,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} ({why})" + (f"; {refused}" if refused else ""))
-    if config and git:
+    if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *_root_repo(config.root))
     if config:
         check("local", *_local(config.root))

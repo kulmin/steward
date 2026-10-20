@@ -224,20 +224,27 @@ def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_
     assert (report["role"], report["inbox"], "orca.run" in names, report["ok"]) == (role, None, False, ok)
 
 
-@pytest.mark.parametrize("retired", [True, False], ids=["retired", "no-record"])
-def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(project, fake_bin, retired):
-    # A lane retired, or with no launch record here, writes nothing, as the write gate refuses it: its doctor
-    # says so, and needs no Orca for commands that cannot run (#89).
+@pytest.mark.parametrize(
+    ("lane", "retired", "refusal"),
+    [
+        ("lane_01O", True, "lane_01O is retired in {root}, so it writes nothing there"),
+        ("lane_01O", False, "lane_01O is no lane in {root}, so it writes nothing there"),
+        ("../x", False, "not a lane id: '../x'"),
+    ],
+    ids=["retired", "no-record", "bad-id"],
+)
+def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(
+    project, fake_bin, lane, retired, refusal
+):
+    # A lane retired, with no launch record here, or with an id no record may have, writes nothing, as the
+    # write gate refuses it: its doctor says so on its role line, and needs no Orca for commands that cannot
+    # run (#89).
     if retired:
         record = {"backend": "orca", "kind": "author", "run": "run_x", "retired": True}
-        lanes.write_record(project, "lane_01O", os.environ, record)
-    report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": "lane_01O"}, project)
+        lanes.write_record(project, lane, os.environ, record)
+    report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": lane}, project)
     checks = {check["name"]: (check["status"], check["detail"]) for check in report["checks"]}
-    status = "retired" if retired else "no lane"
-    assert checks["role"] == (
-        "FAIL",
-        f"lane (STEWARD_LANE=lane_01O); lane_01O is {status} in {project}, so it writes nothing there",
-    )
+    assert checks["role"] == ("FAIL", f"lane (STEWARD_LANE={lane}); {refusal.format(root=project)}")
     assert checks["orca.reachable"] == ("OK", "no")
 
 
@@ -444,15 +451,22 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
 
 
 @pytest.mark.parametrize(
-    ("environ", "where", "coordinates"),
-    [({}, ".", True), ({"STEWARD_LANE": "lane_01K"}, ".", False), ({}, "local/worktrees/lane_01K", False)],
-    ids=["coordinator", "steward-lane", "orca-lane"],
+    ("environ", "where", "role"),
+    [
+        ({}, ".", "coordinator"),
+        ({"STEWARD_LANE": "lane_01K"}, ".", "lane"),
+        ({}, "local/worktrees/lane_01K", "lane"),
+        ({}, "local", "unknown"),
+    ],
+    ids=["coordinator", "steward-lane", "orca-lane", "unknown"],
 )
 def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_worktree(
-    project, fake_bin, tmp_path, monkeypatch, environ, where, coordinates
+    project, fake_bin, tmp_path, monkeypatch, environ, where, role
 ):
     # Registering the root and the clones changes Orca, which only the coordinator does, and another lane's
-    # lost worktree is the coordinator's to retire: a lane's doctor checks only the lane itself (#89).
+    # lost worktree is the coordinator's to retire: a lane's doctor checks only the lane itself, and a caller
+    # of unknown role writes no Orca state either. Whether Orca can host the coordinator in the root is no
+    # lane's check, as its fix, `steward init`, is the coordinator's (#89).
     (project / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     git("init", "--quiet", str(project / "src" / "app"), cwd=project)
     kept = project / "local" / "worktrees" / "lane_01K"
@@ -468,8 +482,9 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
     ]
     checked = [(check["name"], check["status"]) for check in report["checks"]]
     registered = [argv[:2] for argv in calls if argv[:2] in (["repo", "add"], ["repo", "set"])]
-    assert report["role"] == ("coordinator" if coordinates else "lane")
-    if coordinates:
+    assert report["role"] == role
+    assert ("root.repo" in {name for name, _ in checked}) == (role != "lane")
+    if role == "coordinator":
         assert registered == [["repo", "add"], ["repo", "add"], ["repo", "set"]]
         assert ("lane.worktree", "FAIL") in checked
     else:

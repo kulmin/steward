@@ -230,7 +230,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
 - **Backend:** the dispatch backend chosen below, and why.
 - **Project root:** whether the root is the local git repository of §5 (`root.repo`): a repository of its
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no
-  Syncthing folder may sync. When Orca answers, the coordinator's `doctor` checks whether Orca has the root
+  Syncthing folder may sync. A lane's `doctor` skips it, as it is the coordinator's and its fix, `steward
+  init`, a lane may not run. When Orca answers, the coordinator's `doctor` checks whether Orca has the root
   as a repo (`orca.project`) and registers a missing one, as `init` does.
 - **Orca repos:** when Orca answers, the coordinator's `doctor` checks whether it has each `src/<repo>` clone
   as an Orca repo; a missing one is registered (`orca-ide repo add --path`), as `steward init` and `lane
@@ -871,8 +872,8 @@ demand"*. So:
   --path`) whenever Orca lacks it, on `steward init`, the coordinator's `steward doctor` and `lane start`,
   and sets a clone it adds to show worktrees Orca did not make (`orca-ide repo set
   --external-worktree-visibility show`, as Orca hides them by default). A clone Orca already had keeps the
-  owner's setting: only `steward init`, the owner's setup step, sets it to show, and says so; `steward
-  doctor` warns while it hides them.
+  owner's setting: only `steward init`, the owner's setup step, sets it to show, and says so; the
+  coordinator's `steward doctor` warns while it hides them.
 - The coordinator never works in a git working directory as code, and the project root holds no code.
 
 Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder

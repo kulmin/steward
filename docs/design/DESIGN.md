@@ -246,7 +246,7 @@ belongs to a host, not a project. Everything that changes over time is an event 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
 Orca fails only when the caller's own commands use it (below); an unknown role, a `project.toml` key this
 version does not know (a newer steward may have written it) and a root repository Orca cannot use warn, each
-with its fix (`steward init <root>`, `git remote remove`, or the `.stignore` line).
+with its fix (`steward init <root>`, `git config --remove-section remote.<name>`, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
 They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `report` and

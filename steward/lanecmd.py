@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import sqlite3
 import stat
@@ -352,7 +351,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, before setup runs there, so every removal names the
             # tree's repo.
-            gitdir = Path(dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree))
+            gitdir = Path(
+                dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree, errors="surrogateescape")
+            )
             lanes.update_record(root, lane, gitdir=str(gitdir))
             code, output = dispatch.run_setup(repo, worktree, environ)
             if code != 0:
@@ -509,41 +510,62 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     refused start writes nothing. The branch is `--branch`, a new lane branch (`LANE_BRANCH`), or `pr`, for
     any lane but a gate: origin's `refs/heads/<pr>` (`pr_branch`). Steward's own git names the branch as
     `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where git reads only a branch name, so no
-    other ref of its short name, now or once a fetch or the lane makes one, changes what steward reads."""
+    other ref of its short name, now or once a fetch or the lane makes one, changes what steward reads. Nor
+    does a ref of another case or normalization: each ref the start reads or writes is the one of its bytes,
+    as on a case-sensitive store."""
     if args.branch is not None and not LANE_BRANCH.fullmatch(args.branch):
         raise Refused(f"--branch {args.branch} is not a new lane branch: {LANE_BRANCH_IS}")
     what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
     base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
     # The base, and a PR's branch: git expands a shorthand like @{-1} only later, into a name this check never
-    # saw, and refuses a name like -x or an empty one, which is never read as absent.
+    # saw, and refuses a name like -x or an empty one, which is never read as absent. One that is not UTF-8
+    # git takes, but steward's records and briefs hold only UTF-8.
     for option, name in [base, (what, branch)] if branch is not None else [base]:
-        read = dispatch.git("check-ref-format", "--branch", name, cwd=source)
+        if dispatch.escaped(name) != name:
+            raise Refused(f"{option} {dispatch.escaped(name)} is not UTF-8")
+        read = dispatch.git("check-ref-format", "--branch", name, cwd=source, errors="surrogateescape")
         if read != name:
-            raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
+            raise Refused(f"{option} {name} is not taken as given; git reads it as {dispatch.escaped(read)}")
+    # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
+    # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
+    # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
+    # Checked last, after the checks of its names below, which find a twin whatever the filesystem.
+    if args.kind == "gate":
+        refs = {f"refs/remotes/origin/pr/{args.pr}"}
+    else:
+        own = branch or "steward"
+        refs = {f"refs/heads/{own}", f"refs/remotes/origin/{own}", f"refs/remotes/origin/{pr or base[1]}"}
     if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
+        dispatch.unfolded(source, refs)
         return
     # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
-    head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
+    head = dispatch.git(
+        "symbolic-ref",
+        "--quiet",
+        "refs/remotes/origin/HEAD",
+        cwd=source,
+        check=False,
+        errors="surrogateescape",
+    )
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
     if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
     # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
-    # names come NUL-ended, as data, since one may hold any other whitespace. Only the ref steward reads is
-    # the lane's own: one of the same bytes, or, since a folding filesystem keeps the case of a ref directory
-    # as the first ref in it made it, a loose file whose own name has the same bytes, the file that
-    # refs/heads/<branch> opens there. A packed name keeps the bytes it was written by, and the packed lookup
-    # is case-sensitive.
-    loose = Path(dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source))
-    heads = dispatch.git("for-each-ref", "--format=%(refname)%00", "refs/heads/", cwd=source)
+    # names come NUL-ended, as data, since one may hold any other whitespace, and as their bytes, so one that
+    # is not UTF-8, never the branch's twin, is never taken for one. Only the one of the same bytes is the
+    # lane's own.
+    heads = dispatch.git(
+        "for-each-ref", "--format=%(refname)%00", "refs/heads/", cwd=source, errors="surrogateescape"
+    )
     for ref in (each.lstrip("\n") for each in heads.split("\0")):
         name = ref.removeprefix("refs/heads/")
-        own = name.split("/")[-1] == branch.split("/")[-1] and (loose / ref).is_file()
-        if dispatch.folded(name) == dispatch.folded(branch) and name != branch and not own:
+        if dispatch.folded(name) == dispatch.folded(branch) and name != branch:
             raise Refused(
                 f"{what} {branch} differs only in case or normalization from the local branch {name}"
             )
+    dispatch.unfolded(source, {*refs, "refs/remotes/origin/HEAD"})
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:
@@ -840,7 +862,7 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         return
     if held:
         raise Refused(f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}; {by_hand}")
-    quoted = shlex.quote(str(modules))
+    quoted = dispatch.quoted(modules)
     command = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too
     raise Refused(
         f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}, and steward does not check submodules; "
@@ -873,10 +895,19 @@ def _as_left(launch: dict) -> str | None:
                     content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
                 found.append(repr((str(path.relative_to(worktree)), entry.st_mode, content)))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-        status = dispatch.lane_git(gitdir, worktree, "status", "--porcelain=v2", "--ignore-submodules=dirty")
+        status = dispatch.lane_git(
+            gitdir,
+            worktree,
+            "status",
+            "--porcelain=v2",
+            "--ignore-submodules=dirty",
+            errors="surrogateescape",
+        )
     except (Refused, OSError):
         return None
-    return hashlib.sha256("\n".join([head, status, *sorted(found)]).encode()).hexdigest()
+    return hashlib.sha256(
+        "\n".join([head, status, *sorted(found)]).encode(errors="surrogateescape")
+    ).hexdigest()
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

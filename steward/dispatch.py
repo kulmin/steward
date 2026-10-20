@@ -118,25 +118,28 @@ def worktrees_dir(root: Path) -> Path:
     return root / "local" / "worktrees"
 
 
-def git(*args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None) -> str:
+def git(
+    *args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None, errors: str = "replace"
+) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory
     that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
     project root's repository or any other around it. Nor does it start git's detached `git maintenance run
     --auto` (after a commit, fetch or merge), which could still be writing into a .git that steward renames or
     removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs."""
     ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
-    # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash.
+    # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
+    # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
+    # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     result = subprocess.run(
         ["git", "-c", "maintenance.auto=false", *args],
         cwd=cwd,
         capture_output=True,
-        encoding="utf-8",
-        errors="replace",
         env={**(os.environ if env is None else env), **ceiling},
     )
     if check and result.returncode != 0:
-        raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
-    return result.stdout.strip()
+        said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
+        raise Refused(f"git {' '.join(args)} failed: {said}")
+    return result.stdout.decode(errors=errors).strip()
 
 
 @dataclass(frozen=True)
@@ -303,7 +306,7 @@ def git_dirs(gitdir: Path) -> list[Path]:
     return [*shared, gitdir]
 
 
-def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
+def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") -> str:
     """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
     sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the
     launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
@@ -324,9 +327,8 @@ def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
         "GIT_COMMON_DIR": str(common),
         "GIT_WORK_TREE": str(worktree),
     }
-    return git(
-        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree, env=pinned
-    )
+    off = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+    return git(*off, *args, cwd=worktree, env=pinned, errors=errors)
 
 
 def unpushed(record: dict) -> list[str]:

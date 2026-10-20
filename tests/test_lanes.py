@@ -1495,6 +1495,8 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
         ("retire", TOKEN, True, "true", "withheld"),
         ("retire", "\udce9" + TOKEN, True, "true", "withheld"),  # its escape's last digit right before them
+        # nothing in modules: only the held name carries them
+        ("retire", "\udce9" + TOKEN, False, 'echo edit > "$SUB/notes.txt"', "withheld"),
         # a key header once a terminal joins its lines
         (
             "retire",
@@ -1541,6 +1543,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "files but never checked out, its path not UTF-8",
         "checked out, its path shaped like keys",
         "checked out, its path not UTF-8 and shaped like keys",
+        "files but never checked out, its path not UTF-8 and shaped like keys",
         "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
         "worktrees that read their own config",

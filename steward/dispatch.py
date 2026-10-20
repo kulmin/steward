@@ -203,8 +203,9 @@ def pr_branch(source: Path, pr: int) -> str:
     excepted. Read from origin, never fetched: no ref moves before the start has checked the name
     (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
     pull = f"refs/pull/{pr}/head"
-    # Lines split on \n alone, which no ref name holds: one may hold any other line break.
-    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source).split("\n")
+    # Lines split on \n alone, which no ref name holds: one may hold any other line break. Names keep their
+    # bytes, so one that is not UTF-8 is never taken for another.
+    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source, errors="surrogateescape").split("\n")
     refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines if line)}
     if pull not in refs:
         raise Refused(f"origin has no {pull}, PR #{pr}'s head")
@@ -215,7 +216,7 @@ def pr_branch(source: Path, pr: int) -> str:
         if tip == sha and ref.startswith("refs/heads/")
     ]
     if len(heads) != 1:
-        where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
+        where = f"the tips of {', '.join(map(escaped, heads))}" if heads else "the tip of no branch"
         raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
     (name,) = heads
     return name
@@ -230,9 +231,9 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     # Lines split on \n alone, which no branch name holds: -z needs git 2.36. A path that holds a \n reads as
     # more lines, never fewer, so at worst a name made of its tail is refused as held.
     path = None
-    for line in git("worktree", "list", "--porcelain", cwd=source).split("\n"):
+    for line in git("worktree", "list", "--porcelain", cwd=source, errors="surrogateescape").split("\n"):
         if line.startswith("worktree "):
-            path = line.removeprefix("worktree ")
+            path = escaped(line.removeprefix("worktree "))
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
             raise Refused(f"branch {name} is checked out in the worktree {path}")
@@ -249,6 +250,33 @@ def folded(name: str) -> str:
     case folding), segment by segment, since no segment's fold crosses a `/`: two ref names that fold alike
     are one file there."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def escaped(name: str) -> str:
+    """A name read with surrogate escapes, as a refusal shows it: UTF-8 as it is, any other byte as a
+    backslash escape, so a name that is not UTF-8 is never shown as one that is."""
+    return os.fsencode(name).decode(errors="backslashreplace")
+
+
+def unfolded(source: Path, ref: str) -> None:
+    """Refuse `ref` unless the filesystem opens its loose path as the ref of its bytes, as a case-sensitive
+    store does. Where it folds case and normalization, a loose file or directory of another case (a
+    refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to every git that reads or writes
+    it, while git's packed lookup and its listings go by the bytes. Asked of the filesystem itself, so a
+    store that folds nothing never refuses."""
+    path = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source))
+    parts = ref.split("/")
+    for depth, part in enumerate(parts):
+        if not os.path.lexists(path / part):  # nor anything below it: git reads a packed ref by its bytes
+            return
+        if part not in (entries := os.listdir(path)):
+            found = os.lstat(path / part)
+            twin = next(each for each in entries if os.path.samestat(os.lstat(path / each), found))
+            raise Refused(
+                f"{ref} opens {'/'.join([*parts[:depth], twin])}, another ref's, on this filesystem, which "
+                f"folds case; `git -C {source} pack-refs --all` packs every loose ref under its own name"
+            )
+        path /= part
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:

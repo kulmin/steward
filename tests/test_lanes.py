@@ -989,6 +989,8 @@ CAFE, CAFE_NFD = "caf\u00e9", "cafe\u0301"  # two names to git, one file where t
         # Packed, its file's name the same bytes: another ref, which the loose steward/fix -b writes shadows.
         pytest.param(["--branch", "steward/fix"], "Steward/fix", "packed", None, id="packed-directory"),
         pytest.param(["--branch", "steward/fix"], "Steward/Fix", "loose", None, id="loose"),
+        # Loose, its file's name the same bytes: where the filesystem folds, refs/heads/steward/fix opens it.
+        pytest.param(["--branch", "steward/fix"], "Steward/fix", "loose", None, id="loose-directory"),
         pytest.param(["--branch", "steward/fix"], "Steward/Fix", "held", None, id="held-packed"),
         pytest.param(["--pr", "7"], "Feature", "packed", None, id="pr-branch"),
         pytest.param(["--pr", "8"], CAFE_NFD, "packed", None, id="pr-branch-nfd"),
@@ -1034,10 +1036,6 @@ def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab,
 @pytest.mark.parametrize(
     ("start", "branch", "name", "where"),
     [
-        # How a folding filesystem lists the lane's own steward/fix, written beside a kept Steward/wip.
-        pytest.param(
-            ["--branch", "steward/fix"], "steward/fix", "Steward/fix", "source", id="own-in-any-case"
-        ),
         # Names a lane branch's twin only when split on whitespace other than NUL or \n.
         pytest.param(["--branch", "steward/fix"], "steward/fix", "Steward/Fix\u00a0old", "source", id="nbsp"),
         pytest.param(
@@ -1060,8 +1058,108 @@ def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(
         git("worktree", "add", "--quiet", "-b", name, str(lab.tmp / "kept"), "main", cwd=lab.source)
     else:
         git("branch", name, "main", cwd=lab.origin if where == "origin" else lab.source)
+    # Packed, so no loose Steward/ is there, which a folding filesystem opens for steward/.
+    git("pack-refs", "--all", cwd=lab.source)
     lane = lab.started("--kind", "author", *start)
     assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == branch
+
+
+@pytest.fixture
+def folding(tmp_path):
+    """Skips unless `tmp_path` folds case: run with a `--basetemp` there, such as a tmpfs mounted with
+    `-o casefold` in `unshare --map-root-user --mount`, with `chattr +F` on its root."""
+    (tmp_path / "Abc").touch()
+    if not (tmp_path / "abc").exists():
+        pytest.skip("needs a --basetemp on a filesystem that folds case")
+
+
+@pytest.mark.parametrize(
+    ("start", "meant", "opened"),
+    [
+        # The default steward/<lane> beside a kept, loose Steward/wip: written into Steward/, it is unborn
+        # once the refs are packed, as a packed ref keeps the name it was listed by.
+        pytest.param(["investigate"], "refs/heads/steward", "refs/heads/Steward", id="lane-branch-directory"),
+        pytest.param(
+            ["author", "--branch", "steward/fix"], "refs/heads/steward/fix", "refs/heads/Steward", id="branch"
+        ),
+        # origin, case-sensitive as GitHub is, holds feature (PR #7's head) and Feature, which an owner's
+        # fetch wrote loose beside the packed origin/feature: read through Feature's file, the fix round would
+        # check out Feature's commit.
+        pytest.param(
+            ["author", "--pr", "7"],
+            "refs/remotes/origin/feature",
+            "refs/remotes/origin/Feature",
+            id="remote-twin",
+        ),
+    ],
+)
+def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
+    lab, folding, start, meant, opened
+):
+    # Refused before it makes anything, naming both refs and a remedy; once that ran, the same start starts on
+    # the ref it meant, which still resolves after the next pack.
+    if "--pr" in start:
+        sensitive = lab.tmp / "sensitive"
+        sensitive.mkdir()
+        subprocess.run(["chattr", "-F", str(sensitive)], check=True)
+        origin = sensitive / "origin.git"
+        git("clone", "--quiet", "--bare", str(lab.origin), str(origin), cwd=lab.tmp)
+        git("update-ref", "refs/pull/7/head", "feature", cwd=origin)
+        twin = git("commit-tree", "main^{tree}", "-p", "main", "-m", "the twin's own", cwd=origin)
+        git("update-ref", "refs/heads/Feature", twin, cwd=origin)
+        git("remote", "set-url", "origin", str(origin), cwd=lab.source)
+        git("fetch", "--quiet", "origin", cwd=lab.source)
+        tip = git("rev-parse", "refs/heads/feature", cwd=origin)
+    else:
+        git("branch", "Steward/wip", "main", cwd=lab.source)
+        tip = git("rev-parse", "main", cwd=lab.origin)
+    refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
+    result = lab.start("--kind", *start)
+    remedy = f"git -C {lab.source} pack-refs --all"
+    assert result.returncode == 1 and meant in result.stderr and f"opens {opened}," in result.stderr
+    assert remedy in result.stderr
+    assert lab.events() == [] and lanes.records(lab.root) == {}
+    assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
+    subprocess.run(remedy.split(), check=True)
+    worktree = worktree_of(lab, lab.started("--kind", *start))
+    git("pack-refs", "--all", cwd=lab.source)
+    assert git("rev-parse", "--verify", "HEAD", cwd=worktree) == tip
+
+
+FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        pytest.param(["branch", b"Fix\xff", "main"], id="local"),
+        pytest.param(
+            ["worktree", "add", "--quiet", "--orphan", "-b", b"Fix\xff", "{kept}"], id="held-unborn"
+        ),
+        pytest.param(
+            ["symbolic-ref", "refs/remotes/origin/HEAD", b"refs/remotes/origin/Fix\xff"], id="origin-head"
+        ),
+    ],
+)
+def test_a_name_that_is_not_utf8_is_never_taken_for_another(lab, setup):
+    # Linux casefold compares a name that is not UTF-8 byte for byte, so the source's Fix\xff is never PR #8's
+    # fix\ufffd, where the filesystem folds or not: neither its twin, nor held, nor the base.
+    work = git("commit-tree", "main^{tree}", "-p", "main", "-m", "pr 8", cwd=lab.origin)
+    git("update-ref", f"refs/heads/{FIX}", work, cwd=lab.origin)
+    git("update-ref", "refs/pull/8/head", work, cwd=lab.origin)
+    setup = [str(lab.tmp / "kept") if each == "{kept}" else each for each in setup]
+    subprocess.run(["git", *setup], cwd=lab.source, check=True, capture_output=True)
+    worktree = worktree_of(lab, lab.started("--kind", "author", "--pr", "8"))
+    assert git("rev-parse", "HEAD", cwd=worktree) == work
+
+
+def test_a_pr_branch_that_is_not_utf8_is_refused_by_its_own_bytes(lab):
+    work = git("commit-tree", "main^{tree}", "-p", "main", "-m", "pr 8", cwd=lab.origin)
+    subprocess.run(["git", "update-ref", b"refs/heads/fix\xff", work], cwd=lab.origin, check=True)
+    git("update-ref", "refs/pull/8/head", work, cwd=lab.origin)
+    result = lab.start("--kind", "author", "--pr", "8")
+    assert result.returncode == 1 and "PR #8's branch fix\\xff is not UTF-8" in result.stderr
+    assert lab.events() == [] and lanes.records(lab.root) == {}
 
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):

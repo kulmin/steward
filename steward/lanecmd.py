@@ -250,7 +250,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
     agent = args.agent or project.agent
-    chosen, reason = environment.backend(project.backend, environ, root)
+    chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
         if args.effort and not args.model:
             raise UsageError("--effort needs --model on the orca backend")
@@ -509,9 +509,24 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
     head = dispatch.git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=source, check=False)
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
-    # Case-folded, whatever the filesystem: where it ignores case, refs/heads/MAIN is main's file.
-    if branch.casefold() in {each.casefold() for each in bases}:
+    # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
+    if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
+    # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
+    # names come NUL-ended, as data, since one may hold any other whitespace. Only the ref steward reads is
+    # the lane's own: one of the same bytes, or, since a folding filesystem keeps the case of a ref directory
+    # as the first ref in it made it, a loose file whose own name has the same bytes, the file that
+    # refs/heads/<branch> opens there. A packed name keeps the bytes it was written by, and the packed lookup
+    # is case-sensitive.
+    loose = Path(dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source))
+    heads = dispatch.git("for-each-ref", "--format=%(refname)%00", "refs/heads/", cwd=source)
+    for ref in (each.lstrip("\n") for each in heads.split("\0")):
+        name = ref.removeprefix("refs/heads/")
+        own = name.split("/")[-1] == branch.split("/")[-1] and (loose / ref).is_file()
+        if dispatch.folded(name) == dispatch.folded(branch) and name != branch and not own:
+            raise Refused(
+                f"{what} {branch} differs only in case or normalization from the local branch {name}"
+            )
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:
@@ -534,7 +549,7 @@ def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
     """Inside a lane: the lane `environment.role` names."""
-    lane = environment.role(environ, Path.cwd(), root)[1]
+    lane = environment.role(environ, Path.cwd(), root, lanes.records(root, environ))[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane

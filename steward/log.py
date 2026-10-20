@@ -122,7 +122,7 @@ def configure_note(parser: argparse.ArgumentParser) -> None:
 def run_note(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
-        lane = environment.role(os.environ, Path.cwd(), root)[1]
+        lane = environment.role(os.environ, Path.cwd(), root, lanes.records(root, os.environ))[1]
         event = events.append(
             root,
             "note",

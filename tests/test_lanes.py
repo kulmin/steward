@@ -3,12 +3,13 @@ import hashlib
 import json
 import os
 import select
+import shutil
 import signal
 import subprocess
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, skill, steward
+from helpers import CHECKOUT, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
@@ -901,16 +902,89 @@ def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters
     assert bool(lanecmd.LANE_BRANCH.fullmatch(name)) is allowed
 
 
-def test_a_new_branch_never_takes_a_branch_another_worktree_holds_in_another_case(lab):
-    # Where the filesystem ignores case, refs/heads/steward/fix is the file of a kept worktree's Steward/Fix.
-    # Packed, Steward/Fix is not found by a lookup of steward/fix there either, as on any filesystem here.
-    kept = lab.tmp / "kept"
-    git("worktree", "add", "--quiet", "-b", "Steward/Fix", str(kept), "main", cwd=lab.source)
-    git("pack-refs", "--all", cwd=lab.source)
-    worktrees = git("worktree", "list", cwd=lab.source)
-    result = lab.start("--kind", "author", "--branch", "steward/fix")
-    assert result.returncode == 1 and f"steward/fix is checked out in the worktree {kept}" in result.stderr
+CAFE, CAFE_NFD = "caf\u00e9", "cafe\u0301"  # two names to git, one file where the filesystem folds
+
+
+@pytest.mark.parametrize(
+    ("start", "twin", "setup", "said"),
+    [
+        pytest.param(["--branch", "steward/fix"], "Steward/Fix", "packed", None, id="packed"),
+        # Packed, its file's name the same bytes: another ref, which the loose steward/fix -b writes shadows.
+        pytest.param(["--branch", "steward/fix"], "Steward/fix", "packed", None, id="packed-directory"),
+        pytest.param(["--branch", "steward/fix"], "Steward/Fix", "loose", None, id="loose"),
+        pytest.param(["--branch", "steward/fix"], "Steward/Fix", "held", None, id="held-packed"),
+        pytest.param(["--pr", "7"], "Feature", "packed", None, id="pr-branch"),
+        pytest.param(["--pr", "8"], CAFE_NFD, "packed", None, id="pr-branch-nfd"),
+        # Held on an unborn branch, which no ref lists: the holder scan, after the lane id, finds it.
+        pytest.param(["--pr", "8"], CAFE_NFD, "unborn", f"branch {CAFE} is checked out", id="unborn-nfd"),
+        pytest.param(["--pr", "8", "--base", CAFE_NFD], None, "base", "is a base branch", id="base-nfd"),
+    ],
+)
+def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab, start, twin, setup, said):
+    # Where the filesystem folds case and normalization, refs/heads/steward/fix is the file of a kept
+    # Steward/Fix: -b would replace its tip. Packed, Steward/Fix is not found by a lookup of steward/fix there
+    # either. PR #8's branch is café, NFC.
+    if "8" in start:
+        tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", CAFE, cwd=lab.seed)
+        git("push", "--quiet", "origin", f"{tip}:refs/heads/{CAFE}", cwd=lab.seed)
+        git("update-ref", "refs/pull/8/head", tip, cwd=lab.origin)
+    git("commit", "--quiet", "--allow-empty", "-m", "unpushed", cwd=lab.source)
+    kept = str(lab.tmp / "kept")
+    if setup == "held":
+        git("worktree", "add", "--quiet", "-b", twin, kept, "main", cwd=lab.source)
+    elif setup == "unborn":
+        git("worktree", "add", "--quiet", "--orphan", "-b", twin, kept, cwd=lab.source)
+    elif twin:
+        git("branch", twin, "main", cwd=lab.source)
+    if setup in ("packed", "held"):
+        git("pack-refs", "--all", cwd=lab.source)
+    heads, worktrees = (
+        git("for-each-ref", "refs/heads/", cwd=lab.source),
+        git("worktree", "list", cwd=lab.source),
+    )
+    result = lab.start("--kind", "author", *start)
+    (line,) = result.stderr.splitlines()
+    assert (
+        result.returncode == 1
+        and (said or f"differs only in case or normalization from the local branch {twin}") in line
+    )
+    if setup != "unborn":  # refused by the name check, before the lane id
+        assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
+    assert git("for-each-ref", "refs/heads/", cwd=lab.source) == heads
     assert git("worktree", "list", cwd=lab.source) == worktrees
+
+
+@pytest.mark.parametrize(
+    ("start", "branch", "name", "where"),
+    [
+        # How a folding filesystem lists the lane's own steward/fix, written beside a kept Steward/wip.
+        pytest.param(
+            ["--branch", "steward/fix"], "steward/fix", "Steward/fix", "source", id="own-in-any-case"
+        ),
+        # Names a lane branch's twin only when split on whitespace other than NUL or \n.
+        pytest.param(["--branch", "steward/fix"], "steward/fix", "Steward/Fix\u00a0old", "source", id="nbsp"),
+        pytest.param(
+            ["--branch", "steward/fix"], "steward/fix", "steward/fix\u2028old", "held", id="held-ls"
+        ),
+        pytest.param(["--pr", "7"], "feature", "feature\u2028old", "origin", id="origin-ls"),
+    ],
+)
+def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(
+    lab, fake_bin, start, branch, name, where
+):
+    # On a git as old as MIN_GIT, whose `worktree list` has no -z (2.36).
+    real = shutil.which("git")
+    write_script(
+        fake_bin / "git",
+        f'case " $* " in *" worktree list "*" -z "*) echo "error: unknown switch" >&2; exit 129;; esac\n'
+        f'exec "{real}" "$@"',
+    )
+    if where == "held":
+        git("worktree", "add", "--quiet", "-b", name, str(lab.tmp / "kept"), "main", cwd=lab.source)
+    else:
+        git("branch", name, "main", cwd=lab.origin if where == "origin" else lab.source)
+    lane = lab.started("--kind", "author", *start)
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == branch
 
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
@@ -950,6 +1024,7 @@ def test_a_fix_round_fast_forwards_a_stale_local_pr_branch_and_never_resets_one_
         git("checkout", "--quiet", "feature", cwd=lab.source)
         git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
         git("checkout", "--quiet", "main", cwd=lab.source)
+    git("pack-refs", "--all", cwd=lab.source)  # packed, the branch is the lane's own by its bytes alone
     before = git("rev-parse", "feature", cwd=lab.source)
     result = lab.start("--kind", "author", "--pr", "7")
     if local == "behind":

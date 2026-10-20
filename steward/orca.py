@@ -346,9 +346,20 @@ def await_worktree(environ: Mapping[str, str], path: Path) -> None:
         time.sleep(1.0)
 
 
-def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
-    """Remove the worktree from Orca and git; OrcaError with code NOT_FOUND when Orca has no record of it."""
-    call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
+def remove_worktree(environ: Mapping[str, str], path: Path) -> bool:
+    """Remove the worktree from Orca and git; OrcaError with code NOT_FOUND when Orca has no record of it.
+    Returns whether Orca still removes it in the background, as it answers at once (orca-ide 1.4.223)."""
+    result = call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
+    return _get(result, "removing", bool, "worktree rm", optional=True) is True
+
+
+def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
+    """Whether Orca's background removal of the worktree at `path`, of the repo at `repo`, is still running:
+    Orca's `worktree list` leaves such a tree out until its removal is done, and lists it again once that
+    removal failed, as git still does (orca-ide 1.4.223)."""
+    verb = "worktree list"
+    rows = _get(call(environ, "worktree", "list", "--repo", f"path:{repo}"), "worktrees", list, verb)
+    return all(Path(_get(row, "path", str, f"{verb}: worktrees[]")) != path for row in rows)
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).

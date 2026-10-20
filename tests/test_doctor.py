@@ -186,31 +186,40 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
 
 
 @pytest.mark.parametrize(
-    ("environ", "where", "started", "fake", "role", "ok"),
+    ("environ", "where", "configured", "started", "fake", "role", "ok"),
     [
-        ({"STEWARD_LANE": "lane_01O"}, ".", "orca", "answers", "lane", True),
-        ({"STEWARD_LANE": "lane_01O"}, ".", "orca", "fails", "lane", False),
-        ({"STEWARD_LANE": "lane_01O"}, ".", "plain", "fails", "lane", True),
-        ({}, "local/stray", "orca", "answers", "unknown", True),
+        ({"STEWARD_LANE": "lane_01O"}, ".", "plain", "orca", "answers", "lane", True),
+        ({"STEWARD_LANE": "lane_01O"}, ".", "plain", "orca", "fails", "lane", False),
+        ({"STEWARD_LANE": "lane_01O"}, ".", "orca", "plain", "fails", "lane", True),
+        ({}, "local/stray", "plain", "orca", "answers", "unknown", True),
+        ({}, "..", "plain", "orca", "answers", "unknown", True),
     ],
-    ids=["orca-lane", "orca-lane-without-orca", "plain-lane-without-orca", "out-of-its-worktree"],
+    ids=[
+        "orca-lane",
+        "orca-lane-without-orca",
+        "plain-lane-without-orca",
+        "out-of-its-worktree",
+        "outside-root",
+    ],
 )
-def test_a_lanes_doctor_needs_orca_for_its_own_commands_and_has_no_inbox_line(
-    project, fake_bin, environ, where, started, fake, role, ok
+def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_started_on(
+    project, fake_bin, environ, where, configured, started, fake, role, ok
 ):
-    # The inbox is the coordinator's: a lane's terminal coordinates no Run, and its doctor fails not for that,
-    # nor does an Orca lane's that cd'd under `local/` out of its worktree. A lane's own commands use the
-    # backend it started on, whatever dispatch.backend says now, so a lane started on Orca needs Orca (#86).
+    # The inbox and the Run `lane start` binds are the coordinator's, so no other doctor checks them: not a
+    # lane's, nor one under `local/` or outside the root, even in the coordinator's terminal, where `inbox
+    # drain` refuses as a write. A lane's own commands use the backend it started on, whatever
+    # dispatch.backend says now, so a lane started on Orca needs Orca, and one started plain does not (#86).
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
-    toml.write_text(toml.read_text().replace('backend = "auto"', 'backend = "plain"'))
+    toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
     lanes.write_record(
         project, "lane_01O", os.environ, {"backend": started, "kind": "author", "run": "run_x"}
     )
-    cwd = project / where
+    cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, **environ}, cwd)
-    assert (report["role"], report["inbox"], report["ok"]) == (role, None, ok)
+    names = {check["name"] for check in report["checks"]}
+    assert (report["role"], report["inbox"], "orca.run" in names, report["ok"]) == (role, None, False, ok)
 
 
 @pytest.mark.parametrize(

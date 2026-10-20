@@ -272,11 +272,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
   coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,
   a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run (`run-current`);
-  `doctor` treats Orca as needed while such a lane is live (#55). That line is the coordinator's, so neither
-  a lane nor a process under `local/` has one; a lane's doctor needs Orca when the lane started on it (#86). Reachability never changes the choice: when
-  the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
-  slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
-  `lane.started` event for its whole life.
+  `doctor` treats Orca as needed while such a lane is live (#55). `doctor` checks what the caller's own
+  commands use. That line is the coordinator's alone (the role above), so a lane, a process under `local/`
+  and one outside the root have none, even in the coordinator's terminal. A lane's `backend` line names the
+  backend its launch record holds, never `dispatch.backend`, so its doctor needs Orca exactly when the lane
+  started on it, and it has no `orca.run` line, as only `lane start` binds that Run (#86). Reachability never
+  changes the choice: when the chosen backend does not answer, `lane start` refuses with the reason instead of
+  falling back, so one slow probe cannot put a headless lane into an Orca run. A lane keeps the backend
+  recorded on its `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;

@@ -999,6 +999,18 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     assert lab.status(lane) == "retired" and not os.path.exists(worktree)
 
 
+def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_record(lab):
+    # An older steward's launch record names no git directory and counts as launched. A retire never trusts
+    # the tree's own `.git`, which the lane may redirect, so it refuses, in one line (#79).
+    lane = lab.started("--kind", "author")
+    lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+    worktree = worktree_of(lab, lane)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    refused = f"steward lane retire: stopped {lane}, not retired: the worktree {worktree} "
+    assert kept.returncode == 1 and kept.stderr.startswith(refused) and kept.stderr.count("\n") == 1
+    assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
+
+
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")

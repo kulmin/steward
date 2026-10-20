@@ -643,16 +643,22 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         if not reasons and worktree is not None and worktree.exists():
             gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
             if not dispatch.whole(worktree, gitdir):
-                # Git can no longer check what is left. Only a removal of steward's that took the tree's git
-                # link (`removing`, see `_remove`) says it holds no work: an earlier retire's, which found it
-                # clean and pushed at that head, its agent stopped, or a refused start's, before any agent ran
-                # there. A link lost any other way may have left work no one can see (#70).
+                # Git can no longer check what is left, or never could: a start cut off before it recorded the
+                # git directory, or an older steward's record, names none, and the tree's own `.git` is the
+                # lane's to redirect. Only a removal of steward's that took the tree's git link (`removing`,
+                # see `_remove`) says it holds no work: an earlier retire's, which found it clean and pushed
+                # at that head, its agent stopped, or a refused start's, before any agent ran there. A link
+                # lost any other way, or never recorded, may have left work no one can see (#70, #79).
                 head = launch.get("removing")
                 if not head:
+                    link = (
+                        "lost its git link, though no removal of steward's took it"
+                        if gitdir is not None
+                        else "has no git directory on record"
+                    )
                     reasons.append(
-                        f"the worktree {worktree} lost its git link, though no removal of steward's took it, "
-                        "so git cannot tell whether it holds work; keep what you need, remove it yourself, "
-                        "then retire the lane"
+                        f"the worktree {worktree} {link}, so git cannot tell whether it holds work; keep "
+                        "what you need, remove it yourself, then retire the lane"
                     )
             else:
                 work = []

@@ -1657,15 +1657,21 @@ def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
 
 def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
     # More tips than an argv holds, as a repo with tens of thousands of PRs has (a head and a merge each); a
-    # lane with nothing to lose retires all the same. They point at commits never fetched here, which cost
-    # nothing to make and which the count leaves out.
+    # lane with nothing to lose retires all the same. They are blobs never fetched here, one pack's worth to
+    # make, which the count leaves out.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
+    blobs = "".join(f"blob\nmark :{n}\ndata {len(str(n))}\n{n}\n" for n in range(1, 60001))
+    marks = lab.tmp / "marks"
+    fast_import = ["git", "fast-import", "--quiet", f"--export-marks={marks}"]
+    subprocess.run(fast_import, cwd=lab.origin, input=blobs, text=True, check=True)
     git("pack-refs", "--all", cwd=lab.origin)
     packed = lab.origin / "packed-refs"
     refs = [line for line in packed.read_text().splitlines() if not line.startswith("#")]
-    tips = [f"{n:040x} refs/pull/{n}/merge" for n in range(1, 60001)]
+    tips = [
+        f"{sha} refs/pull/{mark[1:]}/merge" for mark, sha in map(str.split, marks.read_text().splitlines())
+    ]
     packed.write_text("\n".join([*refs, *tips]) + "\n")  # no header, so git sorts them
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from steward import config, dispatch, orca, syncthing, watch
 from steward.config import ConfigError
-from steward.project import ProjectError, register, registry_path
+from steward.project import ProjectError, register, registry_path, utf8
 
 HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
@@ -27,8 +27,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    root = Path(os.path.expanduser(args.dir or args.project or ".")).resolve()
     try:
+        root = utf8(Path(os.path.expanduser(args.dir or args.project or ".")).resolve())
         return init(root, dict(os.environ))
     except (ConfigError, ProjectError, OSError, dispatch.Refused, orca.OrcaError) as error:
         print(f"steward init: {error}", file=sys.stderr)

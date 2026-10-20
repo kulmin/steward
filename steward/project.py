@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward.config import ConfigError, read
+from steward.dispatch import escaped
 
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
 GITHUB_REMOTE = re.compile(
@@ -26,6 +27,16 @@ class ProjectError(Exception):
 class Resolution:
     root: Path
     source: str  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
+
+
+def utf8(root: Path) -> Path:
+    """`root`, refused when its path is not UTF-8: projects.toml and every lane's brief hold it as UTF-8 text,
+    so such a root is refused before anything is written, rather than carried by its bytes through each."""
+    try:
+        str(root).encode()
+    except UnicodeEncodeError:
+        raise ProjectError(f"{escaped(str(root))} is not UTF-8, as a project root must be") from None
+    return root
 
 
 def registry_path(environ: Mapping[str, str]) -> Path:
@@ -75,10 +86,10 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
             root = (cwd / os.path.expanduser(value)).resolve()
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
-            return Resolution(root, source)
+            return Resolution(utf8(root), source)
     for directory in (cwd, *cwd.parents):
         if (directory / "project.toml").is_file():
-            return Resolution(directory, "cwd")
+            return Resolution(utf8(directory), "cwd")
     slug = remote_slug(cwd)
     if slug is None:
         raise ProjectError(

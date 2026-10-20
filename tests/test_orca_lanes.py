@@ -755,21 +755,35 @@ def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent
     assert lab.status(lane) == "retired" and not worktree.exists()
 
 
-def test_a_secret_on_any_line_of_a_report_never_reaches_orca(lab):
-    secret = lab.tmp / "body"
+def test_text_no_event_can_hold_never_reaches_orca_from_either_side(lab):
+    # A secret on any line, or a byte that is not UTF-8, which the log refuses: refused before any Orca call,
+    # from the lane's done, escalate and ask, and from root's send and reply.
+    secret, codes, asked = lab.tmp / "body", lab.tmp / "codes", lab.tmp / "asked"
     secret.write_text("done\n" + "ghp_" + "A1b2" * 9)  # the line break must not hide it from the scrub
     lab.set_behaviour(
         f"""
-        steward lane done --outcome succeeded --body "$(cat {secret})"; echo $? > {lab.tmp}/code.tmp
-        mv {lab.tmp}/code.tmp {lab.tmp}/code
+        bad="$(printf 'r\\351sum\\351')"
+        for body in "$(cat {secret})" "$bad"; do
+          steward lane done --outcome succeeded --body "$body"; echo $? >> {codes}
+        done
+        steward lane escalate --body "$bad"; echo $? >> {codes}
+        steward lane ask --question "$bad" --wait 0; echo $? >> {codes}
+        steward lane ask --question "Which way?" --wait 0 > {asked}.tmp; mv {asked}.tmp {asked}
         exec sleep 60
         """
     )
     lane = lab.started("--kind", "investigate")
-    code = lab.tmp / "code"
-    assert lab.wait(code.exists, what="the lane's done") and code.read_text() != "0\n"
-    assert not [call for call in orca_calls(lab) if "worker_done" in call["argv"]]
-    assert "lane.done" not in lab.kinds(lane)
+    assert lab.wait(asked.exists, what="the lane's writes") and codes.read_text() == "1\n" * 4
+    ask_id = data_of(lab, lane, "lane.ask")["message"]
+    before = orca_calls(lab)
+    for argv in (["send", lane], ["reply", lane, "--ask", ask_id]):
+        result = steward("lane", *argv, "--body", "r\udce9sum", cwd=lab.root)
+        assert result.returncode == 1 and "surrogates not allowed" in result.stderr
+    assert orca_calls(lab) == before
+    lane_side = [call["argv"][1] for call in before if "--from" in call["argv"]]
+    assert lane_side == ["ask", "ask"]  # the clean question alone, and its wait
+    kinds, refused = lab.kinds(lane), {"lane.done", "lane.escalation", "lane.message", "lane.reply"}
+    assert kinds.count("lane.ask") == 1 and not refused & {*kinds}
 
 
 def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):

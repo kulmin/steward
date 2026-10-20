@@ -32,9 +32,14 @@ class SecretError(ValueError):
     """A write held a secret-shaped string. The message names the pattern, never the value."""
 
 
+def found(content: bytes | str) -> str | None:
+    """The name of the first pattern that matches `content`, or None when it holds no secret-shaped string. A
+    str that is not UTF-8 (a surrogate) raises, as every write of it would, so a check refuses it first."""
+    data = content.encode() if isinstance(content, str) else content
+    return next((name for name, pattern in PATTERNS if pattern.search(data)), None)
+
+
 def check(content: bytes | str) -> None:
     """Raise SecretError when `content` holds a secret-shaped string."""
-    data = content.encode() if isinstance(content, str) else content
-    for name, pattern in PATTERNS:
-        if pattern.search(data):
-            raise SecretError(f"refused: the content holds a secret-shaped string ({name})")
+    if name := found(content):
+        raise SecretError(f"refused: the content holds a secret-shaped string ({name})")

@@ -151,7 +151,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "changes or unpushed commits is kept, launched or not, unless it is a refused start's just as it "
         "was left (its checkout and setup's output), and the lane is stopped (exit 1) until you "
         "push or discard that work; one that holds submodules, which steward never checks, until you "
-        "remove it yourself; otherwise the worktree is removed and the lane retired. A lane whose "
+        "remove them yourself; otherwise the worktree is removed and the lane retired. A lane whose "
         "start may have launched an agent that nothing on record here names is refused, and one whose "
         "worker's terminal Orca kept with none on record here is stopped, until you stop that agent "
         "yourself and pass --agent-stopped. A lane with no launch record on this host (started elsewhere, "
@@ -481,14 +481,30 @@ def _hand_over(
             dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
         except Refused as error:
             reason += f", which refused: {error}"
-            raise
+            raise Refused(_recordable(str(error))) from None
         else:
             reason += f": its worktree is detached at {tip}, and its branch {branch} handed over"
-        finally:  # whatever follows the stop, as `lane retire` records a lane it stopped
-            data = {"reason": reason, "worktree": str(worktree)}
+        finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
+            data = {"reason": _recordable(reason), "worktree": str(worktree)}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
+
+
+def _recordable(reason: str) -> str:
+    """`reason`, which may name a lane's paths and what git said of its files, or, when it holds a
+    secret-shaped string, a fixed one that holds nothing of it, so the record lands and shows no secret. None
+    of it is kept: what is left of a text once a secret is cut out can complete another. A path's bytes that
+    are not UTF-8 (surrogate escapes) show as backslash escapes. The scrub reads the bytes, since an escape's
+    last digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
+    prints it (`log.shown`), since joining its lines can complete a key header."""
+    escaped = dispatch.escaped(reason)
+    if name := scrub.found(os.fsencode(reason)) or scrub.found(log.shown(escaped)):
+        return (
+            f"steward withheld the reason, which holds a secret-shaped string ({name}); inspect the "
+            "worktree, keep what you need, remove the worktree yourself, then retire the lane"
+        )
+    return escaped
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -731,7 +747,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         if not reasons:
             reasons = [f"could not remove {what}" for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
-            reason = "; ".join(reasons)
+            reason = _recordable("; ".join(reasons))
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
@@ -783,34 +799,77 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
 
 def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
-    the config and hooks a lane wrote in its git directory, and those go with the tree. Held is a gitlink path
-    holding anything (a checked-out submodule, or files written there) and a git directory in the tree's
-    `modules` (a deinit'd submodule's too), read as the index's paths and directory listings, never as git
-    config or options; one that cannot be read counts as held. Paths stay the bytes they are, UTF-8 or not
-    (surrogate escapes), and the refusal names them readably (backslash escapes), so it fits the event log."""
-    listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
-    listed = listed.split("\0")
-    held = set()
-    for info, _, path in (entry.partition("\t") for entry in listed):
-        if info.startswith("160000 ") and os.path.lexists(worktree / path):
-            try:
-                if any((worktree / path).iterdir()):
-                    held.add(path)
-            except OSError:  # not a directory, or unreadable
-                held.add(path)
+    the config and hooks a lane wrote in its git directory, and those go with the tree. Read as the index's
+    paths and what the filesystem reports, never as git config or options, nor by comparing names, which no
+    rule makes agree with every filesystem: a gitlink path is clear only as an empty directory the tree's
+    filesystem reaches one component at a time, each opened in the one before, none of them a symlink, which
+    is never followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds
+    nothing. Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the
+    bytes they are, UTF-8 or not (surrogate escapes), and so does the refusal, at most ten of a kind, which
+    `_recordable` shows readably. A held gitlink path goes to the owner, who removes the tree; only `modules`
+    gets a step, its command naming only the launch record's path, never a lane's, and the lane's own retire
+    or resume then checks and removes the rest, through its backend. Each component costs one call, so nothing
+    a lane writes costs more than time and memory linear in it."""
+    by_hand = (
+        "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
+        "the lane"
+    )
     try:
-        held.update(os.listdir(gitdir / "modules"))  # git directories, by submodule name
+        listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
+    except Refused as error:  # whatever refused: git, or a repo whose worktrees read their own config
+        raise Refused(f"steward cannot list lane {lane}'s worktree {worktree}: {error}; {by_hand}") from None
+    held, named, modules = set(), set(), gitdir / "modules"
+
+    def clear(path: str) -> bool:
+        """Whether a gitlink path is an empty directory inside the tree."""
+        if ".." in path.split("/"):  # out of the tree, never looked up
+            return False
+        fd = None
+        try:
+            fd = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
+            for name in path.split("/"):  # an empty name, as in an absolute path, is never found
+                fd, parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+                os.close(parent)
+            with os.scandir(fd) as entries:
+                return next(entries, None) is None
+        except OSError:
+            return False
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    for entry in listed.split("\0"):
+        info, _, path = entry.partition("\t")
+        if info.startswith("160000 ") and not clear(path):
+            held.add(path)
+    trouble = None
+    try:
+        if stat.S_ISDIR(os.lstat(modules).st_mode):  # a link there is never followed, only removed
+            named = set(os.listdir(modules))  # git directories, by submodule name
+        else:
+            trouble = "which is not a directory"
     except FileNotFoundError:
         pass
-    except OSError:
-        held.add(str(gitdir / "modules"))
+    except OSError as error:
+        trouble = f"which cannot be read ({error.strerror})"
+
+    def shown(paths: set[str]) -> str:
+        names = sorted(paths)
+        return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+
+    found = [f"gitlink paths that are not readable, empty directories ({shown(held)})"] if held else []
+    found += [f"submodules' git directories in {modules} ({shown(named)})"] if named else []
+    found += [f"{modules}, {trouble}"] if trouble else []
+    if not found:
+        return
     if held:
-        names = sorted(map(dispatch.escaped, held))
-        raise Refused(
-            f"lane {lane}'s worktree {worktree} holds submodules ({', '.join(names)}), which steward "
-            f"does not check; inspect it, keep what you need, remove the worktree yourself (`git worktree "
-            f"remove --force {worktree}`), then retire the lane"
-        )
+        raise Refused(f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}; {by_hand}")
+    quoted = dispatch.quoted(modules)
+    command = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too
+    raise Refused(
+        f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}, and steward does not check submodules; "
+        f"inspect them and keep what you need, then run {command}, and retire or resume the lane again"
+    )
 
 
 def _as_left(launch: dict) -> str | None:

@@ -955,6 +955,7 @@ def test_the_inbox_pull_reads_the_run_from_its_coordinators_terminal_and_a_tmux_
 
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the coordinator's
 TMUX = {"TMUX": "/tmp/tmux-1/default,1,0"}
+THIRD = {"ORCA_TERMINAL_HANDLE": "term_third", "ORCA_PANE_KEY": "pane_third"}  # a Run no lane reports to
 DONE = ["--subject", "done", "--body", "found it", "--outcome", "succeeded"]
 REQUEST = r" Orchestration mutation request ID: [\w-]+\."  # Orca's, new for each refused call
 
@@ -1008,28 +1009,41 @@ def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once(orc
     watcher.quiet()  # several ticks, each refused as a new request: once
 
 
-@pytest.mark.parametrize("terminal", [{}, OTHER], ids=["the-older-lanes", "the-newer-lanes"])
-def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(orca, terminal):
+@pytest.mark.parametrize(
+    ("terminal", "reader"),
+    [({}, 0), (OTHER, 1), (THIRD, None)],
+    ids=["the-older-lanes", "the-newer-lanes", "a-run-of-no-lane"],
+)
+def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(orca, terminal, reader):
     # Gate r1 on PR #84: a coordinator that moved terminals got a new Run, so its live lanes report to two,
     # each of which Orca gives only to its own terminal. A pull reads the Run its terminal coordinates,
-    # whichever lane is newer, and names the other with its lane, so neither goes silent.
+    # whichever lane is newer, and names the other with its lane, so neither goes silent. A Run no
+    # live lane recorded is never read, so its message stays unacknowledged.
     lab = orca
     lab.set_behaviour("exec sleep 60")
-    older = lab.started("--kind", "investigate")
-    newer = lab.started("--kind", "investigate", env=OTHER)
-    for lane in (older, newer):
+    started = [lab.started("--kind", "investigate"), lab.started("--kind", "investigate", env=OTHER)]
+    for lane in started:
         orca_send(lab, lane, "worker_done", "--subject", "done", "--body", lane, "--outcome", "succeeded")
-    run = {lane: lanes.record(lab.root, lane, os.environ)["run"] for lane in (older, newer)}
-    mine, other = (newer, older) if terminal else (older, newer)
+    env = {**os.environ, **THIRD}  # that terminal's own Run, with a message in it
+    create = ["orca-ide", "orchestration", "run-create", "--objective", "theirs", "--json"]
+    created = json.loads(subprocess.run(create, env=env, check=True, capture_output=True).stdout)
+    third = created["result"]["run"]["id"]
+    send = ["orchestration", "send", "--to", f"run:{third}", "--type", "status", "--subject", "theirs"]
+    subprocess.run(["orca-ide", *send, "--json"], env=env, check=True, capture_output=True)
+    run = {lane: lanes.record(lab.root, lane, os.environ)["run"] for lane in started}
+    mine = None if reader is None else started[reader]
+    coordinated = run[mine] if mine else third
     drain = steward("inbox", "drain", cwd=lab.root, env=terminal)
     assert drain.returncode == 0, drain.stderr
-    assert re.fullmatch(
-        rf"DELIVERY d_\w+ 1 worker_done\n  {mine} worker_done succeeded: {mine}\n", drain.stdout
-    )
-    assert drain.stderr == (
+    delivered = rf"DELIVERY d_\w+ 1 worker_done\n  {mine} worker_done succeeded: {mine}\n" if mine else ""
+    assert re.fullmatch(delivered, drain.stdout)
+    assert drain.stderr == "".join(
         f"steward inbox drain: Orca's Run {run[other]}: {other} report there, and this process cannot pull "
-        f"it: this terminal coordinates {run[mine]}\n"
+        f"it: this terminal coordinates {coordinated}\n"
+        for other in started
+        if other != mine
     )
+    assert not any(entry["read"] for entry in fake_orca(lab)["messages"].values() if entry["run_id"] == third)
 
 
 def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answer(project, monkeypatch):

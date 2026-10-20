@@ -191,8 +191,8 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
         ({"STEWARD_LANE": "lane_01O"}, ".", "plain", "orca", "answers", "lane", True),
         ({"STEWARD_LANE": "lane_01O"}, ".", "plain", "orca", "fails", "lane", False),
         ({"STEWARD_LANE": "lane_01O"}, ".", "orca", "plain", "fails", "lane", True),
-        ({}, "local/stray", "plain", "orca", "answers", "unknown", True),
-        ({}, "..", "plain", "orca", "answers", "unknown", True),
+        ({}, "local/stray", "orca", "orca", "answers", "unknown", True),
+        ({}, "..", "orca", "orca", "fails", "unknown", True),
     ],
     ids=[
         "orca-lane",
@@ -209,6 +209,7 @@ def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_
     # lane's, nor one under `local/` or outside the root, even in the coordinator's terminal, where `inbox
     # drain` refuses as a write. A lane's own commands use the backend it started on, whatever
     # dispatch.backend says now, so a lane started on Orca needs Orca, and one started plain does not (#86).
+    # A caller of unknown role starts no lane, so it never needs Orca, even when dispatch.backend names it.
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))

@@ -65,7 +65,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     at = worktrees.get(lane) if role == "lane" else config.root if config else None
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
     # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now; only
-    # the coordinator pulls the inbox, which reads the Run its live Orca lanes report to, under any backend.
+    # the coordinator starts lanes and pulls the inbox, which reads the Run its live Orca lanes report to,
+    # under any backend. A caller of unknown role does neither, and none of its commands use Orca.
     if role == "lane":
         own = lanes.records(root, environ).get(lane, {}).get("backend") if root else None
         chosen, reason = (
@@ -76,7 +77,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
     coordinator = config is not None and role == "coordinator"
     runs = lanes.orca_runs(config.root, environ) if coordinator else {}
-    needs_orca = chosen == "orca" or bool(runs)
+    uses = chosen == "orca" and role != "unknown"
+    needs_orca = uses or bool(runs)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
@@ -87,7 +89,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if reachable:
         status, detail = _contract(workers, environ if in_terminal else None)
         check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
-    if chosen == "orca" and reachable and role != "lane":  # a lane reports to the Run it recorded, not this
+    if coordinator and chosen == "orca" and reachable:  # the Run `lane start` binds; a lane has its own
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
@@ -110,14 +112,15 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
                     config.root, source, environ, "once that is fixed, `steward doctor` registers it"
                 ),
             )
-    if chosen == "orca":
+    if uses:
         fails = "its own commands fail" if role == "lane" else "`lane start` refuses (never plain)"
         then = "Orca answers" if reachable else f"Orca does not answer, so {fails}"
     elif runs:
         then = "`lane start` does not need Orca, the inbox does"
     else:
-        then = "Orca is not needed" + (", though it answers" if reachable else "")
-    check("backend", "FAIL" if chosen == "orca" and not reachable else "OK", f"{chosen} ({reason}); {then}")
+        then = ("this caller starts no lane, so " if chosen == "orca" else "") + "Orca is not needed"
+        then += ", though it answers" if reachable else ""
+    check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} ({reason}); {then}")
     inbox = None
     if coordinator:  # the coordinator's pull
         status, detail = _inbox(runs, environ, reachable)

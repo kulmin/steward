@@ -10,10 +10,11 @@ from __future__ import annotations
 import abc
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -176,13 +177,13 @@ def resolve_target(
     checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
-        git("fetch", "--quiet", "origin", f"+refs/pull/{pr}/head:{ref}", cwd=source)
+        _fetch(source, f"refs/pull/{pr}/head", ref)
         sha = git("rev-parse", f"{ref}^{{commit}}", cwd=source)
         if sha != head:
             raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
         return Target(sha, None, None, "detached")
     if pr is not None:
-        git("fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=source)
+        _fetch(source, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
         remote = git("rev-parse", f"refs/remotes/origin/{branch}", cwd=source)
         if adopt is None:
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
@@ -193,9 +194,26 @@ def resolve_target(
             raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
-    git("fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=source)
+    _fetch(source, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
     sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
+
+
+def _fetch(source: Path, ref: str, into: str) -> None:
+    """origin's `ref` into `into`, the one ref this writes: no tag it would follow, no ref the configured
+    refspecs map `ref` to, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not
+    name and walk (`unfolded`)."""
+    git(
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--refmap=",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        "origin",
+        f"+{ref}:{into}",
+        cwd=source,
+    )
 
 
 def pr_branch(source: Path, pr: int) -> str:
@@ -203,8 +221,9 @@ def pr_branch(source: Path, pr: int) -> str:
     excepted. Read from origin, never fetched: no ref moves before the start has checked the name
     (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
     pull = f"refs/pull/{pr}/head"
-    # Lines split on \n alone, which no ref name holds: one may hold any other line break.
-    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source).split("\n")
+    # Lines split on \n alone, which no ref name holds: one may hold any other line break. Names keep their
+    # bytes, so one that is not UTF-8 is never taken for another.
+    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source, errors="surrogateescape").split("\n")
     refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines if line)}
     if pull not in refs:
         raise Refused(f"origin has no {pull}, PR #{pr}'s head")
@@ -215,7 +234,7 @@ def pr_branch(source: Path, pr: int) -> str:
         if tip == sha and ref.startswith("refs/heads/")
     ]
     if len(heads) != 1:
-        where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
+        where = f"the tips of {', '.join(map(escaped, heads))}" if heads else "the tip of no branch"
         raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
     (name,) = heads
     return name
@@ -230,9 +249,9 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     # Lines split on \n alone, which no branch name holds: -z needs git 2.36. A path that holds a \n reads as
     # more lines, never fewer, so at worst a name made of its tail is refused as held.
     path = None
-    for line in git("worktree", "list", "--porcelain", cwd=source).split("\n"):
+    for line in git("worktree", "list", "--porcelain", cwd=source, errors="surrogateescape").split("\n"):
         if line.startswith("worktree "):
-            path = line.removeprefix("worktree ")
+            path = escaped(line.removeprefix("worktree "))
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
             raise Refused(f"branch {name} is checked out in the worktree {path}")
@@ -249,6 +268,58 @@ def folded(name: str) -> str:
     case folding), segment by segment, since no segment's fold crosses a `/`: two ref names that fold alike
     are one file there."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def escaped(name: str) -> str:
+    """A name read with surrogate escapes, as a refusal shows it: UTF-8 as it is, any other byte as a
+    backslash escape, so a name that is not UTF-8 is never shown as one that is."""
+    return os.fsencode(name).decode(errors="backslashreplace")
+
+
+def quoted(word: str | Path) -> str:
+    """`word`, a name or a path read with surrogate escapes, as one shell word that any POSIX shell reads back
+    as its bytes: single-quoted, with each run of bytes that are not UTF-8 written by printf in octal. None is
+    a newline, which a command substitution would drop."""
+    words = []
+    for index, part in enumerate(re.split("([\udc80-\udcff]+)", str(word))):
+        if index % 2:
+            words.append("\"$(printf '" + "".join(f"\\{ord(each) - 0xDC00:03o}" for each in part) + "')\"")
+        elif part:
+            words.append(shlex.quote(part))
+    return "".join(words)
+
+
+def unfolded(source: Path, refs: Iterable[str]) -> None:
+    """Refuse unless the filesystem opens each of `refs`, and the reflog git writes beside it, by the loose
+    path of its bytes, as a case-sensitive store does. Where it folds case and normalization, a loose file or
+    directory of another case (a refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to
+    every git that reads or writes it, while git's packed lookup and its listings go by the bytes. Asked of
+    the filesystem itself, so a store that folds nothing never refuses. The refusal's remedy packs every ref,
+    then removes what is left at each twin: a reflog, a symbolic ref or a directory, which no pack holds."""
+    common = Path(
+        git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source, errors="surrogateescape")
+    )
+    opened = {}  # each path that opens another's file or directory: that file or directory
+    for path in (each for ref in sorted(refs) for each in (ref, f"logs/{ref}")):
+        at = common
+        for part in path.split("/"):
+            if not os.path.lexists(at / part):  # nor anything below it: git reads a packed ref by its bytes
+                break
+            if part not in (entries := os.listdir(at)):
+                found = os.lstat(at / part)
+                opened[path] = at / next(
+                    each for each in entries if os.path.samestat(os.lstat(at / each), found)
+                )
+                break
+            at /= part
+    if not opened:
+        return
+    said = ", ".join(f"{path} opens {twin.relative_to(common)}" for path, twin in opened.items())
+    twins = " ".join(map(quoted, sorted(set(opened.values()))))
+    remedy = f"git -C {quoted(source)} pack-refs --all && rm -rf {twins}"
+    said += f", another ref's, on this filesystem, which folds case; `{remedy}` packs each ref by its bytes"
+    said += " and removes what no pack holds"
+    raise Refused(escaped(said))
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:

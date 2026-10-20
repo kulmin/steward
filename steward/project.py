@@ -120,6 +120,7 @@ def _common_dir(path: Path) -> Path | None:
             cwd=path,
             capture_output=True,
             text=True,
+            errors="surrogateescape",  # the path's bytes, which need not be UTF-8
         )
     except OSError:
         return None

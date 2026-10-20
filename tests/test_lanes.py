@@ -985,6 +985,9 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     lab.wait(lambda: os.path.exists(f"{worktree}/notes.txt"), what="the draft")
 
     assert lane in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
+    git(
+        "config", "--global", "status.showUntrackedFiles", "no", cwd=lab.tmp
+    )  # a new file counts all the same
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "uncommitted" in kept.stderr
     assert steward("expect", "list", cwd=lab.root).stdout == ""  # so `watch expectations` never says OVERDUE
@@ -994,6 +997,18 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     os.remove(f"{worktree}/notes.txt")
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired" and not os.path.exists(worktree)
+
+
+def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_record(lab):
+    # An older steward's launch record names no git directory and counts as launched. A retire never trusts
+    # the tree's own `.git`, which the lane may redirect, so it refuses, in one line (#79).
+    lane = lab.started("--kind", "author")
+    lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+    worktree = worktree_of(lab, lane)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    refused = f"steward lane retire: stopped {lane}, not retired: the worktree {worktree} "
+    assert kept.returncode == 1 and kept.stderr.startswith(refused) and kept.stderr.count("\n") == 1
+    assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
 
 
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
@@ -1009,6 +1024,93 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
         "rev-parse", "steward/fix-it", cwd=lab.origin
     )
+
+
+@pytest.mark.parametrize(
+    ("stop", "path", "checkout", "work", "named"),
+    [
+        ("retire", "lib", True, "echo edit > lib/lib.txt", "holds submodules (lib)"),
+        (
+            "retire",
+            "lib",
+            True,
+            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
+            "holds submodules (lib)",
+        ),
+        ("retire", "lib", False, "echo edit > lib/notes.txt", "holds submodules (lib)"),
+        (
+            "retire",
+            "lib",
+            True,
+            'git submodule --quiet deinit --force lib; chmod 000 "$(git rev-parse --git-dir)/modules"',
+            "/modules)",
+        ),
+        # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
+        ("retire", "l\udce9b", True, "true", "holds submodules (l\\xe9b)"),
+        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "holds submodules (l\\xe9b)"),
+        (
+            "retire",
+            "lib",
+            True,
+            # an index extension git does not know, as a lane may write one, its name with Latin-1's é
+            """python3 -c 'import hashlib, sys
+index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
+open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """,
+            "index uses \ufffdabc extension",
+        ),
+        (
+            "resume",
+            "lib",
+            True,
+            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
+            "holds submodules (lib)",
+        ),
+    ],
+    ids=[
+        "checked out",
+        "deinit'd with a stash",
+        "files but never checked out",
+        "unreadable git directories",
+        "checked out, its path not UTF-8",
+        "files but never checked out, its path not UTF-8",
+        "unreadable index, its error not UTF-8",
+        "resume, deinit'd with a stash",
+    ],
+)
+def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_removes_it(
+    lab, stop, path, checkout, work, named
+):
+    # Steward never checks inside a submodule, whose git would read what a lane wrote in its git directory,
+    # and retire would delete what it holds with the tree; so the owner inspects the tree and removes it.
+    lib = lab.tmp / "lib"
+    git("init", "--quiet", str(lib), cwd=lab.tmp)
+    (lib / "lib.txt").write_text("lib\n")
+    git("add", ".", cwd=lib)
+    git("commit", "--quiet", "-m", "lib", cwd=lib)
+    git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), path, cwd=lab.seed)
+    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)  # a resume's PR
+    if checkout:
+        lab.set_behaviour("git -c protocol.file.allow=always submodule update --quiet --init")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree, modules = (
+        worktree_of(lab, lane),
+        Path(lanes.owned(lab.root, lane, os.environ)["gitdir"], "modules"),
+    )
+    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env={**os.environ, "SUB": path})
+    try:
+        if stop == "resume":
+            kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        else:
+            kept = steward("lane", "retire", lane, cwd=lab.root)
+    finally:  # an unreadable directory left behind would fail pytest's cleanup
+        if modules.exists():
+            modules.chmod(0o755)
+    assert kept.returncode == 1 and named in kept.stderr and "lane.stopped" in lab.kinds(lane), kept.stderr
+    assert os.path.isdir(worktree)
+    git("worktree", "remove", "--force", worktree, cwd=lab.source)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):

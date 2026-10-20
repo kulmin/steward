@@ -358,7 +358,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   an earlier retire found clean and pushed before its removal took that link, or a refused start's removal
   took before any agent ran there (`removing` on the launch record, which a removal that leaves the link whole
   clears); one a removal left whole is checked again, launched or not, so work its owner added since is kept,
-  and one whose link went any other way is refused, as git cannot check it. Each refusal names every tree
+  and one whose link went any other way, or was never on record, is refused, as git cannot check it.
+  Each refusal names every tree
   left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or
   gone (or never recorded: the owner makes what is left deletable, then retires the lane).
   No git steward runs looks above the directory it names (`GIT_CEILING_DIRECTORIES`), so none reaches the
@@ -371,10 +372,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   tree's HEAD, its index and submodules' commits as `git status` shows them, and every entry's path, mode and
   content, ignored or not (`left_as`), and a tree that still matches holds only its checkout and what its
   setup wrote, so retire removes it unchecked; anything added, changed, deleted, staged or committed there
-  since is checked, by the one rule every tree has: uncommitted changes, ignored files aside, and commits no
-  remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`). Nothing forces past those checks: the only
-  way to remove a tree that holds work is the owner's own, to commit and push that work or discard it, then
-  retire the lane, as the refusal says. The backend sets `launched` on the launch
+  since is checked, by the one rule every tree has: uncommitted changes, new files counted whatever
+  `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
+  agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused before
+  either, matching or not, since steward never checks inside one (below): a gitlink path holding anything (a
+  checked-out submodule, or files written there) or a git directory in the tree's `modules` (a deinit'd
+  submodule's too), which go with the tree. Nothing forces past those checks: the only way to remove a tree
+  that holds work is the owner's own, to commit and push that work or discard it, then retire the lane, as
+  the refusal says; for one with submodules, to inspect it, keep what they need and remove the worktree
+  (`git worktree remove --force <path>`), then retire the lane. The backend sets `launched` on the launch
   record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
@@ -408,8 +414,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and the
   repo's own, never what the worktree's `.git` pointer or its `commondir` name, which a lane may flip at any
   moment. It refuses a repo whose worktrees read their own config (`extensions.worktreeConfig`), which the
-  lane's git directory holds; it never checks a submodule's content, whose git reads the submodule's own
-  config; and fsmonitor and hooks are off.
+  lane's git directory holds; it never checks a submodule's content, whose git reads the config and hooks a
+  lane wrote in the submodule's git directory, and finds submodules only as the index's paths and directory
+  listings, never parsing a byte a lane wrote into a git option, config or environment variable, so `lane
+  retire` and `lane start --resume` refuse a tree that holds any; and fsmonitor and hooks are off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

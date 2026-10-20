@@ -1534,7 +1534,17 @@ SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
         ),
         (
             f"git commit --quiet --allow-empty -m mine && git config remote.origin.url {SHARED}",
-            ", is not GitHub's kulmin/app)",
+            "is no https or ssh URL of GitHub's)",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && "
+            "git config remote.origin.url 'https://127.0.0.1:1?@github.com/kulmin/app'",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && git config remote.origin.url "
+            "\"$(printf 'https://steward:hunter2@example.invalid/\\n\\033[31mkulmin/app')\"",
+            "is no https or ssh URL of GitHub's)",
         ),
         (
             "git commit --quiet --allow-empty -m mine && "
@@ -1547,13 +1557,22 @@ SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
             '> "$(git rev-parse --git-common-dir)/info/grafts"',
             "(1 commits not pushed, at HEAD ",
         ),
+        (
+            "printf 'tree %s\\nparent %s\\nauthor a <a@a> 0 +0000\\ncommitter a <a@a> 0 +0000\\n\\nlost\\n' "
+            f'"$(git rev-parse HEAD^{{tree}})" {"1" * 40} > lost && '
+            'git update-ref HEAD "$(git hash-object -t commit -w lost)" && rm lost',
+            "rev-list --count --ignore-missing ",
+        ),
     ],
     ids=[
         "a staged change a replace ref hides",
         "a commit only a forged remote-tracking ref holds",
         "a commit only a remote it points origin at holds",
+        "a commit only another host a GitHub-shaped URL reaches holds",
+        "a commit only a URL with a password and control bytes names",
         "a commit only a remote it rewrites origin's URL to holds",
         "a commit a graft makes origin's main hold",
+        "a commit whose parent is missing",
     ],
 )
 def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, refused):
@@ -1561,13 +1580,16 @@ def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, 
     # as its index; a remote-tracking ref, which no remote need hold; origin's URL, or a rewrite of it, at the
     # shared repository itself, whose branches hold the lane's own; or a graft, which makes origin's tip the
     # child of the lane's HEAD. A retire reads none of them, so it refuses as it would without them, and
-    # keeps the tree (#122).
+    # keeps the tree (#122). It asks GitHub's own URL, by origin's transport, so another host behind a URL of
+    # GitHub's shape is never asked; and it says so in one line, with nothing of that URL nor git's advice.
     lab = either_lab
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+    assert kept.stderr.count("\n") == 1, kept.stderr
+    assert not any(leak in kept.stderr for leak in ("hunter2", "\x1b", "hint:")), kept.stderr
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
 
 
@@ -1600,6 +1622,51 @@ def test_retire_checks_a_lane_against_the_repo_it_started_on_whatever_project_to
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
     (lab.root / "project.toml").write_text(lab.skeleton)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+@pytest.mark.parametrize("toml", ["skeleton", "[unclosed\n"], ids=["without the repo", "that does not parse"])
+def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_repo(lab, toml):
+    # An older steward's record names no slug, so its retire asks project.toml for the lane's repo. With no
+    # answer there, it refuses in one line, and stops the lane, as every refusal after its agent's stop does.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    path = lanes.record_path(lab.root, lane)
+    record = json.loads(path.read_text())
+    del record["slug"]
+    path.write_text(json.dumps(record))
+    (lab.root / "project.toml").write_text(lab.skeleton if toml == "skeleton" else toml)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and "'s record names no GitHub repo" in kept.stderr, kept.stderr
+    assert kept.stderr.count("\n") == 1, kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    lab.origin.rename(lab.origin.with_name("gone.git"))
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    asked = "(commits steward could not check (git ls-remote https://github.com/kulmin/app.git failed: "
+    assert kept.returncode == 1 and asked in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
+    # More tips than an argv holds, as a repo with tens of thousands of PRs has (a head and a merge each); a
+    # lane with nothing to lose retires all the same. They point at commits never fetched here, which cost
+    # nothing to make and which the count leaves out.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    git("pack-refs", "--all", cwd=lab.origin)
+    packed = lab.origin / "packed-refs"
+    refs = [line for line in packed.read_text().splitlines() if not line.startswith("#")]
+    tips = [f"{n:040x} refs/pull/{n}/merge" for n in range(1, 60001)]
+    packed.write_text("\n".join([*refs, *tips]) + "\n")  # no header, so git sorts them
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 

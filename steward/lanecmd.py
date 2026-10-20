@@ -473,7 +473,7 @@ def _hand_over(
             if kept:
                 raise Refusal(*kept)
             gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-            _no_submodules(lane, launch, repo.slug)
+            _no_submodules(lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
             if any(dispatch.lane_git(gitdir, worktree, *each) for each in CHANGES):
                 raise Refusal(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
@@ -552,17 +552,21 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     try:
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
-        # it (#122). So the URL its config file names counts only as GitHub's for `slug`, the one repository
-        # any such URL reaches, by the owner's own transport, and is asked from outside any repository, where
-        # no rewrite of it a lane wrote applies.
-        url = dispatch.git(
-            "config", "--file", "config", "--get", "remote.origin.url", cwd=gitdir.parent.parent
-        )
-        if (named := GITHUB_REMOTE.fullmatch(url)) is None or named[1].lower() != slug.lower():
-            raise Refusal("origin's URL, ", Written(url), f", is not GitHub's {slug}")
-        listed = dispatch.git("ls-remote", url, cwd=Path("/")).split("\n")
-        revisions = dispatch.unpushed(launch, sorted({line.partition("\t")[0] for line in listed if line}))
-        unpushed = int(dispatch.lane_git(gitdir, worktree, "rev-list", "--count", *revisions))
+        # it (#122). So steward asks GitHub's `slug` by its own URL, of which origin's in the config file
+        # only picks the transport, https or ssh, and from outside any repository, where no rewrite of it a
+        # lane wrote applies. Nothing else of that URL reaches git or the refusal.
+        common = gitdir.parent.parent
+        url = dispatch.git("config", "--file", "config", "--get", "remote.origin.url", cwd=common)
+        if GITHUB_REMOTE.fullmatch(url) is None:
+            raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
+        ours = f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
+        listed = dispatch.git("ls-remote", ours, cwd=Path("/"), remote=True).split("\n")
+        # Its tips go on stdin, which holds as many as origin has. A tip never fetched here holds none of the
+        # lane's commits, so git leaves it out (`--ignore-missing`).
+        tips = sorted({line.partition("\t")[0] for line in listed if line})
+        revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
+        counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
+        unpushed = int(dispatch.lane_git(gitdir, worktree, *counted, stdin=revisions))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
     except Refused as error:
         return None, [*work, ("commits steward could not check (", *dispatch.parts(error), ")")]
@@ -812,8 +816,16 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                     # holds what its removal deletes (`_work`). A tree with submodules is refused first,
                     # either way.
                     # The repo the lane started on, whatever project.toml says now; an older steward's
-                    # record names no slug.
-                    slug = launch.get("slug") or _repo(config.load(root), launch["repo"]).slug
+                    # record names none, so project.toml's for its repo, while it still has one.
+                    slug = launch.get("slug")
+                    try:
+                        slug = slug or _repo(config.load(root), launch["repo"]).slug
+                    except (UsageError, ConfigError) as error:
+                        raise Refusal(
+                            f"lane {lane}'s record names no GitHub repo, and project.toml has none for "
+                            f"{launch['repo']}: ",
+                            Written(str(error)),
+                        ) from None
                     _no_submodules(lane, launch, slug)
                     left_as = launch.get("left_as")
                     if left_as and left_as == _as_left(launch):

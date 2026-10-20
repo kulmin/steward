@@ -33,6 +33,7 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
 # GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
+REMOTE_WAIT = 60  # seconds a query of a remote may take (`git`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
@@ -142,7 +143,13 @@ def worktrees_dir(root: Path) -> Path:
 
 
 def git(
-    *args: str, cwd: Path, check: bool = True, env: Mapping[str, str] | None = None, errors: str = "replace"
+    *args: str,
+    cwd: Path,
+    check: bool = True,
+    env: Mapping[str, str] | None = None,
+    errors: str = "replace",
+    stdin: str = "",
+    remote: bool = False,
 ) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory
     that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
@@ -151,24 +158,39 @@ def git(
     removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs. No
     replace ref nor graft, which any lane may write in the shared repository, stands in for an object or a
     commit's parents that it or any git it runs reads (#122): both are off in its environment, which reaches
-    that git too. A `cwd` that is gone, or no directory, refuses as git's failure does."""
+    that git too, and so is the advice git gives on every graft file. A `cwd` that is gone, or no directory,
+    refuses as git's failure does. Its input is `stdin`, which holds any count of revisions an argv cannot.
+    A `remote` query waits on no one: it runs in a session of its own, so no terminal for ssh to ask on,
+    with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass."""
     fixed = {
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_GRAFT_FILE": os.devnull,
     }
+    if remote:
+        fixed |= {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ASKPASS": "",
+            "SSH_ASKPASS": "",
+            "SSH_ASKPASS_REQUIRE": "never",
+        }
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     try:
         result = subprocess.run(
-            ["git", "-c", "maintenance.auto=false", *args],
+            ["git", "-c", "maintenance.auto=false", "-c", "advice.graftFileDeprecated=false", *args],
             cwd=cwd,
+            input=stdin.encode(),
             capture_output=True,
             env={**(os.environ if env is None else env), **fixed},
+            start_new_session=remote,
+            timeout=REMOTE_WAIT if remote else None,
         )
     except OSError as error:
         raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
+    except subprocess.TimeoutExpired:
+        raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
     if check and result.returncode != 0:
         said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
         raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
@@ -440,7 +462,7 @@ def git_dirs(gitdir: Path) -> list[Path]:
     return [*shared, gitdir]
 
 
-def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") -> str:
+def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace", stdin: str = "") -> str:
     """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
     sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the
     launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
@@ -459,19 +481,19 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") 
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {**os.environ, "GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(common), "GIT_WORK_TREE": str(tree)}
     off = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
-    return git(*off, *args, cwd=tree, env=pinned, errors=errors)
+    return git(*off, *args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
 
 
-def unpushed(record: dict, pushed: Iterable[str]) -> list[str]:
-    """The revisions of a lane's work no remote has, for `lane_git`: its HEAD's commits that are in none of
-    `pushed`, what the caller counts as a remote's, nor on its branch once a lane resumed it (`resumed_by`)
-    and holds it now, which steward never deletes, nor, while no agent was launched (`launched`), in what its
-    start checked out (`checked_out`), as a resume's stopped lane's tip, so only commits made there since
-    count. A revision git does not have is left out: a remote's tip never fetched here holds none of them."""
+def unpushed(record: dict) -> list[str]:
+    """The revisions of a lane's work, for `lane_git`, less what the caller counts as a remote's: its HEAD's
+    commits that are not on its branch once a lane resumed it (`resumed_by`) and holds it now, which steward
+    never deletes, nor, while no agent was launched (`launched`), in what its start checked out
+    (`checked_out`), as a resume's stopped lane's tip, so only commits made there since count. Each is one
+    revision, so they read the same on argv and on `--stdin`."""
     held = [f"refs/heads/{record['branch']}"] if record.get("resumed_by") else []
     if not record.get("launched", True) and record.get("checked_out"):  # an older steward's record has none
         held.append(record["checked_out"])
-    return ["--ignore-missing", "HEAD", "--not", *pushed, *held]
+    return ["HEAD", *(f"^{revision}" for revision in held)]
 
 
 def write_mcp_config(worktree: Path) -> Path:

@@ -307,7 +307,7 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
-    revisions = dispatch.unpushed(record, ["--remotes"])
+    revisions = [*dispatch.unpushed(record), "--not", "--remotes"]
     try:
         log = dispatch.lane_git(Path(record["gitdir"]), worktree, "log", "--format=%H %ct", *revisions)
     except Refused:

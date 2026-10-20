@@ -897,15 +897,11 @@ def test_the_inbox_watcher_holds_the_run_while_the_first_lanes_worker_starts(orc
     assert start.wait(timeout=30) == 0, start.stderr.read()
 
 
-def test_the_orca_inbox_watcher_delivers_a_plain_lanes_report_within_its_interval(
-    orca, watching, monkeypatch
-):
+def test_the_orca_inbox_watcher_delivers_a_plain_lanes_report_within_its_interval(orca, watching):
     # With lanes of both backends live (an Orca lane started before the project went back to plain), the
     # pull waits on the Run's mailbox, which a plain lane's report never reaches: it is in the log alone, so
     # it must end that wait within the interval, not when the wait or the next Orca batch does.
     lab = orca
-    monkeypatch.setenv("TMUX_TMPDIR", str(lab.tmp))
-    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     lab.set_behaviour('[ -n "$STEWARD_LANE" ] || exec sleep 60\n')  # a plain lane's agent exits at once
     lab.started("--kind", "investigate")
     lab.configure(backend="plain")

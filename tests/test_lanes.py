@@ -1466,6 +1466,14 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
             "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib",
             None,
         ),
+        (
+            "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
+            "git config -f .gitmodules submodule.lib.path lib && "
+            "git config -f .gitmodules submodule.lib.ignore all && git add .gitmodules && "
+            "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib && "
+            "git update-index --cacheinfo 160000,$(git rev-parse HEAD),lib",
+            "(uncommitted changes)",
+        ),
     ],
     ids=[
         "commits only its detached HEAD holds",
@@ -1473,6 +1481,7 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
         "a submodule's git directory",
         "nothing to lose",
         "a pushed gitlink never checked out",
+        "a staged gitlink its pushed .gitmodules ignores",
     ],
 )
 def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_directory_there(

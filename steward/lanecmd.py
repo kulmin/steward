@@ -67,9 +67,9 @@ LANE_HELP = "the lane id, or its Orca dispatch id"
 # A tree's uncommitted changes, read without a submodule's git, which reads what a lane wrote
 # (`_no_submodules`): what the index stages, a gitlink's commit too, and, while the tree's directory is
 # there, what differs from the index or is new, whatever `status.showUntrackedFiles` says, ignored files
-# aside.
+# aside. Each reads the same whatever ignore setting the lane writes, in `.gitmodules` or its git config.
 CHANGES = (
-    ("diff-index", "--cached", "--name-only", "HEAD"),
+    ("diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD"),
     ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"),
 )
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later

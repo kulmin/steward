@@ -379,13 +379,24 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     """Remove a lane's worktree, never its branch, and no other tree's registration: no repository-wide
     prune, which deletes the git directory of every tree whose directory is gone, another lane's or the
     owner's, with the commits only its HEAD holds (#118). Git refuses a tree whose `.git` the lane redirected
-    or deleted; once its directory is gone, git removes the tree by its path alone. Returns it while it is
-    still there: a file it cannot delete."""
+    or deleted, and finds none at `path` once the lane moved it or rewrote where git records it; so once the
+    directory is gone, the launch record's git directory, which is the tree's registration, is deleted as a
+    prune deletes one, that alone, unless git records it at a tree that is there, never by a path git reads
+    from a file the lane may write. Returns what is still there: a file it cannot delete, or that tree."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     shutil.rmtree(path, ignore_errors=True)
-    if not path.exists():
-        git("worktree", "remove", "--force", str(path), cwd=source, check=False)
-    return [left(path, gitdir, "git could not delete all of it")] if path.exists() else []
+    if path.exists():
+        return [left(path, gitdir, "git could not delete all of it")]
+    if gitdir is None or not gitdir.is_dir():
+        return []
+    try:  # the tree's `.git`, as git records it, relative to the git directory or not
+        recorded = gitdir / os.fsdecode((gitdir / "gitdir").read_bytes().strip())
+    except OSError:  # none: git counts it prunable too
+        recorded = None
+    if recorded is not None and recorded.exists():
+        return [left(path, gitdir, f"at {recorded.parent}, which is there")]
+    shutil.rmtree(gitdir, ignore_errors=True)
+    return [left(path, gitdir, "its git directory could not be deleted")] if gitdir.exists() else []
 
 
 def left(worktree: Path, gitdir: Path | None, *cause: str) -> tuple[str, ...]:

@@ -1921,12 +1921,23 @@ def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
     assert theirs.is_dir() and not Path(started["worktree"]).exists()
 
 
+def orca_removed(lab):
+    """Once Orca's background removal, and any prune it runs, is done; at once on the plain backend."""
+    if hasattr(lab, "orca"):
+        state = lab.orca / "state.json"
+        lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
+
+
 @pytest.mark.parametrize("whose", ["another lane's", "the owner's"])
-def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(either_lab, whose):
+def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(
+    either_lab, monkeypatch, whose
+):
     # Another lane's directory, or that of a tree the owner added, is gone (deleted by hand, or a crash), and
     # its detached HEAD alone holds a commit. Retiring a lane removes only that lane's tree: git still lists
-    # the other, its git directory and commit there for its own retire to check (#118).
+    # the other, its git directory and commit there for its own retire to check (#118). Orca's removal runs
+    # late, and were steward's to take the tree first, Orca would prune the repo.
     lab = either_lab
+    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
     if whose == "the owner's":
         tree = lab.tmp / "owners"
         git("worktree", "add", "--quiet", "--detach", str(tree), cwd=lab.source)
@@ -1948,9 +1959,42 @@ def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_onl
     lane = lab.started("--kind", "author")
 
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    orca_removed(lab)
     assert not os.path.exists(worktree_of(lab, lane))
     assert (gitdir / "HEAD").read_text().strip() == commit
     assert f"worktree {tree}\n" in git("worktree", "list", "--porcelain", cwd=lab.source)
+
+
+@pytest.mark.parametrize("where", ["moved, the copy gone", "the owner's tree"])
+def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named(either_lab, where):
+    # The lane moved its tree (`git worktree move`) and the copy is gone since, or rewrote where git records
+    # it, to the path of a tree the owner added: git no longer lists it at the launch path. A retire that
+    # succeeds leaves no registration of the lane's git directory, and one that git records at a tree that is
+    # there, another's, stays and is named, that tree untouched (#118).
+    lab = either_lab
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanes.owned(lab.root, lane)["gitdir"])
+    if where == "moved, the copy gone":
+        elsewhere = lab.tmp / "moved"
+        git("worktree", "move", str(worktree), str(elsewhere), cwd=lab.source)
+        shutil.rmtree(elsewhere)
+    else:
+        elsewhere = lab.tmp / "owners"
+        git("worktree", "add", "--quiet", "--detach", str(elsewhere), cwd=lab.source)
+        (gitdir / "gitdir").write_text(f"{elsewhere}/.git\n")
+
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert not worktree.exists()
+    if where == "moved, the copy gone":
+        assert retired.returncode == 0 and not gitdir.exists()
+        assert str(elsewhere) not in git("worktree", "list", "--porcelain", cwd=lab.source)
+    else:
+        named = (
+            f"the worktree {worktree}, its directory gone, git still lists it: at {elsewhere}, which is there"
+        )
+        assert retired.returncode == 1 and named in retired.stderr and gitdir.is_dir()
+        assert git("status", "--porcelain", cwd=elsewhere) == ""
 
 
 def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(lab):

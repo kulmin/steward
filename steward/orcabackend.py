@@ -51,6 +51,7 @@ RELEASED = ("released", "already_released")  # worker-release states in which th
 # Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): Orca's mailbox is unheld
 # only between two waits, so the longer each is, the rarer that gap (DESIGN §2).
 WAITS = 12
+REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to take the tree
 
 
 def require(environ: Mapping[str, str], reason: str) -> None:
@@ -119,7 +120,11 @@ class OrcaBackend(DispatchBackend):
         git takes its git directory all the same, or one the owner removed with `git worktree remove`) is one
         git no longer lists, so no Orca list shows it once Orca rescans, and git alone removes what is left.
         Orca still keeps its record of a tree it had found, which no list shows and only `worktree rm` by
-        Orca's worktree id would purge; steward leaves it."""
+        Orca's worktree id would purge; steward leaves it. Orca answers `worktree rm` at once and removes the
+        tree in the background, and when its own `git worktree remove` then finds no such tree, as once
+        steward's took it, Orca prunes every tree of the repo whose directory is gone (#118): so steward
+        removes what is left only once Orca's removal took the git directory, and while it has not after
+        REMOVAL_WAIT, names the tree rather than race Orca."""
         if gitdir and gitdir.is_dir():
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch.
             detach = (
@@ -138,6 +143,13 @@ class OrcaBackend(DispatchBackend):
             except orca.OrcaError as error:
                 if error.code != orca.NOT_FOUND:  # whole, as Orca keeps it, or without the git link it took
                     return [left(worktree, gitdir, "Orca's `worktree rm` failed (", *parts(error), ")")]
+            else:
+                deadline = time.monotonic() + REMOVAL_WAIT
+                while gitdir.is_dir():
+                    if time.monotonic() > deadline:
+                        late = f"Orca had not removed it {REMOVAL_WAIT:g} s after its `worktree rm`"
+                        return [left(worktree, gitdir, late)]
+                    time.sleep(0.1)
         return remove_worktree(source, worktree, gitdir)  # what Orca left
 
     # The coordinator's side.

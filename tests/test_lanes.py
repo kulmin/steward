@@ -1441,7 +1441,7 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and "(1 commits not pushed)" in kept.stderr
+    assert kept.returncode == 1 and "(1 commits not pushed, at HEAD " in kept.stderr
     worktree = worktree_of(lab, lane)
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
@@ -1449,6 +1449,70 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
         "rev-parse", "steward/fix-it", cwd=lab.origin
     )
+
+
+@pytest.mark.parametrize(
+    ("work", "refused"),
+    [
+        (
+            "git checkout --quiet --detach && git commit --quiet --allow-empty -m mine",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        ("echo staged > staged && git add staged", "(uncommitted changes)"),
+        ('mkdir -p "$(git rev-parse --git-dir)/modules/lib"', "/modules (lib)"),
+        ("true", None),
+        (
+            "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
+            "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib",
+            None,
+        ),
+        (
+            "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
+            "git config -f .gitmodules submodule.lib.path lib && "
+            "git config -f .gitmodules submodule.lib.ignore all && git add .gitmodules && "
+            "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib && "
+            "git update-index --cacheinfo 160000,$(git rev-parse HEAD),lib",
+            "(uncommitted changes)",
+        ),
+    ],
+    ids=[
+        "commits only its detached HEAD holds",
+        "staged changes",
+        "a submodule's git directory",
+        "nothing to lose",
+        "a pushed gitlink never checked out",
+        "a staged gitlink its pushed .gitmodules ignores",
+    ],
+)
+def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_directory_there(
+    either_lab, work, refused
+):
+    # The owner deleted the lane's directory by hand; git lists the tree until it prunes it, and its git
+    # directory holds the tree's HEAD and its submodules' git directories, which the removal would delete
+    # (#112). The retire checks them through the launch record's git directory and refuses as it would with
+    # the directory there; once the owner took the refusal's step, and only that, it retires the lane.
+    lab = either_lab
+    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    head = git("rev-parse", "HEAD", cwd=worktree)
+    shutil.rmtree(worktree)
+    if refused:
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+        assert lab.status(lane) == "stopped" and gitdir.is_dir()
+        if "commits" in refused:
+            gone = (
+                f"the worktree {worktree}, its directory gone, holds work; its removal deletes the work "
+                f"there (1 commits not pushed, at HEAD {head})"
+            )
+            assert gone in kept.stderr, kept.stderr
+        command = kept.stderr.partition("`")[2].partition("`")[0]
+        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'
@@ -1467,6 +1531,11 @@ entries = b"".join(
 count = int.from_bytes(index[8:12]) + len(names) - 1
 index = index[:8] + count.to_bytes(4) + index[12 : at - 62] + entries + index[at + 10 :]
 open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
+# An index extension git does not know, as a lane may write one, its name with Latin-1's é
+UNKNOWN = """python3 -c 'import hashlib, sys
+index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
+open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
+DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m mine; echo mine > notes"
 
 
 @pytest.mark.parametrize("project", ["my pro'j $x"], indirect=True)  # a root a pasted command must quote
@@ -1474,6 +1543,14 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
     ("stop", "path", "checkout", "work", "named"),
     [
         ("retire", "lib", True, "echo edit > lib/lib.txt", "empty directories (lib)"),
+        # what the step deletes besides, named first: a commit only its HEAD holds, and a new file
+        (
+            "retire",
+            "lib",
+            True,
+            DETACHED,
+            "the work there (uncommitted changes, 1 commits not pushed, at HEAD ",
+        ),
         (
             "retire",
             "lib",
@@ -1536,12 +1613,11 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "retire",
             "lib",
             True,
-            # an index extension git does not know, as a lane may write one, its name with Latin-1's é
-            """python3 -c 'import hashlib, sys
-index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
-open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """,
+            UNKNOWN,
             "index uses �abc extension",
         ),
+        # what git can still read, named, and what it cannot, said so
+        ("retire", "lib", True, f"{DETACHED}; {UNKNOWN}", ", 1 commits not pushed, at HEAD "),
         ("retire", "lib", False, "git config extensions.worktreeConfig true", "cannot list lane"),
         (
             "retire",
@@ -1559,9 +1635,17 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "/modules (lib)",
         ),
         ("resume", TOKEN, True, "true", "withheld"),
+        (
+            "resume",
+            "lib",
+            True,
+            DETACHED,
+            "the work there (uncommitted changes, 1 commits not pushed, at HEAD ",
+        ),
     ],
     ids=[
         "checked out",
+        "checked out, a commit only its HEAD holds and a new file",
         "deinit'd with a stash",
         "files but never checked out",
         "git directories a link out of the tree",
@@ -1582,10 +1666,12 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "files but never checked out, its path not UTF-8 and shaped like keys",
         "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
+        "unreadable index, a commit only its HEAD holds",
         "worktrees that read their own config",
         "unlistable, git's error shaped like keys",
         "resume, deinit'd with a stash",
         "resume, its path shaped like keys",
+        "resume, a commit only its HEAD holds and a new file",
     ],
 )
 def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_removes_it(
@@ -1621,19 +1707,15 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert GOOGLE not in shown and AWS not in shown, shown
         stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
         assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
+        # what the retire would remove with the git directory, the refusal names
         modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
-        if "remove the worktree yourself" in kept.stderr:  # no step clears it
-            subprocess.run(["chmod", "-R", "u+rwx", worktree], check=True)
-            shutil.rmtree(worktree)
-        else:  # the owner kept what they need, then takes each step: the command from the project root
-            command = kept.stderr.partition("`")[2].partition("`")[0]
-            if command:
-                subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
-            if stop == "resume":
-                lab.set_behaviour("exec sleep 60")
-                lab.started(*resume)
-        # what the retire removes with the git directory, the refusal named
         assert not os.path.lexists(modules) or all(str(modules) in text for text in [kept.stderr, *stopped])
+        # The owner kept what they need, then takes the step, and only that: the command from the project root
+        command = kept.stderr.partition("`")[2].partition("`")[0]
+        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+        if "retire or resume" in kept.stderr and stop == "resume":
+            lab.set_behaviour("exec sleep 60")
+            lab.started(*resume)
         retired = steward("lane", "retire", lane, cwd=lab.root)
         assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
     finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
@@ -1641,9 +1723,10 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
 
 
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
-    # Withholding what steward did not write leaves the secret there
+    # Withholding what steward did not write leaves the secret there; the step still clears the lane
     reason = lanecmd._recordable("in " + TOKEN + " for ", lanecmd.Written("lib"))
     assert not scrub.found(reason) and reason.startswith("steward withheld the reason"), reason
+    assert "remove the worktree and its git directory yourself" in reason, reason
 
 
 @pytest.mark.parametrize(
@@ -1667,7 +1750,8 @@ def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(
 for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-parse HEAD),$path"; done
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
-lanecmd._no_submodules("lane_X", Path("r/.git/worktrees/t").absolute(), Path("t").absolute())'"""
+tree = {"gitdir": Path("r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
+lanecmd._no_submodules("lane_X", tree)'"""
     if casefold:
         if not shutil.which("unshare"):
             pytest.skip("no unshare here, to mount a casefold tmpfs")
@@ -1703,7 +1787,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     status = time.monotonic() - start
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
-        lanecmd._no_submodules("lane_X", repo / ".git" / "worktrees" / "tree", tree)
+        lanecmd._no_submodules("lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree})
     assert time.monotonic() - start < 5 * status + 1, status
 
 
@@ -1718,7 +1802,7 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
     kept = steward("lane", "retire", paused, cwd=lab.root)
-    assert kept.returncode == 1 and "(2 commits not pushed)" in kept.stderr
+    assert kept.returncode == 1 and "(2 commits not pushed, at HEAD " in kept.stderr
     old = worktree_of(lab, paused)
     commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=old).split()
     # Without --resume the start refuses, as for any local branch origin lacks; and only a lane steward

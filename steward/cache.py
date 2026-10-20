@@ -96,12 +96,15 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
         try:
             current = connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
             if rebuild or not current or not _ingest(connection, root, warnings):
+                warnings.clear()  # the replay reads every line again, the skipped ones too
                 _reset(connection)
                 _ingest(connection, root, warnings)
             _read_monitors(connection, monitors_dir(root))
             connection.execute("COMMIT")
         except BaseException:
-            connection.execute("ROLLBACK")
+            # SQLite may have rolled back already (a full disk): the error to report is the first.
+            with contextlib.suppress(sqlite3.Error):
+                connection.execute("ROLLBACK")
             raise
     except BaseException as error:
         connection.close()

@@ -636,6 +636,27 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
     assert watcher.rest() == ([], "")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(project, watching):
+    # A synced day file this user cannot read fails the tick's refresh and then the print's, alike.
+    watcher = watching("lanes", project, interval=2)
+    assert watcher.line().startswith("START lanes ")
+    directory = events.log_dir(project) / "other-0000"
+    directory.mkdir()
+    unreadable = directory / "2026-10-16.jsonl"
+    unreadable.touch(mode=0o000)
+    try:
+        said = f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n"
+        for _ in range(2):  # a tick each
+            assert select.select([watcher.process.stderr], [], [], 20)[0]
+            time.sleep(1)  # half an interval: all the tick printed, and none of the next
+            assert os.read(watcher.process.stderr.fileno(), 4096).decode() == said
+    finally:
+        unreadable.chmod(0o644)
+    watcher.stop()
+    assert watcher.rest() == ([], "")
+
+
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):
     lab = plain
     lab.set_behaviour(

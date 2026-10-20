@@ -660,10 +660,11 @@ and never repeats an unchanged state:
   prints that one line again when re-armed, with the same subject; a SIGTERM or SIGINT stops it between
   ticks, so a stop repeats nothing, and ends the tick's Orca call at once, so a stop never waits for the
   inbox's pull.
-- Stderr stays visible, and a tick that fails is retried on the next. A tick waits silently for a cache
-  another process has locked, and past the cache's bound (30 s) prints one line, `skipped a tick`. Ticks
-  start an interval apart (`--interval`, 10 s), and a tick may wait for a change past its interval (the Orca
-  inbox's pull).
+- Stderr stays visible. A tick that fails, in its own work or in printing its lines, says so in one line and
+  is retried on the next; a failure both meet (an unreadable log file) is one line. A tick waits silently
+  for a cache another process has locked, and past the cache's bound (30 s) prints one line, `skipped a
+  tick`. Ticks start an interval apart (`--interval`, 10 s), and a tick may wait for a change past its
+  interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's

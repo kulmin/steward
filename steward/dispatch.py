@@ -40,6 +40,25 @@ class Refused(Exception):
     """`lane start` (or another lane command) refuses; the message says why."""
 
 
+class Written(str):
+    """Text in a refusal that steward did not write: what git, Orca or any other command said, and what was
+    read from a lane's tree or git directory. The one part of a refusal `lanecmd._recordable` withholds."""
+
+
+class Refusal(Refused):
+    """A refusal as its parts: steward's own text (its literals and the launch record's paths), and the rest,
+    `Written`."""
+
+    def __str__(self) -> str:
+        return "".join(self.args)
+
+
+def parts(error: Exception) -> tuple[str, ...]:
+    """`error`'s message as a refusal's parts: a `Refusal`'s own; any other's whole, as `Written`, since
+    nothing in it marks what steward wrote."""
+    return error.args if isinstance(error, Refusal) else (Written(str(error)),)
+
+
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
     `start`, `send`, `inbox`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the
@@ -54,9 +73,9 @@ class DispatchBackend(abc.ABC):
         launch record before anything can refuse, so a refusal leaves it for `remove`."""
 
     @abc.abstractmethod
-    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[str]:
+    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
         """Remove a lane's worktree, never its branch; `gitdir` is its launch record's git directory. Returns
-        what is still there, and why (`left`); empty once it is gone."""
+        what is still there, and why, as a refusal's parts (`left`); empty once it is gone."""
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
@@ -100,10 +119,10 @@ class DispatchBackend(abc.ABC):
         """Whether the lane's process (or worker) runs."""
 
     @abc.abstractmethod
-    def stop(self, lane: str, agent_stopped: bool) -> str | None:
+    def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the lane's agent, so nothing writes to its worktree after this returns None; else why its
-        agent may still write, once it stopped what it could. `agent_stopped`: the owner stopped an agent this
-        backend has no record of (`lane retire --agent-stopped`)."""
+        agent may still write, as a refusal's parts, once it stopped what it could. `agent_stopped`: the owner
+        stopped an agent this backend has no record of (`lane retire --agent-stopped`)."""
 
 
 def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
@@ -142,7 +161,7 @@ def git(
     )
     if check and result.returncode != 0:
         said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
-        raise Refused(f"git {' '.join(args)} failed: {said}")
+        raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return result.stdout.decode(errors=errors).removesuffix("\n")
 
@@ -356,7 +375,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
             git("config", f"branch.{target.branch}.{key}", value, cwd=source)
 
 
-def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[str]:
+def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
     """Remove a lane's worktree, never its branch. Returns it while it is still there: a file it cannot
     delete."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
@@ -365,17 +384,17 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[str]:
     return [left(path, gitdir, "git could not delete all of it")] if path.exists() else []
 
 
-def left(worktree: Path, gitdir: Path | None, cause: str) -> str:
-    """A worktree a removal left, as its refusal names it: whether its git link is whole, or its directory is
-    gone but git still lists it, so what Orca or git names holds it, or its link is gone, so only a file
-    nobody may delete holds it, and what clears it."""
+def left(worktree: Path, gitdir: Path | None, *cause: str) -> tuple[str, ...]:
+    """A worktree a removal left, as its refusal's parts name it, `cause` among them: whether its git link is
+    whole, or its directory is gone but git still lists it, so what Orca or git names holds it, or its link is
+    gone, so only a file nobody may delete holds it, and what clears it."""
     if whole(worktree, gitdir):
-        return f"the worktree {worktree}, its git link whole: {cause}; clear that, then retire the lane"
+        return f"the worktree {worktree}, its git link whole: ", *cause, "; clear that, then retire the lane"
     if gitdir is not None and gitdir.is_dir() and not worktree.exists():
-        gone = f"the worktree {worktree}, its directory gone, git still lists it"
-        return f"{gone}: {cause}; clear that, then retire the lane"
+        gone = f"the worktree {worktree}, its directory gone, git still lists it: "
+        return gone, *cause, "; clear that, then retire the lane"
     link = "its git link gone" if gitdir is not None else "no git directory on record"
-    return f"the worktree {worktree}, {link}: {cause}; make what is left deletable, then retire the lane"
+    return f"the worktree {worktree}, {link}: ", *cause, "; make what is left deletable, then retire the lane"
 
 
 def whole(worktree: Path, gitdir: Path | None) -> bool:
@@ -408,7 +427,7 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") 
         "config", "--file", "config", "--type=bool", "extensions.worktreeConfig", cwd=common, check=False
     )
     if worktree_config == "true":
-        raise Refused(
+        raise Refusal(
             f"the worktrees of {common} read their own config, which a lane may write; inspect it by hand"
         )
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too

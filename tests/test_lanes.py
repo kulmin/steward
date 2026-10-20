@@ -1519,6 +1519,14 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ),
         ("retire", "lib", False, "git config extensions.worktreeConfig true", "cannot list lane"),
         (
+            "retire",
+            "lib",
+            True,
+            # git's error echoes the value a lane set in its config: withheld, and `modules` still named
+            f"git -C lib stash -q; git submodule --quiet deinit --force lib; git config core.abbrev {TOKEN}",
+            "/modules (withheld)",
+        ),
+        (
             "resume",
             "lib",
             True,
@@ -1550,6 +1558,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
         "worktrees that read their own config",
+        "unlistable, git's error shaped like keys",
         "resume, deinit'd with a stash",
         "resume, its path shaped like keys",
     ],
@@ -1599,16 +1608,16 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
                 lab.set_behaviour("exec sleep 60")
                 lab.started(*resume)
         # what the retire removes with the git directory, the refusal named
-        assert not os.path.lexists(modules) or str(modules) in kept.stderr, kept.stderr
+        assert not os.path.lexists(modules) or all(str(modules) in text for text in [kept.stderr, *stopped])
         retired = steward("lane", "retire", lane, cwd=lab.root)
         assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
     finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
         subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
 
 
-def test_a_reason_whose_secret_no_part_marks_as_the_lanes_is_withheld_whole():
-    # What Orca or git said holds no mark, so withholding the lane's parts leaves the secret there
-    reason = lanecmd._recordable("worker-release: " + TOKEN + " for ", lanecmd.Written("lib"))
+def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
+    # Withholding what steward did not write leaves the secret there
+    reason = lanecmd._recordable("in " + TOKEN + " for ", lanecmd.Written("lib"))
     assert not scrub.found(reason) and reason.startswith("steward withheld the reason"), reason
 
 

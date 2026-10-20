@@ -24,9 +24,10 @@ timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it t
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. FAKE_ORCA_RELEASE_RETAINS
-answers `worker-release` `retained` and leaves the terminal, as Orca does for one it counts as taken over:
-`terminal show` answers it as live until `terminal close` closes it, and then as exited, as Orca shows one the
-operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
+answers `worker-release` the state it holds and leaves the terminal, as Orca does `retained` for one it
+counts as taken over: `terminal show` answers it as live until `terminal close` closes it, and then as exited,
+as Orca shows one the operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers
+a handle it forgot.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
 them.
@@ -438,7 +439,8 @@ def worker_release(args):
     with state() as data:
         dispatch = data["dispatches"][args["dispatch"]]
         if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
-            ok({"dispatchId": args["dispatch"], "state": "retained"})  # the terminal stays
+            kept = os.environ.get("FAKE_ORCA_RELEASE_RETAINS") or "retained"
+            ok({"dispatchId": args["dispatch"], "state": kept})  # the terminal stays
         close(dispatch)  # Orca closes the settled worker's agent terminal
     ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
 

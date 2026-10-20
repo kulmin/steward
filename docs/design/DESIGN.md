@@ -402,17 +402,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   reports, opening each component in the one before, never by comparing names, which no rule makes agree with
   every filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
   memory linear in it. A refusal's text, which names a lane's paths and what git said of its files, is
-  recorded and printed as it is, its bytes that are not UTF-8 as backslash escapes. When it holds a
-  secret-shaped string, steward withholds every name the lane wrote in it, whole, and says so, naming the
-  pattern; steward's own text stays, so the owner still reads every step and launch-record path, `modules`
-  and its command among them. Only a secret in text no part marks as the lane's (what Orca or git said) gets
-  a fixed reason that holds none of it. The scrub reads the bytes before they are escaped, as an escape's last
-  digit would hide a secret right after it, and the text as a terminal prints it, its lines joined, which can
-  complete a key header. The
-  backend sets `launched` on the launch record, under the lane's lock, just
-  before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
-  clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
-  worktree and names it, for `lane retire` and its checks; with
+  recorded and printed as it is, its bytes that are not UTF-8 as backslash escapes. Steward's own text in it
+  is only what steward wrote: its literals and the launch record's paths. Everything else is marked as not
+  steward's where it comes in, whatever the refusal: what git prints or answers on error (which can echo a
+  value a lane set in its git config), what Orca answers, and the names read from the tree or its git
+  directory; an error nothing marks counts as not steward's, whole. When the text holds a secret-shaped
+  string, steward withholds every part it did not write, whole, and says so, naming the pattern; steward's own
+  text stays, so the owner still reads every step and launch-record path, `modules` and its command among
+  them, and `--agent-stopped` where Orca kept the agent's terminal. Only a secret in steward's own text, which
+  holds no byte a lane wrote, gets a fixed reason that holds none of it. The scrub reads the bytes before they
+  are escaped, as an escape's last digit would hide a secret right after it, and the text as a terminal
+  prints it, its lines joined, which can complete a key header. The backend sets `launched` on the launch
+  record, under the lane's lock, just before anything can start the agent (`tmux new-session` or the
+  supervisor's `Popen`; `worker-start`), and clears it only on its own refusal that confirms nothing started.
+  While it is set, a refused start keeps the worktree and names it, for `lane retire` and its checks; with
   neither a supervisor nor a dispatch on record (the start was cut off in the launch, its record failed, or no
   answer named the dispatch), it refuses until the owner stopped that agent and says so (`--agent-stopped`).
   `worker-start` passes `--timeout-ms` below steward's own call timeout, so Orca answers with its dispatch

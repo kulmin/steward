@@ -59,9 +59,11 @@ class DispatchBackend(abc.ABC):
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
-        """Launch the agent of a lane whose `lane.started` is written. Under the lane's lock, it sets the
-        launch record's `launched` before anything can start the agent, and clears it only on a refusal
-        that confirms nothing started; while it is set, the worktree may hold the agent's work."""
+        """Launch the agent of a lane whose `lane.started` is written. Under the lane's lock, which `lane
+        start` holds from its launch record on, it sets the record's `launched` before anything can start the
+        agent, and clears it only on a refusal that confirms nothing started; while it is set, the worktree
+        may hold the agent's work. A `lane retire` meanwhile waits for the dispatch or supervisor it must
+        stop, never finding none and removing a tree an agent uses."""
 
     @abc.abstractmethod
     def send(self, lane: str, text: str) -> str:

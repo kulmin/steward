@@ -636,8 +636,8 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
 
 @pytest.mark.parametrize("second", ["start", "retire"])
 def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, monkeypatch, second):
-    # A `lane retire` takes the lane's lock just before the start dispatches the lane (which then refuses),
-    # or just before another `lane retire`: neither retires it again over the first retire's receipt.
+    # A `lane retire` takes the lane's lock just before the start takes it (which then refuses, having made
+    # nothing), or just before another `lane retire`: neither retires it again over the first one's receipt.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate") if second == "retire" else None
     locked, first = lanes.locked, []

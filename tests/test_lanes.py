@@ -727,6 +727,52 @@ def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(l
     lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
+def test_a_retire_during_the_setup_waits_for_the_start_and_retires_the_lane_it_launched(lab):
+    # The retire neither removes the tree the setup runs in nor lets the start log the lane back to life.
+    lab.configure(setup="sleep 3")
+    lab.set_behaviour("exec sleep 60")
+    start = subprocess.Popen(
+        [CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "author"],
+        cwd=lab.root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    start.stdin.write("Do the thing.")
+    start.stdin.close()
+
+    def in_setup():
+        return [lane for lane, record in lanes.records(lab.root).items() if record.get("gitdir")]
+
+    (lane,) = lab.wait(in_setup, what="the setup")
+    retire = steward("lane", "retire", lane, cwd=lab.root)
+    assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
+    assert retire.returncode == 0, retire.stderr
+    kinds = lab.kinds(lane)
+    assert kinds.index("lane.started") < kinds.index("lane.retired") and "lane.refused" not in kinds
+    assert lab.status(lane) == "retired" and lane not in steward("now", cwd=lab.root).stdout
+
+
+def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    head = lanes.owned(lab.root, lane)["checked_out"]
+    append = lanes.append
+
+    def fails(root, lane, kind, *args, **kwargs):
+        if kind == "lane.retired":
+            raise PermissionError(13, "Permission denied")  # a log the owner cannot write to just then
+        return append(root, lane, kind, *args, **kwargs)
+
+    monkeypatch.setattr(lanes, "append", fails)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "retire", lane]) == 1 and lanes.owned(lab.root, lane)["retired"]
+    monkeypatch.setattr(lanes, "append", append)
+    assert cli.main(["lane", "retire", lane]) == 0 and cli.main(["lane", "retire", lane]) == 0
+    (receipt,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
+    assert receipt["head"] == head and lab.status(lane) == "retired"
+
+
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     head = git("rev-parse", "feature", cwd=lab.seed)
     no_head = lab.start("--kind", "gate", "--pr", "7")

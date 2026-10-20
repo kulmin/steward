@@ -351,8 +351,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide 1.4.223, 2026-10-16: a
   readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch and a `worker-release`
   recovery hint). So a refused start leaves no worktree, task, running worker or terminal behind, and it
-  retires itself (`lane.retired`, under the lane's lock, unless a `lane retire` came first) once that removal
-  is confirmed. When Orca refuses `worktree rm`, the worktree stays whole, in Orca and on disk, and a file git
+  retires itself (`lane.retired`) once that removal is confirmed. The start holds the lane's lock from its
+  launch record to its launch or refusal, so a `lane retire` meanwhile waits for it, and a start that finds
+  its lane retired by a retire that took the lock first makes nothing and logs nothing. A retire records
+  `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane
+  retire` appends it, with the receipt the record holds. When Orca refuses `worktree rm`, the worktree stays whole, in Orca and on disk, and a file git
   cannot delete stays too: the refusal names what is left (`left` on its event), and a plain `lane retire`,
   which the launch record lets act even on a start refused before `lane.started`, removes it once Orca or git
   lets go; a retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch
@@ -519,8 +522,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   logged, so its own acknowledgements, not Orca's, decide what is processed; a message of a lane whose
   `lane.dispatched` is not written yet holds its batch, which Orca replays at the next pull. That is a
   message of no dispatch on record while an Orca lane's start is still under way: its launch record names no
-  dispatch and its lane lock is held, as the start holds it from the discovery wait until it records the
-  dispatch, however long Orca's rescan and the agent's readiness take. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  dispatch and its lane lock is held, as the start holds it from its launch record until it records the
+  dispatch, however long the setup, Orca's rescan and the agent's readiness take. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
   message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
   inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
   intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the

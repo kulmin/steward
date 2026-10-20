@@ -395,8 +395,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   each gitlink path a readable, empty directory; run its `find … chmod u+rwx` and `rm -rf` of
   `<gitdir>/modules`, which name only the launch record's path), then retire or resume the lane, whose own
   checks and backend remove the tree. A gitlink path gets that step only where an empty directory made there
-  clears it: a path of names a directory can take (none empty, `..` or `.git`), reached inside the tree with
-  no symlink on the way, in an index that puts no path under another, as git never does. Whatever else is
+  clears it: a path of names a directory can take, decided from the path alone before any lookup (none
+  empty, `.`, `..`, `.git` as a filesystem that ignores case or code points may read it, or longer than the
+  tree's filesystem takes a name, nor the whole path longer than it takes one), reached inside the tree with
+  no symlink on the way, in an index that puts no path under another, as git never does; nothing a lane
+  writes there costs steward more than time and memory linear in it, give or take a sort. Whatever else is
   held, and an index steward cannot list, whatever refused, no step clears: the refusal names the cause and
   says so, and the owner removes the tree before retiring the lane. A refusal's text, which names a lane's
   paths and what git said of its files, is recorded and printed as it is, or, when it holds a secret-shaped

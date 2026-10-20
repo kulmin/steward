@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import datetime
 import errno
 import hashlib
@@ -783,9 +784,12 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     ten of a kind. A step is named only for what it clears, its command naming only the launch record's paths,
     never a lane's; the lane's own retire or resume then checks and removes the rest, through its backend. A
     gitlink path gets one only where a readable, empty directory made there clears it: a path of names a
-    directory can take (none empty, `..` or `.git`), reached inside the tree with no symlink on the way, that
-    is there, missing or unreadable, in an index that puts no path under another, as git never does. What
-    else is held, no step clears: the refusal says so and leaves the tree to the owner."""
+    directory can take, decided from the path alone before any lookup (none empty, `.`, `..`, `.git` as a
+    filesystem that ignores case or code points may read it, or longer than the tree's filesystem takes a
+    name, nor the whole path longer than it takes one), reached inside the tree with no symlink on the way,
+    that is there, missing or unreadable, in an index that puts no path under another, as git never does. What
+    else is held, no step clears: the refusal says so and leaves the tree to the owner. Nothing a lane writes
+    costs more than time and memory linear in it, give or take a sort."""
     by_hand = (
         "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
         "the lane"
@@ -795,14 +799,28 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     except Refused as error:  # whatever refused: git, or a repo whose worktrees read their own config
         raise Refused(f"steward cannot list lane {lane}'s worktree {worktree}: {error}; {by_hand}") from None
     entries = [entry.partition("\t") for entry in listed.split("\0") if entry]
-    indexed = {path for _, _, path in entries}
-    clash = indexed & {path[:at] for path in indexed for at in range(len(path)) if path[at] == "/"}
+    indexed = sorted({path for _, _, path in entries})
+    # The paths under one sort right after `path/`, so the first at or after it tells, in linear memory
+    clash = {
+        path
+        for path in indexed
+        if (at := bisect.bisect_left(indexed, path + "/")) < len(indexed)
+        and indexed[at].startswith(path + "/")
+    }
     held, stuck, named, modules = set(), set(), set(), gitdir / "modules"
+    name_max, path_max = os.pathconf(worktree, "PC_NAME_MAX"), os.pathconf(worktree, "PC_PATH_MAX")
 
     def kind(path: str) -> set[str] | None:
         """Where a gitlink path is held, unless it is an empty directory inside the tree."""
         names = path.split("/")
-        if any(name in ("", "..", ".git") for name in names):  # absolute, out of the tree, or git's own
+        if len(os.fsencode(worktree / path)) >= path_max or any(
+            # absolute, the tree itself or out of it, git's own (as macOS may read it, any case, code points
+            # it ignores), or a name no directory takes
+            name in ("", ".", "..")
+            or name.encode("ascii", "ignore").lower() == b".git"
+            or len(os.fsencode(name)) > name_max
+            for name in names
+        ):
             return stuck
         here = worktree
         try:
@@ -811,7 +829,7 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
                 if stat.S_ISLNK(mode := os.lstat(here).st_mode):
                     return stuck
             return None if stat.S_ISDIR(mode) and not os.listdir(here) else held
-        except OSError as error:  # a step clears a path that is missing or unreadable, not one too long
+        except OSError as error:  # a step clears a path missing or unreadable, nothing else the lookup says
             return held if error.errno in (errno.ENOENT, errno.EACCES) else stuck
 
     for info, _, path in entries:

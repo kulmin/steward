@@ -289,11 +289,15 @@ class OrcaBackend(DispatchBackend):
         return True
 
     def _dispatching(self) -> bool:
-        """Whether an Orca lane this host started may be in its start still: it has no dispatch on record and
-        its lane's lock is held, as `lane start` holds it from its launch record until it records the
-        dispatch, however long the setup and Orca take, and its end releases it, however it ends."""
+        """Whether an Orca lane this host started may be in `worker-start` still: its Run is on record
+        (`start` records it just before), its dispatch is not, and its lane's lock is held, as `lane start`
+        holds it until it records the dispatch, and its end releases it, however it ends. No worker of a
+        start still in its setup can have sent anything, so that setup holds no message."""
         return any(
-            record.get("backend") == "orca" and not record.get("dispatch") and lanes.held(self.root, lane)
+            record.get("backend") == "orca"
+            and record.get("run")
+            and not record.get("dispatch")
+            and lanes.held(self.root, lane)
             for lane, record in lanes.records(self.root).items()
         )
 

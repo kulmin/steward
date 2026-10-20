@@ -596,14 +596,15 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
 
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab):
     # Its launch record names no dispatch, and never will: a message of a dispatch no lane owns is logged at
-    # once, not held for a lane that may still be in `worker-start`. Nor is it held for a start interrupted
-    # in `prepare` or `setup` (Ctrl-C, SIGKILL), whose record has no lane lock beside it.
+    # once, not held for a lane that may still be in `worker-start`. Nor is it held for a start still in
+    # `prepare` or `setup`, whose record names no Run yet and whose worker cannot have sent anything.
     lab.configure(setup="exit 4")
     assert lab.start("--kind", "investigate").returncode == 1
-    (lanes.state_dir(lab.root) / "lane_interrupted.launch.json").write_text(json.dumps({"backend": "orca"}))
+    (lanes.state_dir(lab.root) / "lane_in_setup.launch.json").write_text(json.dumps({"backend": "orca"}))
     send = ["orchestration", "send", "--type", "status", "--subject", "aside", "--dispatch-id", "ctx_other"]
     subprocess.run(["orca-ide", *send, "--task-id", "task_other", "--json"], check=True, capture_output=True)
-    OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False)  # bound by the refused start
+    with lanes.locked(lab.root, "lane_in_setup"):  # as its start holds it
+        OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False)  # bound by the refused start
     (logged,) = [event["data"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged["subject"] == "aside"
 

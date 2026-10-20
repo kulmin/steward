@@ -340,8 +340,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         return refusal
 
     kind, data = "lane.refused", {}  # the refusal's event, unless a step names another
-    # Under the lane's lock from here to its launch, so a `lane retire` meanwhile waits for the start's end
-    # (an agent it stops, or a refusal that retired the lane) and never removes a tree a setup writes in.
+    # Under the lane's lock from here to its launch and its expectation, so a `lane retire` meanwhile waits
+    # for the start's end (an agent it stops and an expectation it closes, or a refusal that retired the lane)
+    # and never removes a tree a setup writes in.
     with lanes.locked(root, lane):
         if lanes.owned(root, lane).get("retired"):  # by a retire that took the lock first: nothing is made
             raise Refused(f"{lane}: retired before its start")
@@ -423,9 +424,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 lanes.update_record(root, resumed, resumed_by=lane)
         except ERRORS as error:
             raise abandon(kind, error, **data) from None
-    expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
-    expectation |= {"what": "worker_done by due", "due_at": due_at}
-    lanes.append(root, lane, "expect.added", expectation, environ, by="root")
+        # Outside the `try`: a failed append leaves a launched lane, which is the retire's to stop.
+        expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
+        expectation |= {"what": "worker_done by due", "due_at": due_at}
+        lanes.append(root, lane, "expect.added", expectation, environ, by="root")
     print(lane)
     return 0
 

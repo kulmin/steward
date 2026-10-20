@@ -1456,8 +1456,7 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
     # The owner deleted the lane's directory by hand; git lists the tree until it prunes it, and its git
     # directory holds the tree's HEAD and its submodules' git directories, which the removal would delete
     # (#112). The retire checks them through the launch record's git directory and refuses as it would with
-    # the directory there; once the owner pushed the commits, discarded the changes or took the refusal's
-    # step, it retires the lane.
+    # the directory there; once the owner took the refusal's step, and only that, it retires the lane.
     lab = either_lab
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
@@ -1472,11 +1471,8 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
         assert lab.status(lane) == "stopped" and gitdir.is_dir()
         if "commits" in refused:
             assert f"the worktree {worktree}, its directory gone, at {head}, holds work" in kept.stderr
-            git("push", "--quiet", "origin", f"{head}:refs/heads/kept", cwd=lab.source)
-        elif "uncommitted" in refused:
-            git("worktree", "prune", cwd=lab.source)
-        else:
-            subprocess.run(["sh", "-ec", kept.stderr.partition("`")[2].partition("`")[0]], check=True)
+        command = kept.stderr.partition("`")[2].partition("`")[0]
+        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
 
@@ -1639,23 +1635,25 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert GOOGLE not in shown and AWS not in shown, shown
         stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
         assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
-        if "remove the worktree" in kept.stderr:  # no step clears it: the tree and its git directory go
-            gitdir = lanes.owned(lab.root, lane)["gitdir"]
-            assert "withheld" in kept.stderr or f"git directory {gitdir} yourself" in kept.stderr, kept.stderr
-            subprocess.run(["chmod", "-R", "u+rwx", worktree], check=True)
-            shutil.rmtree(worktree)
-            shutil.rmtree(gitdir)
-        else:  # the owner kept what they need, then takes each step: the command from the project root
-            command = kept.stderr.partition("`")[2].partition("`")[0]
-            if command:
-                subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
-            if stop == "resume":
-                lab.set_behaviour("exec sleep 60")
-                lab.started(*resume)
+        # The owner kept what they need, then takes the step, and only that: the command from the project root
+        command = kept.stderr.partition("`")[2].partition("`")[0]
+        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+        if "retire or resume" in kept.stderr and stop == "resume":
+            lab.set_behaviour("exec sleep 60")
+            lab.started(*resume)
         retired = steward("lane", "retire", lane, cwd=lab.root)
         assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
     finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
         subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
+
+
+def test_a_withheld_reason_shows_no_secret_its_remedy_names(tmp_path):
+    # A withheld reason keeps the owner's step, which names the launch record's paths; under a root shaped
+    # like a key, those hold one too, so the step names no path, and the record still lands.
+    tree = tmp_path / TOKEN
+    tree.mkdir()
+    shown = lanecmd._recordable(f"the worktree {tree} holds work", lanecmd._by_hand(tree, None))
+    assert not scrub.found(shown) and "remove the worktree and its git directory yourself" in shown, shown
 
 
 @pytest.mark.parametrize(

@@ -462,7 +462,7 @@ def _hand_over(
         if worktree is None or not worktree.exists() or not launch.get("gitdir"):
             raise Refused(f"lane {lane} has no worktree whose commits a lane could take over")
         kept = _stop(backend, lane, launch, agent_stopped)
-        reason = "stopped for `lane start --resume`"
+        reason, remedy = "stopped for `lane start --resume`", _by_hand(worktree, Path(launch["gitdir"]))
         try:
             if kept:
                 raise Refused(kept)
@@ -481,30 +481,56 @@ def _hand_over(
             dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
         except Refused as error:
             reason += f", which refused: {error}"
-            raise Refused(_recordable(str(error))) from None
+            raise Refused(_recordable(str(error), remedy)) from None
         else:
             reason += f": its worktree is detached at {tip}, and its branch {branch} handed over"
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
-            data = {"reason": _recordable(reason), "worktree": str(worktree)}
+            data = {"reason": _recordable(reason, remedy), "worktree": str(worktree)}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
 
 
-def _recordable(reason: str) -> str:
+def _recordable(reason: str, remedy: str) -> str:
     """`reason`, which may name a lane's paths and what git said of its files, or, when it holds a
-    secret-shaped string, a fixed one that holds nothing of it, so the record lands and shows no secret. None
-    of it is kept: what is left of a text once a secret is cut out can complete another. A path's bytes that
-    are not UTF-8 (surrogate escapes) show as backslash escapes. The scrub reads the bytes, since an escape's
-    last digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
-    prints it (`log.shown`), since joining its lines can complete a key header."""
-    escaped = dispatch.escaped(reason)
-    if name := scrub.found(os.fsencode(reason)) or scrub.found(log.shown(escaped)):
-        return (
-            f"steward withheld the reason, which holds a secret-shaped string ({name}); inspect the "
-            "worktree, keep what you need, remove the worktree yourself, then retire the lane"
-        )
-    return escaped
+    secret-shaped string, a fixed one that holds nothing of it but the owner's `remedy` (`_by_hand`), so the
+    record lands and shows no secret. None of it is kept: what is left of a text once a secret is cut out can
+    complete another. Only when the remedy's paths hold one too, a fixed one that names no path. A path's
+    bytes that are not UTF-8 (surrogate escapes) show as backslash escapes. The scrub reads the bytes, since
+    an escape's last digit, right before a secret, would hide it from the patterns' left guard, and the text
+    as a terminal prints it (`log.shown`), since joining its lines can complete a key header."""
+
+    def secret(text: str) -> str | None:
+        return scrub.found(os.fsencode(text)) or scrub.found(log.shown(dispatch.escaped(text)))
+
+    if not (name := secret(reason)):
+        return dispatch.escaped(reason)
+    withheld = f"steward withheld the reason, which holds a secret-shaped string ({name}); "
+    if not secret(withheld + remedy):
+        return dispatch.escaped(withheld + remedy)
+    return (
+        withheld
+        + "keep what you need, remove the worktree and its git directory yourself, then retire the lane"
+    )
+
+
+def _by_hand(worktree: Path | None, gitdir: Path | None) -> str:
+    """The owner's way out of a refusal to remove a lane's tree, once they kept what they need: the removal
+    of its directory and its git directory, each that is there, as the launch record names them, so the next
+    retire finds no tree to check and removes what git still lists. Removing the directory alone leaves the
+    git directory, whose HEAD, index and `modules` that retire checks."""
+    there = [path for path in (worktree, gitdir) if path is not None and os.path.lexists(path)]
+    if not there:
+        return "retire the lane"
+    return f"keep what you need, then run {_removal(*there)} and retire the lane"
+
+
+def _removal(*paths: Path) -> str:
+    """The command that removes `paths` and all they hold, from any directory: its own directories made
+    writable first, which `rm -rf` alone cannot always remove, no link followed. The paths are the launch
+    record's, never a lane's, each quoted as the bytes it is."""
+    words = " ".join(map(dispatch.quoted, paths))
+    return f"`find {words} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {words}`"
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -721,8 +747,8 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                         else "has no git directory on record"
                     )
                     reasons.append(
-                        f"the worktree {worktree} {link}, so git cannot tell whether it holds work; keep "
-                        "what you need, remove it yourself, then retire the lane"
+                        f"the worktree {worktree} {link}, so git cannot tell whether it holds work; "
+                        + _by_hand(worktree, gitdir)
                     )
             else:
                 work = []
@@ -745,17 +771,19 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                             work.append(f"{unpushed} commits not pushed")
                     head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
                     if work:
+                        # Only a directory there has work to commit; HEAD names what the git directory holds.
                         gone = "" if present else f", its directory gone, at {head},"
+                        how = "commit and push it, or " if present else ""
                         reasons.append(
-                            f"the worktree {worktree}{gone} holds work ({', '.join(work)}); commit and push "
-                            "it, or discard it yourself, then retire the lane"
+                            f"the worktree {worktree}{gone} holds work ({', '.join(work)}); {how}"
+                            + _by_hand(worktree, gitdir)
                         )
                 except Refused as error:
                     reasons.append(str(error))
         if not reasons:
             reasons = [f"could not remove {what}" for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
-            reason = _recordable("; ".join(reasons))
+            reason = _recordable("; ".join(reasons), _by_hand(worktree, gitdir))
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
@@ -819,10 +847,7 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     and the lane's own retire or resume then checks and removes the rest, through its backend. Each component
     costs one call, so nothing a lane writes costs more than time and memory linear in it. Once the tree's
     directory is gone, so is whatever was at its gitlink paths, and only `modules` is checked."""
-    by_hand = (
-        "no step steward can name clears that; keep what you need, remove the worktree and its git "
-        f"directory {gitdir} yourself, then retire the lane"
-    )
+    by_hand = f"no step short of the tree's removal clears that; {_by_hand(worktree, gitdir)}"
     try:
         listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:  # whatever refused: git, or a repo whose worktrees read their own config
@@ -874,11 +899,10 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         return
     if held:
         raise Refused(f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}; {by_hand}")
-    quoted = dispatch.quoted(modules)
-    command = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too
     raise Refused(
         f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}, and steward does not check submodules; "
-        f"inspect them and keep what you need, then run {command}, and retire or resume the lane again"
+        f"inspect them and keep what you need, then run {_removal(modules)}, and retire or resume the lane "
+        "again"
     )
 
 

@@ -1,16 +1,20 @@
+import contextlib
 import os
+import signal
+import time
+from pathlib import Path
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import orca_lab, plain_lab
 
-from steward import orca
+from steward import orca, process
 
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
-    """Point HOME and XDG_* at a temporary directory and drop inherited steward, Orca, agent, git and
-    multiplexer variables."""
+    """Point HOME and XDG_* at a temporary directory, give the test a private tmux server and drop inherited
+    steward, Orca, agent, git and multiplexer variables. Fails the test for any process it left running."""
     home = tmp_path / "home"
     home.mkdir()
     # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
@@ -29,8 +33,32 @@ def isolated_env(tmp_path, monkeypatch):
             monkeypatch.delenv(name)
     for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))  # a private tmux server per test, never the owner's
     monkeypatch.setenv("NO_COLOR", "1")
-    return home
+    yield home
+    # Everything the test started carries its HOME, however it was started: a supervisor, an agent, the tmux
+    # server. Its fixtures stopped what they know of; whatever still runs after a short grace has leaked.
+    deadline = time.monotonic() + 2
+    while (left := running_with(f"HOME={home}")) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for pid in left:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    assert not left, f"the test left processes running: {left}"
+
+
+def running_with(variable):
+    """The processes whose environment holds `variable` (NAME=value), with their command lines; never this
+    runner, nor the multiprocessing resource tracker that serves it until it exits."""
+    found = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            if variable.encode() in (entry / "environ").read_bytes().split(b"\0"):
+                found[int(entry.name)] = process.command(int(entry.name)) or ""
+        except OSError:  # gone, or not ours
+            continue
+    found.pop(os.getpid(), None)
+    return {pid: line for pid, line in found.items() if "multiprocessing.resource_tracker" not in line}
 
 
 @pytest.fixture(autouse=True)

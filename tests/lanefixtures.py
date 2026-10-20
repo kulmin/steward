@@ -163,26 +163,34 @@ def build(root, tmp_path, fake_bin, monkeypatch):
     git("clone", "--quiet", str(lab.origin), str(lab.source), cwd=tmp_path)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background
     return lab
+
+
+def stop(lab):
+    """Stop what the lab's lanes left on either backend: each plain supervisor, each of the fake Orca's
+    workers, and the test's own tmux server."""
+    for event in lab.events():
+        if event["kind"] == "lane.supervisor":
+            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
+    state = lab.tmp / "orca" / "state.json"
+    for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(worker["pid"], signal.SIGKILL)
+    if HAS_TMUX:
+        subprocess.run(["tmux", "kill-server"], capture_output=True)
 
 
 def plain_lab(project, tmp_path, fake_bin, monkeypatch):
     """The lab with lanes on the plain backend (a generator for a fixture: it stops what the lanes left)."""
     lab = build(project, tmp_path, fake_bin, monkeypatch)
-    # A private tmux server per test, never the owner's; background lanes when STEWARD_TMUX names nothing.
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
-    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     yield lab
-    for event in lab.events():
-        if event["kind"] == "lane.supervisor":
-            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
-    if HAS_TMUX:
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+    stop(lab)
 
 
 def orca_lab(project, tmp_path, fake_bin, monkeypatch):
     """The lab with lanes on the Orca backend, through the fake `orca-ide` (`fakeorca.py`), the coordinator
-    in an Orca terminal so that `auto` picks Orca (a generator for a fixture: it stops the fake's workers)."""
+    in an Orca terminal so that `auto` picks Orca (a generator for a fixture, as `plain_lab` is)."""
     lab = build(project, tmp_path, fake_bin, monkeypatch)
     lab.orca = tmp_path / "orca"
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
@@ -196,7 +204,4 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch):
     }.items():
         monkeypatch.setenv(name, str(value))
     yield lab
-    state = lab.orca / "state.json"
-    for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(worker["pid"], signal.SIGKILL)
+    stop(lab)

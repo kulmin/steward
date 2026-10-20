@@ -365,6 +365,19 @@ def owned(root: Path, lane: str, environ: Mapping[str, str]) -> dict:
     return found
 
 
+def write_gate(root: Path, lane: str, environ: Mapping[str, str]) -> tuple[dict | None, str | None]:
+    """The lane's launch record on this host and, when the write gate refuses the lane's own commands, why:
+    a lane writes only while this host holds a record of it that is not retired. `doctor` reports the same
+    refusal, so the two never differ."""
+    try:
+        launch = record(root, lane, environ)
+    except Refused as error:  # an id no file may have
+        return None, str(error)
+    if launch is None or launch.get("retired"):
+        return launch, f"{lane} is {'retired' if launch else 'no lane'} in {root}, so it writes nothing there"
+    return launch, None
+
+
 def records(root: Path, environ: Mapping[str, str]) -> dict[str, dict]:
     """Lane id → launch record, for every lane this host has one of."""
     directory, found = state_dir(root), {}

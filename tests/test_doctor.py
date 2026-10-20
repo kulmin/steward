@@ -86,6 +86,7 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
 )
 def test_role(project, environ, where, role):
     # The role line gives the role's own reason, so an unknown one says why the cwd was refused.
+    lanes.write_record(project, "lane_1", os.environ, {"backend": "plain", "kind": "author"})
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     environ = {**os.environ, **environ}
@@ -221,6 +222,30 @@ def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, **environ}, cwd)
     names = {check["name"] for check in report["checks"]}
     assert (report["role"], report["inbox"], "orca.run" in names, report["ok"]) == (role, None, False, ok)
+
+
+@pytest.mark.parametrize(
+    ("lane", "retired", "refusal"),
+    [
+        ("lane_01O", True, "lane_01O is retired in {root}, so it writes nothing there"),
+        ("lane_01O", False, "lane_01O is no lane in {root}, so it writes nothing there"),
+        ("../x", False, "not a lane id: '../x'"),
+    ],
+    ids=["retired", "no-record", "bad-id"],
+)
+def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(
+    project, fake_bin, lane, retired, refusal
+):
+    # A lane retired, with no launch record here, or with an id no record may have, writes nothing, as the
+    # write gate refuses it: its doctor says so on its role line, and needs no Orca for commands that cannot
+    # run (#89).
+    if retired:
+        record = {"backend": "orca", "kind": "author", "run": "run_x", "retired": True}
+        lanes.write_record(project, lane, os.environ, record)
+    report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": lane}, project)
+    checks = {check["name"]: (check["status"], check["detail"]) for check in report["checks"]}
+    assert checks["role"] == ("FAIL", f"lane (STEWARD_LANE={lane}); {refusal.format(root=project)}")
+    assert checks["orca.reachable"] == ("OK", "no")
 
 
 @pytest.mark.parametrize(
@@ -423,6 +448,48 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
         json.loads(line)["argv"] for line in (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
     ]
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [f"path:{app}"]
+
+
+@pytest.mark.parametrize(
+    ("environ", "where", "role"),
+    [
+        ({}, ".", "coordinator"),
+        ({"STEWARD_LANE": "lane_01K"}, ".", "lane"),
+        ({}, "local/worktrees/lane_01K", "lane"),
+        ({}, "local", "unknown"),
+    ],
+    ids=["coordinator", "steward-lane", "orca-lane", "unknown"],
+)
+def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_worktree(
+    project, fake_bin, tmp_path, monkeypatch, environ, where, role
+):
+    # Registering the root and the clones changes Orca, which only the coordinator does, and another lane's
+    # lost worktree is the coordinator's to retire: a lane's doctor checks only the lane itself, and a caller
+    # of unknown role writes no Orca state either. Whether Orca can host the coordinator in the root is no
+    # lane's check, as its fix, `steward init`, is the coordinator's (#89).
+    (project / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    git("init", "--quiet", str(project / "src" / "app"), cwd=project)
+    kept = project / "local" / "worktrees" / "lane_01K"
+    kept.mkdir(parents=True)
+    for lane, worktree in (("lane_01K", kept), ("lane_01G", tmp_path / "gone")):
+        record = {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        lanes.write_record(project, lane, os.environ, record)
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    report = doctor.diagnose(str(project), {**os.environ, **environ}, (project / where).resolve())
+    calls = [
+        json.loads(line)["argv"] for line in (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
+    ]
+    checked = [(check["name"], check["status"]) for check in report["checks"]]
+    registered = [argv[:2] for argv in calls if argv[:2] in (["repo", "add"], ["repo", "set"])]
+    assert report["role"] == role
+    assert ("root.repo" in {name for name, _ in checked}) == (role != "lane")
+    if role == "coordinator":
+        assert registered == [["repo", "add"], ["repo", "add"], ["repo", "set"]]
+        assert ("lane.worktree", "FAIL") in checked
+    else:
+        assert registered == []
+        assert {name for name, _ in checked} & {"lane.worktree", "orca.project", "orca.repo"} == set()
 
 
 @pytest.mark.parametrize(

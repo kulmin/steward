@@ -1015,24 +1015,38 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
 
 
 @pytest.mark.parametrize(
-    ("checkout", "work", "named"),
+    ("path", "checkout", "work", "named"),
     [
-        (True, "echo edit > lib/lib.txt", "(lib)"),
+        ("lib", True, "echo edit > lib/lib.txt", "(lib)"),
         (
+            "lib",
             True,
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
             "(lib)",
         ),
-        (False, "echo edit > lib/notes.txt", "(lib)"),
+        ("lib", False, "echo edit > lib/notes.txt", "(lib)"),
         (
+            "lib",
             True,
             'git submodule --quiet deinit --force lib; chmod 000 "$(git rev-parse --git-dir)/modules"',
             "/modules)",
         ),
+        # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
+        ("l\udce9b", True, "true", "(l\\xe9b)"),
+        ("l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "(l\\xe9b)"),
     ],
-    ids=["checked out", "deinit'd with a stash", "files but never checked out", "unreadable git directories"],
+    ids=[
+        "checked out",
+        "deinit'd with a stash",
+        "files but never checked out",
+        "unreadable git directories",
+        "checked out, its path not UTF-8",
+        "files but never checked out, its path not UTF-8",
+    ],
 )
-def test_retire_refuses_a_worktree_with_submodules_until_the_owner_removes_it(lab, checkout, work, named):
+def test_retire_refuses_a_worktree_with_submodules_until_the_owner_removes_it(
+    lab, path, checkout, work, named
+):
     # Steward never checks inside a submodule, whose git would read what a lane wrote in its git directory,
     # and retire would delete what it holds with the tree; so the owner inspects the tree and removes it.
     lib = lab.tmp / "lib"
@@ -1041,7 +1055,7 @@ def test_retire_refuses_a_worktree_with_submodules_until_the_owner_removes_it(la
     git("add", ".", cwd=lib)
     git("commit", "--quiet", "-m", "lib", cwd=lib)
     git("checkout", "--quiet", "main", cwd=lab.seed)
-    git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), "lib", cwd=lab.seed)
+    git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), path, cwd=lab.seed)
     git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
     if checkout:
@@ -1052,7 +1066,7 @@ def test_retire_refuses_a_worktree_with_submodules_until_the_owner_removes_it(la
         worktree_of(lab, lane),
         Path(lanes.owned(lab.root, lane, os.environ)["gitdir"], "modules"),
     )
-    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True)
+    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env={**os.environ, "SUB": path})
     try:
         kept = steward("lane", "retire", lane, cwd=lab.root)
     finally:  # an unreadable directory left behind would fail pytest's cleanup

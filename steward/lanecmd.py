@@ -730,8 +730,10 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     the config and hooks a lane wrote in its git directory, and those go with the tree. Held is a gitlink path
     holding anything (a checked-out submodule, or files written there) and a git directory in the tree's
     `modules` (a deinit'd submodule's too), read as the index's paths and directory listings, never as git
-    config or options; one that cannot be read counts as held."""
-    listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z").split("\0")
+    config or options; one that cannot be read counts as held. Paths stay the bytes they are, UTF-8 or not
+    (surrogate escapes), and the refusal names them readably (backslash escapes), so it fits the event log."""
+    listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
+    listed = listed.split("\0")
     held = set()
     for info, _, path in (entry.partition("\t") for entry in listed):
         if info.startswith("160000 ") and os.path.lexists(worktree / path):
@@ -747,8 +749,9 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     except OSError:
         held.add(str(gitdir / "modules"))
     if held:
+        names = sorted(os.fsencode(name).decode(errors="backslashreplace") for name in held)
         raise Refused(
-            f"lane {lane}'s worktree {worktree} holds submodules ({', '.join(sorted(held))}), which steward "
+            f"lane {lane}'s worktree {worktree} holds submodules ({', '.join(names)}), which steward "
             f"does not check; inspect it, keep what you need, remove the worktree yourself (`git worktree "
             f"remove --force {worktree}`), then retire the lane"
         )

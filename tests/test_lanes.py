@@ -1644,6 +1644,20 @@ def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_r
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
 
 
+def test_retire_asks_by_the_transport_of_origins_first_url(lab):
+    # Origin with several URLs fetches from the first, here GitHub's HTTPS; an SSH one after it, which this
+    # host cannot reach, picks no transport, so a lane with nothing to lose retires.
+    git("config", "--global", f"url.{lab.tmp / 'no-ssh'}.insteadOf", "git@github.com:", cwd=lab.tmp)
+    lab.set_behaviour(
+        "git config --add remote.origin.url git@github.com:kulmin/app.git\n"
+        "steward lane done --outcome succeeded --body done"
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
 def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")

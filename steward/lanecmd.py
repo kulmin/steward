@@ -554,9 +554,11 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
         # it (#122). So steward asks GitHub's `slug` by its own URL, of which origin's in the config file
         # only picks the transport, https or ssh, and from outside any repository, where no rewrite of it a
-        # lane wrote applies. Nothing else of that URL reaches git or the refusal.
+        # lane wrote applies. Nothing else of that URL reaches git or the refusal. Of several URLs, the first,
+        # which git fetches from.
         common = gitdir.parent.parent
-        url = dispatch.git("config", "--file", "config", "--get", "remote.origin.url", cwd=common)
+        urls = dispatch.git("config", "--file", "config", "-z", "--get-all", "remote.origin.url", cwd=common)
+        url = urls.partition("\0")[0]
         if GITHUB_REMOTE.fullmatch(url) is None:
             raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
         ours = f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"

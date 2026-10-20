@@ -543,11 +543,12 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes_it(lab, monkeypatch):
-    # The owner deleted the lane's directory by hand; git lists the tree until it prunes it, and Orca keeps
-    # its record of it until its `worktree rm` (#103). The retire asks Orca all the same, and while Orca
-    # refuses it says so and names the tree; once Orca lets go, a retire removes it, and its branch, which
-    # Orca's `worktree rm` would delete as it is merged, is kept.
+@pytest.mark.parametrize("gone", ["directory", "every lane's folder"])
+def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes_it(lab, monkeypatch, gone):
+    # The owner deleted the lane's directory by hand, or the folder of every lane's; git lists the tree until
+    # it prunes it, and Orca keeps its record of it until its `worktree rm` (#103). The retire asks Orca all
+    # the same, and while Orca refuses it says so and names the tree; once Orca lets go, a retire removes it,
+    # and its branch, which Orca's `worktree rm` would delete as it is merged, is kept.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
@@ -556,7 +557,7 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
         return str(worktree) in json.loads((lab.orca / "state.json").read_text())["worktrees"]
 
     assert orca_has()
-    shutil.rmtree(worktree)
+    shutil.rmtree(worktree if gone == "directory" else worktree.parent)
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     refused = steward("lane", "retire", lane, cwd=lab.root)
     named = (

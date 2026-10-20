@@ -130,7 +130,6 @@ class Viewer(http.server.ThreadingHTTPServer):
         self.root, self.environ = root, environ
         self.zone = zoneinfo.ZoneInfo(config.load(root).timezone)
         cache.refresh(root).close()  # so the cache exists; commands and watchers keep it current
-        self.database = cache.path(root)
         super().__init__((HOST, port), Handler)
         port = self.server_address[1]
         # A page only for a request that names this server: a DNS-rebound name never reaches one.
@@ -138,9 +137,7 @@ class Viewer(http.server.ThreadingHTTPServer):
 
     def connect(self) -> sqlite3.Connection:
         """The viewer's one way into the cache: read-only by construction."""
-        connection = sqlite3.connect(f"{self.database.as_uri()}?mode=ro", uri=True)
-        connection.row_factory = sqlite3.Row
-        return connection
+        return cache.connect(self.root, readonly=True)
 
     def local(self, ts: object) -> str:
         return log.local(ts, self.zone) if ts else "-"

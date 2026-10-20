@@ -152,11 +152,25 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not stops:
                 started = time.monotonic()
-                try:
-                    watcher.tick(root, environ, interval)
-                except ERRORS as error:  # the next tick tries again; stderr stays visible
-                    print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
-                _emit(root, watcher, actor, monitor, file)
+                # A failure of either step is one line on stderr, and the next tick tries again; one both
+                # meet (the refresh each runs, failing on the same file) is one line too.
+                failures: dict[str, None] = {}
+                steps = (
+                    lambda: watcher.tick(root, environ, interval),
+                    lambda: _emit(root, watcher, actor, monitor, file),
+                )
+                for step in steps:
+                    try:
+                        step()
+                    except BrokenPipeError:  # the reader is gone, below
+                        raise
+                    except cache.Busy as error:  # the next tick does all this one could not
+                        failures[f"skipped a tick: {error}"] = None
+                        break
+                    except ERRORS as error:
+                        failures[str(error)] = None
+                for failure in failures:
+                    print(f"steward watch {name}: {failure}", file=sys.stderr, flush=True)
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
                 deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
@@ -219,6 +233,8 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             if name not in backends:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
+        except cache.Busy:
+            raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
             print(log.shown(f"steward watch lanes: {lane}: {error!r}"), file=sys.stderr, flush=True)
 

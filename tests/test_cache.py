@@ -2,10 +2,12 @@ import datetime
 import json
 import os
 import re
+import resource
 import sqlite3
+import subprocess
 
 import pytest
-from helpers import steward
+from helpers import CHECKOUT, steward
 
 from steward import cache, clock, events
 from steward.clock import Hlc
@@ -267,3 +269,30 @@ def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, 
     logged = [json.loads(line) for line in result.stdout.splitlines()]
     assert [event["data"]["text"] for event in logged] == ["theirs", "mine"]
     assert "skipped an invalid line" in result.stderr
+
+
+def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project, capsys):
+    vanishing = other_host_file(project)
+    vanishing.write_bytes(foreign_line("01A", "1792097240990-0000"))
+    cached(project)
+    late = events.log_dir(project) / "late-0000"
+    late.mkdir()
+    (late / "2026-10-16.jsonl").write_bytes(b"not an event\n")
+    vanishing.unlink()  # found only once every file is read, so the refresh reads them all again
+    cached(project)
+    assert capsys.readouterr().err.count("skipped an invalid line") == 1
+
+
+def test_a_refresh_that_runs_out_of_disk_reports_that_error(project):
+    # A full disk fails the commit, and SQLite has then rolled back on its own; the file size limit
+    # stands in for the full disk.
+    file = other_host_file(project)
+    file.write_bytes(b"".join(foreign_line(f"01{n:04}", f"{1792097240990 + n}-0000") for n in range(500)))
+    result = subprocess.run(
+        [CHECKOUT / "bin" / "steward", "log"],
+        capture_output=True,
+        text=True,
+        cwd=project,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
+    )
+    assert (result.returncode, result.stderr) == (1, "steward log: disk I/O error\n")

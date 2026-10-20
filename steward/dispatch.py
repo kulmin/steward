@@ -162,7 +162,9 @@ def git(
     that git too, and so is the advice git gives on every graft file. A `cwd` that is gone, or no directory,
     refuses as git's failure does. Its input is `stdin`, which holds any count of revisions an argv cannot.
     A `remote` query waits on no one: it runs in a session of its own, so no terminal for ssh to ask on,
-    with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass."""
+    with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or
+    ssh, or to a local repository, whatever transport config names; nor does it outlive its call, however it
+    is left (its time up, a Ctrl-C its session no longer gets)."""
     fixed = {
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
         "GIT_NO_REPLACE_OBJECTS": "1",
@@ -174,6 +176,7 @@ def git(
             "GIT_ASKPASS": "",
             "SSH_ASKPASS": "",
             "SSH_ASKPASS_REQUIRE": "never",
+            "GIT_ALLOW_PROTOCOL": "https:ssh:file",
         }
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
@@ -191,9 +194,11 @@ def git(
             try:
                 stdout, stderr = process.communicate(stdin.encode(), timeout=REMOTE_WAIT if remote else None)
             except subprocess.TimeoutExpired:
-                # Its session too: the ssh or credential helper it started, which would outlive it.
-                os.killpg(process.pid, signal.SIGKILL)
                 raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
+            finally:  # its session too: the ssh or credential helper it started, which would outlive it
+                if remote and process.returncode is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.communicate()
     except OSError as error:
         raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
     if check and process.returncode != 0:
@@ -473,8 +478,10 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace", 
     launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
     directory's `commondir` name (a live lane may flip either at any time). A repo whose worktrees read their
     own config (which the lane's git directory holds) is refused, and fsmonitor and hooks, which git would run
-    as the owner, are off. Once the worktree's directory is gone, git runs in `gitdir` as its work tree too,
-    for what needs none (`update-ref` on its HEAD), whatever is left of the worktree's path."""
+    as the owner, are off. So is every transport, so an object git lacks is never fetched lazily from a
+    promisor remote the lane configured, nor by a command it names (`GIT_NO_LAZY_FETCH` needs git 2.45). Once
+    the worktree's directory is gone, git runs in `gitdir` as its work tree too, for what needs none
+    (`update-ref` on its HEAD), whatever is left of the worktree's path."""
     common = gitdir.parent.parent  # git keeps a worktree's git directory at <common>/worktrees/<id>
     worktree_config = git(
         "config", "--file", "config", "--type=bool", "extensions.worktreeConfig", cwd=common, check=False
@@ -484,7 +491,13 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace", 
             f"the worktrees of {common} read their own config, which a lane may write; inspect it by hand"
         )
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
-    pinned = {**os.environ, "GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(common), "GIT_WORK_TREE": str(tree)}
+    pinned = {
+        **os.environ,
+        "GIT_DIR": str(gitdir),
+        "GIT_COMMON_DIR": str(common),
+        "GIT_WORK_TREE": str(tree),
+        "GIT_ALLOW_PROTOCOL": "",
+    }
     off = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
     return git(*off, *args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
 

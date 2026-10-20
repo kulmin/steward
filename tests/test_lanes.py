@@ -1563,6 +1563,12 @@ SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
             'git update-ref HEAD "$(git hash-object -t commit -w lost)" && rm lost',
             "rev-list --count --ignore-missing ",
         ),
+        (
+            "git commit --quiet --allow-empty -m mine && git config core.repositoryformatversion 1 && "
+            "git config extensions.partialClone lazy && git config remote.lazy.promisor true && git config "
+            f"protocol.ext.allow always && git config remote.lazy.url 'ext::sh -c touch% '{SHARED}/ran",
+            "(1 commits not pushed, at HEAD ",
+        ),
     ],
     ids=[
         "a staged change a replace ref hides",
@@ -1573,6 +1579,7 @@ SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
         "a commit only a remote it rewrites origin's URL to holds",
         "a commit a graft makes origin's main hold",
         "a commit whose parent is missing",
+        "a commit beside a promisor whose fetch runs a command",
     ],
 )
 def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, refused):
@@ -1582,11 +1589,16 @@ def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, 
     # child of the lane's HEAD. A retire reads none of them, so it refuses as it would without them, and
     # keeps the tree (#122). It asks GitHub's own URL, by origin's transport, so another host behind a URL of
     # GitHub's shape is never asked; and it says so in one line, with nothing of that URL nor git's advice.
+    # Origin holds a commit never fetched here, as GitHub's refs/pull/* do, which no promisor the lane
+    # configured is asked for, so no command it names runs.
     lab = either_lab
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
+    unfetched = git("commit-tree", "-m", "a PR's merge", "HEAD^{tree}", cwd=lab.origin)
+    git("update-ref", "refs/pull/8/merge", unfetched, cwd=lab.origin)
     kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert not (lab.source / ".git" / "ran").exists()
     assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
     assert kept.stderr.count("\n") == 1, kept.stderr
     assert not any(leak in kept.stderr for leak in ("hunter2", "\x1b", "hint:")), kept.stderr
@@ -1667,6 +1679,44 @@ def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
     asked = "(commits steward could not check (git ls-remote https://github.com/kulmin/app.git failed: "
     assert kept.returncode == 1 and asked in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
+    # A Ctrl-C reaches steward alone, since its remote query runs in a session of its own; the query's git
+    # and the ssh it started end with it all the same, never left running.
+    started, ssh = tmp_path / "ssh-pid", tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\necho $$ > {started}.new && mv {started}.new {started}\nexec sleep 60\n")
+    ssh.chmod(0o755)
+    query = (
+        "import signal; from pathlib import Path; from steward import dispatch\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
+        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote=True)'
+    )
+    env = {**os.environ, "PYTHONPATH": str(CHECKOUT), "GIT_SSH_COMMAND": str(ssh)}
+    process = subprocess.Popen([sys.executable, "-c", query], env=env, stderr=subprocess.DEVNULL)
+    group = None
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        group = os.getpgid(int(started.read_text()))
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=30) != 0
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"the query's git or ssh still runs, in process group {group}")
+    finally:
+        process.kill()
+        process.wait()
+        if group is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
 
 
 def test_retire_counts_against_every_tip_origin_holds_however_many(lab):

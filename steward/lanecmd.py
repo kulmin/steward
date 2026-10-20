@@ -563,8 +563,9 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
             raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
         ours = f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
         listed = dispatch.git("ls-remote", ours, cwd=Path("/"), remote=True).split("\n")
-        # Its tips go on stdin, which holds as many as origin has. A tip never fetched here holds none of the
-        # lane's commits, so git leaves it out (`--ignore-missing`).
+        # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
+        # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
+        # commit only such a tip holds counts as not pushed, so the tree is kept.
         tips = sorted({line.partition("\t")[0] for line in listed if line})
         revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]

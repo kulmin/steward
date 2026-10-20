@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from helpers import ORCA_FAKES, steward, write_script
 
@@ -74,7 +75,7 @@ class Lab:
         self.calls = tmp_path / "calls"
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
-        self.tmux_socket = tmp_path / f"tmux-{os.getuid()}" / "default"  # `isolated_env`'s TMUX_TMPDIR
+        self.tmux_socket = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", "default")  # isolated_env
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(

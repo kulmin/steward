@@ -1,7 +1,9 @@
 import contextlib
 import os
+import shutil
 import signal
 import sys
+import tempfile
 import time
 import warnings
 from pathlib import Path
@@ -36,10 +38,14 @@ def isolated_env(tmp_path, monkeypatch):
             monkeypatch.delenv(name)
     for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))  # a private tmux server per test, never the owner's
+    # A private tmux server per test, never the owner's. Its socket lives under a short directory of its own:
+    # under tmp_path, a deep TMPDIR or basetemp pushes it past the 108-byte limit of a unix socket path.
+    tmux_tmpdir = tempfile.mkdtemp(prefix="steward-test-", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     monkeypatch.setenv("NO_COLOR", "1")
     yield home
     if not Path("/proc").is_dir():
+        shutil.rmtree(tmux_tmpdir)
         warnings.warn(f"no leak check on {sys.platform}: it scans /proc, which is not there", stacklevel=1)
         return
     # Everything the test started carries its HOME, however it was started: a supervisor, an agent, the tmux
@@ -57,6 +63,8 @@ def isolated_env(tmp_path, monkeypatch):
         left = running_with(f"HOME={home}")
         leaked |= left
     assert not left, f"processes the test left outlived 100 rounds of SIGKILL: {left}"
+    # Only now that nothing of the test runs: tmux falls back to the owner's server once TMUX_TMPDIR is gone.
+    shutil.rmtree(tmux_tmpdir)
     assert not leaked, f"the test left processes running: {leaked}"
 
 

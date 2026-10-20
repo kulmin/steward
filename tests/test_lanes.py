@@ -985,6 +985,9 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     lab.wait(lambda: os.path.exists(f"{worktree}/notes.txt"), what="the draft")
 
     assert lane in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
+    git(
+        "config", "--global", "status.showUntrackedFiles", "no", cwd=lab.tmp
+    )  # a new file counts all the same
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "uncommitted" in kept.stderr
     assert steward("expect", "list", cwd=lab.root).stdout == ""  # so `watch expectations` never says OVERDUE
@@ -1011,157 +1014,55 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
-def lane_with_submodules(lab, recorded="", checkout=True):
-    """An exited lane whose tree has submodule lib, with lib/inner nested in it, which its start checks out
-    (`checkout`), ignored build files beside them; `recorded` runs in lab.tmp before the seed records lib."""
-    allow = ("-c", "protocol.file.allow=always")
-    for name, sub in [("inner", None), ("lib", "inner")]:
-        repo = lab.tmp / name
-        git("init", "--quiet", str(repo), cwd=lab.tmp)
-        (repo / f"{name}.txt").write_text(f"{name}\n")
-        (repo / ".gitignore").write_text("build/\n")
-        git("add", ".", cwd=repo)
-        if sub:
-            git(*allow, "submodule", "add", "--quiet", str(lab.tmp / sub), sub, cwd=repo)
-        git("commit", "--quiet", "-m", name, cwd=repo)
+@pytest.mark.parametrize(
+    ("checkout", "work", "named"),
+    [
+        (True, "echo edit > lib/lib.txt", "(lib)"),
+        (
+            True,
+            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
+            "(lib)",
+        ),
+        (False, "echo edit > lib/notes.txt", "(lib)"),
+        (
+            True,
+            'git submodule --quiet deinit --force lib; chmod 000 "$(git rev-parse --git-dir)/modules"',
+            "/modules)",
+        ),
+    ],
+    ids=["checked out", "deinit'd with a stash", "files but never checked out", "unreadable git directories"],
+)
+def test_retire_refuses_a_worktree_with_submodules_until_the_owner_removes_it(lab, checkout, work, named):
+    # Steward never checks inside a submodule, whose git would read what a lane wrote in its git directory,
+    # and retire would delete what it holds with the tree; so the owner inspects the tree and removes it.
+    lib = lab.tmp / "lib"
+    git("init", "--quiet", str(lib), cwd=lab.tmp)
+    (lib / "lib.txt").write_text("lib\n")
+    git("add", ".", cwd=lib)
+    git("commit", "--quiet", "-m", "lib", cwd=lib)
     git("checkout", "--quiet", "main", cwd=lab.seed)
-    git(*allow, "submodule", "add", "--quiet", str(lab.tmp / "lib"), "lib", cwd=lab.seed)
-    subprocess.run(["sh", "-ec", recorded], cwd=lab.tmp, check=True)
+    git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), "lib", cwd=lab.seed)
     git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
     if checkout:
-        lab.set_behaviour(
-            "git -c protocol.file.allow=always submodule update --quiet --init --recursive && "
-            "mkdir lib/build lib/inner/build && touch lib/build/out lib/inner/build/out"
-        )
+        lab.set_behaviour("git -c protocol.file.allow=always submodule update --quiet --init")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    return lane, worktree_of(lab, lane), lanes.owned(lab.root, lane, os.environ)
-
-
-UNPUSHED_IN_LIB = "commits or stashes not pushed in submodule lib"
-
-
-@pytest.mark.parametrize(
-    ("work", "named", "discard"),
-    [
-        ("echo edit > lib/lib.txt", "uncommitted changes in submodule lib", "git -C lib checkout lib.txt"),
-        ("echo edit > lib/inner/inner.txt", "changes in submodule lib/inner", "git -C lib/inner checkout ."),
-        ("echo edit > lib/notes.txt", "uncommitted changes in submodule lib", "rm lib/notes.txt"),  # no git
-        ("echo edit > lib/lib.txt; git -C lib stash -q", UNPUSHED_IN_LIB, "git -C lib stash drop -q"),
-        (
-            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
-            UNPUSHED_IN_LIB,
-            'rm -r "$(git rev-parse --git-dir)/modules/lib"',
-        ),
-        (
-            "cd lib; git switch -qc side; git commit -qm side --allow-empty; git switch -q --detach -",
-            UNPUSHED_IN_LIB,
-            "git -C lib branch -qD side",
-        ),
-        (
-            "git -C lib commit -qm next --allow-empty; git commit -qam next; git push -q origin HEAD",
-            UNPUSHED_IN_LIB,
-            "git -C lib push -q origin HEAD:refs/heads/next",
-        ),
-        (
-            "echo edit > lib/lib.txt; git -C lib add .; echo lib > lib/lib.txt",
-            "changes in submodule lib",
-            "git -C lib reset -q",
-        ),
-        (
-            "git config --global status.showUntrackedFiles no; touch new.txt lib/new.txt",
-            "uncommitted changes, uncommitted changes in submodule lib",
-            "rm new.txt lib/new.txt",
-        ),
-        ("chmod 000 lib/inner", "submodule lib/inner, which cannot be checked", "chmod 755 lib/inner"),
-        (
-            'chmod 000 "$(git rev-parse --git-dir)/modules/lib/refs"',
-            "submodule lib, which cannot be checked",
-            'chmod 755 "$(git rev-parse --git-dir)/modules/lib/refs"',
-        ),
-        (
-            "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib; "
-            'chmod 000 "$(git rev-parse --git-dir)/modules/lib"',
-            "submodule lib, which cannot be checked",
-            'lib="$(git rev-parse --git-dir)/modules/lib"; chmod 755 "$lib"; rm -r "$lib"',
-        ),
-        (
-            "git update-index --cacheinfo 160000,1111111111111111111111111111111111111111,lib",
-            "uncommitted changes",
-            "git reset -q lib",
-        ),
-    ],
-    ids=[
-        "edit",
-        "nested edit",
-        "never checked out",
-        "stash",
-        "stash, then deinit",
-        "branch commit then switched back",
-        "recorded commit pushed nowhere",
-        "staged then reverted",
-        "untracked while status hides them",
-        "unreadable checkout",
-        "unreadable git directory",
-        "unreadable git directory of a deinit with a stash",
-        "recorded commit missing",
-    ],
-)
-def test_retire_keeps_a_worktree_whose_submodule_holds_work(lab, work, named, discard):
-    # Retire removes a submodule's files and its git directory with the tree, so what either holds and no
-    # remote has is work; a submodule it cannot check counts as holding some. One as its recorded commit left
-    # it, ignored files aside, holds none.
-    lane, worktree, launch = lane_with_submodules(lab, checkout="notes.txt" not in work)
-    as_left = lanecmd._as_left(
-        launch
-    )  # a refused start's tree, which retire removes unchecked while it matches
+    worktree, modules = (
+        worktree_of(lab, lane),
+        Path(lanes.owned(lab.root, lane, os.environ)["gitdir"], "modules"),
+    )
     subprocess.run(["sh", "-ec", work], cwd=worktree, check=True)
-    assert lanecmd._as_left(launch) != as_left
-
     try:
         kept = steward("lane", "retire", lane, cwd=lab.root)
-        assert kept.returncode == 1 and "holds work (" in kept.stderr and named in kept.stderr, kept.stderr
-        assert "lane.stopped" in lab.kinds(lane)
     finally:  # an unreadable directory left behind would fail pytest's cleanup
-        subprocess.run(["sh", "-ec", discard], cwd=worktree)
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0, retired.stderr
-
-
-@pytest.mark.parametrize(
-    ("recorded", "since"),
-    [
-        (
-            "git config --global init.defaultRefFormat reftable",
-            "git config --global --unset init.defaultRefFormat",
-        ),
-        ("", "git config --global init.defaultObjectFormat sha256"),
-        ("", "git -C lib config core.filemode false; chmod +x lib/lib.txt"),
-        (
-            "cd seed; git config -f .gitmodules submodule.lib.shallow true; "  # a local path clones in full
-            'git config -f .gitmodules submodule.lib.url "file://$PWD/../lib"; git add .gitmodules; '
-            "git -C ../lib commit -qm tip --allow-empty",
-            "git submodule --quiet deinit --force lib",
-        ),
-        (  # lib's recorded commit only a tag reaches, and in it inner's
-            "(cd inner; git switch -qd; git commit -qm tagged --allow-empty; git tag v1; git switch -q -); "
-            "git -C lib/inner fetch -q --tags; git -C lib/inner switch -q --detach v1; "
-            "(cd lib; git switch -qd; git commit -qam tagged; git tag v1; git switch -q -); "
-            "git -C seed/lib fetch -q --tags; git -C seed/lib switch -q --detach v1; git -C seed add lib",
-            "true",
-        ),
-    ],
-    ids=["reftable", "sha256 default", "filemode off", "shallow below the tip, then deinit", "tag only"],
-)
-def test_retire_removes_a_worktree_whose_submodules_hold_no_work(lab, recorded, since):
-    # A submodule its own git finds clean, at the commit the start recorded and checked out from its remote,
-    # holds no work: whatever the owner's git defaults since, its filesystem's exec bits, or a remote ref that
-    # reaches that commit (a shallow clone's, a tag's).
-    lane, worktree, _ = lane_with_submodules(lab, recorded)
-    subprocess.run(["sh", "-ec", since], cwd=worktree, check=True)
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0, retired.stderr
+        if modules.exists():
+            modules.chmod(0o755)
+    assert kept.returncode == 1 and "holds submodules (" in kept.stderr and named in kept.stderr, kept.stderr
+    assert "git worktree remove --force" in kept.stderr and "lane.stopped" in lab.kinds(lane)
+    assert os.path.isdir(worktree)
+    git("worktree", "remove", "--force", worktree, cwd=lab.source)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):

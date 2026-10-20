@@ -64,6 +64,9 @@ STARTED_INLINE = (
     "session",
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
+# What a tree's `git status` counts: new files too, whatever the owner's `status.showUntrackedFiles`, ignored
+# ones aside, and a gitlink's commit, never a submodule's content (`_no_submodules` refuses a tree with one).
+STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty")
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 # A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
 # itself, no object id and no shorthand git expands ever has (#53); one from elsewhere never moves it
@@ -147,7 +150,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
         "changes or unpushed commits is kept, launched or not, unless it is a refused start's just as it "
         "was left (its checkout and setup's output), and the lane is stopped (exit 1) until you "
-        "push or discard that work; otherwise the worktree is removed and the lane retired. A lane whose "
+        "push or discard that work; one that holds submodules, which steward never checks, until you "
+        "remove it yourself; otherwise the worktree is removed and the lane retired. A lane whose "
         "start may have launched an agent that nothing on record here names is refused, and one whose "
         "worker's terminal Orca kept with none on record here is stopped, until you stop that agent "
         "yourself and pass --agent-stopped. A lane with no launch record on this host (started elsewhere, "
@@ -459,9 +463,10 @@ def _hand_over(
             if kept:
                 raise Refused(kept)
             gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-            if changes := dispatch.uncommitted(gitdir, worktree, launch.get("checked_out")):
+            _no_submodules(lane, gitdir, worktree)
+            if dispatch.lane_git(gitdir, worktree, *STATUS):
                 raise Refused(
-                    f"lane {lane}'s worktree holds {', '.join(changes)}, which a resume would not carry"
+                    f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
                 )
             head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
             tip = dispatch.git(
@@ -654,11 +659,13 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 try:
                     # Work is what steward did not leave there: a refused start's tree just as its removal
                     # left it (`abandon`) holds only its checkout and what its setup wrote. Any other tree
-                    # holds what git counts: uncommitted changes in it or its submodules, ignored files aside
-                    # (`dispatch.uncommitted`), and commits no remote has (`dispatch.unpushed`).
+                    # holds what git counts: uncommitted changes, ignored files aside, and commits no remote
+                    # has (`dispatch.unpushed`). A tree with submodules is refused first, either way.
+                    _no_submodules(lane, gitdir, worktree)
                     left_as = launch.get("left_as")
                     if not left_as or left_as != _as_left(launch):
-                        work += dispatch.uncommitted(gitdir, worktree, launch.get("checked_out"))
+                        if dispatch.lane_git(gitdir, worktree, *STATUS):
+                            work.append("uncommitted changes")
                         unpushed = dispatch.lane_git(
                             gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)
                         )
@@ -670,8 +677,8 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                             "discard it yourself, then retire the lane"
                         )
                     head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-                except Exception as error:  # whatever it was, a refusal, so the stop below is still recorded
-                    reasons.append(str(error) or repr(error))
+                except Refused as error:
+                    reasons.append(str(error))
         if not reasons:
             reasons = [f"could not remove {what}" for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
@@ -718,12 +725,40 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     return left
 
 
+def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
+    """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
+    the config and hooks a lane wrote in its git directory, and those go with the tree. Held is a gitlink path
+    holding anything (a checked-out submodule, or files written there) and a git directory in the tree's
+    `modules` (a deinit'd submodule's too), read as the index's paths and directory listings, never as git
+    config or options; one that cannot be read counts as held."""
+    listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z").split("\0")
+    held = set()
+    for info, _, path in (entry.partition("\t") for entry in listed):
+        if info.startswith("160000 ") and os.path.lexists(worktree / path):
+            try:
+                if any((worktree / path).iterdir()):
+                    held.add(path)
+            except OSError:  # not a directory, or unreadable
+                held.add(path)
+    try:
+        held.update(os.listdir(gitdir / "modules"))  # git directories, by submodule name
+    except FileNotFoundError:
+        pass
+    except OSError:
+        held.add(str(gitdir / "modules"))
+    if held:
+        raise Refused(
+            f"lane {lane}'s worktree {worktree} holds submodules ({', '.join(sorted(held))}), which steward "
+            f"does not check; inspect it, keep what you need, remove the worktree yourself (`git worktree "
+            f"remove --force {worktree}`), then retire the lane"
+        )
+
+
 def _as_left(launch: dict) -> str | None:
     """The lane's tree as it is, for `lane retire` to tell it from what a refused start's removal left
     (`left_as`): its HEAD, its index and submodules' commits as `git status` shows them, and every entry's
-    path, mode and content, ignored or not, in the tree and in its submodules' git directories (`modules`),
-    which go with it, so any change since tells, whatever the clock. None for a tree without its git link, or
-    one the owner cannot read in full, which retire then checks in full."""
+    path, mode and content, ignored or not, so any change since tells, whatever the clock. None for a tree
+    without its git link, or one the owner cannot read in full, which retire then checks in full."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
     if not dispatch.whole(worktree, gitdir):
         return None
@@ -732,20 +767,19 @@ def _as_left(launch: dict) -> str | None:
         raise error
 
     try:
-        found, modules = [], gitdir / "modules"
-        for top in (worktree, modules) if modules.exists() else (worktree,):
-            for directory, dirs, files in os.walk(top, onerror=unreadable):
-                for name in dirs + files:
-                    path = Path(directory, name)
-                    entry = path.lstat()
-                    if stat.S_ISREG(entry.st_mode):
-                        with path.open("rb") as file:
-                            content = hashlib.file_digest(file, "sha256").hexdigest()
-                    else:
-                        content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
-                    found.append(repr((str(path), entry.st_mode, content)))
+        found = []
+        for directory, dirs, files in os.walk(worktree, onerror=unreadable):
+            for name in dirs + files:
+                path = Path(directory, name)
+                entry = path.lstat()
+                if stat.S_ISREG(entry.st_mode):
+                    with path.open("rb") as file:
+                        content = hashlib.file_digest(file, "sha256").hexdigest()
+                else:
+                    content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
+                found.append(repr((str(path.relative_to(worktree)), entry.st_mode, content)))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-        status = dispatch.lane_git(gitdir, worktree, *dispatch.STATUS, "--porcelain=v2")
+        status = dispatch.lane_git(gitdir, worktree, "status", "--porcelain=v2", "--ignore-submodules=dirty")
     except (Refused, OSError):
         return None
     return hashlib.sha256("\n".join([head, status, *sorted(found)]).encode()).hexdigest()

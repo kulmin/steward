@@ -8,12 +8,10 @@ after the lane id exists is an event of the lane.
 from __future__ import annotations
 
 import abc
-import functools
 import os
 import re
 import shutil
 import subprocess
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,13 +31,6 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
 # GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
-# What the owner's git in a lane's tree runs with, so it runs no fsmonitor or hook found there.
-NOTHING_RUNS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
-# What `git status` counts in a tree: new files too, whatever the owner's `status.showUntrackedFiles`, ignored
-# ones aside, and a submodule's commit but not its content, which `_held` checks.
-STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty")
-# What `git init` wrote in a submodule's config: its formats, and what it found its tree's filesystem holds.
-FORMAT = r"^(extensions\.(objectformat|refstorage)|core\.(filemode|symlinks|ignorecase|precomposeunicode))$"
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
@@ -340,121 +331,9 @@ def lane_git(gitdir: Path, worktree: Path, *args: str) -> str:
         "GIT_COMMON_DIR": str(common),
         "GIT_WORK_TREE": str(worktree),
     }
-    return git(*NOTHING_RUNS, *args, cwd=worktree, env=pinned)
-
-
-def uncommitted(gitdir: Path, worktree: Path, start: str | None) -> list[str]:
-    """The work in a lane's tree that its removal would lose, ignored files aside, for `lane retire` and
-    `lane start --resume` to name: the tree's uncommitted changes (a submodule's HEAD off its recorded commit
-    among them) and what each submodule holds (`_held`), past what the commit its start checked out (`start`)
-    records for it. The submodules' git directories, in the tree's own `modules`, go with it, so one whose
-    checkout is gone (`submodule deinit`) is checked as well."""
-    found = ["uncommitted changes"] if lane_git(gitdir, worktree, *STATUS) else []
-    checked: set[Path] = set()
-    tree_git = functools.partial(lane_git, gitdir, worktree)
-    found += _submodules(worktree, tree_git, checked, start)
-    modules = gitdir / "modules"
-    if modules.is_dir():
-
-        def named(path: str) -> str:  # a submodule's git directory keeps its nested ones in `modules`
-            return str(Path(path).relative_to(modules)).replace("/modules/", "/")
-
-        def unreadable(error: OSError) -> None:
-            found.append(f"submodule {named(error.filename)}, which cannot be checked")
-
-        for directory, dirs, files in os.walk(modules, onerror=unreadable):
-            if "HEAD" in files and "objects" in dirs:  # a submodule's git directory
-                dirs[:] = ["modules"] if "modules" in dirs else []
-                if Path(directory).resolve() not in checked:
-                    name = named(directory)
-                    pin = _pins(tree_git, start, [name]).get(name)
-                    found += _held(Path(directory), None, name, checked, pin)
-    return found
-
-
-def _pins(tree_git: Callable[..., str], start: str | None, paths: list[str]) -> dict[str, str]:
-    """The commit that `start` records for each submodule among `paths`, which its checkout fetched from that
-    submodule's remote, so the remote has it whether or not a remote branch reaches it (a shallow clone, a
-    tag)."""
-    if not start or not paths:  # an older steward's record has no `checked_out`
-        return {}
-    entries = (entry.partition("\t") for entry in tree_git("ls-tree", "-z", start, "--", *paths).split("\0"))
-    return {path: info.split()[2] for info, _, path in entries if info.startswith("160000 ")}
-
-
-def _submodules(
-    tree: Path, tree_git: Callable[..., str], checked: set[Path], start: str | None, prefix: str = ""
-) -> list[str]:
-    """What the submodules checked out in `tree` hold, nested ones too (`_held`), past what `tree`'s commit
-    `start` records for them. One holding files but no git counts as changed; one never checked out is
-    empty."""
-    found = []
-    entries = (entry.partition("\t") for entry in tree_git("ls-files", "--stage", "-z").split("\0"))
-    paths = list(dict.fromkeys(path for info, _, path in entries if info.startswith("160000 ")))  # gitlinks
-    pins = _pins(tree_git, start, paths)
-    for path in paths:
-        sub, name = tree / path, prefix + path
-        try:
-            if not sub.is_dir() or not any(sub.iterdir()):
-                continue
-            link = sub / ".git"
-            if link.is_file() and (text := link.read_text(errors="replace")).startswith("gitdir: "):
-                source = sub / text.removeprefix("gitdir: ").strip()
-            elif link.is_dir():
-                source = link
-            else:
-                found.append(f"uncommitted changes in submodule {name}")
-                continue
-        except OSError:
-            found.append(f"submodule {name}, which cannot be checked")
-            continue
-        found += _held(source, sub, name, checked, pins.get(path))
-    return found
-
-
-def _held(source: Path, tree: Path | None, name: str, checked: set[Path], pin: str | None) -> list[str]:
-    """What submodule `name` holds that only its git directory `source` and its checkout `tree`, if any,
-    keep: changes in its files or its index, ignored files aside, and commits its HEAD, branches or stash
-    reach that none of its remotes has, nor `pin`, the commit its checkout fetched. Its own git would read the
-    config and hooks a lane wrote in `source`, so a scratch git directory of the owner's reads its objects
-    (`alternates`), refs, index and stash there as data, in the formats and with the filesystem settings its
-    config names (`FORMAT`), never the owner's defaults. A submodule that cannot be read so counts as holding
-    work."""
-    checked.add(source.resolve())
-    held = []
-    try:
-        with tempfile.TemporaryDirectory() as scratch:
-            # `--file` reads no `include`, so reading it runs nothing; a setting it lacks is git's default.
-            read = ("config", "--file", str(source / "config"), "--get-regexp", FORMAT)
-            config = git(*read, cwd=Path(scratch), check=False)
-            settings = dict(line.partition(" ")[::2] for line in config.splitlines())
-            formats = (
-                f"--object-format={settings.pop('extensions.objectformat', 'sha1')}",
-                f"--ref-format={settings.pop('extensions.refstorage', 'files')}",
-            )
-            git("init", "--quiet", "--bare", "--template=", *formats, scratch, cwd=Path(scratch))
-            Path(scratch, "objects", "info", "alternates").write_text(f"{(source / 'objects').resolve()}\n")
-            for data in ("refs", "reftable"):
-                if (source / data).is_dir():
-                    shutil.copytree(source / data, Path(scratch, data), symlinks=True, dirs_exist_ok=True)
-            for data in ("HEAD", "packed-refs", "shallow", "index", "logs/refs/stash"):
-                if (source / data).is_file():  # with its mtime, which git's racily-clean check reads
-                    Path(scratch, data).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source / data, Path(scratch, data))
-            env = {**os.environ, "GIT_DIR": scratch, **({"GIT_WORK_TREE": str(tree)} if tree else {})}
-            settings["core.untrackedCache"] = "false"
-            options = [arg for key, value in settings.items() for arg in ("-c", f"{key}={value}")]
-            sub_git = functools.partial(git, *NOTHING_RUNS, *options, cwd=tree or Path(scratch), env=env)
-            pushed = ("--not", "--remotes", *([pin] if pin else []))
-            if sub_git("rev-list", "--count", "HEAD", "--branches", "--reflog", *pushed) != "0":
-                held.append(f"commits or stashes not pushed in submodule {name}")
-            if tree:
-                if sub_git(*STATUS):
-                    held.append(f"uncommitted changes in submodule {name}")
-                held += _submodules(tree, sub_git, checked, pin, f"{name}/")
-    except (Refused, OSError):
-        held.append(f"submodule {name}, which cannot be checked")
-    return held
+    return git(
+        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args, cwd=worktree, env=pinned
+    )
 
 
 def unpushed(record: dict) -> list[str]:

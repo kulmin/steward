@@ -456,7 +456,7 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
     ]
     (other / "2026-10-16.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in ["torn", *lines]))
     if surface:
-        errors = steward(*surface, cwd=project).stderr
+        errors = steward(*surface, cwd=project, timeout=20).stderr  # a watcher let through is killed
     else:  # the lanes watcher fails on the forged lane each tick, and starts from a cursor a forged line set
         monitor = {"last_event": f"ev_{FORGED}", "cursor": None}
         directory = cache.monitors_dir(project)
@@ -699,21 +699,18 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
-def test_an_inbox_watcher_that_cannot_read_a_log_file_refuses_to_start_naming_it(project, watching):
+def test_an_inbox_watcher_that_cannot_read_a_log_file_refuses_to_start_naming_it(project):
     # Its start check reads the log for an inbox watcher on another host, so it cannot say none runs.
     directory = events.log_dir(project) / "other-0000"
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
     unreadable.touch(mode=0o000)
     try:
-        watcher = watching("inbox", project)
-        said = watcher.rest()  # one that starts instead runs on: this times out, and the fixture stops it
+        result = steward("watch", "inbox", cwd=project, timeout=20)  # one let through runs on, and is killed
     finally:
         unreadable.chmod(0o644)
-    assert (watcher.process.returncode, said) == (
-        1,
-        ([], f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"),
-    )
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):

@@ -647,10 +647,6 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
 
-    def taken(lock):
-        with watch.locked(monitors / lock, timeout=0) as alone:
-            return not alone
-
     with watch.locked(monitors / "inbox.pull.lock"):  # the first tick waits here
         watcher = watching("inbox", project)
         assert watcher.line() == "START inbox -"
@@ -659,7 +655,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
         holder.execute("BEGIN IMMEDIATE")
     try:
         deadline = time.monotonic() + 20
-        while not taken("inbox.deliver.lock"):  # then here, past the pull lock
+        while not watch.running(project, "inbox.deliver"):  # then here, past the pull lock
             assert time.monotonic() < deadline, "the first tick never took the deliver lock"
             time.sleep(0.01)
         with watch.locked(monitors / "inbox.pull.lock"):  # the next tick waits here

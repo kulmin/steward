@@ -276,10 +276,11 @@ def escaped(name: str) -> str:
     return os.fsencode(name).decode(errors="backslashreplace")
 
 
-def quoted(path: Path) -> str:
-    """`path` as one shell word that reads back as its bytes: single-quoted, or where they are not UTF-8,
-    $'…' (bash, zsh, POSIX 2024 sh) with each byte outside printable ASCII as its three octal digits."""
-    name = str(path)
+def quoted(word: str | Path) -> str:
+    """`word`, a name or a path read with surrogate escapes, as one shell word that reads back as its bytes:
+    single-quoted, or where they are not UTF-8, $'…' (bash, zsh, POSIX 2024 sh) with each byte outside
+    printable ASCII as its three octal digits."""
+    name = str(word)
     if escaped(name) == name:
         return shlex.quote(name)
     raw = os.fsencode(name)

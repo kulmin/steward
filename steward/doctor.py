@@ -106,10 +106,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
     if coordinator and reachable:
-        check(
-            "orca.project",
-            *_orca_repo(config.root, config.root, environ, f"run `steward init {config.root}`"),
-        )
+        init = f"run `steward init {dispatch.quoted(config.root)}`"
+        check("orca.project", *_orca_repo(config.root, config.root, environ, init))
         for source in clones(config):
             check(
                 "orca.repo",
@@ -189,16 +187,16 @@ def _root_repo(root: Path) -> tuple[str, str]:
     """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
     repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
     out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3)."""
-    init = f"run `steward init {root}`"
+    init = f"run `steward init {dispatch.quoted(root)}`"
     if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     problems = []
-    # Names as their bytes, shown escaped: a name may hold U+00A0, or bytes that are not UTF-8.
-    remotes = root_git(root, "remote", check=False, errors="surrogateescape").split("\n")
-    for remote in map(dispatch.escaped, filter(None, remotes)):
-        problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
+    # By their bytes, shown escaped and quoted: a name may hold U+00A0, or bytes that are not UTF-8.
+    for remote in filter(None, root_git(root, "remote", check=False, errors="surrogateescape").split("\n")):
+        remove = f"git -C {dispatch.quoted(root)} remote remove {dispatch.quoted(remote)}"
+        problems.append(f"remote {dispatch.escaped(remote)}, but it stays local; run `{remove}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")
     if problems:
@@ -239,7 +237,8 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
     except orca.OrcaError as error:
         return "WARN", f"{error}; {fix}"
     if outcome == "hidden":
-        return "WARN", f"{path} hides its lane worktrees in Orca; `steward init {root}` shows them"
+        shows = f"`steward init {dispatch.quoted(root)}` shows them"
+        return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
     return "OK", f"{path}, registered now" if outcome == "added" else str(path)
 
 

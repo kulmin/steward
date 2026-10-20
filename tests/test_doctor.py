@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -321,7 +322,7 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert root_repo()[0] == "OK"
     git("remote", "add", "origin\u00a0", "git@github.com:o/r", cwd=project)
     status, detail = root_repo()
-    assert status == "WARN" and f"`git -C {project} remote remove origin\u00a0`" in detail
+    assert status == "WARN" and f"`git -C {project} remote remove 'origin\u00a0'`" in detail
     git("remote", "remove", "origin\u00a0", cwd=project)
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
@@ -345,6 +346,18 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init {project}`" in detail
+
+
+def test_doctors_hint_to_remove_a_remote_runs_as_pasted(tmp_path):
+    # Under a root whose path is shell syntax, for a remote whose name is not UTF-8.
+    root = tmp_path / "my $(touch${IFS}PWNED) root"
+    assert steward("init", str(root)).returncode == 0
+    subprocess.run(["git", "remote", "add", b"bad\xff", "git@github.com:o/r"], cwd=root, check=True)
+    report = doctor.diagnose(str(root), dict(os.environ), root)
+    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+    subprocess.run(check["detail"].split("`")[1], shell=True, cwd=tmp_path, check=True)
+    assert not (tmp_path / "PWNED").exists()
+    assert git("remote", cwd=root) == ""
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

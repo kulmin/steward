@@ -699,18 +699,21 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
-def test_an_inbox_watcher_that_cannot_read_a_log_file_refuses_to_start_naming_it(project):
+def test_an_inbox_watcher_that_cannot_read_a_log_file_refuses_to_start_naming_it(project, watching):
     # Its start check reads the log for an inbox watcher on another host, so it cannot say none runs.
     directory = events.log_dir(project) / "other-0000"
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
     unreadable.touch(mode=0o000)
     try:
-        result = steward("watch", "inbox", cwd=project)
+        watcher = watching("inbox", project)
+        said = watcher.rest()  # one that starts instead runs on: this times out, and the fixture stops it
     finally:
         unreadable.chmod(0o644)
-    assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
+    assert (watcher.process.returncode, said) == (
+        1,
+        ([], f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"),
+    )
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):

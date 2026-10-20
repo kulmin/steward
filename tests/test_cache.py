@@ -1,6 +1,5 @@
 import contextlib
 import datetime
-import gc
 import io
 import json
 import os
@@ -9,7 +8,6 @@ import resource
 import sqlite3
 import subprocess
 import sys
-import warnings
 
 import pytest
 from helpers import CHECKOUT, steward
@@ -329,10 +327,9 @@ def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(pro
     stderr = io.StringIO()
     stderr.close()
     monkeypatch.setattr(sys, "stderr", stderr)
-    gc.collect()  # what earlier tests left unclosed warns now, not below
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        with pytest.raises(ValueError, match="closed file"):
-            cache.refresh(project)
-        gc.collect()
-    assert [str(warning.message) for warning in caught] == []
+    opened, connect = [], cache.connect
+    monkeypatch.setattr(cache, "connect", lambda root: opened.append(connect(root)) or opened[-1])
+    with pytest.raises(ValueError, match="closed file"):
+        cache.refresh(project)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")

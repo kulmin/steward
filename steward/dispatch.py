@@ -135,18 +135,18 @@ def git(
     removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs."""
     ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
-    # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are.
+    # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
+    # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     result = subprocess.run(
         ["git", "-c", "maintenance.auto=false", *args],
         cwd=cwd,
         capture_output=True,
-        encoding="utf-8",
-        errors=errors,
         env={**(os.environ if env is None else env), **ceiling},
     )
     if check and result.returncode != 0:
-        raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip() or result.stdout.strip()}")
-    return result.stdout.strip()
+        said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
+        raise Refused(f"git {' '.join(args)} failed: {said}")
+    return result.stdout.decode(errors=errors).strip()
 
 
 @dataclass(frozen=True)

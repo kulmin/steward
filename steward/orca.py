@@ -382,9 +382,10 @@ class Dispatched:
     terminal: str | None  # the worker's agent terminal, the `--from` of the lane's messages
 
 
-def create_task(environ: Mapping[str, str], spec: str, title: str) -> str:
+def create_task(environ: Mapping[str, str], spec: str, title: str) -> tuple[str, str]:
+    """The new task's id, and the Run it is in: the caller's."""
     result = call(environ, "orchestration", "task-create", "--spec", spec, "--task-title", title)
-    return _get(result, "task.id", str, "task-create")
+    return _get(result, "task.id", str, "task-create"), _get(result, "task.run_id", str, "task-create")
 
 
 def fail_task(environ: Mapping[str, str], task: str) -> None:
@@ -554,6 +555,7 @@ def check(
     environ: Mapping[str, str],
     *,
     terminal: str | None = None,
+    run: str | None = None,
     ack: str | None = None,
     wait: float = 0.0,
     until: Callable[[], bool] | None = None,
@@ -562,8 +564,11 @@ def check(
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
     acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
     batch is waited on for up to that many seconds, or until `until`, asked every `every` seconds, holds:
-    then, as when the wait runs out, there is no batch."""
+    then, as when the wait runs out, there is no batch. With `run`, the mailbox is that Run's, which Orca
+    refuses (`consumer_fenced`) before it acknowledges or reads anything unless the caller's terminal is that
+    Run's coordinator (orca-ide 1.4.223)."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
+    args += ["--run", run] if run else []
     args += [
         *(["--ack", ack] if ack else []),
         *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),

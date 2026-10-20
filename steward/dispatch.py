@@ -277,14 +277,16 @@ def escaped(name: str) -> str:
 
 
 def quoted(word: str | Path) -> str:
-    """`word`, a name or a path read with surrogate escapes, as one shell word that reads back as its bytes:
-    single-quoted, or where they are not UTF-8, $'…' (bash, zsh, POSIX 2024 sh) with each byte outside
-    printable ASCII as its three octal digits."""
-    name = str(word)
-    if escaped(name) == name:
-        return shlex.quote(name)
-    raw = os.fsencode(name)
-    return "$'" + "".join(chr(b) if 32 <= b < 127 and b not in b"'\\" else f"\\{b:03o}" for b in raw) + "'"
+    """`word`, a name or a path read with surrogate escapes, as one shell word that any POSIX shell reads back
+    as its bytes: single-quoted, with each run of bytes that are not UTF-8 written by printf in octal. None is
+    a newline, which a command substitution would drop."""
+    words = []
+    for index, part in enumerate(re.split("([\udc80-\udcff]+)", str(word))):
+        if index % 2:
+            words.append("\"$(printf '" + "".join(f"\\{ord(each) - 0xDC00:03o}" for each in part) + "')\"")
+        elif part:
+            words.append(shlex.quote(part))
+    return "".join(words)
 
 
 def unfolded(source: Path, refs: Iterable[str]) -> None:

@@ -272,7 +272,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
   coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,
   a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run (`run-current`);
-  `doctor` treats Orca as needed while such a lane is live (#55). Reachability never changes the choice: when
+  `doctor` treats Orca as needed while such a lane is live (#55). That line is the coordinator's, so neither
+  a lane nor a process under `local/` has one; a lane's doctor needs Orca when the lane started on it (#86). Reachability never changes the choice: when
   the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
   slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
   `lane.started` event for its whole life.

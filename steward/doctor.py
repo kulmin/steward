@@ -64,10 +64,14 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = worktrees.get(lane) if role == "lane" else config.root if config else None
     chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
-    # The coordinator's inbox pulls the Run its live Orca lanes report to, under any backend: Orca is needed
-    # while either does.
-    runs = lanes.orca_runs(config.root, environ) if config and role != "lane" else {}
-    needs_orca = chosen == "orca" or bool(runs)
+    # The coordinator's inbox pulls the Run its live Orca lanes report to, under any backend, and a lane's own
+    # commands use the backend it started on, which its launch record holds (read without the cache, as the
+    # role is): Orca is needed while any of these is Orca. No process under `local/` is the coordinator,
+    # though one that left its lane's worktree is no lane either.
+    coordinator = config is not None and role != "lane" and not environment.in_local(cwd, config.root)
+    runs = lanes.orca_runs(config.root, environ) if coordinator else {}
+    own = lanes.records(config.root, environ).get(lane, {}).get("backend") if config and lane else None
+    needs_orca = "orca" in (chosen, own) or bool(runs)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
@@ -105,11 +109,13 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         then = "Orca answers" if reachable else "Orca does not answer, so `lane start` refuses (never plain)"
     elif runs:
         then = "`lane start` does not need Orca, the inbox does"
+    elif own == "orca":
+        then = f"`lane start` does not need Orca, but {lane} started on it, so its own commands do"
     else:
         then = "Orca is not needed" + (", though it answers" if reachable else "")
     check("backend", "FAIL" if chosen == "orca" and not reachable else "OK", f"{chosen} ({reason}); {then}")
     inbox = None
-    if config and role != "lane":  # the coordinator's pull
+    if coordinator:  # the coordinator's pull
         status, detail = _inbox(runs, environ, reachable)
         check("inbox", status, detail)
         inbox = {"chosen": "orca" if runs else "plain", "reason": detail}

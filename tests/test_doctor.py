@@ -185,12 +185,32 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == (status, detail)
 
 
-def test_a_lanes_doctor_has_no_inbox_line(project, fake_bin):
-    # The inbox is the coordinator's: a lane's terminal coordinates no Run, and its doctor fails not for that.
-    write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
-    lanes.write_record(project, "lane_01O", os.environ, {"backend": "orca", "kind": "author", "run": "run_x"})
-    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, "STEWARD_LANE": "lane_01O"}, project)
-    assert (report["role"], report["inbox"], report["ok"]) == ("lane", None, True)
+@pytest.mark.parametrize(
+    ("environ", "where", "started", "fake", "role", "ok"),
+    [
+        ({"STEWARD_LANE": "lane_01O"}, ".", "orca", "answers", "lane", True),
+        ({"STEWARD_LANE": "lane_01O"}, ".", "orca", "fails", "lane", False),
+        ({"STEWARD_LANE": "lane_01O"}, ".", "plain", "fails", "lane", True),
+        ({}, "local/stray", "orca", "answers", "unknown", True),
+    ],
+    ids=["orca-lane", "orca-lane-without-orca", "plain-lane-without-orca", "out-of-its-worktree"],
+)
+def test_a_lanes_doctor_needs_orca_for_its_own_commands_and_has_no_inbox_line(
+    project, fake_bin, environ, where, started, fake, role, ok
+):
+    # The inbox is the coordinator's: a lane's terminal coordinates no Run, and its doctor fails not for that,
+    # nor does an Orca lane's that cd'd under `local/` out of its worktree. A lane's own commands use the
+    # backend it started on, whatever dispatch.backend says now, so a lane started on Orca needs Orca (#86).
+    write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
+    toml = project / "project.toml"
+    toml.write_text(toml.read_text().replace('backend = "auto"', 'backend = "plain"'))
+    lanes.write_record(
+        project, "lane_01O", os.environ, {"backend": started, "kind": "author", "run": "run_x"}
+    )
+    cwd = project / where
+    cwd.mkdir(parents=True, exist_ok=True)
+    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, **environ}, cwd)
+    assert (report["role"], report["inbox"], report["ok"]) == (role, None, ok)
 
 
 @pytest.mark.parametrize(

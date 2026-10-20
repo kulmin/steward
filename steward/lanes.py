@@ -277,8 +277,10 @@ def locked(root: Path, lane: str) -> Iterator[None]:
     worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
     its event, so the coordinator's inbox never writes that event a second time.
 
-    `lane start` holds it through its setup, which nothing bounds, so a command that has to wait says so on
-    stderr and refuses after LOCK_WAIT: the coordinator never hangs on a lane's setup."""
+    `lane start` holds it through its setup, which nothing bounds, so a command that has to wait refuses
+    after LOCK_WAIT, in one line naming the lane: the coordinator never hangs on a lane's setup. It says it
+    waits only on a terminal, where a human may wonder: a watcher's Monitor, a coordinator's tool call or a
+    log reads a wait that gets the lock as nothing at all (#100)."""
     from steward import watch  # which imports this module
 
     path = _local(root, lane, ".lock")
@@ -287,7 +289,8 @@ def locked(root: Path, lane: str) -> Iterator[None]:
             yield
             return
     held_by = "by its start until it launches or refuses, or by another steward command"
-    print(f"steward: lane {lane} is locked, {held_by}; waiting up to {LOCK_WAIT:g} s", file=sys.stderr)
+    if sys.stderr.isatty():
+        print(f"steward: lane {lane} is locked, {held_by}; waiting up to {LOCK_WAIT:g} s", file=sys.stderr)
     with watch.locked(path, timeout=LOCK_WAIT) as free:
         if not free:
             raise Refused(f"lane {lane} is still locked after {LOCK_WAIT:g} s, {held_by}; try again later")

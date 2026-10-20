@@ -638,27 +638,43 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(project, watching):
-    # A synced day file this user cannot read fails the tick's refresh and then the print's, alike. The file
-    # is made after START, since start-up reads every host's newest file too.
-    cache.refresh(project).close()  # in WAL mode, as a project's cache is once any command has run
+    # A synced day file this user cannot read fails the tick's refresh and then the print's, alike; the next
+    # tick, with the file readable again, delivers. The file is made after START, since start-up reads every
+    # host's newest file too. Each tick is held at a lock, never timed: a tick of `watch inbox` takes the
+    # pull lock, then the deliver lock, which it holds through its refresh and so the cache's write lock.
+    monitors = cache.monitors_dir(project)
     directory = events.log_dir(project) / "other-0000"
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
-    with contextlib.closing(sqlite3.connect(cache.path(project), isolation_level=None)) as holder:
-        holder.execute("BEGIN IMMEDIATE")  # the first tick waits here until the file is unreadable
-        watcher = watching("lanes", project, interval=3600)  # that tick is the only one
-        assert watcher.line().startswith("START lanes ")
+
+    def taken(lock):
+        with watch.locked(monitors / lock, timeout=0) as alone:
+            return not alone
+
+    with watch.locked(monitors / "inbox.pull.lock"):  # the first tick waits here
+        watcher = watching("inbox", project)
+        assert watcher.line() == "START inbox -"
         unreadable.touch(mode=0o000)
-        holder.execute("COMMIT")
+        holder = sqlite3.connect(cache.path(project), isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
     try:
-        assert select.select([watcher.process.stderr], [], [], 20)[0]
-        said = os.read(watcher.process.stderr.fileno(), 4096).decode()
-        assert watcher.process.poll() is None  # it runs on
+        deadline = time.monotonic() + 20
+        while not taken("inbox.deliver.lock"):  # then here, past the pull lock
+            assert time.monotonic() < deadline, "the first tick never took the deliver lock"
+            time.sleep(0.01)
+        with watch.locked(monitors / "inbox.pull.lock"):  # the next tick waits here
+            holder.execute("COMMIT")
+            assert select.select([watcher.process.stderr], [], [], 20)[0]  # the first tick ended
+            said = os.read(watcher.process.stderr.fileno(), 4096).decode()
+            unreadable.chmod(0o644)  # before the report, whose event reads every host's newest file
+            report(project, "lane_1", "lane.ask", {"question": "Which way?"})
     finally:
-        unreadable.chmod(0o644)  # the stop's own event reads every host's newest file
-    watcher.stop()  # read between ticks: once the tick has printed all it will
+        unreadable.chmod(0o644)
+        holder.close()
+    assert masked(watcher.line()) == "DELIVERY d_* 1 question"  # it ran on: the next tick delivered
+    watcher.stop()
     said += watcher.rest()[1]
-    assert said == f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n"
+    assert said == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):

@@ -115,11 +115,11 @@ class OrcaBackend(DispatchBackend):
         can tell it is merged, so the worktree leaves its branch first, through the git directory its launch
         record names (`lane_git`), never the one its `.git` names, which a lane may redirect; one git cannot
         detach stays, as a dirty one does: steward never deletes a lane's branch. A tree with no git directory
-        (none on record, as `git worktree add` never finished, one a removal that could not delete a file
-        pruned, or one the owner removed with `git worktree remove`) is one git no longer lists, so no Orca
-        list shows it once Orca rescans, and git alone removes what is left. Orca still keeps its record of a
-        tree it had found, which no list shows and only `worktree rm` by Orca's worktree id would purge;
-        steward leaves it."""
+        (none on record, as `git worktree add` never finished, one whose removal could not delete a file, as
+        git takes its git directory all the same, or one the owner removed with `git worktree remove`) is one
+        git no longer lists, so no Orca list shows it once Orca rescans, and git alone removes what is left.
+        Orca still keeps its record of a tree it had found, which no list shows and only `worktree rm` by
+        Orca's worktree id would purge; steward leaves it."""
         if gitdir and gitdir.is_dir():
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch.
             detach = (

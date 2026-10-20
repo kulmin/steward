@@ -1921,6 +1921,51 @@ def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
     assert theirs.is_dir() and not Path(started["worktree"]).exists()
 
 
+@pytest.mark.parametrize("whose", ["another lane's", "the owner's"])
+def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(either_lab, whose):
+    # Another lane's directory, or that of a tree the owner added, is gone (deleted by hand, or a crash), and
+    # its detached HEAD alone holds a commit. Retiring a lane removes only that lane's tree: git still lists
+    # the other, its git directory and commit there for its own retire to check (#118).
+    lab = either_lab
+    if whose == "the owner's":
+        tree = lab.tmp / "owners"
+        git("worktree", "add", "--quiet", "--detach", str(tree), cwd=lab.source)
+        git("commit", "--quiet", "--allow-empty", "-m", "only here", cwd=tree)
+    else:
+        lab.set_behaviour(
+            """
+            git checkout --quiet --detach && git commit --quiet --allow-empty -m "only here"
+            steward lane done --outcome succeeded --body held
+            """
+        )
+        other = lab.started("--kind", "author")
+        lab.wait_kind(other, "lane.done")
+        tree = Path(worktree_of(lab, other))
+    gitdir = Path(git("rev-parse", "--absolute-git-dir", cwd=tree))
+    commit = git("rev-parse", "HEAD", cwd=tree)
+    shutil.rmtree(tree)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert not os.path.exists(worktree_of(lab, lane))
+    assert (gitdir / "HEAD").read_text().strip() == commit
+    assert f"worktree {tree}\n" in git("worktree", "list", "--porcelain", cwd=lab.source)
+
+
+def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(lab):
+    # Git refuses to remove a tree whose `.git` points elsewhere; once its directory is gone, git removes the
+    # tree by its path, so no list of git's (nor Orca's, which reads it) shows a retired lane's tree.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    worktree = worktree_of(lab, lane)
+    Path(worktree, ".git").write_text("gitdir: /nowhere\n")
+
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert not os.path.exists(worktree)
+    assert worktree not in git("worktree", "list", "--porcelain", cwd=lab.source)
+
+
 def test_a_lane_started_naming_another_lane_never_steers_the_supervisor_into_that_lane(lab):
     lab.set_behaviour(f'while [ ! -e "{lab.tmp}/go-$STEWARD_LANE" ]; do sleep 0.05; done')
     first, second = lab.started("--kind", "author"), lab.started("--kind", "author")

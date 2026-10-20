@@ -376,11 +376,15 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
 
 
 def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
-    """Remove a lane's worktree, never its branch. Returns it while it is still there: a file it cannot
-    delete."""
+    """Remove a lane's worktree, never its branch, and no other tree's registration: no repository-wide
+    prune, which deletes the git directory of every tree whose directory is gone, another lane's or the
+    owner's, with the commits only its HEAD holds (#118). Git refuses a tree whose `.git` the lane redirected
+    or deleted; once its directory is gone, git removes the tree by its path alone. Returns it while it is
+    still there: a file it cannot delete."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     shutil.rmtree(path, ignore_errors=True)
-    git("worktree", "prune", cwd=source, check=False)
+    if not path.exists():
+        git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     return [left(path, gitdir, "git could not delete all of it")] if path.exists() else []
 
 

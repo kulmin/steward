@@ -64,20 +64,25 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = worktrees.get(lane) if role == "lane" else config.root if config else None
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
-    # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now; only
-    # the coordinator starts lanes and pulls the inbox, which reads the Run its live Orca lanes report to,
-    # under any backend. A caller of unknown role does neither, and none of its commands use Orca.
+    # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now, and
+    # write nothing once it is retired or without a record, as the write gate refuses them then; only the
+    # coordinator starts lanes and pulls the inbox, which reads the Run its live Orca lanes report to, under
+    # any backend. A caller of unknown role does neither, and none of its commands use Orca.
+    refused = None
     if role == "lane":
-        own = lanes.records(root, environ).get(lane, {}).get("backend") if root else None
+        launch = lanes.record(root, lane, environ) if root else None
+        if root and (launch is None or launch.get("retired")):  # the write gate's refusal, cli.py
+            refused = f"{lane} is {'retired' if launch else 'no lane'} in {root}, so it writes nothing there"
         chosen, reason = (
-            own or "plain",
-            f"{lane} started on it" if own else f"no launch record of {lane} here",
+            (launch["backend"], f"{lane} started on it")
+            if launch
+            else ("plain", f"no launch record of {lane} here")
         )
     else:
         chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
     coordinator = config is not None and role == "coordinator"
     runs = lanes.orca_runs(config.root, environ) if coordinator else {}
-    uses = chosen == "orca" and role != "unknown"
+    uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
@@ -93,14 +98,16 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
-    check("role", "WARN" if role == "unknown" else "OK", f"{role} ({why})")
+    status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
+    check("role", status, f"{role} ({why})" + (f"; {refused}" if refused else ""))
     if config and git:
         check("root.repo", *_root_repo(config.root))
     if config:
         check("local", *_local(config.root))
+    if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(config.root, environ):
             check("lane.worktree", "FAIL", missing)
-    if config and reachable:
+    if coordinator and reachable:
         check(
             "orca.project",
             *_orca_repo(config.root, config.root, environ, f"run `steward init {config.root}`"),
@@ -118,7 +125,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     elif runs:
         then = "`lane start` does not need Orca, the inbox does"
     else:
-        then = ("this caller starts no lane, so " if chosen == "orca" else "") + "Orca is not needed"
+        idle = "it writes nothing" if refused else "this caller starts no lane"
+        then = (f"{idle}, so " if chosen == "orca" else "") + "Orca is not needed"
         then += ", though it answers" if reachable else ""
     check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} ({reason}); {then}")
     inbox = None

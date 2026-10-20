@@ -86,6 +86,7 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
 )
 def test_role(project, environ, where, role):
     # The role line gives the role's own reason, so an unknown one says why the cwd was refused.
+    lanes.write_record(project, "lane_1", os.environ, {"backend": "plain", "kind": "author"})
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     environ = {**os.environ, **environ}
@@ -221,6 +222,23 @@ def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, **environ}, cwd)
     names = {check["name"] for check in report["checks"]}
     assert (report["role"], report["inbox"], "orca.run" in names, report["ok"]) == (role, None, False, ok)
+
+
+@pytest.mark.parametrize("retired", [True, False], ids=["retired", "no-record"])
+def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(project, fake_bin, retired):
+    # A lane retired, or with no launch record here, writes nothing, as the write gate refuses it: its doctor
+    # says so, and needs no Orca for commands that cannot run (#89).
+    if retired:
+        record = {"backend": "orca", "kind": "author", "run": "run_x", "retired": True}
+        lanes.write_record(project, "lane_01O", os.environ, record)
+    report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": "lane_01O"}, project)
+    checks = {check["name"]: (check["status"], check["detail"]) for check in report["checks"]}
+    status = "retired" if retired else "no lane"
+    assert checks["role"] == (
+        "FAIL",
+        f"lane (STEWARD_LANE=lane_01O); lane_01O is {status} in {project}, so it writes nothing there",
+    )
+    assert checks["orca.reachable"] == ("OK", "no")
 
 
 @pytest.mark.parametrize(
@@ -423,6 +441,40 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
         json.loads(line)["argv"] for line in (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
     ]
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [f"path:{app}"]
+
+
+@pytest.mark.parametrize(
+    ("environ", "where", "coordinates"),
+    [({}, ".", True), ({"STEWARD_LANE": "lane_01K"}, ".", False), ({}, "local/worktrees/lane_01K", False)],
+    ids=["coordinator", "steward-lane", "orca-lane"],
+)
+def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_worktree(
+    project, fake_bin, tmp_path, monkeypatch, environ, where, coordinates
+):
+    # Registering the root and the clones changes Orca, which only the coordinator does, and another lane's
+    # lost worktree is the coordinator's to retire: a lane's doctor checks only the lane itself (#89).
+    (project / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    git("init", "--quiet", str(project / "src" / "app"), cwd=project)
+    kept = project / "local" / "worktrees" / "lane_01K"
+    kept.mkdir(parents=True)
+    for lane, worktree in (("lane_01K", kept), ("lane_01G", tmp_path / "gone")):
+        record = {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        lanes.write_record(project, lane, os.environ, record)
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    report = doctor.diagnose(str(project), {**os.environ, **environ}, (project / where).resolve())
+    calls = [
+        json.loads(line)["argv"] for line in (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
+    ]
+    checked = [(check["name"], check["status"]) for check in report["checks"]]
+    registered = [argv[:2] for argv in calls if argv[:2] in (["repo", "add"], ["repo", "set"])]
+    assert report["role"] == ("coordinator" if coordinates else "lane")
+    if coordinates:
+        assert registered == [["repo", "add"], ["repo", "add"], ["repo", "set"]]
+        assert ("lane.worktree", "FAIL") in checked
+    else:
+        assert registered == []
+        assert {name for name, _ in checked} & {"lane.worktree", "orca.project", "orca.repo"} == set()
 
 
 @pytest.mark.parametrize(

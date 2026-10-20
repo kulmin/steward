@@ -230,10 +230,11 @@ belongs to a host, not a project. Everything that changes over time is an event 
 - **Backend:** the dispatch backend chosen below, and why.
 - **Project root:** whether the root is the local git repository of §5 (`root.repo`): a repository of its
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no
-  Syncthing folder may sync. When Orca answers, whether Orca has the root as a repo (`orca.project`);
-  `doctor` registers a missing one, as `init` does.
-- **Orca repos:** when Orca answers, whether it has each `src/<repo>` clone as an Orca repo; a missing one is
-  registered (`orca-ide repo add --path`), as `steward init` and `lane start` do, and one Orca refuses warns.
+  Syncthing folder may sync. When Orca answers, the coordinator's `doctor` checks whether Orca has the root
+  as a repo (`orca.project`) and registers a missing one, as `init` does.
+- **Orca repos:** when Orca answers, the coordinator's `doctor` checks whether it has each `src/<repo>` clone
+  as an Orca repo; a missing one is registered (`orca-ide repo add --path`), as `steward init` and `lane
+  start` do, and one Orca refuses warns.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -277,10 +278,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and one outside the root have none, even in the coordinator's terminal. A lane's `backend` line names the
   backend its launch record holds, never `dispatch.backend`, so its doctor needs Orca exactly when the lane
   started on it, and it has no `orca.run` line, as only `lane start` binds that Run (#86). Nor has a caller of
-  unknown role, which starts no lane and pulls nothing, so it never needs Orca. Reachability never
-  changes the choice: when the chosen backend does not answer, `lane start` refuses with the reason instead of
-  falling back, so one slow probe cannot put a headless lane into an Orca run. A lane keeps the backend
-  recorded on its `lane.started` event for its whole life.
+  unknown role, which starts no lane and pulls nothing, so it never needs Orca. A lane's doctor checks only
+  that lane: Orca registrations and other lanes' worktrees are the coordinator's, and a lane retired or with
+  no launch record here fails its `role` line with the write gate's refusal and needs no Orca (#89).
+  Reachability never changes the choice: when the chosen backend does not answer, `lane start` refuses with
+  the reason instead of falling back, so one slow probe cannot put a headless lane into an Orca run. A lane
+  keeps the backend recorded on its `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
@@ -859,16 +862,17 @@ demand"*. So:
   file, and none of the machine's template, attributes or ignore file, so no setting of the user's changes
   what they make or decide there. The coordinator still never works in it as code: it reads and writes the
   project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
-- **Orca projects on demand.** `steward init`, and `steward doctor` when it finds it missing, register the
-  root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and never touch another
-  Orca repo or project.
+- **Orca projects on demand.** `steward init`, and the coordinator's `steward doctor` when it finds it
+  missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and
+  never touch another Orca repo or project.
 - Each code repo under `src/<repo>` is registered as **its own Orca repo**, under which its lane worktrees
   show: steward makes each with `git worktree add` under `<root>/local/worktrees/`, and `worker-start
   --worktree path:<p>` dispatches the agent into it (§2). Steward registers the clone (`orca-ide repo add
-  --path`) whenever Orca lacks it, on `steward init`, `steward doctor` and `lane start`, and sets a clone it
-  adds to show worktrees Orca did not make (`orca-ide repo set --external-worktree-visibility show`, as Orca
-  hides them by default). A clone Orca already had keeps the owner's setting: only `steward init`, the
-  owner's setup step, sets it to show, and says so; `steward doctor` warns while it hides them.
+  --path`) whenever Orca lacks it, on `steward init`, the coordinator's `steward doctor` and `lane start`,
+  and sets a clone it adds to show worktrees Orca did not make (`orca-ide repo set
+  --external-worktree-visibility show`, as Orca hides them by default). A clone Orca already had keeps the
+  owner's setting: only `steward init`, the owner's setup step, sets it to show, and says so; `steward
+  doctor` warns while it hides them.
 - The coordinator never works in a git working directory as code, and the project root holds no code.
 
 Steward's own project uses this layout now. FreightClaims moves to it only on the owner's go (the folder
@@ -1497,9 +1501,10 @@ owner's ruling of 2026-10-19.
     to be steward's home"*. Everything steward keeps for a project lives under `<root>/local/` (§2), never
     in the XDG data, state or cache homes, and steward neither reads `XDG_*` for it nor sets them for its
     lanes (a global override leaks into every tool a lane runs). Data under the old homes is not migrated:
-    the cache is rebuilt from the logs and watcher state starts fresh. `steward doctor` reports `local/` and
-    fails on a lane this host launched and has not retired whose worktree is missing. Only what is host-wide
-    or secret by nature (heavy slots and dev-stack locks, §2; the agent key file, §6.5) stays outside the root.
+    the cache is rebuilt from the logs and watcher state starts fresh. `steward doctor` reports `local/`, and
+    the coordinator's fails on a lane this host launched and has not retired whose worktree is missing. Only
+    what is host-wide or secret by nature (heavy slots and dev-stack locks, §2; the agent key file, §6.5)
+    stays outside the root.
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that

@@ -1237,15 +1237,23 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ("retire", "lib", False, f"for i in $(seq 12); do mkdir -p {MODULES}/m$i; done", "m7 and 2 more)"),
         ("retire", "lib", False, "rmdir lib; mkfifo lib", "empty directories (lib)"),
         ("retire", "lib", False, "rmdir lib", "empty directories (lib)"),
-        # each out of the tree to an empty directory, which never clears it
+        # each out of the tree to an empty directory, which never clears it, nor does the one in the tree that
+        # dropping the `//` or `..` would reach
         ("retire", "lib", False, 'rm -r lib; mkdir "$OUT/e"; ln -s "$OUT/e" lib', "empty directories (lib)"),
         ("retire", "a/lib", False, 'rm -r a; mkdir -p "$OUT/e/lib"; ln -s "$OUT/e" a', "directories (a/lib)"),
-        ("retire", "xy/lib", False, FORGED + '"/$OUT/e"; mkdir "$OUT/e"', "empty directories (//"),
-        ("retire", "xy/lib", False, FORGED + "../e; mkdir ../e", "empty directories (../e)"),
+        (
+            "retire",
+            "xy/lib",
+            False,
+            FORGED + '"/$OUT/e"; mkdir -p "$OUT/e" "./$OUT/e"',
+            "empty directories (//",
+        ),
+        ("retire", "xy/lib", False, FORGED + "../e; mkdir ../e e", "empty directories (../e)"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
         ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
         ("retire", TOKEN, True, "true", "withheld"),
+        ("retire", "\udce9" + TOKEN, True, "true", "withheld"),  # its escape's last digit right before them
         (
             "retire",
             "lib",
@@ -1283,6 +1291,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
         "checked out, its path shaped like keys",
+        "checked out, its path not UTF-8 and shaped like keys",
         "unreadable index, its error not UTF-8",
         "worktrees that read their own config",
         "resume, deinit'd with a stash",

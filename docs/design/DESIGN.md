@@ -399,8 +399,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   opening each component in the one before, never by comparing names, which no rule makes agree with every
   filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
   memory linear in it. A refusal's text, which names a lane's paths and what git said of its files, is
-  recorded and printed as it is, or, when it holds a secret-shaped string, as a fixed reason that names the
-  pattern, says steward withheld the text and holds none of it. The
+  recorded and printed as it is, its bytes that are not UTF-8 as backslash escapes, or, when it holds a
+  secret-shaped string, as a fixed reason that names the pattern, says steward withheld the text and holds
+  none of it; the scrub reads the bytes before they are escaped, as an escape's last digit would hide a secret
+  right after it. The
   backend sets `launched` on the launch record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the

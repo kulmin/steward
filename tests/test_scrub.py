@@ -40,8 +40,8 @@ HARMLESS = [
 
 @pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
 def test_secret_shaped_strings_are_refused(secret):
-    with pytest.raises(scrub.SecretError):
-        scrub.check(secret)
+    with pytest.raises(scrub.SecretError):  # after a byte that is not UTF-8, as a path's surrogate escape
+        scrub.check(f"\udce9{secret}")
 
 
 @pytest.mark.parametrize("text", HARMLESS)

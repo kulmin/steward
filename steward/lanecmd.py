@@ -493,13 +493,15 @@ def _hand_over(
 def _recordable(reason: str) -> str:
     """`reason`, which may name a lane's paths and what git said of its files, or, when it holds a
     secret-shaped string, a fixed one that holds nothing of it, so the record lands and shows no secret. None
-    of it is kept: what is left of a text once a secret is cut out can complete another."""
+    of it is kept: what is left of a text once a secret is cut out can complete another. A path's bytes that
+    are not UTF-8 (surrogate escapes) show as backslash escapes, only once the scrub has read them: an
+    escape's last digit, right before a secret, would hide it from the patterns' left guard."""
     if name := scrub.found(reason):
         return (
             f"steward withheld the reason, which holds a secret-shaped string ({name}); inspect the "
             "worktree, keep what you need, remove the worktree yourself, then retire the lane"
         )
-    return reason
+    return reason.encode(errors="surrogateescape").decode(errors="backslashreplace")
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -779,10 +781,10 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     filesystem reaches one component at a time, each opened in the one before, none of them a symlink, which
     is never followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds
     nothing. Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the
-    bytes they are, UTF-8 or not (surrogate escapes), and the refusal names them readably (backslash escapes),
-    at most ten of a kind. A held gitlink path goes to the owner, who removes the tree; only `modules` gets a
-    step, its command naming only the launch record's path, never a lane's, and the lane's own retire or
-    resume then checks and removes the rest, through its backend. Each component costs one call, so nothing
+    bytes they are, UTF-8 or not (surrogate escapes), and so does the refusal, at most ten of a kind, which
+    `_recordable` shows readably. A held gitlink path goes to the owner, who removes the tree; only `modules`
+    gets a step, its command naming only the launch record's path, never a lane's, and the lane's own retire
+    or resume then checks and removes the rest, through its backend. Each component costs one call, so nothing
     a lane writes costs more than time and memory linear in it."""
     by_hand = (
         "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
@@ -828,7 +830,7 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
         trouble = f"which cannot be read ({error.strerror})"
 
     def shown(paths: set[str]) -> str:
-        names = sorted(os.fsencode(path).decode(errors="backslashreplace") for path in paths)
+        names = sorted(paths)
         return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
 
     found = [f"gitlink paths that are not readable, empty directories ({shown(held)})"] if held else []

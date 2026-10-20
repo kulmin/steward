@@ -104,7 +104,7 @@ class Lab:
         return result.stdout.strip()
 
     def events(self, lane=None):
-        connection = cache.refresh(self.root, os.environ)
+        connection = cache.refresh(self.root)
         try:
             rows = cache.query(connection, subject=lanes.subject(lane) if lane else None)
             return [{**json.loads(row["line"])} for row in rows]

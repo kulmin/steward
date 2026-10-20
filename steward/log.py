@@ -44,7 +44,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, os.environ, Path.cwd()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
         since = parse_since(args.since, clock.now(os.environ), zone) if args.since else None
-        connection = cache.refresh(root, os.environ)
+        connection = cache.refresh(root)
     except UsageError as error:
         print(f"steward log: {error}", file=sys.stderr)
         return 2
@@ -122,7 +122,7 @@ def configure_note(parser: argparse.ArgumentParser) -> None:
 def run_note(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
-        lane = environment.role(os.environ, Path.cwd(), root, lanes.records(root, os.environ))[1]
+        lane = environment.role(os.environ, Path.cwd(), root, lanes.records(root))[1]
         event = events.append(
             root,
             "note",

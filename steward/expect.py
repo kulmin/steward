@@ -83,8 +83,8 @@ def _duration(text: str) -> int:
 def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     now = clock.now(environ)
     ident = "exp_" + events.ulid(clock.millis(now))
-    lane = lanes.resolve(root, args.lane, environ, owner=False) if args.lane else None  # only for MET
-    if lane and lanes.read(root, lane, environ) is None:
+    lane = lanes.resolve(root, args.lane, owner=False) if args.lane else None  # only for MET
+    if lane and lanes.read(root, lane) is None:
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:
         path = _check_path(root, ident)
@@ -106,7 +106,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     with watch.locked(_lock_path(root)):  # never between the watcher's look and its MET or OVERDUE
-        state = _state(root, environ, args.id)
+        state = _state(root, args.id)
         if state is None:
             raise Refused(f"no expectation {args.id}")
         if state != "closed":
@@ -118,7 +118,7 @@ def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
     """Close the open and overdue expectations of a lane `lane retire` or a `lane start --resume` stopped, so
     none is OVERDUE later."""
     with watch.locked(_lock_path(root)):
-        connection = cache.refresh(root, environ)
+        connection = cache.refresh(root)
         try:
             rows = connection.execute(
                 "SELECT id FROM expectations WHERE lane = ? AND state IN ('open', 'overdue')", (lane,)
@@ -134,8 +134,8 @@ def _close(root: Path, environ: Mapping[str, str], ident: str, reason: str) -> N
     events.append(root, "expect.closed", actor="root", subject=f"expect:{ident}", data=data, environ=environ)
 
 
-def _state(root: Path, environ: Mapping[str, str], ident: str) -> str | None:
-    connection = cache.refresh(root, environ)
+def _state(root: Path, ident: str) -> str | None:
+    connection = cache.refresh(root)
     try:
         row = connection.execute("SELECT state FROM expectations WHERE id = ?", (ident,)).fetchone()
     finally:
@@ -149,7 +149,7 @@ def _lock_path(root: Path) -> Path:
 
 def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     zone = zoneinfo.ZoneInfo(config.load(root).timezone)
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         rows = connection.execute(
             "SELECT * FROM expectations WHERE state IN ('open', 'overdue') ORDER BY due_at, id"
@@ -169,7 +169,7 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
     """MET for an open or overdue expectation whose lane reported done or whose check passes, else OVERDUE
     once for an open one past its due time."""
     now = clock.iso(clock.now(environ))
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         rows = connection.execute(
             "SELECT * FROM expectations WHERE state IN ('open', 'overdue') ORDER BY created_at, id"
@@ -188,7 +188,7 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             met = "its check passed"
         # Decided on the state as it is now, under the lock `expect close` takes: a check may run a minute.
         with watch.locked(_lock_path(root)):
-            state = _state(root, environ, row["id"])
+            state = _state(root, row["id"])
             if met and state in ("open", "overdue"):
                 _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
             elif not met and state == "open" and row["due_at"] and row["due_at"] <= now:

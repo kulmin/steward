@@ -58,7 +58,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         if args.ack:
-            connection = cache.refresh(root, environ)
+            connection = cache.refresh(root)
             try:
                 known = {data["id"] for data, _ in _deliveries(root, connection, pending=False)}
             finally:
@@ -71,10 +71,10 @@ def run(args: argparse.Namespace) -> int:
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would
         # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
-        unpulled, _ = deliver(root, environ, actor="root", pull=not watch.running(root, environ, "inbox"))
+        unpulled, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
             print(log.shown(f"steward inbox {args.action}: Orca's Run {orca_run}: {why}"), file=sys.stderr)
-        connection = cache.refresh(root, environ)
+        connection = cache.refresh(root)
         try:
             pending = _deliveries(root, connection, pending=True)
         finally:
@@ -116,7 +116,7 @@ def deliver(
             if alone:
                 unpulled, answered = _pull(root, environ, interval)
     with watch.locked(directory / "inbox.deliver.lock"):
-        fresh = _fresh(root, environ)
+        fresh = _fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
             ident = "d_" + events.ulid(clock.millis(clock.now(environ)))
@@ -136,7 +136,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     record several Runs once the coordinator moved terminals and got a new Run. With no live Orca lane there
     is nothing to pull, as a plain lane's reports are events already. Returns, by Run with live lanes, why it
     is not pulled (Orca's refusal, or the Run this terminal coordinates), and whether Orca answered."""
-    runs = lanes.orca_runs(lanes.records(root, environ))
+    runs = lanes.orca_runs(lanes.records(root))
     if not runs:
         return {}, True
     unpulled: dict[str, str] = {}
@@ -146,7 +146,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
         mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ)
         unpulled = {run: f"this terminal coordinates {mine or 'no Run'}" for run in runs if run != mine}
         if mine in runs:
-            OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root, environ)))
+            OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)))
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(f"steward: the Orca inbox: {error}", file=sys.stderr, flush=True)
         answered = False
@@ -158,9 +158,9 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     }, answered
 
 
-def _fresh(root: Path, environ: Mapping[str, str]) -> list[sqlite3.Row]:
+def _fresh(root: Path) -> list[sqlite3.Row]:
     """The entries no delivery holds, in log order."""
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         held = {key for data, _ in _deliveries(root, connection, pending=False) for key in data["entries"]}
         return [row for row in _entries(connection) if row["id"] not in held]
@@ -241,7 +241,7 @@ def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
     """Phase 1 has no lease (DESIGN §2): one inbox watcher per project, so none while the log shows one on
     another host that never stopped. This host's is the watcher lock."""
     host = events.host_id(environ)
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         rows = connection.execute(
             "SELECT host, kind, ts FROM events WHERE actor = 'monitor:inbox' AND host != ?"

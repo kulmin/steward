@@ -13,7 +13,7 @@ import os
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 
 from steward import events
@@ -62,7 +62,7 @@ def monitors_dir(root: Path) -> Path:
     return root / "local" / "monitors"
 
 
-def refresh(root: Path, environ: Mapping[str, str], *, rebuild: bool = False) -> sqlite3.Connection:
+def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
@@ -283,7 +283,7 @@ def run(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
-        connection = refresh(root, os.environ, rebuild=True)
+        connection = refresh(root, rebuild=True)
     except (ProjectError, OSError, sqlite3.Error) as error:
         print(f"steward cache {args.action}: {error}", file=sys.stderr)
         return 1

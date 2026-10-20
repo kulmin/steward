@@ -35,7 +35,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
-        connection = cache.refresh(root, environ)
+        connection = cache.refresh(root)
         try:
             found = sections(root, connection, zone, environ)
         finally:
@@ -86,7 +86,7 @@ def sections(
     started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
     unfinished = [
         f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"
-        for lane, record in lanes.records(root, environ).items()
+        for lane, record in lanes.records(root).items()
         if lane not in started and not record.get("retired")
     ]
     found = {
@@ -162,7 +162,7 @@ def run_unpin(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        connection = cache.refresh(root, environ)
+        connection = cache.refresh(root)
         try:
             known = connection.execute("SELECT 1 FROM pins WHERE id = ?", (args.id,)).fetchone()
         finally:

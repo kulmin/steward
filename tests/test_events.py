@@ -98,7 +98,7 @@ def test_long_text_moves_to_a_blob_so_the_line_stays_short(project):
 
 
 def test_a_lane_notes_as_itself(project):
-    lanes.write_record(project, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
+    lanes.write_record(project, "lane_01X", {"backend": "plain", "kind": "author"})
     assert (
         steward("note", "lane says", "--project", str(project), env={"STEWARD_LANE": "lane_01X"}).returncode
         == 0
@@ -126,9 +126,7 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
     worktree = project / "local" / "worktrees" / "lane_01W"  # as `lane start` records it, through local/
     (worktree / "src").mkdir(parents=True)
     (project / "src").mkdir(exist_ok=True)
-    lanes.write_record(
-        project, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
-    )
+    lanes.write_record(project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)})
     cwd = {
         "root": project,
         "src": project / "src",
@@ -151,7 +149,7 @@ def test_a_symlink_loop_leaves_the_coordinator_its_role(project, looping):
         worktree.parent.mkdir(parents=True)
         worktree.symlink_to(worktree)
         lanes.write_record(
-            project, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+            project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
         )
     doctor = steward("doctor", "--json", cwd=project)
     assert json.loads(doctor.stdout)["role"] == "coordinator", doctor.stderr

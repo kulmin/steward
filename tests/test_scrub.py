@@ -44,6 +44,14 @@ def test_secret_shaped_strings_are_refused(secret):
         scrub.check(secret)
 
 
+@pytest.mark.parametrize("first", SECRETS.values(), ids=SECRETS.keys())
+def test_a_redacted_text_passes_the_check_whatever_secrets_it_chains(first):
+    # A replacement can drop the guard that kept the next secret from matching (`AKIA…` then `sk-ant-…`), and
+    # a record that must be written (`lane.stopped`) is redacted, then checked.
+    for second in SECRETS.values():
+        scrub.check(scrub.redact(first + second))
+
+
 @pytest.mark.parametrize("text", HARMLESS)
 def test_ordinary_text_passes(text):
     scrub.check(text)

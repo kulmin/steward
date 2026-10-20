@@ -95,9 +95,9 @@ def fake_bin(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def project(tmp_path):
-    """A freshly initialised project root."""
-    root = tmp_path / "project"
+def project(request, tmp_path):
+    """A freshly initialised project root, `project` or the name a test passes (`indirect`)."""
+    root = tmp_path / getattr(request, "param", "project")
     assert steward("init", str(root)).returncode == 0
     return root
 

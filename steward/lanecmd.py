@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from steward import (
     blobs,
@@ -479,13 +479,12 @@ def _hand_over(
                 raise Refused(f"lane {lane}'s worktree is at {head}, not at the tip of its branch {branch}")
             dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
         except Refused as error:  # whose text, a lane's paths or what git said of its files, may hold a token
-            refusal = scrub.redact(str(error))
-            reason += f", which refused: {refusal}"
-            raise Refused(refusal) from None
+            reason += f", which refused: {error}"
+            raise Refused(scrub.redact(str(error))) from None
         else:
             reason += f": its worktree is detached at {tip}, and its branch {branch} handed over"
-        finally:  # whatever follows the stop, as `lane retire` records a lane it stopped
-            data = {"reason": reason, "worktree": str(worktree)}
+        finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
+            data = {"reason": scrub.redact(reason), "worktree": str(worktree)}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
@@ -763,49 +762,80 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
 def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
     the config and hooks a lane wrote in its git directory, and those go with the tree. Held is a gitlink path
-    holding anything (a checked-out submodule, or files written there) and a git directory in the tree's
-    `modules` (a deinit'd submodule's too), read as the index's paths and directory listings, never as git
-    config or options; one that cannot be read counts as held, and so does a gitlink path that leads out of
-    the tree (absolute, through `..` or a symlink), never probed. Paths stay the bytes they are, UTF-8 or not
-    (surrogate escapes), and the refusal names them readably (backslash escapes), at most ten of a kind. Its
-    command names only the launch record's paths, never a lane's, so the owner may paste it once they kept
-    what they need; the lane's own retire or resume then checks and removes the rest, through its backend."""
-    listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
-    listed = listed.split("\0")
-    filled, astray, modules, unreadable = set(), set(), gitdir / "modules", None
-    real = os.path.realpath(worktree)
-    for info, _, path in (entry.partition("\t") for entry in listed):
-        if not info.startswith("160000 "):
-            continue
-        if os.path.realpath(worktree / path) != f"{real}/{path}":
-            astray.add(path)
-        elif os.path.lexists(worktree / path):
-            try:
-                if any((worktree / path).iterdir()):
-                    filled.add(path)
-            except OSError:  # not a directory, or unreadable
-                filled.add(path)
+    holding anything (a checked-out submodule, or files written there) and anything in the tree's `modules`
+    (a deinit'd submodule's git directory too), read as the index's paths and directory listings, never as
+    git config or options. Nothing outside the tree is looked up: a gitlink path that leads out of it
+    (absolute or through `..`, as written) is held unread, and so is one through a symlink, which is never
+    followed. What cannot be read counts as held. Paths stay the bytes they are, UTF-8 or not (surrogate
+    escapes), and the refusal names them readably (backslash escapes), at most ten of a kind. Each kind found
+    gets its step, whose command names only the launch record's paths, never a lane's; the lane's own retire
+    or resume then checks and removes the rest, through its backend. What no step clears, an index git cannot
+    read or a gitlink steward never follows, the refusal says so and leaves the tree to the owner."""
+    filled, unread, astray, named, modules, found = set(), set(), set(), set(), gitdir / "modules", []
     try:
-        named = set(os.listdir(modules))  # git directories, by submodule name
+        listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
+    except Refused as error:
+        listed, found = "", [f"an index git cannot read ({error})"]
+
+    def held(path: str) -> set[str] | None:
+        """Where a gitlink path is held, if it is, read one component at a time inside the tree."""
+        parts = PurePosixPath(path).parts
+        if not parts or parts[0] == "/" or ".." in parts:
+            return astray
+        here = worktree
+        try:
+            for part in parts:
+                here = here / part
+                mode = os.lstat(here).st_mode
+                if stat.S_ISLNK(mode):
+                    return astray
+            return filled if not stat.S_ISDIR(mode) or os.listdir(here) else None
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            return unread
+
+    for info, _, path in (entry.partition("\t") for entry in listed.split("\0")):
+        if info.startswith("160000 ") and (kind := held(path)) is not None:
+            kind.add(path)
+    trouble = None
+    try:
+        if stat.S_ISDIR(os.lstat(modules).st_mode):  # a link there is never followed, only removed
+            named = set(os.listdir(modules))  # git directories, by submodule name
+        else:
+            trouble = "which is not a directory"
     except FileNotFoundError:
-        named = set()
+        pass
     except OSError as error:
-        named, unreadable = set(), error
+        trouble = f"which cannot be read ({error.strerror})"
 
     def shown(paths: set[str]) -> str:
         names = sorted(os.fsencode(path).decode(errors="backslashreplace") for path in paths)
         return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
 
-    found = [f"submodule directories that hold files ({shown(filled)})"] if filled else []
-    found += [f"gitlinks that lead out of it ({shown(astray)})"] if astray else []
+    found += [f"gitlinks that lead out of it or through a symlink ({shown(astray)})"] if astray else []
+    by_hand = bool(found)  # an index git cannot read, or a gitlink steward never follows
+    found += [f"submodule directories that hold files ({shown(filled)})"] if filled else []
+    found += [f"submodule paths that cannot be read ({shown(unread)})"] if unread else []
     found += [f"submodules' git directories in {modules} ({shown(named)})"] if named else []
-    found += [f"{modules}, which cannot be read ({unreadable.strerror})"] if unreadable else []
-    if found:
-        raise Refused(
-            f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}, and steward does not check "
-            f"submodules; inspect them and keep what you need, then empty the submodule directories, run "
-            f"`rm -rf -- {shlex.quote(str(modules))}`, and retire or resume the lane again"
-        )
+    found += [f"{modules}, {trouble}"] if trouble else []
+    if not found:
+        return
+    quoted = shlex.quote(str(modules))
+    clear = f"`find {quoted} -type d -exec chmod u+rwx {{}} ';' && rm -rf -- {quoted}`"  # what it holds too
+    do = ["make the submodule paths readable"] if unread else []
+    do += ["empty the submodule directories"] if filled or unread else []
+    do += [f"run {clear}"] if named or trouble else []
+    steps = (
+        "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
+        "the lane"
+        if by_hand
+        else f"inspect them and keep what you need, then {', '.join(do)}, and retire or resume the lane again"
+    )
+    raise Refused(
+        f"lane {lane}'s worktree {worktree} holds {'; '.join(found)}, and steward does not check "
+        f"submodules; {steps}"
+    )
 
 
 def _as_left(launch: dict) -> str | None:

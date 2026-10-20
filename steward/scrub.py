@@ -42,8 +42,13 @@ def check(content: bytes | str) -> None:
 
 def redact(text: str) -> str:
     """`text` with each secret-shaped string replaced by its pattern's name, for a record that must be written
-    whatever a lane put in it."""
-    data = text.encode()
-    for name, pattern in PATTERNS:
-        data = pattern.sub(f"[{name}]".encode(), data)
+    whatever a lane put in it. Again until no pattern matches, so `check` passes it: a replacement can drop
+    the guard that kept the next string from matching (`AKIA…sk-ant-…`). Each name is shorter than anything
+    its pattern matches, so this ends."""
+    data, found = text.encode(), True
+    while found:
+        found = False
+        for name, pattern in PATTERNS:
+            data, count = pattern.subn(f"[{name}]".encode(), data)
+            found = found or count > 0
     return data.decode()

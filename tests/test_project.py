@@ -63,7 +63,7 @@ def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
     """A registered project moved under such a path, its registered root left as a link to it, as only a link
     brings one into projects.toml. Each source refuses it in one inert line."""
     registered = make_project(tmp_path / "project", slug="o/app")
-    moved = registered.rename(tmp_path / "project\n\x1b[31m\udcff")
+    moved = registered.rename(tmp_path / "project\n\x1b[31m\u202e\udcff")
     registered.symlink_to(moved)
     environ = (
         {**os.environ, "STEWARD_PROJECT": str(registered)} if source == "STEWARD_PROJECT" else os.environ
@@ -72,7 +72,8 @@ def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
     with pytest.raises(ProjectError) as refused:
         resolve(str(registered) if source == "--project" else None, environ, cwd)
     assert (
-        str(refused.value) == f"{tmp_path}/project\\n\\x1b[31m\\xff is not UTF-8, as a project root must be"
+        str(refused.value)
+        == f"{tmp_path}/project\\n\\x1b[31m\\u202e\\xff is not UTF-8, as a project root must be"
     )
 
 

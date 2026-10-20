@@ -28,14 +28,18 @@ def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, f
     assert report["role"] == "coordinator"
     assert report["backend"] == {
         "chosen": "plain",
-        "reason": "dispatch.backend = auto, not in an Orca terminal",
+        "reason": "dispatch.backend = auto, not in an Orca terminal: "
+        "ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY are not set",
     }
 
 
 def test_doctor_fails_with_exit_1_when_no_project_resolves(tmp_path):
-    result = steward("doctor", cwd=tmp_path)
+    # Without a project, ORCA_* name no place doctor can compare them with, so they make no Orca terminal.
+    result = steward("doctor", cwd=tmp_path, env=in_orca(tmp_path))
     assert result.returncode == 1
-    assert any(line.startswith("FAIL  project") for line in result.stdout.splitlines())
+    lines = result.stdout.splitlines()
+    assert any(line.startswith("FAIL  project") for line in lines)
+    assert any(line.startswith("OK    orca.in_terminal  no (no project") for line in lines), lines
 
 
 @pytest.mark.parametrize(
@@ -94,7 +98,7 @@ def test_role(project, environ, where, role):
     line = next(check for check in report["checks"] if check["name"] == "role")
     assert (report["role"], line["detail"]) == (
         role,
-        f"{role} ({environment.role(environ, cwd, project)[2]})",
+        f"{role} ({environment.role(environ, cwd, project, lanes.records(project, os.environ))[2]})",
     )
 
 
@@ -254,25 +258,35 @@ def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(
         ({}, None),
         ({"TMUX": "/tmp/tmux-1/default,1,0"}, "ORCA_* inherited through tmux ($TMUX is set); "),
         ({"STY": "1.pts-0.host"}, "ORCA_* inherited through screen ($STY is set); "),
+        ({"ZELLIJ": "0"}, "ORCA_* inherited through zellij ($ZELLIJ is set); "),
         ({"ORCA_WORKTREE_ID": "repo_other::/elsewhere"}, "ORCA_* are not for {root}; "),
+        ({"ORCA_WORKTREE_ID": "repo_root::{link}"}, None),
     ],
-    ids=["at-the-root", "tmux", "screen", "another-worktree"],
+    ids=["at-the-root", "tmux", "screen", "zellij", "another-worktree", "through-a-symlink"],
 )
 def test_orca_variables_count_only_outside_a_multiplexer_and_at_the_project(
-    project, fake_bin, variables, reason
+    project, fake_bin, tmp_path, variables, reason
 ):
-    # A tmux or screen server started from an Orca terminal hands its ORCA_* to every later session (#50).
+    # A multiplexer's server started from an Orca terminal hands its ORCA_* to every later session (#50). Orca
+    # may know the root by a symlink to it. The backend's reason says why `auto` chose as it did (#57).
     write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
+    (tmp_path / "link").symlink_to(project)
+    variables = {name: value.format(link=tmp_path / "link") for name, value in variables.items()}
     environ = {**os.environ, **in_orca(project), **variables}
     report = doctor.diagnose(str(project), environ, project)
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.in_terminal"]
     path = environ["ORCA_WORKTREE_ID"].partition("::")[2]
     if reason is None:
-        assert checked["detail"] == f"yes (term_1 at {project})"
+        why = f"term_1 at {path}"
+        assert checked["detail"] == f"yes ({why})"
     else:
-        assert checked["detail"] == f"no ({reason.format(root=project)}they name term_1 at {path})"
+        why = f"{reason.format(root=project)}they name term_1 at {path}"
+        assert checked["detail"] == f"no ({why})"
     assert report["orca"]["in_terminal"] is (reason is None)
-    assert report["backend"]["chosen"] == ("plain" if reason else "orca")
+    assert report["backend"] == {
+        "chosen": "plain" if reason else "orca",
+        "reason": f"dispatch.backend = auto, {'not in' if reason else 'in'} an Orca terminal: {why}",
+    }
 
 
 @pytest.mark.parametrize(

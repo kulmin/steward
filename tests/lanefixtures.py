@@ -74,6 +74,7 @@ class Lab:
         self.calls = tmp_path / "calls"
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
+        self.tmux_socket = tmp_path / f"tmux-{os.getuid()}" / "default"  # `isolated_env`'s TMUX_TMPDIR
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(
@@ -178,7 +179,7 @@ def stop(lab):
         with contextlib.suppress(ProcessLookupError):
             os.killpg(worker["pid"], signal.SIGKILL)
     if HAS_TMUX:
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        subprocess.run(["tmux", "-S", str(lab.tmux_socket), "kill-server"], capture_output=True)
 
 
 def plain_lab(project, tmp_path, fake_bin, monkeypatch):

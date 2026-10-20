@@ -20,12 +20,18 @@ def lab(project, tmp_path, fake_bin, monkeypatch):
 
 
 def use_tmux(monkeypatch, lab, server_env=None):
-    """Lanes go through tmux; the server starts first, with `server_env` in its global environment."""
+    """Lanes go through tmux; the test's own server starts first, with `server_env` in its global environment.
+    A tmux run as steward runs it reaches that server, never the owner's default one."""
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
     monkeypatch.delenv("STEWARD_TMUX")
     env = {**os.environ, **(server_env or {})}
-    subprocess.run(["tmux", "new-session", "-d", "-s", "keepalive"], check=True, env=env)
+    lab.tmux_socket.parent.mkdir(mode=0o700)
+    subprocess.run(
+        ["tmux", "-S", lab.tmux_socket, "new-session", "-d", "-s", "keepalive"], env=env, check=True
+    )
+    socket = subprocess.run(["tmux", "display", "-p", "#{socket_path}"], capture_output=True, text=True)
+    assert socket.stdout.strip() == str(lab.tmux_socket), socket.stderr
 
 
 @pytest.mark.parametrize("launch", ["background", "tmux"])

@@ -1188,7 +1188,11 @@ MODULES = '"$(git rev-parse --git-dir)/modules"'
 TOKEN = "ghp_" + "a" * 36  # shaped like a GitHub token, which the event log refuses
 # A hand-written index, its gitlink xy/lib named as git never writes one
 FORGED = """python3 -c 'import hashlib, sys
-index = open(sys.argv[1], "rb").read()[:-20].replace(b"xy/lib\\0", sys.argv[2].encode() + b"\\0")
+index, name = open(sys.argv[1], "rb").read()[:-20], sys.argv[2].encode()
+at = index.index(b"xy/lib\\0")  # its entry: 62 bytes, the name (its length in the flags), 1 to 8 NULs
+flags = int.from_bytes(index[at - 2 : at]) & 0xF000 | len(name)
+entry = index[at - 62 : at - 2] + flags.to_bytes(2) + name + bytes(8 - (62 + len(name)) % 8)
+index = index[: at - 62] + entry + index[at + 10 :]
 open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
 
 
@@ -1196,7 +1200,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
 @pytest.mark.parametrize(
     ("stop", "path", "checkout", "work", "named"),
     [
-        ("retire", "lib", True, "echo edit > lib/lib.txt", "hold files (lib)"),
+        ("retire", "lib", True, "echo edit > lib/lib.txt", "empty directories (lib)"),
         (
             "retire",
             "lib",
@@ -1204,7 +1208,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
             "/modules (lib)",
         ),
-        ("retire", "lib", False, "echo edit > lib/notes.txt", "hold files (lib)"),
+        ("retire", "lib", False, "echo edit > lib/notes.txt", "empty directories (lib)"),
         (
             "retire",
             "lib",
@@ -1224,13 +1228,16 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         # unreadable, never counted as absent; as root, read as holding files
         ("retire", "a/lib", False, "echo edit > a/lib/notes.txt; chmod 000 a", "(a/lib)"),
         ("retire", "lib", False, f"for i in $(seq 12); do mkdir -p {MODULES}/m$i; done", "m7 and 2 more)"),
+        ("retire", "lib", False, "rmdir lib; mkfifo lib", "empty directories (lib)"),
         ("retire", "lib", False, 'rm -r lib; ln -s "$OUT" lib', "through a symlink (lib)"),
+        ("retire", "a/lib", False, 'rm -r a; ln -s "$OUT" a', "through a symlink (a/lib)"),
         ("retire", "xy/lib", False, FORGED + "/z/lib", "through a symlink (/z/lib)"),
+        ("retire", "xy/lib", False, FORGED + '"/$OUT/lib"', "through a symlink (//"),
         ("retire", "xy/lib", False, FORGED + "../lib", "through a symlink (../lib)"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
-        ("retire", "l\udce9b", True, "true", "hold files (l\\xe9b)"),
-        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "hold files (l\\xe9b)"),
-        ("retire", TOKEN, True, "true", "hold files ([GitHub token])"),
+        ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
+        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
+        ("retire", TOKEN, True, "true", "empty directories ([GitHub token])"),
         (
             "retire",
             "lib",
@@ -1241,6 +1248,7 @@ index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
 open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """,
             "index uses �abc extension",
         ),
+        ("retire", "lib", False, "git config extensions.worktreeConfig true", "cannot list lane"),
         (
             "resume",
             "lib",
@@ -1248,7 +1256,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
             "/modules (lib)",
         ),
-        ("resume", TOKEN, True, "true", "hold files ([GitHub token])"),
+        ("resume", TOKEN, True, "true", "empty directories ([GitHub token])"),
     ],
     ids=[
         "checked out",
@@ -1258,13 +1266,17 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "unreadable git directories",
         "under an unreadable directory",
         "more than ten",
+        "a pipe for a gitlink",
         "a gitlink through a symlink out of the tree",
+        "a gitlink under a symlink out of the tree",
         "a gitlink absolute in a hand-written index",
+        "a gitlink under // in a hand-written index",
         "a gitlink through .. in a hand-written index",
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
         "checked out, its path shaped like a token",
         "unreadable index, its error not UTF-8",
+        "worktrees that read their own config",
         "resume, deinit'd with a stash",
         "resume, its path shaped like a token",
     ],
@@ -1289,27 +1301,32 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
     worktree = worktree_of(lab, lane)
-    outside.mkdir()
-    (outside / "f").write_text("not the lane's\n")
+    (outside / "lib").mkdir(parents=True)
+    (outside / "lib" / "f").write_text("not the lane's\n")
     env = {**os.environ, "SUB": path, "OUT": str(outside)}
-    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env=env)
-    resume = ("--kind", "author", "--pr", "7", "--resume", lane)
-    kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and named in kept.stderr and "lane.stopped" in lab.kinds(lane), kept.stderr
-    assert os.path.isdir(worktree) and TOKEN not in kept.stderr + json.dumps(lab.events(lane))
-    if "remove the worktree yourself" in kept.stderr:  # no step clears it
-        shutil.rmtree(worktree)
-    else:  # the owner kept what they need: they run its command, from the project root, then empty the paths
-        command = kept.stderr.partition("`")[2].partition("`")[0]
-        if command:
-            subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
-        empty = """find . -type d -exec chmod u+rwx {} ';'; find "$SUB/" -mindepth 1 -delete"""
-        subprocess.run(["sh", "-ec", empty], cwd=worktree, check=True, env=env)
-        if stop == "resume":
-            lab.set_behaviour("exec sleep 60")
-            lab.started(*resume)
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0 and (outside / "f").exists(), retired.stderr
+    try:
+        subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env=env)
+        resume = ("--kind", "author", "--pr", "7", "--resume", lane)
+        kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and named in kept.stderr, kept.stderr
+        assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
+        assert TOKEN not in kept.stderr + json.dumps(lab.events(lane))
+        if "remove the worktree yourself" in kept.stderr:  # no step clears it
+            shutil.rmtree(worktree)
+        else:  # the owner kept what they need, then takes each step: the command from the project root
+            command = kept.stderr.partition("`")[2].partition("`")[0]
+            if command:
+                subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+            if "a readable, empty directory" in kept.stderr:
+                empty = """find . -type d -exec chmod u+rwx {} ';'; rm -rf -- "$SUB"; mkdir -- "$SUB" """
+                subprocess.run(["sh", "-ec", empty], cwd=worktree, check=True, env=env)
+            if stop == "resume":
+                lab.set_behaviour("exec sleep 60")
+                lab.started(*resume)
+        retired = steward("lane", "retire", lane, cwd=lab.root)
+        assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
+    finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
+        subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):

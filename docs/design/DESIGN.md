@@ -384,19 +384,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   since is checked, by the one rule every tree has: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused before
-  either, matching or not, since steward never checks inside one (below): a gitlink path holding anything (a
-  checked-out submodule, or files written there), a gitlink path that leads out of the tree (absolute or
-  through `..`, as written, or through a symlink, which steward never follows), or anything in the tree's
-  `modules` (a deinit'd submodule's git directory too), which go with the tree; what steward cannot read
-  counts as held. Nothing forces past those checks: the only way to remove a tree that holds work is the
+  either, matching or not, since steward never checks inside one (below): a gitlink path that is anything
+  but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
+  file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through
+  `..`, as written, or through a symlink at any component, which steward never follows), or anything in the
+  tree's `modules` (a deinit'd submodule's git directory too), which go with the tree; what steward cannot
+  read counts as held. Nothing forces past those checks: the only way to remove a tree that holds work is the
   owner's own, to commit and push that work or discard it, then retire the lane, as the refusal says; for one
-  with submodules, to inspect them, keep what they need, and take the refusal's step for each kind it found
-  (empty the submodule directories; make them readable first; run its `find … chmod u+rwx` and `rm -rf` of
+  with submodules, to inspect them, keep what they need, and take the refusal's step for each place (make
+  each gitlink path a readable, empty directory; run its `find … chmod u+rwx` and `rm -rf` of
   `<gitdir>/modules`, which name only the launch record's path), then retire or resume the lane, whose own
-  checks and backend remove the tree. An index git cannot read, or a gitlink steward never follows, no step
-  clears: the refusal says so, and the owner removes the tree before retiring the lane. A refusal's text,
-  which names a lane's paths and what git said of its files, is recorded with each secret-shaped string
-  replaced by its pattern's name, until none is left. The backend sets
+  checks and backend remove the tree. An index steward cannot list, whatever refused, or a gitlink that leads
+  out of the tree, no step clears: the refusal names the cause and says so, and the owner removes the tree
+  before retiring the lane. A refusal's text, which names a lane's paths and what git said of its files, is
+  recorded with each secret-shaped string replaced by its pattern's name, until none is left. The backend sets
   `launched` on the launch record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the

@@ -591,6 +591,21 @@ def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project
     assert (local / "cache" / "steward.db").is_file()
 
 
+def test_a_watcher_that_waits_for_a_lane_lock_and_gets_it_prints_nothing(plain, watching):
+    # A lane command or a start holds the lane's lock for a moment; the watcher, read by a Monitor that wakes
+    # the coordinator on every line, waits for it without a word (#100).
+    lab = plain
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    watcher = watching("lanes", lab.root)
+    assert watcher.line().startswith("START lanes ")
+    with lanes.locked(lab.root, lane):
+        time.sleep(1)  # several ticks' worth: the next tick waits here
+    watcher.quiet()
+    watcher.stop()
+    assert watcher.rest() == ([], "")
+
+
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):
     lab = plain
     lab.set_behaviour(

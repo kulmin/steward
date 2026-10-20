@@ -758,20 +758,24 @@ def start_in_background(lab, *argv):
 
 def test_a_retire_during_the_setup_waits_for_the_start_and_retires_the_lane_it_launched(lab):
     # The retire neither removes the tree the setup runs in, nor lets the start log the lane back to life or
-    # leave it an expectation that goes OVERDUE, and it says what it waits for.
+    # leave it an expectation that goes OVERDUE; its wait, read by no human, prints nothing (#100).
     lab.configure(setup="sleep 3")
     lab.set_behaviour("exec sleep 60")
     start, lane = start_in_background(lab, sys.executable, "-c", PAUSED_START)
     retire = steward("lane", "retire", lane, cwd=lab.root)
     assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
-    assert retire.returncode == 0 and f"lane {lane} is locked, by its start" in retire.stderr
+    assert retire.returncode == 0 and retire.stderr == ""
     kinds = lab.kinds(lane)
     assert kinds.index("lane.started") < kinds.index("lane.retired") and "lane.refused" not in kinds
     assert lab.status(lane) == "retired" and lane not in steward("now", cwd=lab.root).stdout
     assert steward("expect", "list", cwd=lab.root).stdout == ""
 
 
-def test_a_command_waiting_for_a_start_in_setup_refuses_once_its_bound_passes(lab, monkeypatch, capsys):
+@pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "piped"])
+def test_a_command_waiting_for_a_start_in_setup_refuses_once_its_bound_passes(
+    lab, monkeypatch, capsys, terminal
+):
+    # A human at a terminal is told what the command waits for; a Monitor or a tool call reads one line.
     go = lab.tmp / "go"
     lab.configure(setup=f"for _ in $(seq 100); do [ -e {go} ] && exit 0; sleep 0.1; done")  # 10 s at most
     lab.set_behaviour("exec sleep 60")
@@ -779,11 +783,16 @@ def test_a_command_waiting_for_a_start_in_setup_refuses_once_its_bound_passes(la
     start, lane = start_in_background(lab, *argv)
     monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
     monkeypatch.chdir(lab.root)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
     code = cli.main(["lane", "retire", lane])
     go.touch()
     assert start.wait(timeout=30) == 0 and lab.status(lane) == "starting"  # the start went on
-    waiting, refused = capsys.readouterr().err.splitlines()
-    assert waiting.startswith(f"steward: lane {lane} is locked, by its start") and "up to 0.5 s" in waiting
+    *waiting, refused = capsys.readouterr().err.splitlines()
+    if terminal:
+        (notice,) = waiting
+        assert notice.startswith(f"steward: lane {lane} is locked, by its start") and "up to 0.5 s" in notice
+    else:
+        assert waiting == []
     assert code == 1 and refused.startswith(f"steward lane retire: lane {lane} is still locked after 0.5 s")
 
 
@@ -1379,7 +1388,9 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
 
 def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_record(lab):
     # An older steward's launch record names no git directory and counts as launched. A retire never trusts
-    # the tree's own `.git`, which the lane may redirect, so it refuses, in one line (#79).
+    # the tree's own `.git`, which the lane may redirect, so it refuses, in one line (#79). Its agent runs on:
+    # one that exited has its supervisor take the lane lock for `lane.exited` just as the retire takes it.
+    lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     lanes.update_record(lab.root, lane, gitdir=None)
     worktree = worktree_of(lab, lane)

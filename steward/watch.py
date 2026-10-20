@@ -136,7 +136,12 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(file, monitor)
         data = {"watcher": name, "pid": os.getpid(), "cursor": monitor["last_event"]}
-        events.append(root, "monitor.started", actor=actor, subject=actor, data=data, environ=environ)
+        _attempt(
+            name,
+            lambda: events.append(
+                root, "monitor.started", actor=actor, subject=actor, data=data, environ=environ
+            ),
+        )
         # A stop sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
         # write or a cache transaction, or be taken for a failed tick and swallowed. It also cancels the
         # tick's Orca call, which may wait for minutes (the inbox's pull), so the tick ends at once.
@@ -152,11 +157,11 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not stops:
                 started = time.monotonic()
-                try:
-                    watcher.tick(root, environ, interval)
-                except ERRORS as error:  # the next tick tries again; stderr stays visible
-                    print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
-                _emit(root, watcher, actor, monitor, file)
+                _attempt(
+                    name,
+                    lambda: watcher.tick(root, environ, interval),
+                    lambda: _emit(root, watcher, actor, monitor, file),
+                )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
                 deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
@@ -166,8 +171,32 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # however the watcher ends, so `steward now` never shows a stopped one as running
             data = {"watcher": name, "cursor": monitor["last_event"]}
-            events.append(root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ)
+            _attempt(
+                name,
+                lambda: events.append(
+                    root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ
+                ),
+            )
         return 0
+
+
+def _attempt(name: str, *steps: Callable[[], object]) -> None:
+    """Run the steps of a start, a tick or a stop: a failure is one line on stderr and the watcher runs on,
+    the next tick trying again; one several steps meet (the refresh each runs, failing on the same file) is
+    one line too."""
+    failures: dict[str, None] = {}
+    for step in steps:
+        try:
+            step()
+        except BrokenPipeError:  # the reader is gone: the watcher ends
+            raise
+        except cache.Busy as error:  # the next tick does all this one could not
+            failures[f"skipped a tick: {error}"] = None
+            break
+        except ERRORS as error:
+            failures[str(error)] = None
+    for failure in failures:
+        print(f"steward watch {name}: {failure}", file=sys.stderr, flush=True)
 
 
 def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -> None:
@@ -219,6 +248,8 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             if name not in backends:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
+        except cache.Busy:
+            raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
             print(log.shown(f"steward watch lanes: {lane}: {error!r}"), file=sys.stderr, flush=True)
 

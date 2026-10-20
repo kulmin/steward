@@ -45,11 +45,19 @@ CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at 
 CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
 """
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
+# Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for
+# a moment, waiting on neither the disk nor a reader of its stderr, so a lock held past this is stuck.
+WAIT = 30.0
 INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
 
 # Event kind → the function that projects it into the tables above. Later slices register their kinds; every
 # other kind, including one a newer steward wrote, stays in `events` only.
 PROJECTIONS: dict[str, Callable[[sqlite3.Connection, dict], None]] = {}
+
+
+class Busy(sqlite3.OperationalError):
+    """Another process held a lock on the cache that this one gave up waiting for: past WAIT, or at once where
+    SQLite does not wait (a switch to WAL mode)."""
 
 
 def path(root: Path) -> Path:
@@ -62,28 +70,51 @@ def monitors_dir(root: Path) -> Path:
     return root / "local" / "monitors"
 
 
+def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
+    """The one way into the cache, rows by name: it waits up to WAIT seconds for a lock another holds."""
+    uri = path(root).as_uri() + ("?mode=ro" if readonly else "")
+    connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
 def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
-    """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch."""
+    """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch. Busy
+    when another process holds a lock it needs."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
     from steward import expect, lanes, now  # noqa: F401
+    from steward.log import shown  # which imports this module
 
-    database = path(root)
-    database.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database, isolation_level=None, timeout=30)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("BEGIN IMMEDIATE")
+    path(root).parent.mkdir(parents=True, exist_ok=True)
+    connection, warnings, started = connect(root), [], time.monotonic()
     try:
-        current = connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        if rebuild or not current or not _ingest(connection, root):
-            _reset(connection)
-            _ingest(connection, root)
-        _read_monitors(connection, monitors_dir(root))
-        connection.execute("COMMIT")
-    except BaseException:
-        connection.execute("ROLLBACK")
+        connection.execute("PRAGMA journal_mode=WAL")
+        # A commit then waits for no disk flush with the write lock held: the cache is disposable, and WAL
+        # keeps it whole through a crash, losing at most the last refreshes, which the next one redoes.
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            current = connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            if rebuild or not current or not _ingest(connection, root, warnings):
+                warnings.clear()  # the replay reads every line again, the skipped ones too
+                _reset(connection)
+                _ingest(connection, root, warnings)
+            _read_monitors(connection, monitors_dir(root))
+            connection.execute("COMMIT")
+        except BaseException:
+            # SQLite may have rolled back already (a full disk): the error to report is the first.
+            with contextlib.suppress(sqlite3.Error):
+                connection.execute("ROLLBACK")
+            raise
+        for warning in warnings:  # after the commit: a reader slow to take stderr never holds the write lock
+            print(shown(warning), file=sys.stderr)
+    except BaseException as error:  # a warning that cannot be printed too
         connection.close()
+        # An error CPython raises itself (a column that is not UTF-8) has no SQLite code.
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+            waited = time.monotonic() - started
+            raise Busy(f"the cache was locked by another process; gave up after {waited:.1f} s") from None
         raise
     return connection
 
@@ -131,8 +162,9 @@ def has_search(connection: sqlite3.Connection) -> bool:
     return connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'search'").fetchone() is not None
 
 
-def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
-    """Read the bytes each file gained since the last refresh. False when a rebuild is needed instead."""
+def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[str]) -> bool:
+    """Read the bytes each file gained since the last refresh, adding a warning per line skipped. False when
+    a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
     search = has_search(connection)
     log = events.log_dir(root)
@@ -152,14 +184,10 @@ def _ingest(connection: sqlite3.Connection, root: Path) -> bool:
             if not line.strip():
                 continue
             row = _row(line)
-            if row is None:
-                from steward.log import shown  # which imports this module
-
-                # A host directory is synced, so its name is foreign input.
-                skipped = (
+            if row is None:  # a host directory is synced, so its name is foreign input
+                warnings.append(
                     f"steward: skipped an invalid line in {file}, line {position + 1} after byte {offset}"
                 )
-                print(shown(skipped), file=sys.stderr)
                 continue
             # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
             if connection.execute(INSERT, row).rowcount:

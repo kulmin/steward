@@ -1,11 +1,16 @@
+import contextlib
 import datetime
+import io
 import json
 import os
 import re
+import resource
 import sqlite3
+import subprocess
+import sys
 
 import pytest
-from helpers import steward
+from helpers import CHECKOUT, steward
 
 from steward import cache, clock, events
 from steward.clock import Hlc
@@ -267,3 +272,64 @@ def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, 
     logged = [json.loads(line) for line in result.stdout.splitlines()]
     assert [event["data"]["text"] for event in logged] == ["theirs", "mine"]
     assert "skipped an invalid line" in result.stderr
+
+
+def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project, capsys):
+    vanishing = other_host_file(project)
+    vanishing.write_bytes(foreign_line("01A", "1792097240990-0000"))
+    cached(project)
+    late = events.log_dir(project) / "late-0000"
+    late.mkdir()
+    (late / "2026-10-16.jsonl").write_bytes(b"not an event\n")
+    vanishing.unlink()  # found only once every file is read, so the refresh reads them all again
+    cached(project)
+    assert capsys.readouterr().err.count("skipped an invalid line") == 1
+
+
+def test_a_refresh_that_runs_out_of_disk_reports_that_error(project):
+    # A full disk fails the commit, and SQLite has then rolled back on its own; the file size limit
+    # stands in for the full disk.
+    file = other_host_file(project)
+    file.write_bytes(b"".join(foreign_line(f"01{n:04}", f"{1792097240990 + n}-0000") for n in range(500)))
+    result = subprocess.run(
+        [CHECKOUT / "bin" / "steward", "log"],
+        capture_output=True,
+        text=True,
+        cwd=project,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
+    )
+    assert (result.returncode, result.stderr) == (1, "steward log: disk I/O error\n")
+
+
+def test_a_lock_sqlite_does_not_wait_for_is_reported_with_the_time_actually_waited(project):
+    # A switch to WAL mode that meets a lock fails at once, without SQLite's busy wait: here a cache another
+    # process created, still in rollback mode, and holds.
+    cache.path(project).parent.mkdir(parents=True)  # no command has made it yet
+    with contextlib.closing(sqlite3.connect(cache.path(project), isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(cache.Busy) as caught:
+            cache.refresh(project)
+    said = re.fullmatch(r"the cache was locked by another process; gave up after (.+) s", str(caught.value))
+    assert said and float(said[1]) < cache.WAIT
+
+
+def test_an_error_without_a_sqlite_code_is_reported_as_it_is(project):
+    # CPython raises this one itself, so it carries no SQLite error code; only a foreign writer makes it.
+    cached(project)
+    with contextlib.closing(sqlite3.connect(cache.path(project))) as foreign, foreign:
+        foreign.execute("INSERT INTO files VALUES (CAST(x'ff' AS TEXT), 0, 0)")
+    with pytest.raises(sqlite3.OperationalError, match=r"^Could not decode to UTF-8 column 'path'"):
+        cached(project)
+
+
+def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(project, monkeypatch):
+    other_host_file(project).write_bytes(b"not an event\n")
+    stderr = io.StringIO()
+    stderr.close()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    opened, connect = [], cache.connect
+    monkeypatch.setattr(cache, "connect", lambda root: opened.append(connect(root)) or opened[-1])
+    with pytest.raises(ValueError, match="closed file"):
+        cache.refresh(project)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")

@@ -664,8 +664,13 @@ and never repeats an unchanged state:
   prints that one line again when re-armed, with the same subject; a SIGTERM or SIGINT stops it between
   ticks, so a stop repeats nothing, and ends the tick's Orca call at once, so a stop never waits for the
   inbox's pull.
-- Stderr stays visible, and a tick that fails is retried on the next. Ticks start an interval apart
-  (`--interval`, 10 s), and a tick may wait for a change past its interval (the Orca inbox's pull).
+- Stderr stays visible. A tick that fails, in its own work or in printing its lines, says so in one line and
+  is retried on the next; a failure both meet (an unreadable log file) is one line. Start-up and stop meet a
+  failure of their own event alike, one line, and the watcher still starts or stops; only a start check that
+  cannot read the log refuses (the inbox watcher's, in one line naming the file). A tick waits silently
+  for a cache another process has locked, and past the cache's bound (30 s) prints one line, `skipped a
+  tick`. Ticks start an interval apart (`--interval`, 10 s), and a tick may wait for a change past its
+  interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
@@ -746,9 +751,11 @@ merged. **So the database is never synced.**
   `~/.config/steward/host-id`.
 - **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI
-  call and watcher tick. It is
-  rebuilt from scratch when the schema version changes, when a file shrank or vanished, or when `steward
-  cache rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
+  call and watcher tick, in a write transaction that waits on neither the disk (`synchronous=NORMAL`: the
+  cache is disposable) nor a reader of its warnings. A command or tick that finds it locked waits up to 30 s,
+  and past that says in one line that the cache was locked and how long it waited, which is no time at all
+  where SQLite does not wait (a switch to WAL mode that meets a lock). It is rebuilt from scratch when the
+  schema version changes, when a file shrank or vanished, or when `steward cache rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
   JSONL; phase 1 measured 100,000 events (about 100 days) at under 4 s. The viewer and every query read the cache.
 - **Three kinds of data, treated differently:**
   1. *Authored facts* are logged: lanes, briefs, expectations, gates, findings, reports, receipts,

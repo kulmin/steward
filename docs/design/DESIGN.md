@@ -386,13 +386,26 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   since is checked, by the one rule every tree has: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused before
-  either, matching or not, since steward never checks inside one (below): a gitlink path holding anything (a
-  checked-out submodule, or files written there) or a git directory in the tree's `modules` (a deinit'd
-  submodule's too), which go with the tree. Nothing forces past those checks: the only way to remove a tree
-  that holds work is the owner's own, to commit and push that work or discard it, then retire the lane, as
-  the refusal says; for one with submodules, to inspect it, keep what they need and remove the worktree
-  (`git worktree remove --force <path>`), then retire the lane. The backend sets `launched` on the launch
-  record, under the lane's lock, just
+  either, matching or not, since steward never checks inside one (below): a gitlink path that is anything
+  but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
+  file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through
+  `..`, as written, or through a symlink at any component, which steward never follows), or anything in the
+  tree's `modules` (a deinit'd submodule's git directory too), which go with the tree; what steward cannot
+  read counts as held. Nothing forces past those checks: the only way to remove a tree that holds work is the
+  owner's own, to commit and push that work or discard it, then retire the lane, as the refusal says; for one
+  with submodules, to inspect them and keep what they need. Where only `<gitdir>/modules` holds them, the
+  refusal's step is its `find … chmod u+rwx` and `rm -rf` of it, which name only the launch record's path,
+  then a retire or resume of the lane, whose own checks and backend remove the tree; a held gitlink path, and
+  an index steward cannot list, whatever refused, no step clears: the refusal names the cause and says so,
+  and the owner removes the tree before retiring the lane. Steward goes by what the filesystem reports,
+  opening each component in the one before, never by comparing names, which no rule makes agree with every
+  filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
+  memory linear in it. A refusal's text, which names a lane's paths and what git said of its files, is
+  recorded and printed as it is, its bytes that are not UTF-8 as backslash escapes, or, when it holds a
+  secret-shaped string, as a fixed reason that names the pattern, says steward withheld the text and holds
+  none of it; the scrub reads the bytes before they are escaped, as an escape's last digit would hide a secret
+  right after it, and the text as a terminal prints it, its lines joined, which can complete a key header. The
+  backend sets `launched` on the launch record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
   worktree and names it, for `lane retire` and its checks; with

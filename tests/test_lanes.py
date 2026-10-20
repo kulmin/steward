@@ -8,13 +8,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
+from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, plain, process, scrub, watch
 
 
 @pytest.fixture
@@ -122,6 +123,16 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
     lab.configure(author=["touch-it-move-it", "absent"])
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "absent" in result.stderr
+    assert lab.events() == []
+    assert not dispatch.worktrees_dir(lab.root).exists()
+    assert lab.call(1) is None
+
+
+def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(lab):
+    # On stdin in the C locale, which Python reads with surrogate escapes, as no event can hold.
+    start = ["lane", "start", "--kind", "author", "--spec", "-"]
+    result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env={"LC_ALL": "C"})
+    assert result.returncode == 1 and b"surrogates not allowed" in result.stderr
     assert lab.events() == []
     assert not dispatch.worktrees_dir(lab.root).exists()
     assert lab.call(1) is None
@@ -1415,28 +1426,85 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+MODULES = '"$(git rev-parse --git-dir)/modules"'
+GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
+# Shaped like keys the event log refuses, the second and third each guarded by the one before it
+TOKEN = GOOGLE + AWS + GOOGLE
+# A hand-written index, its gitlink xy/lib in place of the gitlinks it names, as git never writes them
+FORGED = """python3 -c 'import hashlib, sys
+index, names = open(sys.argv[1], "rb").read()[:-20], [name.encode() for name in sys.argv[2:]]
+at = index.index(b"xy/lib\\0")  # its entry: 62 bytes, the name (its length in the flags), 1 to 8 NULs
+flags = int.from_bytes(index[at - 2 : at]) & 0xF000
+entries = b"".join(
+    index[at - 62 : at - 2] + (flags | len(name)).to_bytes(2) + name + bytes(8 - (62 + len(name)) % 8)
+    for name in names
+)
+count = int.from_bytes(index[8:12]) + len(names) - 1
+index = index[:8] + count.to_bytes(4) + index[12 : at - 62] + entries + index[at + 10 :]
+open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """
+
+
+@pytest.mark.parametrize("project", ["my pro'j $x"], indirect=True)  # a root a pasted command must quote
 @pytest.mark.parametrize(
     ("stop", "path", "checkout", "work", "named"),
     [
-        ("retire", "lib", True, "echo edit > lib/lib.txt", "holds submodules (lib)"),
+        ("retire", "lib", True, "echo edit > lib/lib.txt", "empty directories (lib)"),
         (
             "retire",
             "lib",
             True,
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
-            "holds submodules (lib)",
+            "/modules (lib)",
         ),
-        ("retire", "lib", False, "echo edit > lib/notes.txt", "holds submodules (lib)"),
+        ("retire", "lib", False, "echo edit > lib/notes.txt", "empty directories (lib)"),
         (
             "retire",
             "lib",
             True,
-            'git submodule --quiet deinit --force lib; chmod 000 "$(git rev-parse --git-dir)/modules"',
-            "/modules)",
+            # a link where git keeps them, out of the tree: never followed, only removed
+            f'git submodule --quiet deinit --force lib; rm -rf {MODULES}; ln -s "$OUT" {MODULES}',
+            "/modules, which is not a directory",
         ),
+        (
+            "retire",
+            "lib",
+            True,
+            # what `rm -rf` alone cannot remove; as root, read and named as it is
+            f"git -C lib stash -q; git submodule --quiet deinit --force lib; chmod 000 {MODULES}",
+            "/modules",
+        ),
+        # unreadable, never counted as absent; as root, read as holding files
+        ("retire", "a/lib", False, "echo edit > a/lib/notes.txt; chmod 000 a", "(a/lib)"),
+        ("retire", "lib", False, f"for i in $(seq 12); do mkdir -p {MODULES}/m$i; done", "m7 and 2 more)"),
+        ("retire", "lib", False, "rmdir lib; mkfifo lib", "empty directories (lib)"),
+        ("retire", "lib", False, "rmdir lib", "empty directories (lib)"),
+        # each out of the tree to an empty directory, which never clears it, nor does the one in the tree that
+        # dropping the `//` or `..` would reach
+        ("retire", "lib", False, 'rm -r lib; mkdir "$OUT/e"; ln -s "$OUT/e" lib', "empty directories (lib)"),
+        ("retire", "a/lib", False, 'rm -r a; mkdir -p "$OUT/e/lib"; ln -s "$OUT/e" a', "directories (a/lib)"),
+        (
+            "retire",
+            "xy/lib",
+            False,
+            FORGED + '"/$OUT/e"; mkdir -p "$OUT/e" "./$OUT/e"',
+            "empty directories (//",
+        ),
+        ("retire", "xy/lib", False, FORGED + "../e; mkdir ../e e", "empty directories (../e)"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
-        ("retire", "l\udce9b", True, "true", "holds submodules (l\\xe9b)"),
-        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "holds submodules (l\\xe9b)"),
+        ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
+        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
+        ("retire", TOKEN, True, "true", "withheld"),
+        ("retire", "\udce9" + TOKEN, True, "true", "withheld"),  # its escape's last digit right before them
+        # nothing in modules: only the held name carries them
+        ("retire", "\udce9" + TOKEN, False, 'echo edit > "$SUB/notes.txt"', "withheld"),
+        # a key header once a terminal joins its lines
+        (
+            "retire",
+            "xy/lib",
+            False,
+            FORGED + "\"$(printf '%s\\n%s' -----BEGIN 'PRIVATE KEY-----')\"",
+            "withheld",
+        ),
         (
             "retire",
             "lib",
@@ -1445,33 +1513,52 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
             """python3 -c 'import hashlib, sys
 index = open(sys.argv[1], "rb").read()[:-20] + b"\\xe9abc" + bytes(4)
 open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-parse --git-path index)" """,
-            "index uses \ufffdabc extension",
+            "index uses �abc extension",
         ),
+        ("retire", "lib", False, "git config extensions.worktreeConfig true", "cannot list lane"),
         (
             "resume",
             "lib",
             True,
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
-            "holds submodules (lib)",
+            "/modules (lib)",
         ),
+        ("resume", TOKEN, True, "true", "withheld"),
     ],
     ids=[
         "checked out",
         "deinit'd with a stash",
         "files but never checked out",
+        "git directories a link out of the tree",
         "unreadable git directories",
+        "under an unreadable directory",
+        "more than ten",
+        "a pipe for a gitlink",
+        "nothing at a gitlink path",
+        "a gitlink through a symlink out of the tree",
+        "a gitlink under a symlink out of the tree",
+        "a gitlink absolute, under //, in a hand-written index",
+        "a gitlink through .. in a hand-written index",
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
+        "checked out, its path shaped like keys",
+        "checked out, its path not UTF-8 and shaped like keys",
+        "files but never checked out, its path not UTF-8 and shaped like keys",
+        "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
+        "worktrees that read their own config",
         "resume, deinit'd with a stash",
+        "resume, its path shaped like keys",
     ],
 )
 def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_removes_it(
     lab, stop, path, checkout, work, named
 ):
     # Steward never checks inside a submodule, whose git would read what a lane wrote in its git directory,
-    # and retire would delete what it holds with the tree; so the owner inspects the tree and removes it.
-    lib = lab.tmp / "lib"
+    # and retire would delete what it holds with the tree; so the owner inspects the submodules and takes the
+    # refusal's steps, and the lane's own retire or resume then removes the tree, through its backend. What
+    # no step clears, the refusal says so. Nothing outside the tree is touched.
+    lib, outside = lab.tmp / "lib", lab.tmp / "outside"
     git("init", "--quiet", str(lib), cwd=lab.tmp)
     (lib / "lib.txt").write_text("lib\n")
     git("add", ".", cwd=lib)
@@ -1483,23 +1570,95 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         lab.set_behaviour("git -c protocol.file.allow=always submodule update --quiet --init")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
-    worktree, modules = (
-        worktree_of(lab, lane),
-        Path(lanes.owned(lab.root, lane)["gitdir"], "modules"),
-    )
-    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env={**os.environ, "SUB": path})
+    worktree = worktree_of(lab, lane)
+    (outside / "lib").mkdir(parents=True)
+    (outside / "lib" / "f").write_text("not the lane's\n")
+    env = {**os.environ, "SUB": path, "OUT": str(outside)}
     try:
-        if stop == "resume":
-            kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
-        else:
-            kept = steward("lane", "retire", lane, cwd=lab.root)
-    finally:  # an unreadable directory left behind would fail pytest's cleanup
-        if modules.exists():
-            modules.chmod(0o755)
-    assert kept.returncode == 1 and named in kept.stderr and "lane.stopped" in lab.kinds(lane), kept.stderr
-    assert os.path.isdir(worktree)
-    git("worktree", "remove", "--force", worktree, cwd=lab.source)
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+        subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env=env)
+        resume = ("--kind", "author", "--pr", "7", "--resume", lane)
+        kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and named in kept.stderr, kept.stderr
+        assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
+        shown = kept.stderr + json.dumps(lab.events(lane))
+        assert GOOGLE not in shown and AWS not in shown, shown
+        stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
+        assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
+        if "remove the worktree yourself" in kept.stderr:  # no step clears it
+            subprocess.run(["chmod", "-R", "u+rwx", worktree], check=True)
+            shutil.rmtree(worktree)
+        else:  # the owner kept what they need, then takes each step: the command from the project root
+            command = kept.stderr.partition("`")[2].partition("`")[0]
+            if command:
+                subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+            if stop == "resume":
+                lab.set_behaviour("exec sleep 60")
+                lab.started(*resume)
+        retired = steward("lane", "retire", lane, cwd=lab.root)
+        assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
+    finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
+        subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
+
+
+@pytest.mark.parametrize(
+    ("gitlinks", "casefold", "held"),
+    [
+        (["ü.git", "deps/第三方.git"], False, None),
+        (["A", "a/b"], True, "(A)"),
+        (["\u00e9", "e\u0301/b"], True, "(\u00e9)"),
+    ],
+    ids=["names no rule compares", "under another in another case", "under another in another normalization"],
+)
+def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(
+    tmp_path, monkeypatch, gitlinks, casefold, held
+):
+    # Uninitialised gitlinks, each an empty directory once the tree is made, its paths in index order. Only
+    # the tree's filesystem says what a name reaches: one that folds case or Unicode normalization (macOS's,
+    # or a casefold tmpfs, mounted here in a user and mount namespace) puts a/b in A, which then holds it.
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    tree = """git init -q r && git -C r commit -q --allow-empty -m base && git -C r worktree add -q ../t
+for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-parse HEAD),$path"; done
+for path; do mkdir -p "t/$path"; done
+exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
+lanecmd._no_submodules("lane_X", Path("r/.git/worktrees/t").absolute(), Path("t").absolute())'"""
+    if casefold:
+        if not shutil.which("unshare"):
+            pytest.skip("no unshare here, to mount a casefold tmpfs")
+        mount = 'mount -t tmpfs -o casefold tmpfs . && cd "$PWD" && mkdir f && chattr +F f && cd f || exit 77'
+        tree = f"{mount}\n{tree}"
+    env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
+    command = (["unshare", "-rm"] if casefold else []) + ["sh", "-ec", tree, "sh", *gitlinks]
+    checked = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, env=env)
+    if casefold and (checked.returncode == 77 or checked.stderr.startswith("unshare:")):
+        pytest.skip(f"no casefold tmpfs in a user namespace here: {checked.stderr}")
+    if held is None:
+        assert checked.returncode == 0, checked.stderr
+    else:
+        assert f"not readable, empty directories {held}; no step" in checked.stderr, checked.stderr
+
+
+def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
+    # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, 1,900 deep, nothing at
+    # them, cost the coordinator's retire or resume about what `git status` costs there, never a lookup of
+    # every prefix (161 s where `git status` took 0.76 s, on the walk that did).
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    repo, tree = tmp_path / "repo", tmp_path / "tree"
+    git("init", "--quiet", str(repo), cwd=tmp_path)
+    git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
+    git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
+    chain, head = "/".join(["a"] * 1900), git("rev-parse", "HEAD", cwd=repo)
+    subprocess.run(["mkdir", "-p", chain], cwd=tree, check=True)
+    index = "".join(f"160000 {head}\t{chain}/x{i}\n" for i in range(100))
+    subprocess.run(["git", "update-index", "--index-info"], cwd=tree, input=index, text=True, check=True)
+    start = time.monotonic()
+    git("status", "--porcelain", cwd=tree)
+    status = time.monotonic() - start
+    start = time.monotonic()
+    with pytest.raises(dispatch.Refused):
+        lanecmd._no_submodules("lane_X", repo / ".git" / "worktrees" / "tree", tree)
+    assert time.monotonic() - start < 5 * status + 1, status
 
 
 def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_retires(either_lab):

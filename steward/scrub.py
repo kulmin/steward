@@ -33,9 +33,9 @@ class SecretError(ValueError):
 
 
 def found(content: bytes | str) -> str | None:
-    """The name of the first pattern that matches `content`, or None when it holds no secret-shaped string."""
-    # Any str: a lone surrogate, as a path that is not UTF-8 decodes to (surrogate escapes), encodes as is.
-    data = content.encode(errors="surrogatepass") if isinstance(content, str) else content
+    """The name of the first pattern that matches `content`, or None when it holds no secret-shaped string. A
+    str that is not UTF-8 (a surrogate) raises, as every write of it would, so a check refuses it first."""
+    data = content.encode() if isinstance(content, str) else content
     return next((name for name, pattern in PATTERNS if pattern.search(data)), None)
 
 

@@ -495,14 +495,16 @@ def _recordable(reason: str) -> str:
     """`reason`, which may name a lane's paths and what git said of its files, or, when it holds a
     secret-shaped string, a fixed one that holds nothing of it, so the record lands and shows no secret. None
     of it is kept: what is left of a text once a secret is cut out can complete another. A path's bytes that
-    are not UTF-8 (surrogate escapes) show as backslash escapes, only once the scrub has read them: an
-    escape's last digit, right before a secret, would hide it from the patterns' left guard."""
-    if name := scrub.found(reason):
+    are not UTF-8 (surrogate escapes) show as backslash escapes. The scrub reads the bytes, since an escape's
+    last digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
+    prints it (`log.shown`), since joining its lines can complete a key header."""
+    escaped = dispatch.escaped(reason)
+    if name := scrub.found(os.fsencode(reason)) or scrub.found(log.shown(escaped)):
         return (
             f"steward withheld the reason, which holds a secret-shaped string ({name}); inspect the "
             "worktree, keep what you need, remove the worktree yourself, then retire the lane"
         )
-    return reason.encode(errors="surrogateescape").decode(errors="backslashreplace")
+    return escaped
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:

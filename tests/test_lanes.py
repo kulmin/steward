@@ -15,7 +15,7 @@ import pytest
 from helpers import CHECKOUT, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
+from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, plain, process, scrub, watch
 
 
 @pytest.fixture
@@ -123,6 +123,16 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
     lab.configure(author=["touch-it-move-it", "absent"])
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "absent" in result.stderr
+    assert lab.events() == []
+    assert not dispatch.worktrees_dir(lab.root).exists()
+    assert lab.call(1) is None
+
+
+def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(lab):
+    # On stdin in the C locale, which Python reads with surrogate escapes, as no event can hold.
+    start = ["lane", "start", "--kind", "author", "--spec", "-"]
+    result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env={"LC_ALL": "C"})
+    assert result.returncode == 1 and b"surrogates not allowed" in result.stderr
     assert lab.events() == []
     assert not dispatch.worktrees_dir(lab.root).exists()
     assert lab.call(1) is None
@@ -1474,6 +1484,14 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
         ("retire", TOKEN, True, "true", "withheld"),
         ("retire", "\udce9" + TOKEN, True, "true", "withheld"),  # its escape's last digit right before them
+        # a key header once a terminal joins its lines
+        (
+            "retire",
+            "xy/lib",
+            False,
+            FORGED + "\"$(printf '%s\\n%s' -----BEGIN 'PRIVATE KEY-----')\"",
+            "withheld",
+        ),
         (
             "retire",
             "lib",
@@ -1512,6 +1530,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "files but never checked out, its path not UTF-8",
         "checked out, its path shaped like keys",
         "checked out, its path not UTF-8 and shaped like keys",
+        "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
         "worktrees that read their own config",
         "resume, deinit'd with a stash",
@@ -1549,6 +1568,8 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
         shown = kept.stderr + json.dumps(lab.events(lane))
         assert GOOGLE not in shown and AWS not in shown, shown
+        stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
+        assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
         if "remove the worktree yourself" in kept.stderr:  # no step clears it
             subprocess.run(["chmod", "-R", "u+rwx", worktree], check=True)
             shutil.rmtree(worktree)

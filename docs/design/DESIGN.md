@@ -242,9 +242,9 @@ belongs to a host, not a project. Everything that changes over time is an event 
   the contract error it is (the orca-ide release steward reads, or a steward that reads this one).
 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
-Orca fails only when the chosen backend is Orca; an unknown role, a `project.toml` key this version does
-not know (a newer steward may have written it) and a root repository Orca cannot use warn, each with its
-fix (`steward init <root>`, `git remote remove`, or the `.stignore` line).
+Orca fails only when the caller's own commands use it (below); an unknown role, a `project.toml` key this
+version does not know (a newer steward may have written it) and a root repository Orca cannot use warn, each
+with its fix (`steward init <root>`, `git remote remove`, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
 They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `report` and
@@ -272,10 +272,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
   coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,
   a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run (`run-current`);
-  `doctor` treats Orca as needed while such a lane is live (#55). Reachability never changes the choice: when
-  the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
-  slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
-  `lane.started` event for its whole life.
+  `doctor` treats Orca as needed while such a lane is live (#55). `doctor` checks what the caller's own
+  commands use. That line is the coordinator's alone (the role above), so a lane, a process under `local/`
+  and one outside the root have none, even in the coordinator's terminal. A lane's `backend` line names the
+  backend its launch record holds, never `dispatch.backend`, so its doctor needs Orca exactly when the lane
+  started on it, and it has no `orca.run` line, as only `lane start` binds that Run (#86). Nor has a caller of
+  unknown role, which starts no lane and pulls nothing, so it never needs Orca. Reachability never
+  changes the choice: when the chosen backend does not answer, `lane start` refuses with the reason instead of
+  falling back, so one slow probe cannot put a headless lane into an Orca run. A lane keeps the backend
+  recorded on its `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;

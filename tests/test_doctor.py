@@ -282,10 +282,10 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
         return check["status"], check["detail"]
 
     assert root_repo()[0] == "OK"
-    git("remote", "add", "origin\u00a0old", "git@github.com:o/r", cwd=project)
+    git("remote", "add", "origin\u00a0", "git@github.com:o/r", cwd=project)
     status, detail = root_repo()
-    assert status == "WARN" and f"`git -C {project} remote remove origin\u00a0old`" in detail
-    git("remote", "remove", "origin\u00a0old", cwd=project)
+    assert status == "WARN" and f"`git -C {project} remote remove origin\u00a0`" in detail
+    git("remote", "remove", "origin\u00a0", cwd=project)
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
     assert status == "WARN" and f"may sync {project / '.git'}" in detail

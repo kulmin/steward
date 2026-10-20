@@ -140,7 +140,8 @@ def git(
     if check and result.returncode != 0:
         said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
         raise Refused(f"git {' '.join(args)} failed: {said}")
-    return result.stdout.decode(errors=errors).strip()
+    # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
+    return result.stdout.decode(errors=errors).removesuffix("\n")
 
 
 @dataclass(frozen=True)
@@ -224,8 +225,10 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     while it holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
     # Before the lookup, which is case-sensitive for a packed ref, so a held Fix is found whether or not fix
     # resolves.
+    # Lines split on \n alone, which no branch name holds: -z needs git 2.36. A path that holds a \n reads as
+    # more lines, never fewer, so at worst a name made of its tail is refused as held.
     path = None
-    for line in git("worktree", "list", "--porcelain", "-z", cwd=source).split("\0"):
+    for line in git("worktree", "list", "--porcelain", cwd=source).split("\n"):
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ")
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.

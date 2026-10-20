@@ -3,12 +3,13 @@ import hashlib
 import json
 import os
 import select
+import shutil
 import signal
 import subprocess
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, skill, steward
+from helpers import CHECKOUT, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, plain, process, watch
@@ -902,6 +903,8 @@ CAFE, CAFE_NFD = "caf\u00e9", "cafe\u0301"  # two names to git, one file where t
     ("start", "twin", "setup", "said"),
     [
         pytest.param(["--branch", "steward/fix"], "Steward/Fix", "packed", None, id="packed"),
+        # Packed, its file's name the same bytes: another ref, which the loose steward/fix -b writes shadows.
+        pytest.param(["--branch", "steward/fix"], "Steward/fix", "packed", None, id="packed-directory"),
         pytest.param(["--branch", "steward/fix"], "Steward/Fix", "loose", None, id="loose"),
         pytest.param(["--branch", "steward/fix"], "Steward/Fix", "held", None, id="held-packed"),
         pytest.param(["--pr", "7"], "Feature", "packed", None, id="pr-branch"),
@@ -960,7 +963,16 @@ def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab,
         pytest.param(["--pr", "7"], "feature", "feature\u2028old", "origin", id="origin-ls"),
     ],
 )
-def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(lab, start, branch, name, where):
+def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(
+    lab, fake_bin, start, branch, name, where
+):
+    # On a git as old as MIN_GIT, whose `worktree list` has no -z (2.36).
+    real = shutil.which("git")
+    write_script(
+        fake_bin / "git",
+        f'case " $* " in *" worktree list "*" -z "*) echo "error: unknown switch" >&2; exit 129;; esac\n'
+        f'exec "{real}" "$@"',
+    )
     if where == "held":
         git("worktree", "add", "--quiet", "-b", name, str(lab.tmp / "kept"), "main", cwd=lab.source)
     else:

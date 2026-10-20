@@ -513,12 +513,17 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
         raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
     # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
-    # names come NUL-ended, as data, since one may hold any other whitespace. A folding filesystem keeps the
-    # case of a ref directory as the first ref in it made it, so the lane's own branch lists under any case
-    # of its directories, but its file keeps the name the branch was written by.
+    # names come NUL-ended, as data, since one may hold any other whitespace. Only the ref steward reads is
+    # the lane's own: one of the same bytes, or, since a folding filesystem keeps the case of a ref directory
+    # as the first ref in it made it, a loose file whose own name has the same bytes, the file that
+    # refs/heads/<branch> opens there. A packed name keeps the bytes it was written by, and the packed lookup
+    # is case-sensitive.
+    loose = Path(dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source))
     heads = dispatch.git("for-each-ref", "--format=%(refname)%00", "refs/heads/", cwd=source)
-    for name in (ref.lstrip("\n").removeprefix("refs/heads/") for ref in heads.split("\0")):
-        if dispatch.folded(name) == dispatch.folded(branch) and name.split("/")[-1] != branch.split("/")[-1]:
+    for ref in (each.lstrip("\n") for each in heads.split("\0")):
+        name = ref.removeprefix("refs/heads/")
+        own = name.split("/")[-1] == branch.split("/")[-1] and (loose / ref).is_file()
+        if dispatch.folded(name) == dispatch.folded(branch) and name != branch and not own:
             raise Refused(
                 f"{what} {branch} differs only in case or normalization from the local branch {name}"
             )

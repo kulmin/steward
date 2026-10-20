@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import unicodedata
 from collections.abc import Iterable, Mapping
@@ -178,24 +179,28 @@ def git(
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     try:
-        result = subprocess.run(
+        with subprocess.Popen(
             ["git", "-c", "maintenance.auto=false", "-c", "advice.graftFileDeprecated=false", *args],
             cwd=cwd,
-            input=stdin.encode(),
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env={**(os.environ if env is None else env), **fixed},
             start_new_session=remote,
-            timeout=REMOTE_WAIT if remote else None,
-        )
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(stdin.encode(), timeout=REMOTE_WAIT if remote else None)
+            except subprocess.TimeoutExpired:
+                # Its session too: the ssh or credential helper it started, which would outlive it.
+                os.killpg(process.pid, signal.SIGKILL)
+                raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
     except OSError as error:
         raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
-    except subprocess.TimeoutExpired:
-        raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
-    if check and result.returncode != 0:
-        said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
+    if check and process.returncode != 0:
+        said = (stderr.strip() or stdout.strip()).decode(errors="replace")
         raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
-    return result.stdout.decode(errors=errors).removesuffix("\n")
+    return stdout.decode(errors=errors).removesuffix("\n")
 
 
 @dataclass(frozen=True)

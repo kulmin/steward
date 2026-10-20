@@ -638,23 +638,27 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(project, watching):
-    # A synced day file this user cannot read fails the tick's refresh and then the print's, alike.
-    watcher = watching("lanes", project, interval=2)
-    assert watcher.line().startswith("START lanes ")
+    # A synced day file this user cannot read fails the tick's refresh and then the print's, alike. The file
+    # is made after START, since start-up reads every host's newest file too.
+    cache.refresh(project).close()  # in WAL mode, as a project's cache is once any command has run
     directory = events.log_dir(project) / "other-0000"
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
-    unreadable.touch(mode=0o000)
+    with contextlib.closing(sqlite3.connect(cache.path(project), isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")  # the first tick waits here until the file is unreadable
+        watcher = watching("lanes", project, interval=3600)  # that tick is the only one
+        assert watcher.line().startswith("START lanes ")
+        unreadable.touch(mode=0o000)
+        holder.execute("COMMIT")
     try:
-        said = f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n"
-        for _ in range(2):  # a tick each
-            assert select.select([watcher.process.stderr], [], [], 20)[0]
-            time.sleep(1)  # half an interval: all the tick printed, and none of the next
-            assert os.read(watcher.process.stderr.fileno(), 4096).decode() == said
+        assert select.select([watcher.process.stderr], [], [], 20)[0]
+        said = os.read(watcher.process.stderr.fileno(), 4096).decode()
+        assert watcher.process.poll() is None  # it runs on
     finally:
-        unreadable.chmod(0o644)
-    watcher.stop()
-    assert watcher.rest() == ([], "")
+        unreadable.chmod(0o644)  # the stop's own event reads every host's newest file
+    watcher.stop()  # read between ticks: once the tick has printed all it will
+    said += watcher.rest()[1]
+    assert said == f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n"
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):

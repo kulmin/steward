@@ -127,15 +127,7 @@ class OrcaBackend(DispatchBackend):
     # The coordinator's side.
 
     def start(self, lane: str) -> None:
-        """Under the lane's lock from `worker-start` until its dispatch is recorded, so a `lane retire` in
-        between waits for the dispatch it must stop, never finding none and removing a tree a worker uses."""
-        with lanes.locked(self.root, lane):
-            self._start(lane)
-
-    def _start(self, lane: str) -> None:
         record = lanes.owned(self.root, lane)
-        if record.get("retired"):
-            raise Refused(f"lane {lane} was retired before its worker started")
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
@@ -297,11 +289,15 @@ class OrcaBackend(DispatchBackend):
         return True
 
     def _dispatching(self) -> bool:
-        """Whether an Orca lane this host started may be in its start still: it has no dispatch on record and
-        its lane's lock is held, as `start` holds it from the discovery wait until it records the dispatch,
-        however long Orca takes, and its end releases it, however it ends."""
+        """Whether an Orca lane this host started may be in `worker-start` still: its Run is on record
+        (`start` records it just before), its dispatch is not, and its lane's lock is held, as `lane start`
+        holds it until it records the dispatch, and its end releases it, however it ends. No worker of a
+        start still in its setup can have sent anything, so that setup holds no message."""
         return any(
-            record.get("backend") == "orca" and not record.get("dispatch") and lanes.held(self.root, lane)
+            record.get("backend") == "orca"
+            and record.get("run")
+            and not record.get("dispatch")
+            and lanes.held(self.root, lane)
             for lane, record in lanes.records(self.root).items()
         )
 

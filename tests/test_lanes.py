@@ -6,6 +6,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -725,6 +726,84 @@ def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(l
     assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
     lab.started("--kind", "author", "--branch", "steward/fix-it")
+
+
+# `lane start`, paused just before its expectation, as a start descheduled there would be.
+PAUSED_START = f"""
+import sys, time
+sys.path.insert(0, {str(CHECKOUT)!r})
+from steward import cli, lanes
+append = lanes.append
+def paused(root, lane, kind, *args, **kwargs):
+    if kind == "expect.added":
+        time.sleep(2)
+    return append(root, lane, kind, *args, **kwargs)
+lanes.append = paused
+sys.exit(cli.main(["lane", "start", "--spec", "-", "--kind", "author"]))
+"""
+
+
+def start_in_background(lab, *argv):
+    start = subprocess.Popen(argv, cwd=lab.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    start.stdin.write("Do the thing.")
+    start.stdin.close()
+
+    def in_setup():
+        return [lane for lane, record in lanes.records(lab.root).items() if record.get("gitdir")]
+
+    (lane,) = lab.wait(in_setup, what="the setup")
+    return start, lane
+
+
+def test_a_retire_during_the_setup_waits_for_the_start_and_retires_the_lane_it_launched(lab):
+    # The retire neither removes the tree the setup runs in, nor lets the start log the lane back to life or
+    # leave it an expectation that goes OVERDUE, and it says what it waits for.
+    lab.configure(setup="sleep 3")
+    lab.set_behaviour("exec sleep 60")
+    start, lane = start_in_background(lab, sys.executable, "-c", PAUSED_START)
+    retire = steward("lane", "retire", lane, cwd=lab.root)
+    assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
+    assert retire.returncode == 0 and f"lane {lane} is locked, by its start" in retire.stderr
+    kinds = lab.kinds(lane)
+    assert kinds.index("lane.started") < kinds.index("lane.retired") and "lane.refused" not in kinds
+    assert lab.status(lane) == "retired" and lane not in steward("now", cwd=lab.root).stdout
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
+
+
+def test_a_command_waiting_for_a_start_in_setup_refuses_once_its_bound_passes(lab, monkeypatch, capsys):
+    go = lab.tmp / "go"
+    lab.configure(setup=f"for _ in $(seq 100); do [ -e {go} ] && exit 0; sleep 0.1; done")  # 10 s at most
+    lab.set_behaviour("exec sleep 60")
+    argv = [CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "author"]
+    start, lane = start_in_background(lab, *argv)
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
+    monkeypatch.chdir(lab.root)
+    code = cli.main(["lane", "retire", lane])
+    go.touch()
+    assert start.wait(timeout=30) == 0 and lab.status(lane) == "starting"  # the start went on
+    waiting, refused = capsys.readouterr().err.splitlines()
+    assert waiting.startswith(f"steward: lane {lane} is locked, by its start") and "up to 0.5 s" in waiting
+    assert code == 1 and refused.startswith(f"steward lane retire: lane {lane} is still locked after 0.5 s")
+
+
+def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch):
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    head = lanes.owned(lab.root, lane)["checked_out"]
+    append = lanes.append
+
+    def fails(root, lane, kind, *args, **kwargs):
+        if kind == "lane.retired":
+            raise PermissionError(13, "Permission denied")  # a log the owner cannot write to just then
+        return append(root, lane, kind, *args, **kwargs)
+
+    monkeypatch.setattr(lanes, "append", fails)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "retire", lane]) == 1 and lanes.owned(lab.root, lane)["retired"]
+    monkeypatch.setattr(lanes, "append", append)
+    assert cli.main(["lane", "retire", lane]) == 0 and cli.main(["lane", "retire", lane]) == 0
+    (receipt,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
+    assert receipt["head"] == head and lab.status(lane) == "retired"
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):

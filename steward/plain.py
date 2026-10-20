@@ -164,15 +164,12 @@ class PlainBackend(DispatchBackend):
         return remove_worktree(source, worktree, gitdir)
 
     def start(self, lane: str) -> None:
-        with lanes.locked(self.root, lane):
-            if lanes.owned(self.root, lane).get("retired"):
-                raise Refused(f"lane {lane} was retired before its supervisor started")
-            lanes.update_record(self.root, lane, launched=True)
-            try:
-                spawn(self.root, lane, self.environ, relaunch=False)
-            except Refused:  # spawn refuses only while nothing started
-                lanes.update_record(self.root, lane, launched=False)
-                raise
+        lanes.update_record(self.root, lane, launched=True)
+        try:
+            spawn(self.root, lane, self.environ, relaunch=False)
+        except Refused:  # spawn refuses only while nothing started
+            lanes.update_record(self.root, lane, launched=False)
+            raise
 
     def _deliver(self, lane: str, kind: str, data: dict) -> str:
         """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited."""

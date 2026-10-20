@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,9 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
+# Seconds a command waits for a lane's lock (`locked`) before it refuses: past any hold but a start's setup,
+# and within a coordinator's tool call (two minutes by default), which then reads a refusal, not a kill.
+LOCK_WAIT = 60.0
 
 
 def new_id(environ: Mapping[str, str]) -> str:
@@ -271,15 +275,23 @@ def locked(root: Path, lane: str) -> Iterator[None]:
     """Hold the lane's lock. The supervisor, `lane reply` and `lane send` take it, so a reply never lands
     between the supervisor's last look for unread messages and its `lane.exited`. It lives outside the
     worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
-    its event, so the coordinator's inbox never writes that event a second time."""
+    its event, so the coordinator's inbox never writes that event a second time.
+
+    `lane start` holds it through its setup, which nothing bounds, so a command that has to wait says so on
+    stderr and refuses after LOCK_WAIT: the coordinator never hangs on a lane's setup."""
+    from steward import watch  # which imports this module
+
     path = _local(root, lane, ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    with watch.locked(path, timeout=0) as free:
+        if free:
+            yield
+            return
+    held_by = "by its start until it launches or refuses, or by another steward command"
+    print(f"steward: lane {lane} is locked, {held_by}; waiting up to {LOCK_WAIT:g} s", file=sys.stderr)
+    with watch.locked(path, timeout=LOCK_WAIT) as free:
+        if not free:
+            raise Refused(f"lane {lane} is still locked after {LOCK_WAIT:g} s, {held_by}; try again later")
         yield
-    finally:
-        os.close(descriptor)
 
 
 def held(root: Path, lane: str) -> bool:

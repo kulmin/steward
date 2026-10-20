@@ -456,7 +456,7 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
     ]
     (other / "2026-10-16.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in ["torn", *lines]))
     if surface:
-        errors = steward(*surface, cwd=project).stderr
+        errors = steward(*surface, cwd=project, timeout=20).stderr  # a watcher let through is killed
     else:  # the lanes watcher fails on the forged lane each tick, and starts from a cursor a forged line set
         monitor = {"last_event": f"ev_{FORGED}", "cursor": None}
         directory = cache.monitors_dir(project)
@@ -630,7 +630,9 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
         assert select.select([watcher.process.stderr], [], [], 40)[0]
         line = os.read(watcher.process.stderr.fileno(), 4096).decode()
         holder.execute("COMMIT")  # within the bound of the tick already waiting, which then runs
-    assert line == "steward watch lanes: skipped a tick: the cache stayed locked by another process for 3 s\n"
+    prefix = "steward watch lanes: skipped a tick: the cache was locked by another process; gave up after "
+    said = re.fullmatch(re.escape(prefix) + r"(.+) s\n", line)
+    assert said and float(said[1]) >= 3  # SQLite gives up once its waits add up to the bound
     watcher.quiet()
     watcher.stop()  # it ran on: a stop ends it with 0
     assert watcher.rest() == ([], "")
@@ -639,9 +641,10 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(project, watching):
     # A synced day file this user cannot read fails the tick's refresh and then the print's, alike; the next
-    # tick, with the file readable again, delivers. The file is made after START, since start-up reads every
-    # host's newest file too. Each tick is held at a lock, never timed: a tick of `watch inbox` takes the
-    # pull lock, then the deliver lock, which it holds through its refresh and so the cache's write lock.
+    # tick, with the file readable again, delivers. The file is made after START, since the inbox watcher
+    # refuses to start while it cannot read one. Each tick is held at a lock, never timed: a tick of `watch
+    # inbox` takes the pull lock, then the deliver lock, which it holds through its refresh and so the cache's
+    # write lock.
     monitors = cache.monitors_dir(project)
     directory = events.log_dir(project) / "other-0000"
     directory.mkdir()
@@ -671,6 +674,43 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     watcher.stop()
     said += watcher.rest()[1]
     assert said == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and_runs_on(project, watching):
+    # Start-up and stop each append an event, which reads every host's newest file; each says so in one
+    # line, as the tick between them does. The next tick is an hour away, so the first is the only one.
+    directory = events.log_dir(project) / "other-0000"
+    directory.mkdir()
+    unreadable = directory / "2026-10-16.jsonl"
+    unreadable.touch(mode=0o000)
+    try:
+        watcher = watching("lanes", project, interval=3600)
+        assert watcher.line().startswith("START lanes ")  # it runs on
+        said = b""
+        while said.count(b"\n") < 2:  # start-up's line and the tick's
+            assert select.select([watcher.process.stderr], [], [], 20)[0], said
+            said += os.read(watcher.process.stderr.fileno(), 4096)
+        watcher.stop()  # between ticks: it exits 0
+    finally:
+        unreadable.chmod(0o644)
+    said += watcher.rest()[1].encode()
+    assert said.decode() == f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n" * 3
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_inbox_watcher_that_cannot_read_a_log_file_refuses_to_start_naming_it(project):
+    # Its start check reads the log for an inbox watcher on another host, so it cannot say none runs.
+    directory = events.log_dir(project) / "other-0000"
+    directory.mkdir()
+    unreadable = directory / "2026-10-16.jsonl"
+    unreadable.touch(mode=0o000)
+    try:
+        result = steward("watch", "inbox", cwd=project, timeout=20)  # one let through runs on, and is killed
+    finally:
+        unreadable.chmod(0o644)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):

@@ -21,6 +21,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from steward import environment
+
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
 # Milliseconds Orca may take to make a worker ready, below CALL_TIMEOUT: past it Orca still answers, with the
@@ -177,11 +179,16 @@ def call(
     timeout: float = CALL_TIMEOUT,
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
+    own: bool = False,
 ) -> dict:
     """Run one Orca command with `--json` and return its `result`; OrcaError when it failed, Ended when
-    `until` (see `_run`) ended it."""
+    `until` (see `_run`) ended it. In a lane (`environment.lane_variables`), which reaches the owner's Orca,
+    the command never runs unless it is `own`, a lane's own message or mailbox read: every other one is the
+    coordinator's, and may register, create, change or remove something there (#124)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
+    if not own and (lane := environment.lane_variables(environ)):
+        raise OrcaError(f"{verb}: refused: a lane changes nothing in the owner's Orca ({lane[1]})")
     if command is None:
         raise OrcaError(f"the Orca CLI {_name(environ)} is not on PATH")
     try:
@@ -514,7 +521,7 @@ def send(
     args = ["orchestration", "send", "--type", kind, "--subject", subject, "--body", body]
     args += ["--task-id", task, "--dispatch-id", dispatch, *(["--from", sender] if sender else [])]
     args += [*(["--outcome", outcome] if outcome else []), *(["--phase", phase] if phase else [])]
-    return _get(call(environ, *args), "message.id", str, "send")
+    return _get(call(environ, *args, own=True), "message.id", str, "send")
 
 
 def message(environ: Mapping[str, str], *, run: str, dispatch: str, subject: str, body: str) -> str:
@@ -536,14 +543,14 @@ def ask(
     """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id."""
     args = ["orchestration", "ask", "--question", question, "--timeout-ms", str(timeout_ms)]
     args += [*(["--options", ",".join(options)] if options else []), *(["--from", sender] if sender else [])]
-    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN), "ask")
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")
 
 
 def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
     """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again."""
     args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
     args += ["--from", sender] if sender else []
-    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN), "ask")
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")
 
 
 def _asked(result: dict, verb: str) -> Asked:
@@ -586,7 +593,7 @@ def check(
         *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
     ]
     try:
-        result = call(environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every)
+        result = call(environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every, own=run is None)
     except Ended:
         return None, []
     return read_delivery(result), read_messages(result)
@@ -594,4 +601,4 @@ def check(
 
 def messages(environ: Mapping[str, str]) -> list[Message]:
     """Every message of the caller's mailbox, without marking any read."""
-    return read_messages(call(environ, "orchestration", "check", "--all"), "check --all")
+    return read_messages(call(environ, "orchestration", "check", "--all", own=True), "check --all")

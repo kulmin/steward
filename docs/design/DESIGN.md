@@ -201,28 +201,35 @@ belongs to a host, not a project. Everything that changes over time is an event 
   at. `dispatch.backend = auto` selects Orca by the same predicate, and its reason carries that why.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
-- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd is at or below the worktree that this host's
-  launch record of a lane not yet retired names; the coordinator when the cwd is at or below the project root
-  (for example `src/<repo>`) but not under its `local/`, and the process is not a lane; otherwise unknown.
+- **Role:** a lane when `$STEWARD_LANE` is set, or `ORCA_WORKTREE_ID`'s path is a lane worktree
+  (`<root>/local/worktrees/<lane>`), wherever the cwd is, or when the cwd is at or below the worktree that
+  this host's launch record of a lane not yet retired names; the coordinator when the cwd is at or below the
+  project root (for example `src/<repo>`) but not under its `local/`, and the process is not a lane;
+  otherwise unknown.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
   may cd up out of its worktree. The cwd is physical, and `local/` and each worktree compare as real paths,
   so a symlinked `local/` never moves a cwd out of its lane or out of `local/`. The lookup reads the launch
   records alone: a lane may write the log and the cache, so an event or cache row of its own never makes the
-  root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
-  `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit
-  them). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a lane's own
-  command acts for and the actor `note` records all take it from here, so a lane in its own worktree never
-  writes an event as `root`, whatever its environment. Every command declares where it registers who runs it.
+  root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Of the
+  inherited `ORCA_*` variables (a 2026-10-14 test found that Codex workers inherit them), only
+  `ORCA_WORKTREE_ID` naming a lane worktree makes a process a lane: Orca sets it in each terminal, at the
+  lane's worktree for a lane and at the root for the coordinator, and steward can set no other variable for
+  an Orca lane (#76). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a
+  lane's own command acts for and the actor `note` records all take it from here, so a lane in its own
+  worktree never writes an event as `root`, whatever its environment. Every command declares where it
+  registers who runs it.
   A command that writes to the project is a coordinator command: it refuses, before it touches the project,
   unless this rule, worktree lookup included, says coordinator, and its refusal names a clean environment for
   a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane under
   `local/` or outside the root both are, the refusal also says that a coordinator runs it at or below the
   root but outside its `local/`, and a lane from its worktree, never only the root, which would make that lane
-  the coordinator. `init`, which names its own root, refuses only a lane, and only a root that is a project
-  already. A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise`
-  a launch runs in the lane's environment) write only as a lane of the project that is not retired: the lane
-  this rule names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
+  the coordinator. `init`, which names its own root, runs outside it too, but never in a lane: a lane
+  reaches the owner's Orca, and must never change it (#124). So in a lane `orca.call` also refuses, before the
+  CLI runs, every Orca command but the lane's own messages and mailbox reads, whichever command makes it.
+  A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch
+  runs in the lane's environment) write only as a lane of the project that is not retired: the lane this rule
+  names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
   never a lane only the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT`
   never writes to it. Without a lane, `note` records `root`, but never under `local/`: only a lane is there,
   so it refuses rather than credit that lane's note to the coordinator.
@@ -1164,8 +1171,7 @@ its CLI is installed on this host today. The current Secret Service provider is 
   (`secrets.agent_prefix = "agents/freightclaims/"`) is checked on every call, and the personal vault is
   not reachable at all.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (from `$STEWARD_LANE`, or under Orca, where no per-launch environment exists, the lane whose recorded
-  worktree contains the cwd) and time. The viewer has a Secrets-access page.
+  (the one §2's role rule names) and time. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 

@@ -25,14 +25,13 @@ def role(
 ) -> tuple[str, str | None, str]:
     """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
     write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
-    lane is `$STEWARD_LANE`, else the one whose worktree in `launches` (the root's `lanes.records`) holds the
-    cwd (`lanes.at`); every lane's worktree is under the root's `local/`, so that lookup comes first, and the
-    rest of `local/` is never the coordinator's: an Orca lane, which has no `$STEWARD_LANE`, may cd up out of
-    its worktree. Inherited `ORCA_*` variables alone never make a lane. The cwd is physical (getcwd), and
-    `local/` and the worktrees compare as real paths, so a symlinked `local/` never moves a cwd out of its
-    lane or `local/`."""
-    if environ.get("STEWARD_LANE"):
-        return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    lane is the one its variables name (`lane_variables`), wherever it runs, else the one whose worktree in
+    `launches` (the root's `lanes.records`) holds the cwd (`lanes.at`); every lane's worktree is under the
+    root's `local/`, so that lookup comes first, and the rest of `local/` is never the coordinator's: a lane
+    may cd up out of its worktree. The cwd is physical (getcwd), and `local/` and the worktrees compare as
+    real paths, so a symlinked `local/` never moves a cwd out of its lane or `local/`."""
+    if found := lane_variables(environ):
+        return "lane", *found
     lane = lanes.at(launches, cwd)
     if lane:
         return "lane", lane, f"the cwd is the worktree of {lane}"
@@ -41,6 +40,21 @@ def role(
     if root is not None and cwd.is_relative_to(root):
         return "coordinator", None, "the cwd is at or below the project root"
     return "unknown", None, "not a lane, and the cwd is outside the project root"
+
+
+def lane_variables(environ: Mapping[str, str]) -> tuple[str, str] | None:
+    """The lane this process's environment names, and why, or None: in a lane, steward neither writes to a
+    project as its coordinator nor changes the owner's Orca (#124), wherever the lane cds. `$STEWARD_LANE`
+    names a plain lane, which steward starts with it. Steward cannot set an Orca lane's environment (#76), but
+    Orca sets `$ORCA_WORKTREE_ID` (`<repo id>::<path>`) in each terminal, and everything its agent starts
+    inherits it: it names a lane when the path is a lane worktree, `<root>/local/worktrees/<lane>`. Any other
+    inherited `ORCA_*` variable, as a coordinator's terminal has them too, never does."""
+    if environ.get("STEWARD_LANE"):
+        return environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
+    if path.parent.parts[-2:] == ("local", "worktrees") and lanes.NAME.fullmatch(path.name):
+        return path.name, f"ORCA_WORKTREE_ID names the lane worktree {path}"
+    return None
 
 
 def in_local(cwd: Path, root: Path) -> bool:

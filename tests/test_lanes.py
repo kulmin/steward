@@ -202,7 +202,8 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     # A lane's demo with its cwd outside the project still inherits STEWARD_PROJECT, a lane may cd into the
     # root, an Orca worker or a coordinator names the project from outside its root, a plain lane's command
     # without STEWARD_LANE finds the root above its worktree, and an Orca lane, which has no STEWARD_LANE, may
-    # cd up out of its worktree to local/: none may write to the project, and each may read it.
+    # cd up out of its worktree to local/ or the root, where only its ORCA_WORKTREE_ID tells (#124): none may
+    # write to the project, and each may read it.
     # The timeout bounds a watcher that is let through.
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
@@ -220,6 +221,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     for cwd, flag, env in [
         (scratch, [], lane),
         (lab.root, [], lane),
+        (lab.root, [], {"ORCA_WORKTREE_ID": f"repo_app::{worktree}"}),
         (scratch, ["--project", str(lab.root)], {}),
         (worktree / "src", [], {}),
         *[(cwd, [], {}) for cwd in above],
@@ -299,17 +301,6 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
         assert result.returncode == 1
         assert f"refused: {says}" in result.stderr, result.stderr
     assert tree(lab) == before
-
-
-def test_a_lane_initialises_a_new_root_but_never_its_own_project(lab):
-    before = tree(lab)
-    refused = steward("init", str(lab.root), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
-    assert refused.returncode == 1 and f"refused: this command writes to {lab.root}" in refused.stderr
-    assert tree(lab) == before
-    scratch = lab.tmp / "scratch"
-    made = steward("init", str(scratch), cwd=lab.tmp, env=lab.lane_env("lane_01X"))
-    assert made.returncode == 0, made.stderr
-    assert (scratch / "project.toml").is_file()
 
 
 @pytest.mark.parametrize("tamper", ["forged lane.started", "cache update", "unreadable cache"])

@@ -18,6 +18,7 @@ from lanefixtures import RULE, git, orca_lab
 
 from steward import blobs, cli, dispatch, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
+from steward.project import registry_path
 
 
 @pytest.fixture
@@ -293,6 +294,42 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
 def raw(*argv):
     result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_lane_changes_nothing_in_the_owners_orca_and_its_coordinator_does(lab):
+    # A lane reaches the owner's Orca, whose CLI cannot undo a `repo add` (#124). An Orca lane is known by
+    # the ORCA_WORKTREE_ID Orca gives its terminal, wherever it cds; a plain one by STEWARD_LANE. Its `init`
+    # of a scratch root, or of its own project, refuses before Orca hears of it or anything is written, and
+    # every Orca call but its own messages refuses too; the coordinator, in its own terminal, inits the root.
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
+    worktree.mkdir(parents=True)
+    in_lane = {"ORCA_TERMINAL_HANDLE": "term_lane", "ORCA_PANE_KEY": "pane_lane"}
+    in_lane["ORCA_WORKTREE_ID"] = f"repo_app::{worktree}"
+    scratch, registry = lab.tmp / "scratch", registry_path(os.environ).read_text()
+    for env, cwd, target, why in [
+        (in_lane, lab.tmp, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+        (in_lane, worktree, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+        (lab.lane_env("lane_01X"), lab.tmp, scratch, "STEWARD_LANE=lane_01X"),
+        (in_lane, lab.root, lab.root, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+    ]:
+        refused = steward("init", str(target), cwd=cwd, env=env)
+        assert refused.returncode == 1 and refused.stdout == "", refused.stdout
+        assert f"refused: this command writes to {target}" in refused.stderr
+        assert f"the role here is lane ({why})" in refused.stderr
+    assert (orca_calls(lab), scratch.exists(), registry_path(os.environ).read_text()) == ([], False, registry)
+
+    environ = {**os.environ, **in_lane}
+    with pytest.raises(orca.OrcaError) as refusal:
+        orca.call(environ, "repo", "add", "--path", str(scratch))
+    assert str(refusal.value) == (
+        f"repo add: refused: a lane changes nothing in the owner's Orca (ORCA_WORKTREE_ID names the lane "
+        f"worktree {worktree})"
+    )
+    assert orca.check(environ) == (None, [])  # its own mailbox
+    assert [call["argv"][:2] for call in orca_calls(lab)] == [["orchestration", "check"]]
+
+    made = steward("init", str(scratch), cwd=lab.tmp)  # the coordinator's terminal, at its root
+    assert made.returncode == 0 and f"registered in Orca: {scratch}" in made.stdout, made.stderr
 
 
 def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_dispatch(lab):

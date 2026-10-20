@@ -52,7 +52,7 @@ class Command:
 
 # Every subcommand registers here; later slices append theirs.
 COMMANDS: list[Command] = [
-    Command("init", init.HELP, init.configure, init.run, WRITE),  # a lane inits only a root not yet a project
+    Command("init", init.HELP, init.configure, init.run, WRITE),  # also outside its root, never in a lane
     Command("doctor", doctor.HELP, doctor.configure, doctor.run, READ),
     Command("log", log.HELP, log.configure, log.run, READ),
     Command("note", log.NOTE_HELP, log.configure_note, log.run_note, LANE),  # by `$STEWARD_LANE` when set
@@ -147,7 +147,9 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
     try:
         root = resolve(flag, environ, cwd).root
     except ProjectError:
-        return None  # no project: the command says so, or `init` makes the root one
+        if args.command != "init":
+            return None  # no project: the command says so
+        root = (cwd / os.path.expanduser(flag)).resolve()  # `init` makes it one, unless a lane runs it (#124)
     args.project = str(root)  # resolved once: the command acts on this root
     role, lane, why = environment.role(environ, cwd, root, lanes.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's

@@ -376,12 +376,28 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
 
 
 def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
-    """Remove a lane's worktree, never its branch. Returns it while it is still there: a file it cannot
-    delete."""
+    """Remove a lane's worktree, never its branch, and no other tree's registration: no repository-wide
+    prune, which deletes the git directory of every tree whose directory is gone, another lane's or the
+    owner's, with the commits only its HEAD holds (#118). Git refuses a tree whose `.git` the lane redirected
+    or deleted, and finds none at `path` once the lane moved it or rewrote where git records it; so once the
+    directory is gone, the launch record's git directory, which is the tree's registration, is deleted as a
+    prune deletes one, that alone, unless git records it at a tree that is there, never by a path git reads
+    from a file the lane may write; a locked tree, which git keeps, never comes here (`lanecmd._remove`).
+    Returns what is still there: a file it cannot delete, or that tree."""
     git("worktree", "remove", "--force", str(path), cwd=source, check=False)
     shutil.rmtree(path, ignore_errors=True)
-    git("worktree", "prune", cwd=source, check=False)
-    return [left(path, gitdir, "git could not delete all of it")] if path.exists() else []
+    if path.exists():
+        return [left(path, gitdir, "git could not delete all of it")]
+    if gitdir is None or not gitdir.is_dir():
+        return []
+    try:  # the tree's `.git`, as git records it, relative to the git directory or not
+        recorded = os.fsdecode((gitdir / "gitdir").read_bytes().strip())
+    except OSError:
+        recorded = ""
+    if recorded and (gitdir / recorded).exists():  # none, or empty, git counts prunable too
+        return [left(path, gitdir, f"at {(gitdir / recorded).parent}, which is there")]
+    shutil.rmtree(gitdir, ignore_errors=True)
+    return [left(path, gitdir, "its git directory could not be deleted")] if gitdir.exists() else []
 
 
 def left(worktree: Path, gitdir: Path | None, *cause: str) -> tuple[str, ...]:

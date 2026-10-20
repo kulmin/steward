@@ -193,9 +193,11 @@ def _root_repo(root: Path) -> tuple[str, str]:
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     problems = []
-    # By their bytes, shown escaped and quoted: a name may hold U+00A0, or bytes that are not UTF-8.
+    # By their bytes, shown escaped and quoted: a name may hold U+00A0, or bytes that are not UTF-8. A name
+    # may start with `-`, which no `remote remove` form takes on both git 2.32 and current git.
     for remote in filter(None, root_git(root, "remote", check=False, errors="surrogateescape").split("\n")):
-        remove = f"git -C {dispatch.quoted(root)} remote remove {dispatch.quoted(remote)}"
+        section = dispatch.quoted(f"remote.{remote}")
+        remove = f"git -C {dispatch.quoted(root)} config --remove-section {section}"
         problems.append(f"remote {dispatch.escaped(remote)}, but it stays local; run `{remove}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")

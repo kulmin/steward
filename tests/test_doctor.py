@@ -14,6 +14,14 @@ IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
 
 
+@pytest.fixture
+def project(tmp_path):
+    """A freshly initialised project root whose path needs quoting, so each hint naming it shows it quoted."""
+    root = tmp_path / "my project"
+    assert steward("init", str(root)).returncode == 0
+    return root
+
+
 def in_orca(root):
     """The variables of an Orca terminal at `root`."""
     return {**IN_ORCA, "ORCA_WORKTREE_ID": f"repo_root::{root}"}
@@ -322,7 +330,8 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert root_repo()[0] == "OK"
     git("remote", "add", "origin\u00a0", "git@github.com:o/r", cwd=project)
     status, detail = root_repo()
-    assert status == "WARN" and f"`git -C {project} remote remove 'origin\u00a0'`" in detail
+    remove = f"`git -C '{project}' config --remove-section 'remote.origin\u00a0'`"
+    assert status == "WARN" and remove in detail
     git("remote", "remove", "origin\u00a0", cwd=project)
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
@@ -337,7 +346,7 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
         assert (
             status == "WARN"
             and "no `steward init` commit" in detail
-            and f"`steward init {project}`" in detail
+            and f"`steward init '{project}'`" in detail
         )
         git("commit", "--quiet", "--allow-empty", "-m", "code", cwd=project)
     # The working tree of a repository above the root is not one Orca can host the coordinator in.
@@ -345,14 +354,14 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     git("init", "--quiet", cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
     status, detail = root_repo()
-    assert status == "WARN" and f"`steward init {project}`" in detail
+    assert status == "WARN" and f"`steward init '{project}'`" in detail
 
 
 def test_doctors_hint_to_remove_a_remote_runs_as_pasted(tmp_path):
-    # Under a root whose path is shell syntax, for a remote whose name is not UTF-8.
+    # Under a root whose path is shell syntax, for a remote whose name starts with `-` and is not UTF-8.
     root = tmp_path / "my $(touch${IFS}PWNED) root"
     assert steward("init", str(root)).returncode == 0
-    subprocess.run(["git", "remote", "add", b"bad\xff", "git@github.com:o/r"], cwd=root, check=True)
+    subprocess.run(["git", "remote", "add", "--", b"-bad\xff", "git@github.com:o/r"], cwd=root, check=True)
     report = doctor.diagnose(str(root), dict(os.environ), root)
     (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
     subprocess.run(check["detail"].split("`")[1], shell=True, cwd=tmp_path, check=True)
@@ -437,7 +446,7 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     assert orca_project("orca") == ("OK", str(project))
     shutil.rmtree(project / ".git")  # Orca hosts only a git repository
     status, detail = orca_project("fresh-orca")
-    assert status == "WARN" and f"`steward init {project}`" in detail
+    assert status == "WARN" and f"`steward init '{project}'`" in detail
 
 
 def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hides_one(
@@ -464,7 +473,8 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
     (added, hidden, refused) = orca_repos()
     assert added == ("OK", f"{app}, registered now")
     # A diagnostic never overrides the owner's setting of a clone Orca had; it names the fix.
-    assert hidden == ("WARN", f"{lib} hides its lane worktrees in Orca; `steward init {project}` shows them")
+    shows = f"`steward init '{project}'` shows them"
+    assert hidden == ("WARN", f"{lib} hides its lane worktrees in Orca; {shows}")
     assert refused[0] == "WARN" and f"Not a valid git repository: {broken}" in refused[1]
     assert orca_repos()[:2] == [("OK", str(app)), hidden]
     calls = [

@@ -84,6 +84,7 @@ def state():
             data.setdefault(key, {})
         data.setdefault("repos", [])
         data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
+        data.setdefault("worktrees", [])  # Orca's record of each worktree it found
         data.setdefault("seq", 0)
         try:
             yield data
@@ -234,14 +235,22 @@ def repo_set(args):
 
 
 def discovered(path):
-    """Whether Orca has found the worktree at `path`: a worktree of a repo it has, once FAKE_ORCA_SCAN_DELAY
-    seconds have passed since git made it, as Orca rescans a repo's worktrees only every 30 s."""
-    if not (Path(path) / ".git").is_file():
-        return False
-    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
-    made = (Path(path) / ".git").stat().st_mtime
+    """The git directory of the worktree at `path` once Orca has found it, else None. Orca lists what `git
+    worktree list` lists in a repo it has, a tree whose directory is gone too until git prunes it, once
+    FAKE_ORCA_SCAN_DELAY seconds have passed since git made it, as Orca rescans a repo's worktrees only every
+    30 s. Its record of a tree it found (`worktrees`) outlives git's and drops only in its `worktree rm`."""
     delay = float(os.environ.get("FAKE_ORCA_SCAN_DELAY", 0))
-    return str(Path(common).parent) in repos() and time.time() - made >= delay
+    for repo in repos():
+        for link in Path(repo, ".git", "worktrees").glob("*/gitdir"):
+            if (
+                Path(link.read_text().strip()).parent == Path(path)
+                and time.time() - link.stat().st_mtime >= delay
+            ):
+                with state() as data:
+                    if str(path) not in data["worktrees"]:
+                        data["worktrees"].append(str(path))
+                return link.parent
+    return None
 
 
 def worktree_show(args):
@@ -257,19 +266,19 @@ def worktree_rm(args):
     if os.environ.get("FAKE_ORCA_RM_FAILS"):
         emit(fixture("error"), 1)
     path = Path(args["worktree"].removeprefix("path:"))
-    if not discovered(path):
+    gitdir = discovered(path)
+    if not gitdir:
         emit(fixture("worktree-not-found"), 1)
     with state() as data:
         for dispatch in data["dispatches"].values():
             if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
                 close(dispatch)
-    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path)
-    head = subprocess.run(
-        ["git", "symbolic-ref", "-q", "--short", "HEAD"], cwd=path, capture_output=True, text=True
-    )
+        data["worktrees"].remove(str(path))
+    common = gitdir.parent.parent
+    head = (gitdir / "HEAD").read_text().strip()
     git("worktree", "remove", "--force", str(path), cwd=common)
     # Orca also deletes the branch checked out there once a remote branch holds all of it (orca-ide 1.4.223).
-    branch = head.stdout.strip()
+    branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else None
     if branch and git("branch", "--remotes", "--contains", f"refs/heads/{branch}", cwd=common):
         git("branch", "--quiet", "-D", branch, cwd=common)
     ok(fixture("worktree-rm")["result"])

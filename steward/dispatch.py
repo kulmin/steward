@@ -366,10 +366,14 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[str]:
 
 
 def left(worktree: Path, gitdir: Path | None, cause: str) -> str:
-    """A worktree a removal left, as its refusal names it: whether its git link is whole, so what Orca or git
-    names holds it, or gone, so only a file nobody may delete holds it, and what clears it."""
+    """A worktree a removal left, as its refusal names it: whether its git link is whole, or its directory is
+    gone but git still lists it, so what Orca or git names holds it, or its link is gone, so only a file
+    nobody may delete holds it, and what clears it."""
     if whole(worktree, gitdir):
         return f"the worktree {worktree}, its git link whole: {cause}; clear that, then retire the lane"
+    if gitdir is not None and gitdir.is_dir() and not worktree.exists():
+        gone = f"the worktree {worktree}, its directory gone, git still lists it"
+        return f"{gone}: {cause}; clear that, then retire the lane"
     link = "its git link gone" if gitdir is not None else "no git directory on record"
     return f"the worktree {worktree}, {link}: {cause}; make what is left deletable, then retire the lane"
 
@@ -397,7 +401,8 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") 
     launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
     directory's `commondir` name (a live lane may flip either at any time). A repo whose worktrees read their
     own config (which the lane's git directory holds) is refused, and fsmonitor and hooks, which git would run
-    as the owner, are off."""
+    as the owner, are off. Once the worktree's directory is gone, git runs in `gitdir` as its work tree too,
+    for what needs none (`update-ref` on its HEAD), whatever is left of the worktree's path."""
     common = gitdir.parent.parent  # git keeps a worktree's git directory at <common>/worktrees/<id>
     worktree_config = git(
         "config", "--file", "config", "--type=bool", "extensions.worktreeConfig", cwd=common, check=False
@@ -406,14 +411,10 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") 
         raise Refused(
             f"the worktrees of {common} read their own config, which a lane may write; inspect it by hand"
         )
-    pinned = {
-        **os.environ,
-        "GIT_DIR": str(gitdir),
-        "GIT_COMMON_DIR": str(common),
-        "GIT_WORK_TREE": str(worktree),
-    }
+    tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
+    pinned = {**os.environ, "GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(common), "GIT_WORK_TREE": str(tree)}
     off = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
-    return git(*off, *args, cwd=worktree, env=pinned, errors=errors)
+    return git(*off, *args, cwd=tree, env=pinned, errors=errors)
 
 
 def unpushed(record: dict) -> list[str]:

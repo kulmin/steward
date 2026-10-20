@@ -24,11 +24,14 @@ from pathlib import Path
 from steward import blobs, cache, events, lanes, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
+    Refusal,
     Refused,
     Target,
+    Written,
     add_worktree,
     lane_git,
     left,
+    parts,
     remove_worktree,
     worktrees_dir,
 )
@@ -90,7 +93,7 @@ class OrcaBackend(DispatchBackend):
         try:
             return call(self.environ, *args, **kwargs)
         except orca.OrcaError as error:
-            raise Refused(f"Orca: {error}") from None
+            raise Refusal("Orca: ", *parts(error)) from None
 
     # The worktree.
 
@@ -103,7 +106,7 @@ class OrcaBackend(DispatchBackend):
         add_worktree(source, worktree, target)
         return worktree
 
-    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[str]:
+    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
         leave it registered there. Orca lists the trees git lists (orca-ide 1.4.223 reads `git worktree
         list`), one whose directory is gone too, until git prunes it, and drops its own record of one only in
@@ -127,12 +130,14 @@ class OrcaBackend(DispatchBackend):
             try:
                 lane_git(gitdir, worktree, *detach)
             except Refused as error:
-                return [left(worktree, gitdir, f"git could not detach it from its branch ({error})")]
+                return [
+                    left(worktree, gitdir, "git could not detach it from its branch (", *parts(error), ")")
+                ]
             try:
                 orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
                 if error.code != orca.NOT_FOUND:  # whole, as Orca keeps it, or without the git link it took
-                    return [left(worktree, gitdir, f"Orca's `worktree rm` failed ({error})")]
+                    return [left(worktree, gitdir, "Orca's `worktree rm` failed (", *parts(error), ")")]
         return remove_worktree(source, worktree, gitdir)  # what Orca left
 
     # The coordinator's side.
@@ -359,7 +364,7 @@ class OrcaBackend(DispatchBackend):
             worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
         )
 
-    def stop(self, lane: str, agent_stopped: bool) -> str | None:
+    def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. A
         failed `worker-stop` refuses; once it stopped, a terminal Orca kept is the reason the retire keeps
         the tree, and the lane is stopped."""
@@ -376,14 +381,20 @@ class OrcaBackend(DispatchBackend):
                 return None
             if terminal is None and not agent_stopped:
                 return (
-                    f"Orca did not close the terminal of lane {lane}'s worker (dispatch {dispatch}, "
-                    f"worker-release: {released}), and no terminal of it is on record here; close it "
-                    f"yourself, then retire or resume {lane} again with `--agent-stopped`"
+                    f"Orca did not close the terminal of lane {lane}'s worker (dispatch ",
+                    Written(dispatch),
+                    ", worker-release: ",
+                    Written(released),
+                    "), and no terminal of it is on record here; close it yourself, then retire or resume "
+                    f"{lane} again with `--agent-stopped`",
                 )
             if terminal is not None and self._orca(orca.terminal_live, terminal):
                 return (
-                    f"Orca did not close the worker's terminal {terminal} of lane {lane} "
-                    f"(worker-release: {released}); close it, then retire or resume {lane} again"
+                    "Orca did not close the worker's terminal ",
+                    Written(terminal),
+                    f" of lane {lane} (worker-release: ",
+                    Written(released),
+                    f"); close it, then retire or resume {lane} again",
                 )
         return None
 

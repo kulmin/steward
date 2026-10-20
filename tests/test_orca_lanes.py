@@ -16,7 +16,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, cli, dispatch, lanes, orca, watch
+from steward import blobs, cli, dispatch, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
 
 
@@ -723,13 +723,13 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
 
 
-@pytest.mark.parametrize("start", ["failed", "malformed"])
+@pytest.mark.parametrize("start", ["failed", "malformed", "malformed, Orca's answer shaped like a key"])
 def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_closed(
     lab, monkeypatch, start
 ):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS" if start == "failed" else "FAKE_ORCA_START_MALFORMED", "1")
-    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "1")
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")
     assert "Orca kept its agent terminal" in lab.start("--kind", "investigate").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
@@ -738,8 +738,13 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
     advice, flags = (
         (f"terminal {terminal} ", []) if start == "failed" else ("--agent-stopped", ["--agent-stopped"])
     )
+    if "key" in start:  # withheld, and the remedy still named
+        monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "AIza" + "b" * 35)
     refused = steward("lane", "retire", lane, cwd=lab.root)
     assert refused.returncode == 1 and advice in refused.stderr and "None" not in refused.stderr
+    stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
+    assert not any(scrub.found(text) for text in [refused.stderr, *stopped]), refused.stderr
+    assert all(advice in text for text in stopped), stopped
     raw("terminal", "close", "--terminal", terminal)
     assert steward("lane", "retire", lane, *flags, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired"
@@ -940,7 +945,7 @@ def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_fi
         entry["pid"] for entry in json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     ]
     if release != "released":
-        monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "1")
+        monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")
         if release == "retained-forgotten":
             monkeypatch.setenv("FAKE_ORCA_FORGETS_CLOSED", "1")
         terminal = data_of(lab, lane, "lane.dispatched")["terminal"]

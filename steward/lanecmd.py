@@ -549,7 +549,10 @@ def _work(launch: dict) -> tuple[str | None, list[tuple[str, ...]]]:
     except Refused as error:
         work.append(("uncommitted changes steward could not check (", *dispatch.parts(error), ")"))
     try:
-        unpushed = int(dispatch.lane_git(gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)))
+        # What origin's branches hold, asked of origin: a lane may write any remote-tracking ref (#122).
+        listed = dispatch.lane_git(gitdir, worktree, "ls-remote", "origin", "refs/heads/*").split("\n")
+        revisions = dispatch.unpushed(launch, [line.partition("\t")[0] for line in listed if line])
+        unpushed = int(dispatch.lane_git(gitdir, worktree, "rev-list", "--count", *revisions))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
     except Refused as error:
         return None, [*work, ("commits steward could not check (", *dispatch.parts(error), ")")]

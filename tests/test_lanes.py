@@ -1445,6 +1445,9 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     worktree = worktree_of(lab, lane)
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
+    # Pushed is what origin holds, asked of it (#122): a branch there never fetched here refuses nothing.
+    elsewhere = git("commit-tree", "-m", "elsewhere", "HEAD^{tree}", cwd=lab.origin)
+    git("update-ref", "refs/heads/elsewhere", elsewhere, cwd=lab.origin)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
         "rev-parse", "steward/fix-it", cwd=lab.origin
@@ -1513,6 +1516,54 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
         subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
+
+
+@pytest.mark.parametrize(
+    ("work", "refused"),
+    [
+        (
+            "echo staged > staged && git add staged && git replace HEAD^{tree} $(git write-tree)",
+            "(uncommitted changes)",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && git update-ref refs/remotes/origin/forged HEAD",
+            "(1 commits not pushed, at HEAD ",
+        ),
+    ],
+    ids=["a staged change a replace ref hides", "a commit only a forged remote-tracking ref holds"],
+)
+def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, refused):
+    # A lane may write any ref of the shared repository: a replace ref, which shows its HEAD's tree as its
+    # index, or a remote-tracking ref, which no remote need hold. A retire reads neither, so it refuses as it
+    # would without them, and keeps the tree (#122).
+    lab = either_lab
+    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_directory_is_gone(lab):
+    # Where the tree was, a file; its git directory gone too. Git cannot run there, and the retire says so in
+    # one line, never a traceback (#122); the refusal's step clears it.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    shutil.rmtree(worktree)
+    shutil.rmtree(gitdir)
+    worktree.write_text("a file\n")
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    refused = f"steward lane retire: stopped {lane}, not retired: "
+    assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
+    assert kept.stderr.count("\n") == 1 and worktree.is_file()
+    command = kept.stderr.partition("`")[2].partition("`")[0]
+    subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'

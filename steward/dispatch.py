@@ -148,17 +148,22 @@ def git(
     that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
     project root's repository or any other around it. Nor does it start git's detached `git maintenance run
     --auto` (after a commit, fetch or merge), which could still be writing into a .git that steward renames or
-    removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs."""
+    removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs. No
+    replace ref, which any lane may write, stands in for an object it or any git it runs reads (#122). A `cwd`
+    that is gone, or no directory, refuses as git's failure does."""
     ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
-    result = subprocess.run(
-        ["git", "-c", "maintenance.auto=false", *args],
-        cwd=cwd,
-        capture_output=True,
-        env={**(os.environ if env is None else env), **ceiling},
-    )
+    try:
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-c", "maintenance.auto=false", *args],
+            cwd=cwd,
+            capture_output=True,
+            env={**(os.environ if env is None else env), **ceiling},
+        )
+    except OSError as error:
+        raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
     if check and result.returncode != 0:
         said = (result.stderr.strip() or result.stdout.strip()).decode(errors="replace")
         raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
@@ -342,7 +347,8 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:
-    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, tip], cwd=source).returncode == 0
+    ancestor = ["git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, tip]
+    return subprocess.run(ancestor, cwd=source).returncode == 0
 
 
 def _at(source: Path, target: Target) -> tuple[list[str], str]:
@@ -452,15 +458,16 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace") 
     return git(*off, *args, cwd=tree, env=pinned, errors=errors)
 
 
-def unpushed(record: dict) -> list[str]:
-    """The revisions of a lane's work no remote has, for `lane_git`: its HEAD's commits that are on no remote,
-    nor on its branch once a lane resumed it (`resumed_by`) and holds it now, which steward never deletes,
-    nor, while no agent was launched (`launched`), in what its start checked out (`checked_out`), as a
-    resume's stopped lane's tip, so only commits made there since count."""
+def unpushed(record: dict, pushed: Iterable[str]) -> list[str]:
+    """The revisions of a lane's work no remote has, for `lane_git`: its HEAD's commits that are in none of
+    `pushed`, what the caller counts as a remote's, nor on its branch once a lane resumed it (`resumed_by`)
+    and holds it now, which steward never deletes, nor, while no agent was launched (`launched`), in what its
+    start checked out (`checked_out`), as a resume's stopped lane's tip, so only commits made there since
+    count. A revision git does not have is left out: a remote's tip never fetched here holds none of them."""
     held = [f"refs/heads/{record['branch']}"] if record.get("resumed_by") else []
     if not record.get("launched", True) and record.get("checked_out"):  # an older steward's record has none
         held.append(record["checked_out"])
-    return ["HEAD", "--not", "--remotes", *held]
+    return ["--ignore-missing", "HEAD", "--not", *pushed, *held]
 
 
 def write_mcp_config(worktree: Path) -> Path:

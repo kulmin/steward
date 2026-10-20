@@ -1494,6 +1494,8 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
         ("retire", TOKEN, True, "true", "withheld"),
+        # withheld, its git directory still named, with the step that keeps what it holds
+        ("retire", TOKEN, True, 'git submodule --quiet deinit --force "$SUB"', "/modules (withheld)"),
         ("retire", "\udce9" + TOKEN, True, "true", "withheld"),  # its escape's last digit right before them
         # nothing in modules: only the held name carries them
         ("retire", "\udce9" + TOKEN, False, 'echo edit > "$SUB/notes.txt"', "withheld"),
@@ -1542,6 +1544,7 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
         "checked out, its path shaped like keys",
+        "deinit'd, its name shaped like keys",
         "checked out, its path not UTF-8 and shaped like keys",
         "files but never checked out, its path not UTF-8 and shaped like keys",
         "a gitlink a key header across lines in a hand-written index",
@@ -1584,6 +1587,7 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert GOOGLE not in shown and AWS not in shown, shown
         stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
         assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
+        modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
         if "remove the worktree yourself" in kept.stderr:  # no step clears it
             subprocess.run(["chmod", "-R", "u+rwx", worktree], check=True)
             shutil.rmtree(worktree)
@@ -1594,10 +1598,18 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
             if stop == "resume":
                 lab.set_behaviour("exec sleep 60")
                 lab.started(*resume)
+        # what the retire removes with the git directory, the refusal named
+        assert not os.path.lexists(modules) or str(modules) in kept.stderr, kept.stderr
         retired = steward("lane", "retire", lane, cwd=lab.root)
         assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
     finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
         subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
+
+
+def test_a_reason_whose_secret_no_part_marks_as_the_lanes_is_withheld_whole():
+    # What Orca or git said holds no mark, so withholding the lane's parts leaves the secret there
+    reason = lanecmd._recordable("worker-release: " + TOKEN + " for ", lanecmd.Written("lib"))
+    assert not scrub.found(reason) and reason.startswith("steward withheld the reason"), reason
 
 
 @pytest.mark.parametrize(

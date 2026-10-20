@@ -149,18 +149,23 @@ def git(
     project root's repository or any other around it. Nor does it start git's detached `git maintenance run
     --auto` (after a commit, fetch or merge), which could still be writing into a .git that steward renames or
     removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs. No
-    replace ref, which any lane may write, stands in for an object it or any git it runs reads (#122). A `cwd`
-    that is gone, or no directory, refuses as git's failure does."""
-    ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent)}
+    replace ref nor graft, which any lane may write in the shared repository, stands in for an object or a
+    commit's parents that it or any git it runs reads (#122): both are off in its environment, which reaches
+    that git too. A `cwd` that is gone, or no directory, refuses as git's failure does."""
+    fixed = {
+        "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_GRAFT_FILE": os.devnull,
+    }
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     try:
         result = subprocess.run(
-            ["git", "--no-replace-objects", "-c", "maintenance.auto=false", *args],
+            ["git", "-c", "maintenance.auto=false", *args],
             cwd=cwd,
             capture_output=True,
-            env={**(os.environ if env is None else env), **ceiling},
+            env={**(os.environ if env is None else env), **fixed},
         )
     except OSError as error:
         raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
@@ -347,8 +352,7 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:
-    ancestor = ["git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, tip]
-    return subprocess.run(ancestor, cwd=source).returncode == 0
+    return git("rev-list", "--count", commit, "--not", tip, cwd=source) == "0"
 
 
 def _at(source: Path, target: Target) -> tuple[list[str], str]:

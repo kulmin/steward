@@ -23,8 +23,12 @@ def isolated_env(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
-    # test may be removing it. Dropping inherited `GIT_*` below keeps any GIT_CONFIG_* from overriding this.
-    (home / ".gitconfig").write_text("[maintenance]\n\tauto = false\n")
+    # test may be removing it. Nor does one reach GitHub, where a retire asks what origin holds: its URLs go
+    # to a path that is no repository. Dropping inherited `GIT_*` below keeps any GIT_CONFIG_* from overriding
+    # this.
+    (home / ".gitconfig").write_text(
+        '[maintenance]\n\tauto = false\n[url "/nonexistent/"]\n\tinsteadOf = https://github.com/\n'
+    )
     monkeypatch.setenv("HOME", str(home))
     for name, sub in [
         ("XDG_CONFIG_HOME", ".config"),

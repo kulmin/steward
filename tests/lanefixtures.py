@@ -150,6 +150,10 @@ def build(root, tmp_path, fake_bin, monkeypatch):
     lab = Lab(root, tmp_path, fake_bin)
     seed = tmp_path / "seed"
     git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.origin), cwd=tmp_path)
+    # A retire asks GitHub's URL for the slug what origin holds; the test HOME's git config sends it here, by
+    # a prefix shorter than that URL, so a rewrite of the whole URL, as a lane may write, would win over it.
+    rewrite = f"url.{lab.origin.with_suffix('')}.insteadOf"
+    git("config", "--global", rewrite, "https://github.com/kulmin/app", cwd=tmp_path)
     git("clone", "--quiet", str(lab.origin), str(seed), cwd=tmp_path)
     (seed / "README").write_text("app\n")
     (seed / ".steward").mkdir()  # a repo may track this name; a lane's generated config never touches it

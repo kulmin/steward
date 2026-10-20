@@ -1518,6 +1518,9 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
 
 
+SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
+
+
 @pytest.mark.parametrize(
     ("work", "refused"),
     [
@@ -1529,13 +1532,37 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
             "git commit --quiet --allow-empty -m mine && git update-ref refs/remotes/origin/forged HEAD",
             "(1 commits not pushed, at HEAD ",
         ),
+        (
+            f"git commit --quiet --allow-empty -m mine && git config remote.origin.url {SHARED}",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && "
+            f'git config url.{SHARED}.insteadOf "$(git config remote.origin.url)" && '
+            f"git config --add url.{SHARED}.insteadOf https://github.com/kulmin/app.git",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            'git commit --quiet --allow-empty -m mine && mkdir -p "$(git rev-parse --git-common-dir)/info" '
+            '&& echo "$(git rev-parse origin/main) $(git rev-parse HEAD)" '
+            '> "$(git rev-parse --git-common-dir)/info/grafts"',
+            "(1 commits not pushed, at HEAD ",
+        ),
     ],
-    ids=["a staged change a replace ref hides", "a commit only a forged remote-tracking ref holds"],
+    ids=[
+        "a staged change a replace ref hides",
+        "a commit only a forged remote-tracking ref holds",
+        "a commit only a remote it points origin at holds",
+        "a commit only a remote it rewrites origin's URL to holds",
+        "a commit a graft makes origin's main hold",
+    ],
 )
 def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, refused):
-    # A lane may write any ref of the shared repository: a replace ref, which shows its HEAD's tree as its
-    # index, or a remote-tracking ref, which no remote need hold. A retire reads neither, so it refuses as it
-    # would without them, and keeps the tree (#122).
+    # A lane may write any ref or config of the shared repository: a replace ref, which shows its HEAD's tree
+    # as its index; a remote-tracking ref, which no remote need hold; origin's URL, or a rewrite of it, at the
+    # shared repository itself, whose branches hold the lane's own; or a graft, which makes origin's tip the
+    # child of the lane's HEAD. A retire reads none of them, so it refuses as it would without them, and
+    # keeps the tree (#122).
     lab = either_lab
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
@@ -1543,6 +1570,28 @@ def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, 
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+@pytest.mark.parametrize(
+    "pr", [9, 7], ids=["a fork PR, which no branch of origin's holds", "a branch deleted"]
+)
+def test_retire_counts_a_gates_head_pushed_while_origin_holds_it_only_as_the_prs(lab, pr):
+    # Origin holds a PR's head at refs/pull/<n>/head, whatever holds it as a branch: a fork's PR has none
+    # there, and a merged PR's branch may be deleted while its gate runs. A gate that committed nothing has
+    # nothing to lose, so its retire removes the tree.
+    head = git("commit-tree", "-m", "fork work", "HEAD^{tree}", cwd=lab.origin)
+    if pr == 9:
+        git("update-ref", "refs/pull/9/head", head, cwd=lab.origin)
+    else:
+        head = git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "gate", "--pr", str(pr), "--head", head)
+    lab.wait_kind(lane, "lane.done")
+    if pr == 7:
+        git("update-ref", "-d", "refs/heads/feature", cwd=lab.origin)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert not os.path.exists(worktree_of(lab, lane))
 
 
 def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_directory_is_gone(lab):
@@ -1802,7 +1851,7 @@ for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-pars
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
 tree = {"gitdir": Path("r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
-lanecmd._no_submodules("lane_X", tree)'"""
+lanecmd._no_submodules("lane_X", tree, "o/r")'"""
     if casefold:
         if not shutil.which("unshare"):
             pytest.skip("no unshare here, to mount a casefold tmpfs")
@@ -1838,7 +1887,9 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     status = time.monotonic() - start
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
-        lanecmd._no_submodules("lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree})
+        lanecmd._no_submodules(
+            "lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree}, "o/r"
+        )
     assert time.monotonic() - start < 5 * status + 1, status
 
 

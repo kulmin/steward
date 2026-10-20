@@ -56,7 +56,8 @@ PROJECTIONS: dict[str, Callable[[sqlite3.Connection, dict], None]] = {}
 
 
 class Busy(sqlite3.OperationalError):
-    """Another process held the cache's write lock past WAIT."""
+    """Another process held a lock on the cache that this one gave up waiting for: past WAIT, or at once where
+    SQLite does not wait (a switch to WAL mode)."""
 
 
 def path(root: Path) -> Path:
@@ -79,14 +80,14 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
 
 def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch. Busy
-    when another process holds its write lock past WAIT."""
+    when another process holds a lock it needs."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
     from steward import expect, lanes, now  # noqa: F401
     from steward.log import shown  # which imports this module
 
     path(root).parent.mkdir(parents=True, exist_ok=True)
-    connection, warnings = connect(root), []
+    connection, warnings, started = connect(root), [], time.monotonic()
     try:
         connection.execute("PRAGMA journal_mode=WAL")
         # A commit then waits for no disk flush with the write lock held: the cache is disposable, and WAL
@@ -106,16 +107,15 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
             with contextlib.suppress(sqlite3.Error):
                 connection.execute("ROLLBACK")
             raise
-    except BaseException as error:
+        for warning in warnings:  # after the commit: a reader slow to take stderr never holds the write lock
+            print(shown(warning), file=sys.stderr)
+    except BaseException as error:  # a warning that cannot be printed too
         connection.close()
-        if (
-            isinstance(error, sqlite3.OperationalError)
-            and error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
-        ):
-            raise Busy(f"the cache stayed locked by another process for {WAIT:g} s") from None
+        # An error CPython raises itself (a column that is not UTF-8) has no SQLite code.
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+            waited = time.monotonic() - started
+            raise Busy(f"the cache was locked by another process; gave up after {waited:.1f} s") from None
         raise
-    for warning in warnings:  # after the commit: a reader slow to take stderr never holds the write lock
-        print(shown(warning), file=sys.stderr)
     return connection
 
 

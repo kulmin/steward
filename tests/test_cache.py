@@ -1,10 +1,15 @@
+import contextlib
 import datetime
+import gc
+import io
 import json
 import os
 import re
 import resource
 import sqlite3
 import subprocess
+import sys
+import warnings
 
 import pytest
 from helpers import CHECKOUT, steward
@@ -296,3 +301,38 @@ def test_a_refresh_that_runs_out_of_disk_reports_that_error(project):
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
     )
     assert (result.returncode, result.stderr) == (1, "steward log: disk I/O error\n")
+
+
+def test_a_lock_sqlite_does_not_wait_for_is_reported_with_the_time_actually_waited(project):
+    # A switch to WAL mode that meets a lock fails at once, without SQLite's busy wait: here a cache another
+    # process created, still in rollback mode, and holds.
+    cache.path(project).parent.mkdir(parents=True)  # no command has made it yet
+    with contextlib.closing(sqlite3.connect(cache.path(project), isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(cache.Busy) as caught:
+            cache.refresh(project)
+    said = re.fullmatch(r"the cache was locked by another process; gave up after (.+) s", str(caught.value))
+    assert said and float(said[1]) < cache.WAIT
+
+
+def test_an_error_without_a_sqlite_code_is_reported_as_it_is(project):
+    # CPython raises this one itself, so it carries no SQLite error code; only a foreign writer makes it.
+    cached(project)
+    with contextlib.closing(sqlite3.connect(cache.path(project))) as foreign, foreign:
+        foreign.execute("INSERT INTO files VALUES (CAST(x'ff' AS TEXT), 0, 0)")
+    with pytest.raises(sqlite3.OperationalError, match=r"^Could not decode to UTF-8 column 'path'"):
+        cached(project)
+
+
+def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(project, monkeypatch):
+    other_host_file(project).write_bytes(b"not an event\n")
+    stderr = io.StringIO()
+    stderr.close()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    gc.collect()  # what earlier tests left unclosed warns now, not below
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="closed file"):
+            cache.refresh(project)
+        gc.collect()
+    assert [str(warning.message) for warning in caught] == []

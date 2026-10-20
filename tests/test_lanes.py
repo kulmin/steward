@@ -1018,6 +1018,7 @@ def test_a_fix_round_fast_forwards_a_stale_local_pr_branch_and_never_resets_one_
         git("checkout", "--quiet", "feature", cwd=lab.source)
         git("commit", "--quiet", "--allow-empty", "-m", "local only", cwd=lab.source)
         git("checkout", "--quiet", "main", cwd=lab.source)
+    git("pack-refs", "--all", cwd=lab.source)  # packed, the branch is the lane's own by its bytes alone
     before = git("rev-parse", "feature", cwd=lab.source)
     result = lab.start("--kind", "author", "--pr", "7")
     if local == "behind":

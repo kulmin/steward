@@ -353,7 +353,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   an earlier retire found clean and pushed before its removal took that link, or a refused start's removal
   took before any agent ran there (`removing` on the launch record, which a removal that leaves the link whole
   clears); one a removal left whole is checked again, launched or not, so work its owner added since is kept,
-  and one whose link went any other way is refused, as git cannot check it. Each refusal names every tree
+  and one whose link went any other way, or was never on record, is refused, as git cannot check it.
+  Each refusal names every tree
   left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or
   gone (or never recorded: the owner makes what is left deletable, then retires the lane).
   No git steward runs looks above the directory it names (`GIT_CEILING_DIRECTORIES`), so none reaches the

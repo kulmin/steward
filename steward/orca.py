@@ -73,12 +73,13 @@ def _name(environ: Mapping[str, str]) -> str:
     return environ.get("ORCA_CLI_COMMAND") or "orca-ide"
 
 
-MULTIPLEXERS = {"TMUX": "tmux", "STY": "screen"}  # the variable each sets in every session it serves
+# The variable each multiplexer sets in every session it serves.
+MULTIPLEXERS = {"TMUX": "tmux", "STY": "screen", "ZELLIJ": "zellij"}
 
 
 def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, str]:
     """Whether this process runs in a live Orca terminal at `at` (the project root, or a lane's recorded
-    worktree), and why. Everything an Orca terminal starts inherits its `ORCA_*` variables, a tmux or screen
+    worktree), and why. Everything an Orca terminal starts inherits its `ORCA_*` variables, a multiplexer's
     server too, which hands them to every later session; so they count only outside a multiplexer and when
     `ORCA_WORKTREE_ID` (`<repo id>::<path>`, which Orca sets in each terminal) names `at`."""
     handle = environ.get("ORCA_TERMINAL_HANDLE")

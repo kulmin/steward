@@ -136,7 +136,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     record several Runs once the coordinator moved terminals and got a new Run. With no live Orca lane there
     is nothing to pull, as a plain lane's reports are events already. Returns, by Run with live lanes, why it
     is not pulled (Orca's refusal, or the Run this terminal coordinates), and whether Orca answered."""
-    runs = lanes.orca_runs(root, environ)
+    runs = lanes.orca_runs(lanes.records(root, environ))
     if not runs:
         return {}, True
     unpulled: dict[str, str] = {}

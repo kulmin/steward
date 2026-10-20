@@ -929,7 +929,7 @@ def test_the_inbox_pulls_no_run_but_one_a_live_orca_lane_recorded(project, launc
     # every pull would ask Orca for a Run no lane reports to. A start records its Run once its task is made,
     # and a pull with no Run would read whatever mailbox the caller's terminal has.
     lanes.write_record(project, "lane_x", os.environ, launch)
-    assert lanes.orca_runs(project, os.environ) == {}
+    assert lanes.orca_runs(lanes.records(project, os.environ)) == {}
 
 
 @pytest.mark.parametrize(

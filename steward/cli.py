@@ -149,7 +149,7 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
     except ProjectError:
         return None  # no project: the command says so, or `init` makes the root one
     args.project = str(root)  # resolved once: the command acts on this root
-    role, lane, why = environment.role(environ, cwd, root)
+    role, lane, why = environment.role(environ, cwd, root, lanes.records(root, environ))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
         if name == "lane supervise":  # role unknown, under local/ or outside the root, is no coordinator
             if role != "coordinator" and lane != args.lane:

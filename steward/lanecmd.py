@@ -250,7 +250,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
     agent = args.agent or project.agent
-    chosen, reason = environment.backend(project.backend, environ, root)
+    chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
         if args.effort and not args.model:
             raise UsageError("--effort needs --model on the orca backend")
@@ -549,7 +549,7 @@ def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
     """Inside a lane: the lane `environment.role` names."""
-    lane = environment.role(environ, Path.cwd(), root)[1]
+    lane = environment.role(environ, Path.cwd(), root, lanes.records(root, environ))[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane

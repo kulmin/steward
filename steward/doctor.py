@@ -47,22 +47,23 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("git", *_git(git))
 
     project = config = root = None
-    worktrees: dict[str, Path] = {}
+    launches: dict[str, dict] = {}  # read once: the role, its worktree, the Runs and the worktree checks
     try:
         resolution = resolve(flag, environ, cwd)
         root = resolution.root
         project = {"root": str(root), "source": resolution.source}
+        launches = lanes.records(root, environ)
         config = load(root)
         check("project", "OK", f"{root} (from {resolution.source})")
         for key in config.unknown_keys:
             check("project", "WARN", f"project.toml: unknown key {key}")
-        worktrees = lanes.worktrees(root, environ)
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 
-    role, lane, why = environment.role(environ, cwd, root)
+    role, lane, why = environment.role(environ, cwd, root, launches)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
-    at = worktrees.get(lane) if role == "lane" else config.root if config else None
+    at = lanes.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
+    in_terminal, terminal = orca.in_terminal(environ, at)
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
     # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now, and
     # write nothing once it is retired or without a record, as the write gate refuses them then; only the
@@ -77,15 +78,14 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             else ("plain", f"no launch record of {lane} here")
         )
     else:
-        chosen, reason = environment.backend(config.backend if config else "auto", environ, at)
+        chosen, reason = environment.backend(config.backend if config else "auto", (in_terminal, terminal))
     coordinator = config is not None and role == "coordinator"
-    runs = lanes.orca_runs(config.root, environ) if coordinator else {}
+    runs = lanes.orca_runs(launches) if coordinator else {}
     uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
-    in_terminal, terminal = orca.in_terminal(environ, at)
     check("orca.cli", "FAIL" if needs_orca and not cli else "OK", cli or "not found")
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
     check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} ({terminal})")
@@ -103,7 +103,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if config:
         check("local", *_local(config.root))
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
-        for missing in _missing_worktrees(config.root, environ):
+        for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
     if coordinator and reachable:
         check(
@@ -212,7 +212,7 @@ def _local(root: Path) -> tuple[str, str]:
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
 
 
-def _missing_worktrees(root: Path, environ: dict[str, str]) -> list[str]:
+def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
@@ -220,7 +220,7 @@ def _missing_worktrees(root: Path, environ: dict[str, str]) -> list[str]:
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
-        for lane, launch in lanes.records(root, environ).items()
+        for lane, launch in launches.items()
         if launch.get("worktree")
         and launch.get("launched", True)
         and not launch.get("retired")

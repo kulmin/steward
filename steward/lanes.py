@@ -230,36 +230,33 @@ def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping
         append(root, lane.id, "lane.read", data, environ, by=actor(lane.id))
 
 
-def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:
-    """Lane id → worktree, for every lane this host launched and has not retired. From the launch records,
-    never the log or the cache, which a lane may write: a role rests on these (the module docstring)."""
+def worktrees(launches: Mapping[str, dict]) -> dict[str, Path]:
+    """Lane id → worktree, for every lane this host launched and has not retired. From the launch records
+    (`records`), never the log or the cache, which a lane may write: a role rests on these (the module
+    docstring)."""
     return {
         lane: Path(launch["worktree"])
-        for lane, launch in records(root, environ).items()
+        for lane, launch in launches.items()
         if launch.get("worktree") and not launch.get("retired")
     }
 
 
-def orca_runs(root: Path, environ: Mapping[str, str]) -> dict[str, list[str]]:
+def orca_runs(launches: Mapping[str, dict]) -> dict[str, list[str]]:
     """Orca Run → the lanes this host launched on Orca and has not retired that recorded it at their start:
     the coordinator's Runs, which these lanes report to. From the launch records, as `worktrees`."""
     found: dict[str, list[str]] = {}
-    for lane, launch in records(root, environ).items():
+    for lane, launch in launches.items():
         if launch["backend"] == "orca" and launch.get("run") and not launch.get("retired"):
             found.setdefault(launch["run"], []).append(lane)
     return found
 
 
-def at(root: Path, cwd: Path, environ: Mapping[str, str]) -> str | None:
+def at(launches: Mapping[str, dict], cwd: Path) -> str | None:
     """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`. The
     cwd is physical (getcwd), so each worktree compares as its real path: a symlinked `local/` still finds its
     lane, and `realpath` never raises on a symlink loop."""
     return next(
-        (
-            lane
-            for lane, path in worktrees(root, environ).items()
-            if cwd.is_relative_to(os.path.realpath(path))
-        ),
+        (lane for lane, path in worktrees(launches).items() if cwd.is_relative_to(os.path.realpath(path))),
         None,
     )
 

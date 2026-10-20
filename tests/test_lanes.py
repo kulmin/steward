@@ -920,7 +920,7 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
 @pytest.mark.parametrize(
     ("args", "branch"),
     [
-        pytest.param(("--branch", "steward/kept"), "steward/kept", id="kept-beside-a-fetched-tag"),
+        pytest.param(("--branch", "steward/kept"), "steward/kept", id="kept-beside-a-tag"),
         pytest.param(("--pr", "9"), "HOTFIX", id="pr-branch-any-name"),
         pytest.param(("--pr", "13"), "stash", id="pr-branch-beside-refs-stash"),
     ],
@@ -928,16 +928,42 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
 def test_a_lane_starts_on_its_branch_whatever_else_has_that_short_name(lab, args, branch):
     # Steward names the branch fully qualified, or where git reads only a branch name, so a ref or a tag of
     # the same short name never moves the lane: refs/stash beside the kept local branch stash, the tag
-    # origin/stash beside origin's, and a tag steward/kept that the start's own fetch brings beside the kept
-    # branch steward/kept.
+    # origin/stash beside origin's, and a tag steward/kept beside the kept branch steward/kept.
     names_lab(lab)
-    git("tag", "steward/kept", "trunk", cwd=lab.origin)
+    git("tag", "steward/kept", "refs/remotes/origin/trunk", cwd=lab.source)
     lane = lab.started("--kind", "author", *args)
     worktree = worktree_of(lab, lane)
     tip = git("rev-parse", f"refs/heads/{branch if args[0] == '--pr' else 'trunk'}", cwd=lab.origin)
     assert git("branch", "--show-current", cwd=worktree) == branch
     assert git("rev-parse", "HEAD", cwd=worktree) == tip
-    assert git("tag", "--list", "steward/kept", cwd=lab.source) == "steward/kept"
+
+
+@pytest.mark.parametrize(
+    ("start", "named"),
+    [
+        pytest.param(["investigate"], "refs/remotes/origin/main", id="new-branch"),
+        pytest.param(["author", "--pr", "7"], "refs/remotes/origin/feature", id="pr-branch"),
+        pytest.param(["gate", "--pr", "7", "--head"], "refs/remotes/origin/pr/7", id="gate"),
+    ],
+)
+def test_a_start_fetches_only_the_ref_it_names(lab, start, named):
+    # Never a tag origin has at what it fetches, which a folding filesystem writes through the owner's tag of
+    # another case, nor a ref the owner's configured refspecs map it to, nor the owner's FETCH_HEAD.
+    for each in ("main", "feature"):
+        git("tag", f"at-{each}", each, cwd=lab.origin)
+    git("config", "--add", "remote.origin.fetch", "+refs/*:refs/remotes/mirror/*", cwd=lab.source)
+    git("fetch", "--quiet", "--refmap=", "origin", "refs/tags/at-main", cwd=lab.source)  # the owner's own
+    fetch_head = (lab.source / ".git" / "FETCH_HEAD").read_text()
+
+    def others():
+        listed = git("for-each-ref", "--format=%(refname) %(objectname)", cwd=lab.source).splitlines()
+        return [line for line in listed if not line.startswith(("refs/heads/", f"{named} "))]
+
+    before = others()
+    head = [git("rev-parse", "feature", cwd=lab.seed)] if start[0] == "gate" else []
+    lab.started("--kind", *start, *head)
+    assert others() == before
+    assert (lab.source / ".git" / "FETCH_HEAD").read_text() == fetch_head
 
 
 @pytest.mark.parametrize(
@@ -1054,11 +1080,14 @@ def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(
         f'case " $* " in *" worktree list "*" -z "*) echo "error: unknown switch" >&2; exit 129;; esac\n'
         f'exec "{real}" "$@"',
     )
+    # Packed and with no reflog, so no loose Steward/ is there, which a folding filesystem opens for steward/.
+    unlogged = ["-c", "core.logAllRefUpdates=false"]
     if where == "held":
-        git("worktree", "add", "--quiet", "-b", name, str(lab.tmp / "kept"), "main", cwd=lab.source)
+        git(
+            *unlogged, "worktree", "add", "--quiet", "-b", name, str(lab.tmp / "kept"), "main", cwd=lab.source
+        )
     else:
-        git("branch", name, "main", cwd=lab.origin if where == "origin" else lab.source)
-    # Packed, so no loose Steward/ is there, which a folding filesystem opens for steward/.
+        git(*unlogged, "branch", name, "main", cwd=lab.origin if where == "origin" else lab.source)
     git("pack-refs", "--all", cwd=lab.source)
     lane = lab.started("--kind", "author", *start)
     assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == branch
@@ -1074,56 +1103,127 @@ def folding(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("start", "meant", "opened"),
+    ("start", "twin", "meant", "opened", "remedy"),
     [
         # The default steward/<lane> beside a kept, loose Steward/wip: written into Steward/, it is unborn
-        # once the refs are packed, as a packed ref keeps the name it was listed by.
-        pytest.param(["investigate"], "refs/heads/steward", "refs/heads/Steward", id="lane-branch-directory"),
+        # once the refs are packed, as a packed ref keeps the name it was listed by. Its reflog stays where
+        # it is, so the lane's would be written into Steward/'s too.
         pytest.param(
-            ["author", "--branch", "steward/fix"], "refs/heads/steward/fix", "refs/heads/Steward", id="branch"
+            ["investigate"],
+            "loose",
+            "refs/heads/steward",
+            "refs/heads/Steward",
+            "pack-refs --all && git -C {source} reflog drop refs/heads/Steward/wip",
+            id="lane-branch-directory",
+        ),
+        pytest.param(
+            ["author", "--branch", "steward/fix"],
+            "loose",
+            "refs/heads/steward/fix",
+            "refs/heads/Steward",
+            "pack-refs --all && git -C {source} reflog drop refs/heads/Steward/wip",
+            id="branch",
+        ),
+        # Packed, a branch Steward keeps its reflog file, which no lane's reflog directory can be made beside.
+        pytest.param(
+            ["investigate"],
+            "packed",
+            "logs/refs/heads/steward",
+            "logs/refs/heads/Steward",
+            "reflog drop refs/heads/Steward",
+            id="reflog",
+        ),
+        # A symbolic ref, which no pack moves.
+        pytest.param(
+            ["investigate"],
+            "symbolic",
+            "refs/heads/steward",
+            "refs/heads/Steward",
+            "reflog drop refs/heads/Steward && git -C {source} symbolic-ref --delete refs/heads/Steward",
+            id="symbolic",
+        ),
+        # origin/steward/<lane>, which the lane's push writes under the upstream the start sets, beside an
+        # owner's fetched, loose origin/Steward/wip.
+        pytest.param(
+            ["investigate"],
+            "upstream",
+            "refs/remotes/origin/steward",
+            "refs/remotes/origin/Steward",
+            "pack-refs --all && git -C {source} reflog drop refs/remotes/origin/Steward/wip",
+            id="upstream",
+        ),
+        pytest.param(
+            ["author", "--branch", "steward/fix"],
+            "upstream",
+            "refs/remotes/origin/steward/fix",
+            "refs/remotes/origin/Steward",
+            "pack-refs --all && git -C {source} reflog drop refs/remotes/origin/Steward/wip",
+            id="upstream-branch",
         ),
         # origin, case-sensitive as GitHub is, holds feature (PR #7's head) and Feature, which an owner's
         # fetch wrote loose beside the packed origin/feature: read through Feature's file, the fix round would
         # check out Feature's commit.
         pytest.param(
             ["author", "--pr", "7"],
+            "remote",
             "refs/remotes/origin/feature",
             "refs/remotes/origin/Feature",
+            "pack-refs --all && git -C {source} reflog drop refs/remotes/origin/Feature",
             id="remote-twin",
         ),
     ],
 )
 def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
-    lab, folding, start, meant, opened
+    lab, folding, start, twin, meant, opened, remedy
 ):
-    # Refused before it makes anything, naming both refs and a remedy; once that ran, the same start starts on
-    # the ref it meant, which still resolves after the next pack.
-    if "--pr" in start:
+    # Refused before it makes anything, naming the files and a remedy; once that ran, the same start starts
+    # on the ref it meant, and the lane's push lands on its upstream, both still found after the next pack.
+    if twin == "remote":
         sensitive = lab.tmp / "sensitive"
         sensitive.mkdir()
         subprocess.run(["chattr", "-F", str(sensitive)], check=True)
         origin = sensitive / "origin.git"
         git("clone", "--quiet", "--bare", str(lab.origin), str(origin), cwd=lab.tmp)
         git("update-ref", "refs/pull/7/head", "feature", cwd=origin)
-        twin = git("commit-tree", "main^{tree}", "-p", "main", "-m", "the twin's own", cwd=origin)
-        git("update-ref", "refs/heads/Feature", twin, cwd=origin)
+        commit = git("commit-tree", "main^{tree}", "-p", "main", "-m", "the twin's own", cwd=origin)
+        git("update-ref", "refs/heads/Feature", commit, cwd=origin)
         git("remote", "set-url", "origin", str(origin), cwd=lab.source)
         git("fetch", "--quiet", "origin", cwd=lab.source)
-        tip = git("rev-parse", "refs/heads/feature", cwd=origin)
+    elif twin == "upstream":
+        git("branch", "Steward/wip", "main", cwd=lab.origin)
+        git("fetch", "--quiet", "origin", cwd=lab.source)
+    elif twin == "symbolic":
+        git("symbolic-ref", "refs/heads/Steward", "refs/heads/main", cwd=lab.source)
     else:
-        git("branch", "Steward/wip", "main", cwd=lab.source)
-        tip = git("rev-parse", "main", cwd=lab.origin)
+        git("branch", *(["Steward"] if twin == "packed" else ["Steward/wip"]), "main", cwd=lab.source)
+        if twin == "packed":
+            git("pack-refs", "--all", cwd=lab.source)
+    tip = git("rev-parse", "refs/heads/feature" if "--pr" in start else "main", cwd=lab.origin)
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", *start)
-    remedy = f"git -C {lab.source} pack-refs --all"
-    assert result.returncode == 1 and meant in result.stderr and f"opens {opened}," in result.stderr
-    assert remedy in result.stderr
+    remedy = f"git -C {lab.source} {remedy.format(source=lab.source)}"
+    assert result.returncode == 1 and f"{meant} opens {opened}," in result.stderr
+    assert f"`{remedy}`" in result.stderr
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
-    subprocess.run(remedy.split(), check=True)
+    subprocess.run(remedy, shell=True, check=True)
     worktree = worktree_of(lab, lab.started("--kind", *start))
+    git("commit", "--quiet", "--allow-empty", "-m", "the lane's own", cwd=worktree)
+    git("push", "--quiet", cwd=worktree)
     git("pack-refs", "--all", cwd=lab.source)
-    assert git("rev-parse", "--verify", "HEAD", cwd=worktree) == tip
+    assert git("rev-parse", "HEAD^", cwd=worktree) == tip
+    assert git("rev-parse", "@{upstream}", cwd=worktree) == git("rev-parse", "HEAD", cwd=worktree)
+
+
+def test_a_repository_whose_path_is_not_utf8_is_walked_by_its_bytes(tmp_path, folding, monkeypatch):
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    source = tmp_path / os.fsdecode(b"\xff") / "app"
+    git("init", "--quiet", str(source), cwd=tmp_path)
+    git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
+    git("branch", "Steward/wip", cwd=source)
+    with pytest.raises(dispatch.Refused, match="refs/heads/steward opens refs/heads/Steward,"):
+        dispatch.unfolded(source, ["refs/heads/steward"])
 
 
 FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows

@@ -351,7 +351,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, before setup runs there, so every removal names the
             # tree's repo.
-            gitdir = Path(dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree))
+            gitdir = Path(
+                dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree, errors="surrogateescape")
+            )
             lanes.update_record(root, lane, gitdir=str(gitdir))
             code, output = dispatch.run_setup(repo, worktree, environ)
             if code != 0:
@@ -507,21 +509,20 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:
             raise Refused(f"{option} {dispatch.escaped(name)} is not UTF-8")
-        read = dispatch.git("check-ref-format", "--branch", name, cwd=source)
+        read = dispatch.git("check-ref-format", "--branch", name, cwd=source, errors="surrogateescape")
         if read != name:
-            raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
-    # No ref the start reads or writes opens another's loose file or directory (`dispatch.unfolded`): a new
-    # steward/<lane id> by its directory, as its id is made later, and a lane's own branch after the check of
-    # its names below, which finds a twin whatever the filesystem.
+            raise Refused(f"{option} {name} is not taken as given; git reads it as {dispatch.escaped(read)}")
+    # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
+    # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
+    # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
+    # Checked last, after the checks of its names below, which find a twin whatever the filesystem.
     if args.kind == "gate":
-        refs = [f"refs/remotes/origin/pr/{args.pr}"]
-    elif branch is None:
-        refs = ["refs/heads/steward", f"refs/remotes/origin/{base[1]}"]
+        refs = {f"refs/remotes/origin/pr/{args.pr}"}
     else:
-        refs = ["refs/remotes/origin/HEAD", f"refs/remotes/origin/{pr or base[1]}"]
-    for ref in refs:
-        dispatch.unfolded(source, ref)
+        own = branch or "steward"
+        refs = {f"refs/heads/{own}", f"refs/remotes/origin/{own}", f"refs/remotes/origin/{pr or base[1]}"}
     if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
+        dispatch.unfolded(source, refs)
         return
     # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
@@ -550,7 +551,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
             raise Refused(
                 f"{what} {branch} differs only in case or normalization from the local branch {name}"
             )
-    dispatch.unfolded(source, f"refs/heads/{branch}")
+    dispatch.unfolded(source, {*refs, "refs/remotes/origin/HEAD"})
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:
@@ -837,10 +838,19 @@ def _as_left(launch: dict) -> str | None:
                     content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
                 found.append(repr((str(path.relative_to(worktree)), entry.st_mode, content)))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
-        status = dispatch.lane_git(gitdir, worktree, "status", "--porcelain=v2", "--ignore-submodules=dirty")
+        status = dispatch.lane_git(
+            gitdir,
+            worktree,
+            "status",
+            "--porcelain=v2",
+            "--ignore-submodules=dirty",
+            errors="surrogateescape",
+        )
     except (Refused, OSError):
         return None
-    return hashlib.sha256("\n".join([head, status, *sorted(found)]).encode()).hexdigest()
+    return hashlib.sha256(
+        "\n".join([head, status, *sorted(found)]).encode(errors="surrogateescape")
+    ).hexdigest()
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

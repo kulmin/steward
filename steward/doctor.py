@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import environment, lanes, orca, syncthing
+from steward import dispatch, environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
 from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
@@ -195,7 +195,9 @@ def _root_repo(root: Path) -> tuple[str, str]:
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     problems = []
-    for remote in filter(None, root_git(root, "remote", check=False).split("\n")):  # a name may hold U+00A0
+    # Names as their bytes, shown escaped: a name may hold U+00A0, or bytes that are not UTF-8.
+    remotes = root_git(root, "remote", check=False, errors="surrogateescape").split("\n")
+    for remote in map(dispatch.escaped, filter(None, remotes)):
         problems.append(f"remote {remote}, but it stays local; run `git -C {root} remote remove {remote}`")
     if syncthing.synced(root / ".git"):
         problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")

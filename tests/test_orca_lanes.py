@@ -454,8 +454,9 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # what steward left there, a refused start's setup output too, is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"not retired: the worktree {worktree} holds work (uncommitted changes); "
+    held = f"not retired: the worktree {worktree} holds work; "
     assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
+    assert "the work there (uncommitted changes); " in again.stderr
     (worktree / "notes").unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
@@ -498,7 +499,9 @@ def test_setup_output_the_owner_changed_after_a_refused_start_is_work(lab, monke
     # What a refused start's setup wrote is no work, but what the owner made of it since is (#70): an edit,
     # even one that keeps its size and is nested below the tree's top level, staging it, or a commit, even an
     # empty one, also on the branch a start killed in setup left checked out. A tree whose git link the
-    # owner took, not a removal, may hold work git cannot see.
+    # owner took, not a removal, is refused, naming what its git directory still reads there. Whatever the
+    # refusal, it names what its step deletes, and the step, taken as printed, clears the lane: removing only
+    # the directory would leave the git directory, which the next retire checks.
     killed = change == "commit, killed in setup"
     lab.configure(setup=f"mkdir out && echo built > out/built; {'kill -9 $PPID' if killed else 'exit 4'}")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
@@ -506,22 +509,33 @@ def test_setup_output_the_owner_changed_after_a_refused_start_is_work(lab, monke
     (lane,) = lanes.records(lab.root)
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
-    work = "holds work (uncommitted changes)"
+    work = "the work there (uncommitted changes)"
     if change == "edit":
         (worktree / "out" / "built").write_text("owner\n")
     elif change == "stage":
         git("add", "out/built", cwd=worktree)
     elif change == "unlink":
         (worktree / "notes").write_text("the owner's\n")
+        git("checkout", "--quiet", "--detach", cwd=worktree)  # a commit only its git directory's HEAD holds
+        git("commit", "--quiet", "--allow-empty", "-m", "the owner's", cwd=worktree)
+        head = git("rev-parse", "HEAD", cwd=worktree)
         (worktree / ".git").unlink()
-        work = "lost its git link, though no removal of steward's took it"
+        work = (
+            "lost its git link, though no removal of steward's took it; its removal deletes the work there "
+            f"(uncommitted changes, 1 commits not pushed, at HEAD {head}); keep what you need"
+        )
     else:
         if killed:  # its setup's output, which only a refused start's record forgives
             git("add", "out/built", cwd=worktree)
         git("commit", "--quiet", "--allow-empty", "-m", "the owner's", cwd=worktree)
-        work = "1 commits not pushed)"
+        work = "1 commits not pushed, at HEAD "
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and work in kept.stderr and worktree.is_dir()
+    if change == "edit":  # the owner keeps what they need by moving the whole tree away
+        worktree.rename(lab.tmp / "kept")
+    subprocess.run(["sh", "-ec", kept.stderr.partition("`")[2].partition("`")[0]], cwd=lab.root, check=True)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not worktree.exists(), retired.stderr
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

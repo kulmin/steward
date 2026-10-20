@@ -9,7 +9,9 @@ import os
 import re
 import select
 import signal
+import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -30,9 +32,9 @@ LATER = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour on: past every stal
 class Watching:
     """A `steward watch` subprocess whose lines are read as it prints them."""
 
-    def __init__(self, name, root, env=None, interval=0.1):
+    def __init__(self, name, root, env=None, interval=0.1, launcher=(CHECKOUT / "bin" / "steward",)):
         self.process = subprocess.Popen(
-            [CHECKOUT / "bin" / "steward", "watch", name, "--interval", str(interval)],
+            [*launcher, "watch", name, "--interval", str(interval)],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -603,6 +605,34 @@ def test_a_watcher_that_waits_for_a_lane_lock_and_gets_it_prints_nothing(plain, 
         time.sleep(1)  # several ticks' worth: the next tick waits here
     watcher.quiet()
     watcher.stop()
+    assert watcher.rest() == ([], "")
+
+
+def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it_skipped_a_tick(
+    project, watching
+):
+    # Another process's refresh holds the cache's write lock for a moment; one held past the bound is stuck,
+    # and the watcher says so once instead of printing SQLite's error (#117). The bound is cut to 3 s here.
+    launcher = (
+        sys.executable,
+        "-c",
+        "import sys; from steward import cache, cli; cache.WAIT = 3; sys.exit(cli.main())",
+    )
+    cache.refresh(project).close()  # in WAL mode, as a project's cache is once any command has run
+    watcher = watching("lanes", project, env={"PYTHONPATH": str(CHECKOUT)}, launcher=launcher)
+    assert watcher.line().startswith("START lanes ")
+    with contextlib.closing(sqlite3.connect(cache.path(project), isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        time.sleep(1)  # several ticks' worth, within the bound: the next tick waits here
+        holder.execute("COMMIT")
+        watcher.quiet()
+        holder.execute("BEGIN IMMEDIATE")  # now past the bound
+        assert select.select([watcher.process.stderr], [], [], 40)[0]
+        line = os.read(watcher.process.stderr.fileno(), 4096).decode()
+        holder.execute("COMMIT")  # within the bound of the tick already waiting, which then runs
+    assert line == "steward watch lanes: skipped a tick: the cache stayed locked by another process for 3 s\n"
+    watcher.quiet()
+    watcher.stop()  # it ran on: a stop ends it with 0
     assert watcher.rest() == ([], "")
 
 

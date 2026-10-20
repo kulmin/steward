@@ -153,10 +153,15 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             while not stops:
                 started = time.monotonic()
                 try:
-                    watcher.tick(root, environ, interval)
-                except ERRORS as error:  # the next tick tries again; stderr stays visible
-                    print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
-                _emit(root, watcher, actor, monitor, file)
+                    try:
+                        watcher.tick(root, environ, interval)
+                    except cache.Busy:
+                        raise
+                    except ERRORS as error:  # the next tick tries again; stderr stays visible
+                        print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
+                    _emit(root, watcher, actor, monitor, file)
+                except cache.Busy as error:  # one line, and the next tick does all this one could not
+                    print(f"steward watch {name}: skipped a tick: {error}", file=sys.stderr, flush=True)
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
                 deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
@@ -219,6 +224,8 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             if name not in backends:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
+        except cache.Busy:
+            raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
             print(log.shown(f"steward watch lanes: {lane}: {error!r}"), file=sys.stderr, flush=True)
 

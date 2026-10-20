@@ -396,14 +396,18 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   refusal's step is its `find … chmod u+rwx` and `rm -rf` of it, which name only the launch record's path,
   then a retire or resume of the lane, whose own checks and backend remove the tree; a held gitlink path, and
   an index steward cannot list, whatever refused, no step clears: the refusal names the cause and says so,
-  and the owner removes the tree before retiring the lane. Steward goes by what the filesystem reports,
-  opening each component in the one before, never by comparing names, which no rule makes agree with every
-  filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
+  and the owner removes the tree before retiring the lane. Whatever refuses, the refusal names what
+  `modules` holds, which that retire removes with the git directory. Steward goes by what the filesystem
+  reports, opening each component in the one before, never by comparing names, which no rule makes agree with
+  every filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
   memory linear in it. A refusal's text, which names a lane's paths and what git said of its files, is
-  recorded and printed as it is, its bytes that are not UTF-8 as backslash escapes, or, when it holds a
-  secret-shaped string, as a fixed reason that names the pattern, says steward withheld the text and holds
-  none of it; the scrub reads the bytes before they are escaped, as an escape's last digit would hide a secret
-  right after it, and the text as a terminal prints it, its lines joined, which can complete a key header. The
+  recorded and printed as it is, its bytes that are not UTF-8 as backslash escapes. When it holds a
+  secret-shaped string, steward withholds every name the lane wrote in it, whole, and says so, naming the
+  pattern; steward's own text stays, so the owner still reads every step and launch-record path, `modules`
+  and its command among them. Only a secret in text no part marks as the lane's (what Orca or git said) gets
+  a fixed reason that holds none of it. The scrub reads the bytes before they are escaped, as an escape's last
+  digit would hide a secret right after it, and the text as a terminal prints it, its lines joined, which can
+  complete a key header. The
   backend sets `launched` on the launch record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the

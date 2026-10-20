@@ -58,6 +58,25 @@ def test_a_moved_project_resolves_at_its_new_root(tmp_path):
     assert resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git")).root == new
 
 
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
+    """A registered project moved under such a path, its registered root left as a link to it, as only a link
+    brings one into projects.toml. Each source refuses it in one inert line."""
+    registered = make_project(tmp_path / "project", slug="o/app")
+    moved = registered.rename(tmp_path / "project\n\x1b[31m\u202e\udcff")
+    registered.symlink_to(moved)
+    environ = (
+        {**os.environ, "STEWARD_PROJECT": str(registered)} if source == "STEWARD_PROJECT" else os.environ
+    )
+    cwd = moved if source == "cwd" else clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    with pytest.raises(ProjectError) as refused:
+        resolve(str(registered) if source == "--project" else None, environ, cwd)
+    assert (
+        str(refused.value)
+        == f"{tmp_path}/project\\n\\x1b[31m\\u202e\\xff is not UTF-8, as a project root must be"
+    )
+
+
 def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_path):
     root = make_project(tmp_path / "project")
     with pytest.raises(ProjectError, match="STEWARD_PROJECT names"):

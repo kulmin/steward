@@ -247,9 +247,9 @@ not know (a newer steward may have written it) and a root repository Orca cannot
 fix (`steward init <root>`, `git remote remove`, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
-They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `inbox` (bring
-what reached the coordinator into the log; coordinator side), `report` and `ask` (lane side), `reply`, `alive`
-and `stop`. The coordinator's deliveries and acknowledgements are steward events on both backends (below).
+They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `report` and
+`ask` (lane side), `reply`, `alive` and `stop`. The coordinator's inbox pulls what Orca lanes sent into the
+log (below), so its deliveries and acknowledgements are steward events on both backends.
 
 | | Orca backend | Plain backend |
 | --- | --- | --- |
@@ -260,14 +260,22 @@ and `stop`. The coordinator's deliveries and acknowledgements are steward events
 | Liveness | Orca worker list | the supervisor's PID verified by its start time, plus the last heartbeat |
 
 - **Selection.** `project.toml` sets `dispatch.backend = "auto" | "orca" | "plain"`. `auto` picks Orca when
-  the coordinator runs in an Orca terminal at the project root (§2), and plain otherwise. The inbox pull alone
-  still picks Orca whenever `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, until #55 decides which
-  mailbox a pull may read, and also while a lane this host started on Orca is not retired, whatever the
-  setting says now: that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
-  takes each message (#25); `doctor` names the pull's backend and why, and treats Orca as needed while the
-  pull reads it. Reachability never changes the choice: when the chosen backend does not answer,
-  `lane start` refuses with the reason instead of falling back, so one slow probe cannot put a headless lane
-  into an Orca run. A lane keeps the backend recorded on its `lane.started` event for its whole life.
+  the coordinator runs in an Orca terminal at the project root (§2), and plain otherwise. The inbox pull
+  follows the lanes, not the setting or the terminal: it reads Orca while a lane this host started on Orca is
+  not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
+  takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
+  When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
+  caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
+  those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,
+  named, until the lane retires. Orca gives a Run's mailbox only to that Run's coordinator terminal
+  (`check --run`), and refuses any other caller before it reads or acknowledges anything, so a pull never reads
+  another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
+  coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,
+  a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run (`run-current`);
+  `doctor` treats Orca as needed while such a lane is live (#55). Reachability never changes the choice: when
+  the chosen backend does not answer, `lane start` refuses with the reason instead of falling back, so one
+  slow probe cannot put a headless lane into an Orca run. A lane keeps the backend recorded on its
+  `lane.started` event for its whole life.
 - **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
@@ -611,9 +619,11 @@ and never repeats an unchanged state:
   on another host.
 
 **The phase 1 watchers.**
-- `steward watch inbox` prints `DELIVERY <id> <count> <types>`. An inbox entry is a lane's `lane.done`,
-  `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca the watcher first pulls the
-  coordinator's mailbox into the log (above), so both backends deliver the same lines. A delivery
+- `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
+  per Run, until a pull Orca answered leaves it out, when it cannot pull the Run of live Orca lanes (above).
+  An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca
+  the watcher first pulls the coordinator's mailbox into the log (above), so both backends deliver the same
+  lines. A delivery
   (`inbox.delivery`) groups the entries no earlier one holds. `steward inbox drain [--ack <delivery>…]`
   acknowledges the given deliveries (`inbox.acked`) and then prints every one still pending with its
   entries: the coordinator drains, processes, then acknowledges only what it processed, so a delivery that

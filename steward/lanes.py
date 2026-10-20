@@ -240,6 +240,16 @@ def worktrees(root: Path, environ: Mapping[str, str]) -> dict[str, Path]:
     }
 
 
+def orca_runs(root: Path, environ: Mapping[str, str]) -> dict[str, list[str]]:
+    """Orca Run → the lanes this host launched on Orca and has not retired that recorded it at their start:
+    the coordinator's Runs, which these lanes report to. From the launch records, as `worktrees`."""
+    found: dict[str, list[str]] = {}
+    for lane, launch in records(root, environ).items():
+        if launch["backend"] == "orca" and launch.get("run") and not launch.get("retired"):
+            found.setdefault(launch["run"], []).append(lane)
+    return found
+
+
 def at(root: Path, cwd: Path, environ: Mapping[str, str]) -> str | None:
     """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`. The
     cwd is physical (getcwd), so each worktree compares as its real path: a symlinked `local/` still finds its

@@ -9,9 +9,10 @@ worktree of a repo Orca has, or one git made less than FAKE_ORCA_SCAN_DELAY seco
 discovered yet (it rescans every 30 s).
 
 A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A batch
-counts only while one of its messages is unread, and a `worker_done` marks its dispatch's unread heartbeats
-read. A message to the Run is marked `nudged` when neither a live waiter nor such a batch holds the Run's
-mailbox, as Orca then wakes the coordinator's terminal for it (orca-ide 1.4.223).
+holds the oldest 50 unread messages at most, as Orca's, and counts only while one of them is unread, and a
+`worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when
+neither a live waiter nor such a batch holds the Run's mailbox, as Orca then wakes the coordinator's terminal
+for it (orca-ide 1.4.223).
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -30,11 +31,15 @@ operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
 them.
 
-No Run is bound until `run-create`, and `task-create` refuses `run_required` until then, as Orca does; the
-Run is always `run_test`. `run-current.json` and `run-create.json` follow orca-ide 1.4.223's source, not a
-recording, since recording them would bind a Run in the owner's Orca: the `orchestration.runCurrent` and
-`orchestration.runCreate` handlers answer a Run as its `runs` row with the coordinator's pane and session
-columns and `home_database` dropped, and its times as ISO 8601 UTC.
+A terminal coordinates no Run until its `run-create`, which makes a new Run (the first is `run_test`) and
+rebinds that terminal to it, and `task-create` refuses `run_required` until then, as Orca does. A lane's
+messages go to its task's Run. `check` reads the caller's mailbox: a worker's dispatch's, else the Run its
+terminal coordinates, else its own, which steward never sends to; `check --run` reads that Run's, and refuses
+`consumer_fenced` before anything else unless the caller coordinates it, as Orca does. `run-current.json` and
+`run-create.json` follow orca-ide 1.4.223's source, not a recording, since recording them would bind a Run in
+the owner's Orca: the `orchestration.runCurrent` and `orchestration.runCreate` handlers answer a Run as its
+`runs` row with the coordinator's pane and session columns and `home_database` dropped, and its times as ISO
+8601 UTC.
 """
 
 import contextlib
@@ -46,11 +51,13 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "orca"
 STATE = Path(os.environ["FAKE_ORCA_STATE"])
 RUN = "run_test"
+BATCH = 50  # messages in one batch, at most
 
 
 def fixture(name):
@@ -73,7 +80,7 @@ def state():
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = STATE / "state.json"
         data = json.loads(path.read_text()) if path.exists() else {}
-        for key in ("dispatches", "messages", "questions", "deliveries", "tasks", "waiters"):
+        for key in ("dispatches", "messages", "questions", "deliveries", "tasks", "waiters", "runs"):
             data.setdefault(key, {})
         data.setdefault("repos", [])
         data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
@@ -113,6 +120,11 @@ def caller(args):
     return args.get("from") or args.get("terminal") or os.environ.get("ORCA_TERMINAL_HANDLE")
 
 
+def bound(data, handle):
+    """The Run the terminal coordinates."""
+    return next((run for run, coordinator in data["runs"].items() if handle and coordinator == handle), None)
+
+
 def lane_dispatch(data, handle):
     return next((key for key, value in data["dispatches"].items() if value["terminal"] == handle), None)
 
@@ -121,7 +133,9 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
     template = fixture("send")["result"]["message"]
     entry = template | {
         "id": new_id(data, "msg_"),
-        "run_id": RUN,
+        "run_id": to.removeprefix("run:")
+        if to.startswith("run:")
+        else run_of(data, to.removeprefix("dispatch:")),
         "from_handle": sender,
         "to_handle": to,
         "subject": subject,
@@ -135,6 +149,10 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
         entry["nudged"] = not held(data, to)
     data["messages"][entry["id"]] = entry
     return entry
+
+
+def run_of(data, dispatch):
+    return data["dispatches"].get(dispatch, {}).get("run", RUN)
 
 
 def held(data, mailbox):
@@ -269,28 +287,34 @@ def close(dispatch):
 
 def run_current(args):
     with state() as data:
-        bound = data.get("run")
+        run = bound(data, caller(args))
     overlap("run-current")
-    ok({"run": fixture("run-current")["result"]["run"] | {"id": RUN} if bound else None})
+    ok({"run": fixture("run-current")["result"]["run"] | {"id": run} if run else None})
 
 
 def run_create(args):
     with state() as data:
-        data["run"] = True
+        run = new_id(data, "run_") if data["runs"] else RUN
+        data["runs"] = {
+            key: None if coordinator == caller(args) else coordinator
+            for key, coordinator in data["runs"].items()
+        }
+        data["runs"][run] = caller(args)
     result = fixture("run-create")["result"]
-    result["run"] |= {"id": RUN, "objective": args["objective"]}
+    result["run"] |= {"id": run, "objective": args["objective"]}
     ok(result)
 
 
 def task_create(args):
     with state() as data:
-        if not data.get("run"):
+        run = bound(data, caller(args))
+        if not run:
             message = "No Run is bound. Use orchestration run-create or run-use first."
             emit({"id": "fake", "ok": False, "error": {"code": "run_required", "message": message}}, 1)
         task = new_id(data, "task_")
-        data["tasks"][task] = {"spec": args["spec"], "status": "ready"}
+        data["tasks"][task] = {"spec": args["spec"], "status": "ready", "run": run}
     result = fixture("task-create")["result"]
-    result["task"] |= {"id": task, "run_id": RUN, "spec": args["spec"], "task_title": args.get("task-title")}
+    result["task"] |= {"id": task, "run_id": run, "spec": args["spec"], "task_title": args.get("task-title")}
     ok(result)
 
 
@@ -330,8 +354,10 @@ def worker_start(argv, args):
             stderr=log,  # never this command's own pipes, which its caller reads to the end
             start_new_session=True,
         )
+        run = data["tasks"][args["task"]]["run"]
         data["dispatches"][dispatch] = {
             "task": args["task"],
+            "run": run,
             "terminal": terminal,
             "worktree": worktree,
             "status": "dispatched",
@@ -340,7 +366,7 @@ def worker_start(argv, args):
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
     time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
     result = fixture("worker-start")["result"] | {
-        "runId": RUN,
+        "runId": run,
         "taskId": args["task"],
         "dispatchId": dispatch,
     }
@@ -355,7 +381,7 @@ def worker_start(argv, args):
             time.sleep(3600)
         with state() as data:  # the terminal stays, idle, until worker-release closes it
             data["dispatches"][dispatch]["status"] = "failed"
-        failed |= {"runId": RUN, "taskId": args["task"], "dispatchId": dispatch}
+        failed |= {"runId": run, "taskId": args["task"], "dispatchId": dispatch}
         emit({"id": "fake", "ok": True, "result": failed}, 1)
     if os.environ.get("FAKE_ORCA_START_UNREADABLE"):
         print("orca-ide: lost the connection to the app")
@@ -374,7 +400,7 @@ def worker_list(args):
             | {
                 "dispatchId": key,
                 "taskId": value["task"],
-                "runId": RUN,
+                "runId": value["run"],
                 "dispatchStatus": value["status"],
                 "agentTerminalHandle": value["terminal"],
             }
@@ -453,7 +479,7 @@ def send(args):
             entry = message(
                 data,
                 sender=caller(args),
-                to=f"run:{RUN}",
+                to=f"run:{run_of(data, args.get('dispatch-id'))}",
                 kind=args["type"],
                 subject=args["subject"],
                 body=args.get("body", ""),
@@ -488,7 +514,7 @@ def ask(args):
             entry = message(
                 data,
                 sender=f"dispatch:{dispatch}",
-                to=f"run:{RUN}",
+                to=f"run:{run_of(data, dispatch)}",
                 kind="question",
                 subject="Question",
                 body=args["question"],
@@ -519,7 +545,7 @@ def reply(args):
             ok(fixture("reply")["result"] | {"message": earlier, "duplicate": True})
         entry = message(
             data,
-            sender=f"run:{RUN}",
+            sender=f"run:{run_of(data, asked['dispatch'])}",
             to=f"dispatch:{asked['dispatch']}",
             kind="status",
             subject="Re: Question",
@@ -539,8 +565,27 @@ def check(args):
     ack = args.get("ack")
     while True:
         with state() as data:
-            dispatch = lane_dispatch(data, caller(args))
-            mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{RUN}"
+            handle = caller(args)
+            dispatch = None if "run" in args else lane_dispatch(data, handle)
+            run = args.get("run") or bound(data, handle)
+            if "run" in args and bound(data, handle) != run:
+                if run not in data["runs"]:
+                    error = {"code": "run_not_found", "message": f"Run {run} was not found."}
+                elif bound(data, handle):
+                    error = {
+                        "code": "consumer_fenced",
+                        "message": f"This coordinator terminal is bound to {bound(data, handle)}, not {run}.",
+                    }
+                else:
+                    error = {
+                        "code": "consumer_fenced",
+                        "message": f"This coordinator terminal is no longer bound to Run {run}.",
+                    }
+                error["message"] += f" Orchestration mutation request ID: {uuid.uuid4()}."  # as Orca's
+                emit({"id": "fake", "ok": False, "error": error}, 1)
+            if not (dispatch or run):  # the terminal's own mailbox, which steward never sends to
+                ok(fixture("check-empty")["result"] | {"acknowledged": None, "timedOut": False})
+            mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{run}"
             if ack:  # in the same step as the wait it starts, as Orca's
                 for key in data["deliveries"].pop(ack, {"messages": []})["messages"]:
                     data["messages"][key]["read"] = True
@@ -549,7 +594,7 @@ def check(args):
             replayed = delivery is not None
             if not replayed:
                 pending = [key for key, entry in data["messages"].items() if entry["to_handle"] == mailbox]
-                pending = [key for key in pending if not data["messages"][key]["read"]]
+                pending = [key for key in pending if not data["messages"][key]["read"]][:BATCH]
                 if pending:
                     delivery = new_id(data, "delivery_")
                     data["deliveries"][delivery] = {"mailbox": mailbox, "messages": pending}

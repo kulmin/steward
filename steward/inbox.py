@@ -22,8 +22,9 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, environment, events, lanecmd, lanes, log, plain, watch
+from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
 from steward.dispatch import Refused
+from steward.orcabackend import OrcaBackend
 from steward.project import resolve
 
 HELP = "drain the lane reports delivered to the coordinator, acknowledging those it processed"
@@ -70,7 +71,9 @@ def run(args: argparse.Namespace) -> int:
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would
         # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
-        deliver(root, environ, actor="root", pull=not watch.running(root, environ, "inbox"))
+        unpulled, _ = deliver(root, environ, actor="root", pull=not watch.running(root, environ, "inbox"))
+        for orca_run, why in unpulled.items():
+            print(log.shown(f"steward inbox {args.action}: Orca's Run {orca_run}: {why}"), file=sys.stderr)
         connection = cache.refresh(root, environ)
         try:
             pending = _deliveries(root, connection, pending=True)
@@ -98,23 +101,20 @@ def run(args: argparse.Namespace) -> int:
 
 def deliver(
     root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, interval: float = 0.0
-) -> None:
-    """Pull the backend's mailbox into the log (a watcher's pull, given its `interval`, waits until the log
-    holds an entry to deliver), then group the entries no delivery holds into deliveries. Each step under its
-    own lock, so two pulls never log one message twice and a watcher and a drain never deliver one entry
-    twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never waits for
-    a watcher's pull, which may wait for minutes."""
+) -> tuple[dict[str, str], bool]:
+    """Pull the coordinator's Orca mailbox into the log (`_pull`; a watcher's, given its `interval`, waits
+    until the log holds an entry to deliver), then group the entries no delivery holds into deliveries. Each
+    step under its own lock, so two pulls never log one message twice and a watcher and a drain never deliver
+    one entry twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never
+    waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run, and
+    whether Orca answered a pull."""
     directory = cache.monitors_dir(root)
+    unpulled: dict[str, str] = {}
+    answered = False
     if pull:
         with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
             if alone:
-                chosen, _ = environment.inbox_backend(config.load(root).backend, environ, root)
-                try:
-                    lanecmd.BACKENDS[chosen](root, environ).inbox(
-                        interval, lambda: bool(_fresh(root, environ))
-                    )
-                except Refused as error:  # what the log holds is still delivered
-                    print(f"steward: the {chosen} inbox: {error}", file=sys.stderr, flush=True)
+                unpulled, answered = _pull(root, environ, interval)
     with watch.locked(directory / "inbox.deliver.lock"):
         fresh = _fresh(root, environ)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
@@ -125,6 +125,37 @@ def deliver(
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )
+    return unpulled, answered
+
+
+def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict[str, str], bool]:
+    """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`), that this process's
+    terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca gives a Run only to
+    its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE names that terminal (a
+    tmux started there inherits it), and refuses any other caller, so no other mailbox is ever read. Lanes
+    record several Runs once the coordinator moved terminals and got a new Run. With no live Orca lane there
+    is nothing to pull, as a plain lane's reports are events already. Returns, by Run with live lanes, why it
+    is not pulled (Orca's refusal, or the Run this terminal coordinates), and whether Orca answered."""
+    runs = lanes.orca_runs(root, environ)
+    if not runs:
+        return {}, True
+    unpulled: dict[str, str] = {}
+    answered = True
+    try:
+        # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits (#30)
+        mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ)
+        unpulled = {run: f"this terminal coordinates {mine or 'no Run'}" for run in runs if run != mine}
+        if mine in runs:
+            OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root, environ)))
+    except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
+        print(f"steward: the Orca inbox: {error}", file=sys.stderr, flush=True)
+        answered = False
+    except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
+        unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))
+    return {
+        run: f"{', '.join(runs[run])} report there, and this process cannot pull it: {why}"
+        for run, why in unpulled.items()
+    }, answered
 
 
 def _fresh(root: Path, environ: Mapping[str, str]) -> list[sqlite3.Row]:
@@ -229,9 +260,27 @@ def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
     return None
 
 
+_SAID: set[str] = set()  # the Runs this watcher said it cannot pull, and still cannot
+
+
+def _tick(root: Path, environ: dict[str, str], interval: float) -> None:
+    """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run until a
+    pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor says why."""
+    unpulled, answered = deliver(root, environ, actor="monitor:inbox", interval=interval)
+    for run in unpulled.keys() - _SAID:
+        data = {"text": unpulled[run]}
+        events.append(
+            root, "inbox.nopull", actor="monitor:inbox", subject=f"run:{run}", data=data, environ=environ
+        )
+    if answered:
+        _SAID.clear()
+    _SAID.update(unpulled)
+
+
 watch.WATCHERS["inbox"] = watch.Watcher(
-    "DELIVERY lines for lane reports on either backend; read them with `steward inbox drain`",
-    {"inbox.delivery": "DELIVERY"},
-    lambda root, environ, interval: deliver(root, environ, actor="monitor:inbox", interval=interval),
+    "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run of live lanes that "
+    "it cannot pull; read them with `steward inbox drain`",
+    {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
+    _tick,
     _refuse,
 )

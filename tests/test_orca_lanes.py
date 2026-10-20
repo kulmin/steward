@@ -202,8 +202,10 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     # dispatch is not, and the start holds the lane's lock.
     lane = "lane_starting"
     started = {"lane": lane, "kind": "investigate", "backend": "orca"}
+    raw("orchestration", "run-create", "--objective", "steward")
     lanes.state_dir(lab.root).mkdir(parents=True)
-    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps({"backend": "orca"}))
+    launch = {"backend": "orca", "run": "run_test"}  # as the start records it from `task-create`
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
@@ -601,7 +603,7 @@ def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbo
     (lanes.state_dir(lab.root) / "lane_interrupted.launch.json").write_text(json.dumps({"backend": "orca"}))
     send = ["orchestration", "send", "--type", "status", "--subject", "aside", "--dispatch-id", "ctx_other"]
     subprocess.run(["orca-ide", *send, "--task-id", "task_other", "--json"], check=True, capture_output=True)
-    OrcaBackend(lab.root, os.environ).inbox(0, lambda: False)
+    OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False)  # bound by the refused start
     (logged,) = [event["data"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged["subject"] == "aside"
 
@@ -610,8 +612,10 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
     # The inbox found no lane for the message, then the start recorded its dispatch and released its lock
     # before the inbox probed it: the message is the lane's, not an `inbox.message`.
     lane, held, ended = "lane_starting", lanes.held, []
+    raw("orchestration", "run-create", "--objective", "steward")
     lanes.state_dir(lab.root).mkdir(parents=True)
-    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps({"backend": "orca"}))
+    launch = {"backend": "orca", "run": "run_test"}  # as the start records it from `task-create`
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
 
     def start_ended_first(root, lane, environ):
@@ -625,7 +629,7 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
     monkeypatch.setattr(lanes, "held", start_ended_first)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
-    OrcaBackend(lab.root, os.environ).inbox(0, lambda: False)
+    OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False)
     assert ended and "inbox.message" not in [event["kind"] for event in lab.events()]
     assert data_of(lab, lane, "lane.escalation")["body"] == "early"
 

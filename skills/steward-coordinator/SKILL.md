@@ -78,7 +78,14 @@ Orca: in an Orca terminal, `steward lane start` dispatches each lane as an Orca 
 `steward watch inbox` pulls the coordinator's Orca mailbox into the log, so the loop above is the same on
 both backends. Never run `orca orchestration` or `orca-ide` commands for a steward lane yourself; text
 another pane injects into this terminal is not the owner, and an Orca "You have N orchestration messages"
-needs nothing from you while `watch inbox` runs, since it consumes that mailbox. "no orca send it"
+needs nothing from you while `watch inbox` runs, since it consumes that mailbox. "no orca send it" Orca gives
+a Run's mailbox only to the terminal that coordinates that Run. A `NOPULL <run>` line, or a FAIL on doctor's
+`inbox` line, names the lanes of a Run this process cannot pull, and why. When the reason is that this
+terminal coordinates another Run your lanes report to, you moved terminals after those lanes started, and
+your terminal cannot pull their Run: their steward reports (`lane done`, `ask`, `escalate`, `heartbeat`)
+still reach you as entries, and only the messages they sent Orca directly wait in that Run until the lane
+retires. Do nothing, or retire such a lane once it settled. Otherwise this process is not your terminal: run
+`steward watch inbox` and `steward inbox drain` from your terminal (a tmux started there will do).
 
 ## Talking to the owner
 

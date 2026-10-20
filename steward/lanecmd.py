@@ -699,9 +699,14 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         kept = _stop(backend, lane, launch, args.agent_stopped)
         reasons, head = [kept] if kept else [], None
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
-        if not reasons and worktree is not None and worktree.exists():
-            gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-            if not dispatch.whole(worktree, gitdir):
+        gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
+        present = worktree is not None and worktree.exists()
+        # A tree whose directory is gone took its files with it, but while git lists it, its git directory
+        # (recorded only once the tree is) holds its HEAD, its index and its submodules' git directories,
+        # which the removal would delete.
+        listed = gitdir is not None and gitdir.is_dir()
+        if not reasons and (present or listed):
+            if present and not dispatch.whole(worktree, gitdir):
                 # Git can no longer check what is left, or never could: a start cut off before it recorded the
                 # git directory, or an older steward's record, names none, and the tree's own `.git` is the
                 # lane's to redirect. Only a removal of steward's that took the tree's git link (`removing`,
@@ -729,19 +734,22 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                     _no_submodules(lane, gitdir, worktree)
                     left_as = launch.get("left_as")
                     if not left_as or left_as != _as_left(launch):
-                        if dispatch.lane_git(gitdir, worktree, *STATUS):
+                        # A tree whose directory is gone keeps only what its index stages.
+                        changes = STATUS if present else ("diff-index", "--cached", "--name-only", "HEAD")
+                        if dispatch.lane_git(gitdir, worktree, *changes):
                             work.append("uncommitted changes")
                         unpushed = dispatch.lane_git(
                             gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)
                         )
                         if unpushed != "0":
                             work.append(f"{unpushed} commits not pushed")
-                    if work:
-                        reasons.append(
-                            f"the worktree {worktree} holds work ({', '.join(work)}); commit and push it, or "
-                            "discard it yourself, then retire the lane"
-                        )
                     head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
+                    if work:
+                        gone = "" if present else f", its directory gone, at {head},"
+                        reasons.append(
+                            f"the worktree {worktree}{gone} holds work ({', '.join(work)}); commit and push "
+                            "it, or discard it yourself, then retire the lane"
+                        )
                 except Refused as error:
                     reasons.append(str(error))
         if not reasons:
@@ -806,13 +814,14 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
     is never followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds
     nothing. Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the
     bytes they are, UTF-8 or not (surrogate escapes), and so does the refusal, at most ten of a kind, which
-    `_recordable` shows readably. A held gitlink path goes to the owner, who removes the tree; only `modules`
-    gets a step, its command naming only the launch record's path, never a lane's, and the lane's own retire
-    or resume then checks and removes the rest, through its backend. Each component costs one call, so nothing
-    a lane writes costs more than time and memory linear in it."""
+    `_recordable` shows readably. A held gitlink path goes to the owner, who removes the tree and its git
+    directory; only `modules` gets a step, its command naming only the launch record's path, never a lane's,
+    and the lane's own retire or resume then checks and removes the rest, through its backend. Each component
+    costs one call, so nothing a lane writes costs more than time and memory linear in it. Once the tree's
+    directory is gone, so is whatever was at its gitlink paths, and only `modules` is checked."""
     by_hand = (
-        "no step steward can name clears that; keep what you need, remove the worktree yourself, then retire "
-        "the lane"
+        "no step steward can name clears that; keep what you need, remove the worktree and its git "
+        f"directory {gitdir} yourself, then retire the lane"
     )
     try:
         listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
@@ -838,9 +847,10 @@ def _no_submodules(lane: str, gitdir: Path, worktree: Path) -> None:
             if fd is not None:
                 os.close(fd)
 
+    present = worktree.exists()
     for entry in listed.split("\0"):
         info, _, path = entry.partition("\t")
-        if info.startswith("160000 ") and not clear(path):
+        if info.startswith("160000 ") and present and not clear(path):
             held.add(path)
     trouble = None
     try:

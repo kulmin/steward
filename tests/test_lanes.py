@@ -1426,6 +1426,61 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+@pytest.mark.parametrize(
+    ("work", "refused"),
+    [
+        (
+            "git checkout --quiet --detach && git commit --quiet --allow-empty -m mine",
+            "(1 commits not pushed)",
+        ),
+        ("echo staged > staged && git add staged", "(uncommitted changes)"),
+        ('mkdir -p "$(git rev-parse --git-dir)/modules/lib"', "/modules (lib)"),
+        ("true", None),
+        (
+            "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
+            "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib",
+            None,
+        ),
+    ],
+    ids=[
+        "commits only its detached HEAD holds",
+        "staged changes",
+        "a submodule's git directory",
+        "nothing to lose",
+        "a pushed gitlink never checked out",
+    ],
+)
+def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_directory_there(
+    either_lab, work, refused
+):
+    # The owner deleted the lane's directory by hand; git lists the tree until it prunes it, and its git
+    # directory holds the tree's HEAD and its submodules' git directories, which the removal would delete
+    # (#112). The retire checks them through the launch record's git directory and refuses as it would with
+    # the directory there; once the owner pushed the commits, discarded the changes or took the refusal's
+    # step, it retires the lane.
+    lab = either_lab
+    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    head = git("rev-parse", "HEAD", cwd=worktree)
+    shutil.rmtree(worktree)
+    if refused:
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+        assert lab.status(lane) == "stopped" and gitdir.is_dir()
+        if "commits" in refused:
+            assert f"the worktree {worktree}, its directory gone, at {head}, holds work" in kept.stderr
+            git("push", "--quiet", "origin", f"{head}:refs/heads/kept", cwd=lab.source)
+        elif "uncommitted" in refused:
+            git("worktree", "prune", cwd=lab.source)
+        else:
+            subprocess.run(["sh", "-ec", kept.stderr.partition("`")[2].partition("`")[0]], check=True)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
+
+
 MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it
@@ -1584,9 +1639,12 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert GOOGLE not in shown and AWS not in shown, shown
         stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
         assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
-        if "remove the worktree yourself" in kept.stderr:  # no step clears it
+        if "remove the worktree" in kept.stderr:  # no step clears it: the tree and its git directory go
+            gitdir = lanes.owned(lab.root, lane)["gitdir"]
+            assert "withheld" in kept.stderr or f"git directory {gitdir} yourself" in kept.stderr, kept.stderr
             subprocess.run(["chmod", "-R", "u+rwx", worktree], check=True)
             shutil.rmtree(worktree)
+            shutil.rmtree(gitdir)
         else:  # the owner kept what they need, then takes each step: the command from the project root
             command = kept.stderr.partition("`")[2].partition("`")[0]
             if command:

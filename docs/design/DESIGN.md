@@ -378,7 +378,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
   worktree it made unchecked only while no agent was ever launched there, since only its setup wrote there;
-  `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not.
+  `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not,
+  its directory gone too: while git lists a tree whose directory is gone, its git directory still holds its
+  HEAD, its index and its `modules`, which the removal would delete, so the same checks read them there, its
+  index's staged changes standing for the uncommitted ones its files took with them.
   Work is what steward did not leave there: a refused start whose removal left its tree whole records that
   tree's HEAD, its index and submodules' commits as `git status` shows them, and every entry's path, mode and
   content, ignored or not (`left_as`), and a tree that still matches holds only its checkout and what its
@@ -397,7 +400,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   refusal's step is its `find … chmod u+rwx` and `rm -rf` of it, which name only the launch record's path,
   then a retire or resume of the lane, whose own checks and backend remove the tree; a held gitlink path, and
   an index steward cannot list, whatever refused, no step clears: the refusal names the cause and says so,
-  and the owner removes the tree before retiring the lane. Steward goes by what the filesystem reports,
+  and the owner removes the tree and its git directory before retiring the lane. Steward goes by what the filesystem reports,
   opening each component in the one before, never by comparing names, which no rule makes agree with every
   filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
   memory linear in it. A refusal's text, which names a lane's paths and what git said of its files, is

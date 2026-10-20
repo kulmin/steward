@@ -380,12 +380,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused before
   either, matching or not, since steward never checks inside one (below): a gitlink path holding anything (a
-  checked-out submodule, or files written there) or a git directory in the tree's `modules` (a deinit'd
-  submodule's too), which go with the tree. Nothing forces past those checks: the only way to remove a tree
-  that holds work is the owner's own, to commit and push that work or discard it, then retire the lane, as
-  the refusal says; for one with submodules, to inspect it, keep what they need and remove the worktree
-  (`git worktree remove --force <path>`), then retire the lane. The backend sets `launched` on the launch
-  record, under the lane's lock, just
+  checked-out submodule, or files written there), a gitlink path that leads out of the tree, or a git
+  directory in the tree's `modules` (a deinit'd submodule's too), which go with the tree. Nothing forces past
+  those checks: the only way to remove a tree that holds work is the owner's own, to commit and push that
+  work or discard it, then retire the lane, as the refusal says; for one with submodules, to inspect them,
+  keep what they need, empty the submodule directories and remove the git directories (the refusal's `rm -rf
+  -- <gitdir>/modules`, which names only the launch record's path), then retire or resume the lane, whose
+  own checks and backend remove the tree. A refusal's text, which names a lane's paths and what git said of
+  its files, is recorded with each secret-shaped string replaced by its pattern's name. The backend sets
+  `launched` on the launch record, under the lane's lock, just
   before anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and
   clears it only on its own refusal that confirms nothing started. While it is set, a refused start keeps the
   worktree and names it, for `lane retire` and its checks; with

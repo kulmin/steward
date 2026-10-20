@@ -38,3 +38,12 @@ def check(content: bytes | str) -> None:
     for name, pattern in PATTERNS:
         if pattern.search(data):
             raise SecretError(f"refused: the content holds a secret-shaped string ({name})")
+
+
+def redact(text: str) -> str:
+    """`text` with each secret-shaped string replaced by its pattern's name, for a record that must be written
+    whatever a lane put in it."""
+    data = text.encode()
+    for name, pattern in PATTERNS:
+        data = pattern.sub(f"[{name}]".encode(), data)
+    return data.decode()

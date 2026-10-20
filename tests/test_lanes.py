@@ -1105,28 +1105,36 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+MODULES = '"$(git rev-parse --git-dir)/modules"'
+TOKEN = "ghp_" + "a" * 36  # shaped like a GitHub token, which the event log refuses
+
+
 @pytest.mark.parametrize(
     ("stop", "path", "checkout", "work", "named"),
     [
-        ("retire", "lib", True, "echo edit > lib/lib.txt", "holds submodules (lib)"),
+        ("retire", "lib", True, "echo edit > lib/lib.txt", "hold files (lib)"),
         (
             "retire",
             "lib",
             True,
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
-            "holds submodules (lib)",
+            "/modules (lib)",
         ),
-        ("retire", "lib", False, "echo edit > lib/notes.txt", "holds submodules (lib)"),
+        ("retire", "lib", False, "echo edit > lib/notes.txt", "hold files (lib)"),
         (
             "retire",
             "lib",
             True,
-            'git submodule --quiet deinit --force lib; chmod 000 "$(git rev-parse --git-dir)/modules"',
-            "/modules)",
+            # a file where git keeps them: unreadable as a directory, whoever runs the suite, root too
+            f"git submodule --quiet deinit --force lib; rm -rf {MODULES}; touch {MODULES}",
+            "/modules, which cannot be read (Not a directory)",
         ),
+        ("retire", "lib", False, f"for i in $(seq 12); do mkdir -p {MODULES}/m$i; done", "m7 and 2 more)"),
+        ("retire", "lib", False, "rm -r lib; mkdir ../o; touch ../o/f; ln -s ../o lib", "out of it (lib)"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
-        ("retire", "l\udce9b", True, "true", "holds submodules (l\\xe9b)"),
-        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "holds submodules (l\\xe9b)"),
+        ("retire", "l\udce9b", True, "true", "hold files (l\\xe9b)"),
+        ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "hold files (l\\xe9b)"),
+        ("retire", TOKEN, True, "true", "hold files ([GitHub token])"),
         (
             "retire",
             "lib",
@@ -1142,25 +1150,31 @@ open(sys.argv[1], "wb").write(index + hashlib.sha1(index).digest())' "$(git rev-
             "lib",
             True,
             "echo edit > lib/lib.txt; git -C lib stash -q; git submodule --quiet deinit --force lib",
-            "holds submodules (lib)",
+            "/modules (lib)",
         ),
+        ("resume", TOKEN, True, "true", "hold files ([GitHub token])"),
     ],
     ids=[
         "checked out",
         "deinit'd with a stash",
         "files but never checked out",
         "unreadable git directories",
+        "more than ten",
+        "a gitlink that leads out of the tree",
         "checked out, its path not UTF-8",
         "files but never checked out, its path not UTF-8",
+        "checked out, its path shaped like a token",
         "unreadable index, its error not UTF-8",
         "resume, deinit'd with a stash",
+        "resume, its path shaped like a token",
     ],
 )
 def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_removes_it(
     lab, stop, path, checkout, work, named
 ):
     # Steward never checks inside a submodule, whose git would read what a lane wrote in its git directory,
-    # and retire would delete what it holds with the tree; so the owner inspects the tree and removes it.
+    # and retire would delete what it holds with the tree; so the owner inspects the submodules and removes
+    # them, and the lane's own retire or resume then removes the tree, through its backend.
     lib = lab.tmp / "lib"
     git("init", "--quiet", str(lib), cwd=lab.tmp)
     (lib / "lib.txt").write_text("lib\n")
@@ -1173,22 +1187,22 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         lab.set_behaviour("git -c protocol.file.allow=always submodule update --quiet --init")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
-    worktree, modules = (
-        worktree_of(lab, lane),
-        Path(lanes.owned(lab.root, lane)["gitdir"], "modules"),
-    )
-    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env={**os.environ, "SUB": path})
-    try:
-        if stop == "resume":
-            kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
-        else:
-            kept = steward("lane", "retire", lane, cwd=lab.root)
-    finally:  # an unreadable directory left behind would fail pytest's cleanup
-        if modules.exists():
-            modules.chmod(0o755)
+    worktree = worktree_of(lab, lane)
+    env = {**os.environ, "SUB": path}
+    subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env=env)
+    resume = ("--kind", "author", "--pr", "7", "--resume", lane)
+    kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and named in kept.stderr and "lane.stopped" in lab.kinds(lane), kept.stderr
-    assert os.path.isdir(worktree)
-    git("worktree", "remove", "--force", worktree, cwd=lab.source)
+    assert os.path.isdir(worktree) and TOKEN not in kept.stderr + json.dumps(lab.events(lane))
+    command = kept.stderr.partition("`")[2].partition("`")[0]
+    if command:  # the owner kept what they need: they run it, from the project root, and empty the directory
+        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+        subprocess.run(["sh", "-ec", 'rm -rf "$SUB"; mkdir "$SUB"'], cwd=worktree, check=True, env=env)
+        if stop == "resume":
+            lab.set_behaviour("exec sleep 60")
+            lab.started(*resume)
+    else:  # git cannot read the index: the owner removes the tree by hand
+        git("worktree", "remove", "--force", worktree, cwd=lab.source)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
 
 

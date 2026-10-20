@@ -30,7 +30,7 @@ def other_host_file(root):
 
 
 def cached(root):
-    connection = cache.refresh(root, os.environ)
+    connection = cache.refresh(root)
     try:
         return [dict(row) for row in cache.query(connection)]
     finally:
@@ -72,7 +72,7 @@ def test_an_event_that_arrives_late_but_sorts_earlier_replays_the_projections(pr
     monkeypatch.setitem(cache.PROJECTIONS, "note", latest_note_per_subject)
 
     def pins():
-        connection = cache.refresh(project, os.environ)
+        connection = cache.refresh(project)
         try:
             return [tuple(row) for row in connection.execute("SELECT id, text FROM pins")]
         finally:
@@ -86,7 +86,7 @@ def test_an_event_that_arrives_late_but_sorts_earlier_replays_the_projections(pr
     late.mkdir()
     (late / "2026-10-16.jsonl").write_bytes(foreign_line("01A", "1792097240990-0000", subject="pr:1"))
     assert pins() == [("pr:1", "01B")]
-    cache.refresh(project, os.environ, rebuild=True).close()
+    cache.refresh(project, rebuild=True).close()
     assert pins() == [("pr:1", "01B")]
 
 
@@ -97,7 +97,7 @@ def test_a_repeated_event_id_is_indexed_and_projected_only_as_stored(project, mo
         foreign_line("01A", "1792097240990-0000", data={"text": "first"})
         + foreign_line("01A", "1792097240991-0000", data={"text": "second"})
     )
-    connection = cache.refresh(project, os.environ)
+    connection = cache.refresh(project)
     try:
         assert [row["text"] for row in cache.query(connection)] == ["first"]
         search = connection.execute("SELECT ref, text FROM search").fetchall()
@@ -117,7 +117,7 @@ def test_a_refresh_reads_only_the_bytes_added_since_the_last(project):
     )
     assert ids(project) == ["01A", "01B"]
     # ...and a rebuild reads every byte again.
-    cache.refresh(project, os.environ, rebuild=True).close()
+    cache.refresh(project, rebuild=True).close()
     assert ids(project) == ["01Z", "01B"]
 
 
@@ -130,7 +130,7 @@ def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env)
     cached(project)
     note(project, "four", STEWARD_CLOCK="2026-10-16T00:00:03Z", **other)
     before = cached(project)
-    connection = cache.refresh(project, os.environ)
+    connection = cache.refresh(project)
     search = connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall()
     connection.close()
 
@@ -138,7 +138,7 @@ def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env)
     assert cached(project) == before
     assert [row["text"] for row in before] == ["one", "two", "three", "four"]
     assert len(events.log_files(project)) == 3
-    connection = cache.refresh(project, os.environ)
+    connection = cache.refresh(project)
     assert connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall() == search
     matches = connection.execute("SELECT ref FROM search WHERE search MATCH 'three'").fetchall()
     assert [tuple(row) for row in matches] == [(before[2]["id"],)]

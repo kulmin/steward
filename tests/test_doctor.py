@@ -90,7 +90,7 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
 )
 def test_role(project, environ, where, role):
     # The role line gives the role's own reason, so an unknown one says why the cwd was refused.
-    lanes.write_record(project, "lane_1", os.environ, {"backend": "plain", "kind": "author"})
+    lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     environ = {**os.environ, **environ}
@@ -98,7 +98,7 @@ def test_role(project, environ, where, role):
     line = next(check for check in report["checks"] if check["name"] == "role")
     assert (report["role"], line["detail"]) == (
         role,
-        f"{role} ({environment.role(environ, cwd, project, lanes.records(project, os.environ))[2]})",
+        f"{role} ({environment.role(environ, cwd, project, lanes.records(project))[2]})",
     )
 
 
@@ -180,7 +180,7 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', 'backend = "plain"'))
     for lane, run in zip(["lane_01O", "lane_01P"], runs, strict=False):
-        lanes.write_record(project, lane, os.environ, {"backend": "orca", "kind": "author", "run": run})
+        lanes.write_record(project, lane, {"backend": "orca", "kind": "author", "run": run})
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
     checks = {check["name"]: check for check in report["checks"]}
     assert report["ok"] is (status == "OK")
@@ -218,9 +218,7 @@ def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
-    lanes.write_record(
-        project, "lane_01O", os.environ, {"backend": started, "kind": "author", "run": "run_x"}
-    )
+    lanes.write_record(project, "lane_01O", {"backend": started, "kind": "author", "run": "run_x"})
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, **environ}, cwd)
@@ -245,7 +243,7 @@ def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(
     # run (#89).
     if retired:
         record = {"backend": "orca", "kind": "author", "run": "run_x", "retired": True}
-        lanes.write_record(project, lane, os.environ, record)
+        lanes.write_record(project, lane, record)
     report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": lane}, project)
     checks = {check["name"]: (check["status"], check["detail"]) for check in report["checks"]}
     assert checks["role"] == ("FAIL", f"lane (STEWARD_LANE={lane}); {refusal.format(root=project)}")
@@ -360,12 +358,10 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     kept, gone = tmp_path / "kept", tmp_path / "gone"
     kept.mkdir()
     for lane, worktree in (("lane_01K", kept), ("lane_01G", gone)):
-        lanes.write_record(
-            project, lane, os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
-        )
+        lanes.write_record(project, lane, {"backend": "plain", "kind": "author", "worktree": str(worktree)})
     # A plain start records its worktree before `git worktree add` makes it, and has launched no agent yet.
     record = {"backend": "plain", "kind": "author", "worktree": str(tmp_path / "starting"), "launched": False}
-    lanes.write_record(project, "lane_01S", os.environ, record)
+    lanes.write_record(project, "lane_01S", record)
     ok, found = checks("lane.worktree")
     assert not ok and found == [
         (
@@ -374,7 +370,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
             "accounted for, run `steward lane retire lane_01G`",
         )
     ]
-    lanes.update_record(project, "lane_01G", os.environ, retired=True)
+    lanes.update_record(project, "lane_01G", retired=True)
     assert checks("lane.worktree") == (True, [])
 
     assert checks("local")[1] == [
@@ -487,7 +483,7 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
     kept.mkdir(parents=True)
     for lane, worktree in (("lane_01K", kept), ("lane_01G", tmp_path / "gone")):
         record = {"backend": "plain", "kind": "author", "worktree": str(worktree)}
-        lanes.write_record(project, lane, os.environ, record)
+        lanes.write_record(project, lane, record)
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
     report = doctor.diagnose(str(project), {**os.environ, **environ}, (project / where).resolve())

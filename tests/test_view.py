@@ -165,7 +165,7 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
     for page in pages:  # what a page compares the next poll with
         assert f'data-version="{before[page]}"' in fetch(viewer, page)[2]
     events.append(project, "note", actor="root", data={"text": "new"}, environ=os.environ)
-    cache.refresh(project, os.environ).close()
+    cache.refresh(project).close()
     assert all(version(viewer, page) != before[page] for page in pages)
     # A watcher's beat changes the pages that show watchers without a byte of log, and only those.
     watcher = cache.monitors_dir(project) / "lanes.json"
@@ -173,7 +173,7 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
     versions = []
     for beat in ("2026-10-17T00:00:00Z", T0):
         watcher.write_text(json.dumps({"host": "h", "pid": 1, "last_beat": beat}))
-        cache.refresh(project, os.environ).close()
+        cache.refresh(project).close()
         versions.append({page: version(viewer, page) for page in pages})
     assert versions[0]["/"] != versions[1]["/"] and versions[0]["/monitors"] != versions[1]["/monitors"]
     assert versions[0]["/log"] == versions[1]["/log"]

@@ -212,7 +212,7 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     raw("orchestration", "send", *elsewhere)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
-    with lanes.locked(lab.root, lane, os.environ):
+    with lanes.locked(lab.root, lane):
         held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
         assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
         assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
@@ -222,7 +222,7 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
         dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
         lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
         assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
-        lanes.update_record(lab.root, lane, os.environ, **dispatched)  # as `start` does, before its event
+        lanes.update_record(lab.root, lane, **dispatched)  # as `start` does, before its event
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
     assert drained[:3] == held  # the replayed message is not logged again
     assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", drained[3]) and drained[4:] == [
@@ -442,7 +442,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
         result = lab.start("--kind", "author", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         named = f"left for `steward lane retire {lane}`: the "
-    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     whole = f"{named}worktree {worktree}, its git link whole: Orca's `worktree rm` failed"
     assert result.returncode == 1 and whole in result.stderr
     assert f"{whole} (" in result.stderr and "; clear that, then retire the lane\n" in result.stderr
@@ -482,8 +482,8 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
     lab.configure(setup="kill -9 $PPID" if end == "killed in setup" else "touch built; exit 4")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     assert lab.start("--kind", "author", "--pr", "7", "--resume", paused).returncode != 0
-    (lane,) = set(lanes.records(lab.root, os.environ)) - {paused}
-    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    (lane,) = set(lanes.records(lab.root)) - {paused}
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     if end == "refused, a file re-saved":
         (worktree / "README").write_text("app\n")
@@ -502,8 +502,8 @@ def test_setup_output_the_owner_changed_after_a_refused_start_is_work(lab, monke
     lab.configure(setup=f"mkdir out && echo built > out/built; {'kill -9 $PPID' if killed else 'exit 4'}")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     assert lab.start("--kind", "author").returncode != 0
-    (lane,) = lanes.records(lab.root, os.environ)
-    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    (lane,) = lanes.records(lab.root)
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     work = "holds work (uncommitted changes)"
     if change == "edit":
@@ -529,7 +529,7 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
     # and names it, as a dirty one, and once the lock is gone a `lane retire` removes it.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
-    launch = lanes.owned(lab.root, lane, os.environ)
+    launch = lanes.owned(lab.root, lane)
     worktree, stale = Path(launch["worktree"]), Path(launch["gitdir"]) / "index.lock"
     stale.touch()
     result = steward("lane", "retire", lane, cwd=lab.root)
@@ -565,7 +565,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
             exclude.write("ro/\n")  # as a repo ignores its setup's output
         lab.set_behaviour("exec sleep 60")
         lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
-        launch = lanes.owned(lab.root, lane, os.environ)
+        launch = lanes.owned(lab.root, lane)
         worktree = Path(launch["worktree"])
         result = steward("lane", "retire", lane, cwd=lab.root)
         partial = f"worktree {worktree}, its git link gone: Orca's `worktree rm` failed"
@@ -580,7 +580,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         named = f"left for `steward lane retire {lane}`: the worktree {worktree}, its git link gone: "
         assert result.returncode == 1 and f"{named}{deleted}" in result.stderr
         if record == "no gitdir":
-            lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+            lanes.update_record(lab.root, lane, gitdir=None)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     link = "no git directory on record" if record == "no gitdir" else "its git link gone"
     named = f"could not remove the worktree {worktree}, {link}: {deleted}"
@@ -618,13 +618,13 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
     (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
     lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
 
-    def start_ended_first(root, lane, environ):
+    def start_ended_first(root, lane):
         if not ended:
             dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
-            lanes.update_record(root, lane, environ, **dispatched)  # as `start` does, before its event
-            lanes.append(root, lane, "lane.dispatched", dispatched, environ, by=lanes.actor(lane))
+            lanes.update_record(root, lane, **dispatched)  # as `start` does, before its event
+            lanes.append(root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
             ended.append(lane)
-        return held(root, lane, environ)
+        return held(root, lane)
 
     monkeypatch.setattr(lanes, "held", start_ended_first)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
@@ -643,10 +643,10 @@ def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, mon
     locked, first = lanes.locked, []
 
     @contextlib.contextmanager
-    def retired_first(root, lane, environ):
+    def retired_first(root, lane):
         if not first:
             first.append(steward("lane", "retire", lane, cwd=lab.root))
-        with locked(root, lane, environ):
+        with locked(root, lane):
             yield
 
     monkeypatch.setattr(lanes, "locked", retired_first)
@@ -936,7 +936,7 @@ def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
     forged = {**data_of(lab, first, "lane.started"), "backend": "plain"}  # and its own backend
     lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
 
-    assert lanes.resolve(lab.root, theirs["dispatch"], os.environ) == second
+    assert lanes.resolve(lab.root, theirs["dispatch"]) == second
     assert steward("lane", "send", first, "--body", "for the first", cwd=lab.root).returncode == 0
     (sent,) = [call["argv"] for call in orca_calls(lab) if "--to" in call["argv"]]
     assert flag(sent, "--to") == f"dispatch:{mine['dispatch']}"
@@ -980,7 +980,7 @@ def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
     dispatch_id = data_of(lab, lane, "lane.dispatched")["dispatch"]
-    lanes.record_path(lab.root, lane, os.environ).unlink()  # as on a host this lane's events synced to
+    lanes.record_path(lab.root, lane).unlink()  # as on a host this lane's events synced to
     shown = steward("lane", "show", dispatch_id, "--json", cwd=lab.root)
     assert shown.returncode == 0 and json.loads(shown.stdout)["lane"]["id"] == lane
-    assert lanes.resolve(lab.root, dispatch_id, os.environ) == dispatch_id  # but no owner action takes it
+    assert lanes.resolve(lab.root, dispatch_id) == dispatch_id  # but no owner action takes it

@@ -107,7 +107,7 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
         os.close(descriptor)
 
 
-def running(root: Path, environ: dict[str, str], name: str) -> bool:
+def running(root: Path, name: str) -> bool:
     """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs. The probe holds
     that lock for an instant, so a starting watcher retries it for PROBED seconds before it refuses."""
     with locked(_lock(root, name), timeout=0) as alone:
@@ -156,7 +156,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                     watcher.tick(root, environ, interval)
                 except ERRORS as error:  # the next tick tries again; stderr stays visible
                     print(f"steward watch {name}: {error}", file=sys.stderr, flush=True)
-                _emit(root, environ, watcher, actor, monitor, file)
+                _emit(root, watcher, actor, monitor, file)
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(file, monitor)
                 deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
@@ -170,12 +170,10 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         return 0
 
 
-def _emit(
-    root: Path, environ: dict[str, str], watcher: Watcher, actor: str, monitor: dict, file: Path
-) -> None:
+def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -> None:
     """Print the watcher's events after its cursor, moving the cursor past each once it is printed."""
     kinds = list(watcher.tags)
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         rows = connection.execute(
             f"SELECT * FROM events WHERE actor = ? AND host = ? AND kind IN ({','.join('?' * len(kinds))})"
@@ -202,7 +200,7 @@ def _save(file: Path, monitor: dict) -> None:
 
 def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
     now = clock.now(environ)
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         ids = [row["id"] for row in connection.execute("SELECT id FROM lanes WHERE status != 'retired'")]
         histories = {lane: cache.query(connection, subject=lanes.subject(lane)) for lane in ids}
@@ -216,7 +214,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             state = lanes.fold(rows)
             if state is None or not lanes.NAME.fullmatch(lane):  # a lane id of a forged lane.started
                 continue
-            record = lanes.record(root, lane, environ)  # a lane's own backend may be a forged one too
+            record = lanes.record(root, lane)  # a lane's own backend may be a forged one too
             name = record["backend"] if record else state.started.get("backend") or "plain"
             if name not in backends:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
@@ -231,20 +229,20 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
 
     # DEAD, the relaunch and UNPUSHED act on what steward launched here: a lane with no launch record on this
     # host is only judged STALL, from its events.
-    record = lanes.record(root, state.id, environ)
+    record = lanes.record(root, state.id)
     relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
     if state.status in ("starting", "running", "exited") and not relaunched:
         # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
         # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
         # life, not a STALL.
-        with lanes.locked(root, state.id, environ):
-            rows = lanes.history(root, state.id, environ)
+        with lanes.locked(root, state.id):
+            rows = lanes.history(root, state.id)
             current = lanes.fold(rows) or state
             life, since = _life(rows)
             last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
             quiet = now - datetime.datetime.fromisoformat(last).timestamp()
-            record = lanes.record(root, state.id, environ)
+            record = lanes.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running", "exited")  # not settled since the snapshot
             gone = live and launched and not backend.alive(state.id)
@@ -284,11 +282,11 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         started = record.get("supervisor") or {}
         return process.alive(started.get("pid"), started.get("pid_start"))
 
-    record = lanes.record(root, state.id, environ)
+    record = lanes.record(root, state.id)
     if record is None or record.get("backend") != "plain" or not state.deliverable() or running(record):
         return False
-    with lanes.locked(root, state.id, environ):  # as `lane reply`: decided on the state under the lock
-        state, record = lanes.read(root, state.id, environ), lanes.owned(root, state.id, environ)
+    with lanes.locked(root, state.id):  # as `lane reply`: decided on the state under the lock
+        state, record = lanes.read(root, state.id), lanes.owned(root, state.id)
         if (
             state.status in lanes.TERMINAL
             or not plain.resumable(record.get("session"))

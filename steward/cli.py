@@ -149,7 +149,7 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
     except ProjectError:
         return None  # no project: the command says so, or `init` makes the root one
     args.project = str(root)  # resolved once: the command acts on this root
-    role, lane, why = environment.role(environ, cwd, root, lanes.records(root, environ))
+    role, lane, why = environment.role(environ, cwd, root, lanes.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
         if name == "lane supervise":  # role unknown, under local/ or outside the root, is no coordinator
             if role != "coordinator" and lane != args.lane:
@@ -162,7 +162,7 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
             return (
                 f"refused: the role here is {role} ({why}); a lane runs steward from its worktree. {SCRATCH}"
             )
-        refused = lanes.write_gate(root, lane, environ)[1] if lane else None
+        refused = lanes.write_gate(root, lane)[1] if lane else None
         return f"refused: {refused}. {SCRATCH}" if refused else None
     if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None

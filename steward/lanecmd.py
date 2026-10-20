@@ -220,12 +220,12 @@ BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}
 
 def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
     """The lane's own side: the backend recorded on its `lane.started`, which it keeps for its whole life."""
-    return BACKENDS[_lane(root, lane, environ).started.get("backend") or "plain"](root, environ)
+    return BACKENDS[_lane(root, lane).started.get("backend") or "plain"](root, environ)
 
 
 def _owner_backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
     """The coordinator's side: the backend of this host's launch record, never one a lane's event names."""
-    return BACKENDS[lanes.owned(root, lane, environ)["backend"]](root, environ)
+    return BACKENDS[lanes.owned(root, lane)["backend"]](root, environ)
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -279,7 +279,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refused(f"Orca: {error}") from None
-    resumed = lanes.resolve(root, args.resume, environ) if args.resume else None
+    resumed = lanes.resolve(root, args.resume) if args.resume else None
     adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
     # The lane id comes first: every event from here on, refusals included, names it.
@@ -318,7 +318,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "launched": False,
     }
     try:
-        lanes.write_record(root, lane, environ, launch)
+        lanes.write_record(root, lane, launch)
     except OSError as error:
         raise refuse("lane.refused", f"the launch record could not be written: {error}") from None
 
@@ -327,19 +327,19 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         may have run there (`launched`), else record what its removal left (`left_as`); retire the lane once
         nothing is left, else name what is. Under the lane's lock, as `lane retire`, so a retire that ran
         before or runs now retires it once."""
-        with lanes.locked(root, lane, environ):
-            record = lanes.owned(root, lane, environ)
+        with lanes.locked(root, lane):
+            record = lanes.owned(root, lane)
             if record["launched"]:  # `lane retire` stops what is on record first, or refuses while none is
                 data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
                 left = [f"the worktree {record['worktree']}, where its agent may still write"]
             elif left := _remove(root, lane, environ, record["checked_out"]):
-                lanes.update_record(root, lane, environ, left_as=_as_left(record))
+                lanes.update_record(root, lane, left_as=_as_left(record))
             if left:  # not retired: `lane retire` retires it once what is left is gone
                 reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
                 return refuse(kind, reason, left=left, **data)
             refusal = refuse(kind, str(error), **data)
             if not record.get("retired"):
-                lanes.update_record(root, lane, environ, retired=True)
+                lanes.update_record(root, lane, retired=True)
                 receipt = {"worktree": record.get("worktree"), "branch": record["branch"]}
                 lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
         return refusal
@@ -350,7 +350,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip (lane_git).
         # Recorded as git made the tree, before setup runs there, so every removal names the tree's repo.
         gitdir = Path(dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree))
-        lanes.update_record(root, lane, environ, gitdir=str(gitdir))
+        lanes.update_record(root, lane, gitdir=str(gitdir))
         code, output = dispatch.run_setup(repo, worktree, environ)
         if code != 0:
             kind, data = "lane.setup_failed", {"code": code, "output": dispatch.output_ref(root, output)}
@@ -383,7 +383,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         lanes.update_record(
             root,
             lane,
-            environ,
             model=args.model,
             effort=args.effort,
             session=session,
@@ -420,7 +419,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         )
         backend.start(lane)
         if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
-            lanes.update_record(root, resumed, environ, resumed_by=lane)
+            lanes.update_record(root, resumed, resumed_by=lane)
     except ERRORS as error:
         raise abandon(kind, error, **data) from None
     expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
@@ -443,8 +442,8 @@ def _hand_over(
     from steward import expect  # which imports this module
 
     backend = _owner_backend(root, lane, environ)
-    with lanes.locked(root, lane, environ):  # as `lane retire`, so neither acts on a tree the other changes
-        launch = lanes.owned(root, lane, environ)
+    with lanes.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
+        launch = lanes.owned(root, lane)
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         if launch.get("retired") or launch.get("resumed_by"):
             raise Refused(f"lane {lane} is {'retired' if launch.get('retired') else 'resumed'} already")
@@ -540,8 +539,8 @@ def _repo(project: config.Config, name: str | None) -> config.Repo:
     raise UsageError(f"no repo {name!r} in project.toml ({', '.join(repo.name for repo in project.repos)})")
 
 
-def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
-    found = lanes.read(root, lane, environ)
+def _lane(root: Path, lane: str) -> lanes.Lane:
+    found = lanes.read(root, lane)
     if found is None:
         raise Refused(f"no lane {lane} in {root}")
     return found
@@ -549,14 +548,14 @@ def _lane(root: Path, lane: str, environ: Mapping[str, str]) -> lanes.Lane:
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
     """Inside a lane: the lane `environment.role` names."""
-    lane = environment.role(environ, Path.cwd(), root, lanes.records(root, environ))[1]
+    lane = environment.role(environ, Path.cwd(), root, lanes.records(root))[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane
 
 
 def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    connection = cache.refresh(root, environ)
+    connection = cache.refresh(root)
     try:
         where = "" if args.all else "WHERE status != 'retired'"
         rows = [
@@ -577,8 +576,8 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
 
 
 def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    ident = lanes.resolve(root, args.lane, environ, owner=False)
-    connection = cache.refresh(root, environ)
+    ident = lanes.resolve(root, args.lane, owner=False)
+    connection = cache.refresh(root)
     try:
         row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
         history = [dict(event) for event in cache.query(connection, subject=lanes.subject(ident))]
@@ -601,14 +600,14 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanes.resolve(root, args.lane, environ)
+    lane = lanes.resolve(root, args.lane)
     print(_owner_backend(root, lane, environ).send(lane, _body(args.body)))
     return 0
 
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanes.resolve(root, args.lane, environ)
-    state = _lane(root, lane, environ)
+    lane = lanes.resolve(root, args.lane)
+    state = _lane(root, lane)
     ask = args.ask or state.open_ask()
     if ask is None:
         raise Refused(f"lane {args.lane} has no unanswered ask")
@@ -621,7 +620,7 @@ def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     from steward import expect  # which imports this module
 
-    lane = lanes.resolve(root, args.lane, environ)
+    lane = lanes.resolve(root, args.lane)
     code = _retire(root, lane, args, environ)
     # On every return, "already retired" too: a lane retired before retire closed them, or a retire cut off
     # after its event, would otherwise keep its expectations open and OVERDUE for good.
@@ -632,9 +631,9 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
 def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # What is stopped and removed is this host's launch record's: a lane may forge its lane.started's worktree
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
-    launch = lanes.record(root, lane, environ)
+    launch = lanes.record(root, lane)
     if launch is None:
-        if _lane(root, lane, environ).status == "retired":
+        if _lane(root, lane).status == "retired":
             print(f"{lane} is already retired")
             return 0
         if not args.by_hand:
@@ -646,9 +645,9 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         print(f"retired {lane} (by hand: nothing stopped or removed)")
         return 0
     backend = BACKENDS[launch["backend"]](root, environ)
-    with lanes.locked(root, lane, environ):
+    with lanes.locked(root, lane):
         # As it is now: a start in flight, or another retire, records under this lock.
-        launch = lanes.owned(root, lane, environ)
+        launch = lanes.owned(root, lane)
         if launch.get("retired"):
             print(f"{lane} is already retired")
             return 0
@@ -708,7 +707,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
             return 1
-        lanes.update_record(root, lane, environ, retired=True)
+        lanes.update_record(root, lane, retired=True)
         receipt = {"worktree": launch.get("worktree"), "head": head, "branch": launch.get("branch")}
         lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
     print(f"retired {lane}")
@@ -734,15 +733,15 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     of every refused start and every retire. The record holds the tree's `head` as `removing` while the
     removal runs, and after it only once the removal took the tree's git link, so a retire trusts a lost link
     only when a removal took it."""
-    launch = lanes.owned(root, lane, environ)
+    launch = lanes.owned(root, lane)
     backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    lanes.update_record(root, lane, environ, removing=head)
+    lanes.update_record(root, lane, removing=head)
     left = backend.remove(root / "src" / launch["repo"], Path(worktree), gitdir)
     if left and dispatch.whole(Path(worktree), gitdir):
-        lanes.update_record(root, lane, environ, removing=None)
+        lanes.update_record(root, lane, removing=None)
     return left
 
 
@@ -834,7 +833,7 @@ def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> i
 def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
     backend = _backend(root, lane, environ)
-    state = _lane(root, lane, environ)
+    state = _lane(root, lane)
     if args.resume:
         if args.resume not in state.asks:
             raise Refused(f"lane {lane} has no ask {args.resume}")

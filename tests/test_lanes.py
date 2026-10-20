@@ -163,11 +163,11 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
-    lanes.write_record(lab.root, "lane_01X", os.environ, {"backend": "plain", "kind": "author"})
+    lanes.write_record(lab.root, "lane_01X", {"backend": "plain", "kind": "author"})
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
     (worktree / "src").mkdir(parents=True)
     lanes.write_record(
-        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        lab.root, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
     blobs.put(lab.root, SEED)
     before = tree(lab)
@@ -231,11 +231,9 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
     # supervises only itself, and only the coordinator any lane of its project, but never a retired one: role
     # unknown, which an Orca lane under local/ or outside the root is too, is no coordinator.
     lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
-    lanes.write_record(
-        lab.root, "lane_01R", os.environ, {"backend": "plain", "kind": "author", "retired": True}
-    )
+    lanes.write_record(lab.root, "lane_01R", {"backend": "plain", "kind": "author", "retired": True})
     for live in ["lane_01A", "lane_01B"]:
-        lanes.write_record(lab.root, live, os.environ, {"backend": "plain", "kind": "author"})
+        lanes.write_record(lab.root, live, {"backend": "plain", "kind": "author"})
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     before = tree(lab)
@@ -278,7 +276,7 @@ def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
     (worktree / "src").mkdir(parents=True)
     lanes.write_record(
-        lab.root, "lane_01W", os.environ, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        lab.root, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
     started = {"kind": "author", "worktree": str(worktree)}
     lanes.append(lab.root, "lane_01W", "lane.started", started, os.environ, by="root")
@@ -286,7 +284,7 @@ def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
         forged = {"kind": "author", "worktree": str(lab.root)}
         lanes.append(lab.root, "lane_01W", "lane.started", forged, os.environ, by=lanes.actor("lane_01W"))
     elif tamper == "cache update":
-        connection = cache.refresh(lab.root, os.environ)
+        connection = cache.refresh(lab.root)
         connection.execute("UPDATE lanes SET worktree_path = ? WHERE id = 'lane_01W'", (str(lab.root),))
         connection.close()
     else:
@@ -644,7 +642,7 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
         lane = lab.started("--kind", "investigate", "--branch", "steward/fix-it")
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
-    worktree = Path(lanes.owned(lab.root, lane, os.environ)["worktree"])
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     expected += f" {worktree}, its git link gone: git could not delete all of it; make what is left deletable"
     assert result.returncode == 1 and expected in result.stderr
     assert lab.status(lane) == ("failed" if removal == "refused start" else "stopped")  # never taken for dead
@@ -678,10 +676,10 @@ def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owne
     lab.set_behaviour("echo draft > notes.txt")
     update = lanes.update_record
 
-    def fails(root, lane, environ, **changes):
+    def fails(root, lane, **changes):
         if "supervisor" in changes:
             raise OSError(28, "No space left on device")
-        return update(root, lane, environ, **changes)
+        return update(root, lane, **changes)
 
     monkeypatch.setattr(lanes, "update_record", fails)
     monkeypatch.chdir(lab.root)
@@ -716,8 +714,8 @@ def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(l
                 str(lab.tmp / "spec.md"),
             ]
         )
-    (lane,) = lanes.records(lab.root, os.environ)
-    worktree = lanes.owned(lab.root, lane, os.environ)["worktree"]
+    (lane,) = lanes.records(lab.root)
+    worktree = lanes.owned(lab.root, lane)["worktree"]
     assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
     lab.started("--kind", "author", "--branch", "steward/fix-it")
@@ -830,7 +828,7 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
     refs = names_lab(lab)
     result = lab.start("--kind", "author", *args)
     assert result.returncode == 1 and reason in result.stderr
-    assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
+    assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
 
 
@@ -943,7 +941,7 @@ def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab,
         and (said or f"differs only in case or normalization from the local branch {twin}") in line
     )
     if setup != "unborn":  # refused by the name check, before the lane id
-        assert lab.events() == [] and lanes.records(lab.root, os.environ) == {}
+        assert lab.events() == [] and lanes.records(lab.root) == {}
     assert git("for-each-ref", "refs/heads/", cwd=lab.source) == heads
     assert git("worktree", "list", cwd=lab.source) == worktrees
 
@@ -1078,7 +1076,7 @@ def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_rec
     # An older steward's launch record names no git directory and counts as launched. A retire never trusts
     # the tree's own `.git`, which the lane may redirect, so it refuses, in one line (#79).
     lane = lab.started("--kind", "author")
-    lanes.update_record(lab.root, lane, os.environ, gitdir=None)
+    lanes.update_record(lab.root, lane, gitdir=None)
     worktree = worktree_of(lab, lane)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     refused = f"steward lane retire: stopped {lane}, not retired: the worktree {worktree} "
@@ -1171,7 +1169,7 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
     lab.wait_kind(lane, "lane.exited")
     worktree, modules = (
         worktree_of(lab, lane),
-        Path(lanes.owned(lab.root, lane, os.environ)["gitdir"], "modules"),
+        Path(lanes.owned(lab.root, lane)["gitdir"], "modules"),
     )
     subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env={**os.environ, "SUB": path})
     try:
@@ -1225,7 +1223,7 @@ def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_besid
     paused = lab.started("--kind", "author", "--pr", "7")
     stray = Path(worktree_of(lab, paused)) / "stray"
     lab.wait(stray.exists, what="the stray file")
-    supervisor = lanes.record(lab.root, paused, os.environ)["supervisor"]
+    supervisor = lanes.record(lab.root, paused)["supervisor"]
     assert paused in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
     # The owner's word that the agent is stopped never skips the stop its record makes possible.
     dirty = lab.start("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
@@ -1253,11 +1251,11 @@ def test_a_lane_cut_off_in_its_launch_resumes_once_the_owner_stopped_its_agent(l
     lab.wait_kind(paused, "lane.exited")
     commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, paused)).split()
     # A start not launched yet launches under the lane's lock, so a resume never takes its tree first.
-    lanes.update_record(lab.root, paused, os.environ, launched=False)
+    lanes.update_record(lab.root, paused, launched=False)
     launching = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
     assert launching.returncode == 1 and "launched no agent" in launching.stderr
     # A start cut off once launched: nothing on record here names the agent it may have started.
-    lanes.update_record(lab.root, paused, os.environ, launched=True, supervisor=None)
+    lanes.update_record(lab.root, paused, launched=True, supervisor=None)
     refused = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
     assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
 
@@ -1371,7 +1369,7 @@ def test_a_supervisor_pid_a_lane_forged_is_never_signalled_by_the_relaunch_or_re
         forged = [("lane.supervisor", leader), ("lane.message", {"text": "the nudge"})]
         for kind, data in forged:
             lanes.append(lab.root, lane, kind, data, os.environ, by=lanes.actor(lane))
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane, os.environ))
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         assert process.start_time(orphan) is not None  # relaunched, and the forged group left alone
         lab.wait_kind(lane, "lane.exited", 2)
 
@@ -1411,7 +1409,7 @@ def test_a_lane_started_naming_another_lane_never_steers_the_supervisor_into_tha
     lab.wait(lambda: "lane.exited" in lab.kinds(first) + lab.kinds(second), what="the first lane's exit")
 
     assert "lane.exited" in lab.kinds(first) and "lane.exited" not in lab.kinds(second)
-    assert not lanes.owned(lab.root, second, os.environ).get("exited")
+    assert not lanes.owned(lab.root, second).get("exited")
     assert steward("lane", "send", second, "--body", "hello", cwd=lab.root).returncode == 0
     assert lab.kinds(second).count("lane.supervisor") == 1  # never two agents in one tree
 

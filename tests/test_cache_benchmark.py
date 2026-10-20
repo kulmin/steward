@@ -4,7 +4,6 @@ Marked slow, so CI skips it; run it with `pytest -m slow -s` and record the numb
 """
 
 import json
-import os
 import time
 
 import pytest
@@ -44,7 +43,7 @@ def test_rebuild_of_100k_events(project):
             )
 
     started = time.perf_counter()
-    connection = cache.refresh(project, os.environ, rebuild=True)
+    connection = cache.refresh(project, rebuild=True)
     elapsed = time.perf_counter() - started
     assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == EVENTS
     print(f"\nrebuild of {EVENTS} events: {elapsed:.2f}s")

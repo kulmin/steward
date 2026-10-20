@@ -52,7 +52,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         resolution = resolve(flag, environ, cwd)
         root = resolution.root
         project = {"root": str(root), "source": resolution.source}
-        launches = lanes.records(root, environ)
+        launches = lanes.records(root)
         config = load(root)
         check("project", "OK", f"{root} (from {resolution.source})")
         for key in config.unknown_keys:
@@ -71,7 +71,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # any backend. A caller of unknown role does neither, and none of its commands use Orca.
     refused = None
     if role == "lane":
-        launch, refused = lanes.write_gate(root, lane, environ) if root else (None, None)
+        launch, refused = lanes.write_gate(root, lane) if root else (None, None)
         chosen, reason = (
             (launch["backend"], f"{lane} started on it")
             if launch

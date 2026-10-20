@@ -129,7 +129,7 @@ class Viewer(http.server.ThreadingHTTPServer):
     def __init__(self, root: Path, environ: Mapping[str, str], port: int):
         self.root, self.environ = root, environ
         self.zone = zoneinfo.ZoneInfo(config.load(root).timezone)
-        cache.refresh(root, environ).close()  # so the cache exists; commands and watchers keep it current
+        cache.refresh(root).close()  # so the cache exists; commands and watchers keep it current
         self.database = cache.path(root)
         super().__init__((HOST, port), Handler)
         port = self.server_address[1]

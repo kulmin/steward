@@ -353,7 +353,7 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
     monitor = {"host": events.host_id(environ), "cursor": None}
     file = cache.monitors_dir(project) / "expectations.json"
     with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
-        watch._emit(project, environ, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)
+        watch._emit(project, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)
 
     rearmed = watching("expectations", project, LATER)
     assert rearmed.line().startswith("START expectations ")
@@ -581,7 +581,7 @@ def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
 
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
-    assert lanes.record(lab.root, lane, os.environ)["worktree"] == str(local / "worktrees" / lane)
+    assert lanes.record(lab.root, lane)["worktree"] == str(local / "worktrees" / lane)
     assert not (local / "worktrees" / lane).exists()
     assert (local / "worktrees" / f"{lane}.log").is_file()
     assert {f"{lane}.lock", f"{lane}.launch.json"} <= {path.name for path in (local / "lanes").iterdir()}
@@ -683,7 +683,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    record = lanes.record(lab.root, lane, os.environ)
+    record = lanes.record(lab.root, lane)
     worktree, gitdir, marker = Path(record["worktree"]), Path(record["gitdir"]), lab.tmp / "planted-ran"
     planted = worktree / "gpg.sh"
     planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
@@ -729,7 +729,7 @@ def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project)
     for lane in ("lane_quiet", "lane_beats"):
         report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
         report(project, lane, "lane.heartbeat", {"phase": "working"})  # an hour before `now`
-    snapshots = {lane: lanes.history(project, lane, environ) for lane in ("lane_quiet", "lane_beats")}
+    snapshots = {lane: lanes.history(project, lane) for lane in ("lane_quiet", "lane_beats")}
     # The lane's heartbeat takes no lock, so it may land between the tick's snapshot and its decision.
     report(project, "lane_beats", "lane.heartbeat", {"phase": "testing"}, clock=LATER["STEWARD_CLOCK"])
     for rows in snapshots.values():
@@ -866,7 +866,7 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
     orca_send(lab, lane, "heartbeat", "--subject", "alive", "--phase", "probing")
     lab.wait(lambda: acknowledged(lab) and waiting(lab), what="the heartbeat acknowledged as the pull waits")
-    assert lanes.read(lab.root, lane, os.environ).phase == "probing"
+    assert lanes.read(lab.root, lane).phase == "probing"
     orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
     assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # a heartbeat is no delivery
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
@@ -928,8 +928,8 @@ def test_the_inbox_pulls_no_run_but_one_a_live_orca_lane_recorded(project, launc
     # A launch record stays after `lane retire`, and a plain lane reports to the log: were either counted,
     # every pull would ask Orca for a Run no lane reports to. A start records its Run once its task is made,
     # and a pull with no Run would read whatever mailbox the caller's terminal has.
-    lanes.write_record(project, "lane_x", os.environ, launch)
-    assert lanes.orca_runs(lanes.records(project, os.environ)) == {}
+    lanes.write_record(project, "lane_x", launch)
+    assert lanes.orca_runs(lanes.records(project)) == {}
 
 
 @pytest.mark.parametrize(
@@ -1030,7 +1030,7 @@ def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(
     third = created["result"]["run"]["id"]
     send = ["orchestration", "send", "--to", f"run:{third}", "--type", "status", "--subject", "theirs"]
     subprocess.run(["orca-ide", *send, "--json"], env=env, check=True, capture_output=True)
-    run = {lane: lanes.record(lab.root, lane, os.environ)["run"] for lane in started}
+    run = {lane: lanes.record(lab.root, lane)["run"] for lane in started}
     mine = None if reader is None else started[reader]
     coordinated = run[mine] if mine else third
     drain = steward("inbox", "drain", cwd=lab.root, env=terminal)
@@ -1049,7 +1049,7 @@ def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(
 def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answer(project, monkeypatch):
     # Gate r1's probe on PR #84: refused, then unanswered, then refused again was said twice, each a line
     # that wakes the coordinator. A pull Orca did not answer tells nothing about the Run.
-    lanes.write_record(project, "lane_x", os.environ, {"backend": "orca", "run": "run_a"})
+    lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
     answers = iter(
         [inbox.orca.OrcaError("refused"), inbox.orca.Unanswered("none"), inbox.orca.OrcaError("refused")]
     )
@@ -1095,7 +1095,7 @@ def test_a_report_the_pull_meets_before_its_lane_logged_it_is_logged_and_deliver
     pull = threading.Thread(
         target=lambda: said.append(inbox.deliver(lab.root, dict(os.environ), actor="root"))
     )
-    with lanes.locked(lab.root, lane, os.environ):
+    with lanes.locked(lab.root, lane):
         orca_send(lab, lane, "worker_done", *DONE)
         (message,) = run_mailbox(lab)
         pull.start()
@@ -1135,7 +1135,7 @@ def test_the_orca_inbox_watcher_never_leaves_a_batch_of_heartbeats_alone_holding
     inbox = watching("inbox", lab.root, interval=60)
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
-    with lanes.locked(lab.root, beating, os.environ):
+    with lanes.locked(lab.root, beating):
         orca_send(lab, beating, "heartbeat", "--subject", "alive", "--phase", "probing")
         lab.wait(lambda: fake_orca(lab)["deliveries"], what="the heartbeat handed to the pull")
         done = steward(
@@ -1257,12 +1257,12 @@ def test_a_worker_list_read_before_a_lanes_dispatch_was_recorded_never_judges_th
     lab = orca
     lab.set_behaviour("exec sleep 60")
     running, starting = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
-    record = lanes.record(lab.root, starting, os.environ)
-    lanes.update_record(lab.root, starting, os.environ, dispatch=None)  # still in `worker-start`
+    record = lanes.record(lab.root, starting)
+    lanes.update_record(lab.root, starting, dispatch=None)  # still in `worker-start`
     set_dispatch_status(lab, record["dispatch"], "pending")
     backend = OrcaBackend(lab.root, os.environ)
     assert backend.alive(running)  # the tick reads the Run's worker list
-    lanes.update_record(lab.root, starting, os.environ, dispatch=record["dispatch"])  # recorded on its return
+    lanes.update_record(lab.root, starting, dispatch=record["dispatch"])  # recorded on its return
     set_dispatch_status(lab, record["dispatch"], "dispatched")
     assert backend.alive(starting)
 

@@ -354,8 +354,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   retires itself (`lane.retired`) once that removal is confirmed. The start holds the lane's lock from its
   launch record to its launch and its `worker_done` expectation, or its refusal, so a `lane retire` meanwhile
   waits for it, and a start that finds its lane retired by a retire that took the lock first makes nothing
-  and logs nothing. A command that waits for a lane's lock says so on stderr and refuses after 60 s, as no
-  bound limits a setup, so the coordinator never hangs on one. A retire records
+  and logs nothing. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
+  as no bound limits a setup, so the coordinator never hangs on one; it says it waits only when its stderr is
+  a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
   `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane
   retire` appends it, with the receipt the record holds. When Orca refuses `worktree rm`, the worktree stays whole, in Orca and on disk, and a file git
   cannot delete stays too: the refusal names what is left (`left` on its event), and a plain `lane retire`,

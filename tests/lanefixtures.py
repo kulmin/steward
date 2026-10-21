@@ -144,29 +144,36 @@ class Lab:
         return {**os.environ, **self.lane_env(lane), "PATH": path}
 
 
-def build(root, tmp_path, fake_bin, monkeypatch):
+def build(root, tmp_path, fake_bin, monkeypatch, made):
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     lab = Lab(root, tmp_path, fake_bin)
-    seed = tmp_path / "seed"
-    git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.origin), cwd=tmp_path)
+    seed = lab.seed = tmp_path / "seed"
     # The clone's origin is GitHub's kulmin/app, as a retire requires; the test HOME's git config sends it
     # here, by a prefix shorter than that URL, so a rewrite of the whole URL, as a lane may write, would win.
     rewrite = f"url.{lab.origin.with_suffix('')}.insteadOf"
     git("config", "--global", rewrite, "https://github.com/kulmin/app", cwd=tmp_path)
-    git("clone", "--quiet", str(lab.origin), str(seed), cwd=tmp_path)
-    (seed / "README").write_text("app\n")
-    (seed / ".steward").mkdir()  # a repo may track this name; a lane's generated config never touches it
-    (seed / ".steward" / "mcp.json").write_text('{"mcpServers": {"the-repos-own": {}}}\n')
-    git("add", "README", ".steward", cwd=seed)
-    git("commit", "--quiet", "-m", "base", cwd=seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
-    git("checkout", "--quiet", "-b", "feature", cwd=seed)
-    git("commit", "--quiet", "--allow-empty", "-m", "pr work", cwd=seed)
-    git("push", "--quiet", "origin", "feature", cwd=seed)
-    git("update-ref", "refs/pull/7/head", git("rev-parse", "HEAD", cwd=seed), cwd=lab.origin)
-    lab.seed = seed
-    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(lab.source), cwd=tmp_path)
+    repos = {lab.origin: made / "origin.git", seed: made / "seed", lab.source: made / "app"}
+    if made.joinpath("app").exists():  # the worker's first lab made them: a copy is the same repos, at once
+        for path, template in repos.items():
+            shutil.copytree(template, path, symlinks=True)
+        git("remote", "set-url", "origin", str(lab.origin), cwd=seed)
+    else:
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.origin), cwd=tmp_path)
+        git("clone", "--quiet", str(lab.origin), str(seed), cwd=tmp_path)
+        (seed / "README").write_text("app\n")
+        (seed / ".steward").mkdir()  # a repo may track this name; a lane's generated config never touches it
+        (seed / ".steward" / "mcp.json").write_text('{"mcpServers": {"the-repos-own": {}}}\n')
+        git("add", "README", ".steward", cwd=seed)
+        git("commit", "--quiet", "-m", "base", cwd=seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+        git("checkout", "--quiet", "-b", "feature", cwd=seed)
+        git("commit", "--quiet", "--allow-empty", "-m", "pr work", cwd=seed)
+        git("push", "--quiet", "origin", "feature", cwd=seed)
+        git("update-ref", "refs/pull/7/head", git("rev-parse", "HEAD", cwd=seed), cwd=lab.origin)
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(lab.source), cwd=tmp_path)
+        for path, template in repos.items():
+            shutil.copytree(path, template, symlinks=True)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background
@@ -187,18 +194,18 @@ def stop(lab):
         subprocess.run(["tmux", "-S", str(lab.tmux_socket), "kill-server"], capture_output=True)
 
 
-def plain_lab(project, tmp_path, fake_bin, monkeypatch):
+def plain_lab(project, tmp_path, fake_bin, monkeypatch, made):
     """The lab with lanes on the plain backend (a generator for a fixture: it stops what the lanes left)."""
-    lab = build(project, tmp_path, fake_bin, monkeypatch)
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
     yield lab
     stop(lab)
 
 
-def orca_lab(project, tmp_path, fake_bin, monkeypatch):
+def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
     """The lab with lanes on the Orca backend, through the fake `orca-ide` (`fakeorca.py`), the coordinator
     in an Orca terminal at its root so that `auto` picks Orca and Orca takes its commands (a generator for a
     fixture, as `plain_lab` is)."""
-    lab = build(project, tmp_path, fake_bin, monkeypatch)
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
     lab.orca = tmp_path / "orca"
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     for name, value in {

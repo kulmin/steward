@@ -562,8 +562,8 @@ def last_line_event(root):
 
 
 @pytest.fixture
-def plain(project, tmp_path, fake_bin, monkeypatch):
-    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch)
+def plain(project, tmp_path, fake_bin, monkeypatch, made):
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
 def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project_root(
@@ -915,8 +915,8 @@ def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project)
 
 
 @pytest.fixture
-def orca(project, tmp_path, fake_bin, monkeypatch):
-    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch)
+def orca(project, tmp_path, fake_bin, monkeypatch, made):
+    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
 def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(orca, watching):

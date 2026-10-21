@@ -16,7 +16,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -27,4 +27,4 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: ruff check
       - run: ruff format --check
-      - run: pytest
+      - run: pytest --durations=40

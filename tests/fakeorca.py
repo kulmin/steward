@@ -24,12 +24,12 @@ timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it t
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. `worktree rm` answers at
-once and removes the tree in the background, FAKE_ORCA_RM_DELAY seconds later, the state's `removing`
-naming the tree until it is done, and `worktree list` leaving it out until then. FAKE_ORCA_RELEASE_RETAINS
-answers `worker-release` the state it holds and leaves the terminal, as Orca does `retained` for one it
-counts as taken over: `terminal show` answers it as live until `terminal close` closes it, and then as exited,
-as Orca shows one the operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers
-a handle it forgot.
+once and removes the tree in the background, FAKE_ORCA_RM_DELAY seconds later and once the file that
+FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it is done, and `worktree list`
+leaving it out until then. FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
+the terminal, as Orca does `retained` for one it counts as taken over: `terminal show` answers it as live
+until `terminal close` closes it, and then as exited, as Orca shows one the operator closed; with
+FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
 them.
@@ -293,6 +293,9 @@ def worktree_rm(args):
         common = gitdir.parent.parent
         try:
             time.sleep(float(os.environ.get("FAKE_ORCA_RM_DELAY", 0)))
+            gate = os.environ.get("FAKE_ORCA_RM_GATE")
+            while gate and not os.path.exists(gate):
+                time.sleep(0.02)
             removal = subprocess.run(
                 ["git", "worktree", "remove", "--force", str(path)], cwd=common, capture_output=True
             )

@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -1668,6 +1669,40 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     )
 
 
+def removed_as_told(text: str) -> bool:
+    """A person's removal of a lane's tree as the refusal `text` words it, naming each path and holding no
+    command (#176): refused, deleting nothing, when a directory the words say to check is a link; else each
+    path deleted with all it holds, its own directories made readable, writable and searchable first, a link
+    deleted alone. Whether it deleted."""
+    assert not re.search(r"\brm\b", text), text
+    told = re.search(
+        "check that no directory above (.+?), from / down, is a link, then make the directories in each "
+        r"readable, writable and searchable by you \(u\+rwx\) and delete it with all it holds, a link alone, "
+        "never what it points to",
+        text,
+    )
+    assert told, text
+    paths = [Path(each) for each in told.group(1).split(", ")]
+    if any(up.is_symlink() for path in paths for up in path.parents):
+        return False
+
+    def writable(directory: str | Path) -> None:
+        os.chmod(directory, 0o700)
+        for entry in os.scandir(directory):
+            if entry.is_dir(follow_symlinks=False):
+                writable(entry.path)
+
+    for path in paths:
+        if path.is_symlink():
+            path.unlink()
+        elif path.is_dir():
+            writable(path)
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            path.unlink()
+    return True
+
+
 @pytest.mark.parametrize(
     ("work", "refused"),
     [
@@ -1726,8 +1761,7 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
                 f"there (1 commits not pushed, at HEAD {head})"
             )
             assert gone in kept.stderr, kept.stderr
-        command = kept.stderr.partition("`")[2].partition("`")[0]
-        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+        assert removed_as_told(kept.stderr)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
 
@@ -2097,10 +2131,102 @@ def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_dir
     refused = f"steward lane retire: stopped {lane}, not retired: "
     assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
     assert kept.stderr.count("\n") == 1 and worktree.is_file()
-    command = kept.stderr.partition("`")[2].partition("`")[0]
-    subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+    assert removed_as_told(kept.stderr)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+@pytest.mark.parametrize("place", ["local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"])
+def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):
+    # A lane may make a directory on the way from the root to its tree or its git directory, or either of
+    # those, a link into another repository, which every removal of its tree would follow, git's, Orca's,
+    # steward's and a person's (#176). Steward looks for one from the root down before it reads through one,
+    # so the retire refuses, naming the link, though the tree holds work and git keeps it locked there, until
+    # the owner clears it; and a person who follows the by-hand words deletes nothing there, a link at the
+    # tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
+    at, other = named.get(place, lab.root / place), lab.tmp / "other"
+    # A git directory with its repository's refs and objects, so git reads the tree there
+    copied = lab.source / ".git" if place in (".git/worktrees", "gitdir") else at
+    shutil.copytree(copied, other, symlinks=True)
+    shutil.rmtree(at)
+    at.symlink_to(other / at.relative_to(copied))
+    (gitdir / "locked").write_text("")
+    (worktree / "notes.txt").write_text("edit\n")
+    led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, lab.source / ".git")]
+    files = (path for base in led for path in base.rglob("*") if path.is_file())
+    held = {path: path.read_bytes() for path in files if path.is_relative_to(other)}
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    link = f"{at} is a link, which its removal would follow"
+    assert kept.returncode == 1 and link in kept.stderr, kept.stderr
+    assert removed_as_told("".join(lanecmd._by_hand(launch, []))) == (place in ("tree", "gitdir"))
+    assert {path: path.read_bytes() for path in held} == held
+    assert lab.status(lane) == "stopped"
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "local",
+        "src/app",
+        "apart",
+        "local, re-pointed",
+        "local, legacy",
+        "local, legacy, linked",
+        "local, legacy, worktrees linked",
+    ],
+)
+def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, layout):
+    # An owner may link the root's local/ or src/<repo> elsewhere, or clone with its git directory apart, so
+    # the lane's tree or git directory lies outside the root: there at the lane's start, that is trusted, and
+    # a clean lane that is done retires, its tree removed. An owner's link a lane re-points later would lead
+    # the removal elsewhere: the retire refuses, naming where, and what it leads to is untouched (#176). A
+    # lane an older steward started has no `resolved`: the owner's link is trusted as it is now, and a link
+    # the lane made at its tree or at local/worktrees is refused.
+    if layout == "apart":
+        shutil.rmtree(lab.source)
+        clone = ["clone", "--quiet", f"--separate-git-dir={lab.tmp}/app-git", f"file://{lab.origin}"]
+        git(*clone, str(lab.source), cwd=lab.tmp)
+        git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    else:
+        linked, owners = lab.root / layout.partition(",")[0], lab.tmp / "owners"
+        (owners / linked.name).mkdir(parents=True)
+        with contextlib.suppress(FileNotFoundError):  # local/, made at the first start
+            linked.rename(owners / linked.name)
+        linked.symlink_to(owners / linked.name)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    tree = Path(os.path.realpath(lanes.owned(lab.root, lane)["worktree"]))
+    if "legacy" in layout:
+        lanes.update_record(lab.root, lane, resolved=None)
+    other = copy = lab.tmp / "other"  # the copy of the tree a lane's link leads to
+    if layout.endswith("re-pointed"):
+        shutil.copytree(owners / "local", other, symlinks=True)
+        linked.unlink()
+        linked.symlink_to(other)
+        copy = other / "worktrees" / lane
+        refusal = f"leads to {copy}, not to {tree} as at its start"
+    elif layout.endswith("linked"):
+        at = tree.parent if "worktrees" in layout else tree
+        shutil.copytree(at, other, symlinks=True)
+        shutil.rmtree(at)
+        at.symlink_to(other)
+        refusal = f"{at} is a link, which its removal would follow"
+    held = {path: path.read_bytes() for path in copy.rglob("*") if path.is_file()}
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    if held:
+        assert retired.returncode == 1 and refusal in retired.stderr, retired.stderr
+        assert {path: path.read_bytes() for path in held} == held
+        assert lab.status(lane) == "stopped"
+    else:
+        assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+        assert tree.parent.is_dir() and not tree.exists()
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'
@@ -2287,9 +2413,8 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         # what the retire would remove with the git directory, the refusal names
         modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
         assert not os.path.lexists(modules) or all(str(modules) in text for text in [kept.stderr, *stopped])
-        # The owner kept what they need, then takes the step, and only that: the command from the project root
-        command = kept.stderr.partition("`")[2].partition("`")[0]
-        subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+        # The owner kept what they need, then takes the step, and only that, as its words say
+        assert removed_as_told(kept.stderr)
         if "retire or resume" in kept.stderr and stop == "resume":
             lab.set_behaviour("exec sleep 60")
             lab.started(*resume)

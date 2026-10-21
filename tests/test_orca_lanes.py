@@ -302,22 +302,31 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
     # role there is coordinator. A lane its variables name refuses `init` before it writes anything; one
     # that clears them or empties its environment, in its worktree or a scratch cwd, inits the root and says
     # why Orca is left alone, as the coordinator does for a root its terminal is not at; at its root, it
-    # registers. A lane is one from its own worktree, whatever root it targets: an Orca lane of a project
-    # whose local/ is a symlink, whose ORCA_WORKTREE_ID holds the physical path git records, refuses too, also
-    # with its HOME and config home redirected to a scratch dir, as its git directory names its root (#136).
+    # registers. A lane is one from its own linked git worktree, whatever root owns it or it targets (#136):
+    # an Orca lane of a project whose local/ is a symlink, whose ORCA_WORKTREE_ID holds the physical path git
+    # records, refuses too, also with its HOME and config home redirected to a scratch dir, with its src/
+    # linked as well, or with a clone that is a worktree of one elsewhere.
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
     worktree.mkdir(parents=True)
     in_lane = {**os.environ, "ORCA_TERMINAL_HANDLE": "term_lane", "ORCA_PANE_KEY": "pane_lane"}
     in_lane["ORCA_WORKTREE_ID"] = f"repo_app::{worktree}"
-    other = lab.tmp / "other"
-    other.mkdir()
-    (other / "local").symlink_to(lab.tmp / "other-local")
-    assert init(other, lab.tmp, os.environ).returncode == 0
-    linked = lab.tmp / "other-local" / "worktrees" / "lane_01Y"
-    linked.parent.mkdir(parents=True)
-    git("clone", "--quiet", str(lab.origin), str(other / "src" / "app"), cwd=lab.tmp)
-    lane_add = ("worktree", "add", "--quiet", "--detach", str(dispatch.worktrees_dir(other) / linked.name))
-    git(*lane_add, cwd=other / "src" / "app")  # as `lane start` adds it, through local/
+    other, third = lab.tmp / "other", lab.tmp / "third"
+    for link in (other / "local", third / "local", third / "src"):  # each to <root name>-<dir>
+        (lab.tmp / f"{link.parent.name}-{link.name}").mkdir()
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(lab.tmp / f"{link.parent.name}-{link.name}")
+    for clone in (other / "src" / "app", third / "src" / "app"):
+        git("clone", "--quiet", str(lab.origin), str(clone), cwd=lab.tmp)
+    lane_add = ("worktree", "add", "--quiet", "--detach")
+    git(*lane_add, str(third / "src" / "elsewhere"), cwd=other / "src" / "app")
+    for lane, repo in [
+        ("lane_01Y", other / "src" / "app"),
+        ("lane_01Z", third / "src" / "app"),
+        ("lane_01W", third / "src" / "elsewhere"),
+    ]:
+        git(*lane_add, str(repo.parents[1] / "local" / "worktrees" / lane), cwd=repo)  # as `lane start` does
+    linked = lab.tmp / "other-local" / "worktrees" / "lane_01Y"  # the physical paths git records
+    in_src, of_elsewhere = (lab.tmp / "third-local" / "worktrees" / lane for lane in ("lane_01Z", "lane_01W"))
     in_linked = {**in_lane, "ORCA_WORKTREE_ID": f"repo_other::{linked}"}
     home = lab.tmp / "scratch-home"  # a lane's own, whose registry names no root
     redirected = {**in_linked, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
@@ -329,6 +338,15 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
         (in_lane, lab.root, lab.root, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
         (in_linked, linked, scratch, f"ORCA_WORKTREE_ID names the lane worktree {linked}"),
         (redirected, linked, scratch, f"ORCA_WORKTREE_ID names the lane worktree {linked}"),
+        *[
+            (
+                {**in_lane, "ORCA_WORKTREE_ID": f"repo_third::{path}"},
+                path,
+                scratch,
+                f"ORCA_WORKTREE_ID names the lane worktree {path}",
+            )
+            for path in (in_src, of_elsewhere)
+        ],
     ]:
         refused = init(target, cwd, env)
         assert refused.returncode == 1 and refused.stdout == "", refused.stdout

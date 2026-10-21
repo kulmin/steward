@@ -211,12 +211,15 @@ belongs to a host, not a project. Everything that changes over time is an event 
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
   may cd up out of its worktree. The cwd is physical, and `local/` and each worktree compare as real paths,
   so a symlinked `local/` never moves a cwd out of its lane or out of `local/`, nor a lane out of the
-  worktree `ORCA_WORKTREE_ID` names: git records a worktree, and Orca names it, by its real path. That
-  worktree is a lane's from the lane's own root, whatever root a command targets: the root its path names,
-  the target, or the root its git directory names (`<root>/src/<repo>/.git`), whose real `local/worktrees`
-  holds it (#136). The machine registry places no lane, as a lane may write it or redirect its config home,
-  so a registry steward cannot read refuses only a command that reads it, and `init` reads it before it
-  writes anything. The lookup reads the launch
+  worktree `ORCA_WORKTREE_ID` names: git records a worktree, and Orca names it, by its real path. A linked
+  git worktree (its `.git` a file naming a `<common>/worktrees/<name>` git directory) that `ORCA_WORKTREE_ID`
+  names is a lane's too, whatever root owns it or a command targets, and wherever its clone, `src/` or
+  `local/` lie (#136). The rule fails safe: the coordinator's `ORCA_WORKTREE_ID` names its root, a main
+  worktree. A lane that clears `ORCA_WORKTREE_ID` may still init a root, and #124 leaves Orca alone; the cwd
+  is no sign, as lanes run the test suite, which inits scratch roots, from their worktrees. The machine
+  registry places no lane, as a lane may write it or redirect its config home, so a registry steward cannot
+  read refuses only a command that reads it, and `init` reads it before it writes anything. The lookup reads
+  the launch
   records alone: a lane may write the log and the cache, so an event or cache row of its own never makes the
   root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Of the
   inherited `ORCA_*` variables (a 2026-10-14 test found that Codex workers inherit them), only

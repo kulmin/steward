@@ -266,8 +266,11 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
         # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
         # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
-        # life, not a STALL.
-        with lanes.locked(root, state.id):
+        # life, not a STALL. The watcher never waits for that lock: a lane another holds it for, a retire
+        # while Orca removes its tree among them, is checked on a later tick (#127).
+        with lanes.locked(root, state.id, wait=0) as free:
+            if not free:
+                return
             rows = lanes.history(root, state.id)
             current = lanes.fold(rows) or state
             life, since = _life(rows)
@@ -307,7 +310,8 @@ def _life(rows: list) -> tuple[int, set[str]]:
 def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
-    What runs, what is stopped and which session resumes are this host's launch record's, never the log's."""
+    What runs, what is stopped and which session resumes are this host's launch record's, never the log's.
+    True also while another holds the lane's lock, so the lane is left, unjudged, to a later tick."""
 
     def running(record: dict) -> bool:
         started = record.get("supervisor") or {}
@@ -316,7 +320,9 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     record = lanes.record(root, state.id)
     if record is None or record.get("backend") != "plain" or not state.deliverable() or running(record):
         return False
-    with lanes.locked(root, state.id):  # as `lane reply`: decided on the state under the lock
+    with lanes.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
+        if not free:
+            return True
         state, record = lanes.read(root, state.id), lanes.owned(root, state.id)
         if (
             state.status in lanes.TERMINAL

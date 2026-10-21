@@ -16,7 +16,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, git, orca_lab
 
-from steward import blobs, cli, dispatch, doctor, lanes, orca, scrub, watch
+from steward import blobs, cli, dispatch, doctor, inbox, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
 from steward.project import registry_path
 
@@ -831,6 +831,42 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monk
 
     assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, worktree, gitdir) == []
     assert not worktree.exists() and not gitdir.exists()
+
+
+def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_drain_refuses(
+    lab, monkeypatch, capsys
+):
+    # A retire holds the lane's lock while Orca removes the tree, here longer than a command waits for that
+    # lock: a watcher that refused would wake the coordinator with nothing to act on. The lanes tick skips
+    # the lane, and the inbox watcher holds the batch with the lane's message, both silent; a drain, run by
+    # the coordinator, says why it delivered nothing; a later tick finds the lane retired (#127).
+    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "4")
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    retiring = [dispatch.CHECKOUT / "bin" / "steward", "lane", "retire", lane]
+    with subprocess.Popen(
+        retiring, cwd=lab.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as retire:
+        lab.wait(lambda: json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
+        watch._tick_lanes(lab.root, dict(os.environ))
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+        assert capsys.readouterr() == ("", "")
+        monkeypatch.chdir(lab.root)
+        assert cli.main(["inbox", "drain"]) == 1
+        assert retire.poll() is None  # all of it while the retire holds the lock
+        assert capsys.readouterr().err == (
+            f"steward inbox drain: lane {lane} is still locked after 0.5 s, by its start until it launches or"
+            " refuses, or by another steward command; try again later\n"
+        )
+        (late,) = [entry for entry in mailbox(lab, "run:run_test") if entry["body"] == "late"]
+        assert not late["read"] and "lane.escalation" not in lab.kinds(lane)
+        assert retire.communicate(timeout=30) == (f"retired {lane}\n", "")
+    watch._tick_lanes(lab.root, dict(os.environ))
+    assert capsys.readouterr() == ("", "") and lab.status(lane) == "retired"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")

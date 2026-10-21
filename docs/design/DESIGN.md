@@ -383,11 +383,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup
   that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while git lists it,
   its directory gone too, which also drops Orca's record of it; with git alone for one Orca has not discovered
-  or git no longer lists) and returns what is still there. Orca removes a tree in the background, so git
+  or git no longer lists) and returns what is still there. It removes the lane's own tree and nothing else:
+  no repository-wide prune, so another lane's tree and the owner's keep their git directories and the commits
+  only their HEADs hold, their directories gone too. Orca removes a tree in the background, and once its own
+  `git worktree remove` finds no such tree it prunes every tree of the repo whose directory is gone, so git
   takes what Orca's removal left only once that removal is done, as Orca's `worktree list` shows the tree
   again or its git directory is gone, and a removal Orca has not finished after 60 s is named, never raced
   (#118). A tree git keeps locked (`git worktree lock`) is removed by neither backend, and the refusal names
-  the lock. The
+  the lock. A retire holds the lane's lock through that wait, which no watcher refuses on: `watch lanes`
+  leaves the lane to a later tick and the inbox watcher holds its batch (below, #127). The
   lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,
   which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
   Orca's `worktree rm` deletes the branch checked out in the worktree once it can tell it is merged
@@ -607,7 +611,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   message of no dispatch on record while an Orca lane's start is in `worker-start`: its launch record names
   the Run, which the start records just before `worker-start`, and no dispatch, and its lane lock is held,
   as the start holds it until it records the dispatch, however long the agent's readiness takes. A start
-  still in its setup or Orca's rescan has no worker that could have sent anything, so it holds no batch. Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  still in its setup or Orca's rescan has no worker that could have sent anything, so it holds no batch. A
+  message of a lane whose lock is still held after the watcher's wait (60 s, a retire waiting for Orca's
+  removal) holds the watcher's batch too, rather than refuse; a drain's pull refuses, naming the lane, as any
+  command does (#127). Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
   message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
   inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
   intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the
@@ -742,7 +749,9 @@ and never repeats an unchanged state:
   the agent's exit code and error, and `UNPUSHED` once per head when
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
   reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
-  again there, so a heartbeat that lands meanwhile counts as the sign of life it is. `DEAD`, `UNPUSHED` and
+  again there, so a heartbeat that lands meanwhile counts as the sign of life it is; a lane whose lock another
+  holds (a start's setup, a retire waiting for Orca's removal) it leaves to a later tick, never waiting for
+  it. `DEAD`, `UNPUSHED` and
   the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread

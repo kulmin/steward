@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -96,13 +95,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
     start = action(
         "start",
-        "start a lane: worktree, setup, then the agent with the brief (coordinator)",
+        "start a lane: worktree, then the agent with the brief (coordinator)",
         "Start a lane. Steward makes the lane id, prepares the worktree (a gate checks out exactly --head of "
         "PR --pr; any other lane with --pr checks out the PR's branch, an author with --resume the commits a "
         "stopped lane left on it; a lane without --pr gets --branch, new at the fetched --base, or the local "
-        "branch of that name when --base has all its commits), runs the repo's setup, and "
-        "launches the agent with the project preamble, the lane contract, the brief from --spec, and the "
-        "rule snippets of the lane kind. The worktree is under local/worktrees/ of the project root, and "
+        "branch of that name when --base has all its commits) and launches the agent with the project "
+        "preamble (which has it run the repo's setup first), the lane contract, the brief from --spec, and "
+        "the rule snippets of the lane kind. The worktree is under local/worktrees/ of the project root, and "
         "dispatch.backend picks where the agent runs: Orca (an Orca worker, the worktree shown in Orca; "
         "`auto` in an Orca terminal) or plain (a headless agent under a steward supervisor). A chosen "
         "backend that does not answer refuses the start. It prints the lane id.",
@@ -153,8 +152,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "retire",
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
-        "changes or unpushed commits is kept, launched or not, unless it is a refused start's just as it "
-        "was left (its checkout and setup's output), and the lane is stopped (exit 1) until you "
+        "changes or unpushed commits is kept, launched or not, and the lane is stopped (exit 1) until you "
         "push or discard that work; one that holds submodules, which steward never checks, until you "
         "remove them yourself; otherwise the worktree is removed and the lane retired. A lane whose "
         "start may have launched an agent that nothing on record here names is refused, and one whose "
@@ -294,8 +292,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     branch = args.branch or pr or f"steward/{lane.lower()}"
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
 
-    def refuse(kind: str, reason: str, **data) -> Refused:
-        lanes.append(root, lane, kind, {**refs, "reason": reason, **data}, environ, by="root")
+    def refuse(reason: str, **data) -> Refused:
+        lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
         return Refused(f"{lane}: {reason}")
 
     try:
@@ -311,7 +309,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             adopt=adopt,
         )
     except Refused as error:
-        raise refuse("lane.refused", str(error)) from None
+        raise refuse(str(error)) from None
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -329,37 +327,35 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     try:
         lanes.write_record(root, lane, launch)
     except OSError as error:
-        raise refuse("lane.refused", f"the launch record could not be written: {error}") from None
+        raise refuse(f"the launch record could not be written: {error}") from None
 
-    def abandon(kind: str, error: Exception, **data) -> Refused:
+    def abandon(error: Exception) -> Refused:
         """The one end of a start refused once its record exists: remove the worktree it made unless an agent
-        may have run there (`launched`), else record what its removal left (`left_as`); retire the lane once
-        nothing is left, else name what is. Under the lane's lock, which the start holds."""
-        record = lanes.owned(root, lane)
+        may have run there (`launched`); retire the lane once nothing is left, else name what is. Under the
+        lane's lock, which the start holds."""
+        record, data = lanes.owned(root, lane), {}
         if record["launched"]:  # `lane retire` stops what is on record first, or refuses while none is
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
             left = [f"the worktree {record['worktree']}, where its agent may still write"]
-        elif left := ["".join(each) for each in _remove(root, lane, environ, record["checked_out"])]:
-            lanes.update_record(root, lane, left_as=_as_left(source, record))
+        else:
+            left = ["".join(each) for each in _remove(root, lane, environ, record["checked_out"])]
         if left:  # not retired: `lane retire` retires it once what is left is gone
             reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
-            return refuse(kind, reason, left=left, **data)
-        refusal = refuse(kind, str(error), **data)
+            return refuse(reason, left=left, **data)
+        refusal = refuse(str(error), **data)
         _retired(root, lane, environ)
         return refusal
 
-    kind, data = "lane.refused", {}  # the refusal's event, unless a step names another
     # Under the lane's lock from here to its launch and its expectation, so a `lane retire` meanwhile waits
     # for the start's end (an agent it stops and an expectation it closes, or a refusal that retired the lane)
-    # and never removes a tree a setup writes in.
+    # and never removes a tree the start is making.
     with lanes.locked(root, lane):
         if lanes.owned(root, lane).get("retired"):  # by a retire that took the lock first: nothing is made
             raise Refused(f"{lane}: retired before its start")
         try:
             worktree = backend.prepare(lane, source, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
-            # (lane_git). Recorded as git made the tree, before setup runs there, so every removal names the
-            # tree's repo.
+            # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
             own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
             gitdir = Path(
                 dispatch.git(
@@ -367,19 +363,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 )
             )
             lanes.update_record(root, lane, gitdir=str(gitdir))
-            code, output = dispatch.run_setup(repo, worktree, environ)
-            if code != 0:
-                kind, data = "lane.setup_failed", {"code": code, "output": dispatch.output_ref(root, output)}
-                raise Refused(f"setup exited {code}")
-            # Without a submodule's git, which reads what a lane wrote: a submodule counts as changed only
-            # once its commit is.
-            status = ("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty")
-            if args.kind == "gate" and (
-                dispatch.lane_git(source, gitdir, worktree, *status)
-                or dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD") != target.sha
-            ):
-                raise Refused(f"setup changed the checkout, so the tree is no longer {target.sha}")
-
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 session = str(uuid.uuid4()) if agent == "claude" else None
@@ -395,7 +378,15 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     git_dirs=dispatch.git_dirs(gitdir),
                 )
             preamble = dispatch.preamble(
-                project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
+                project,
+                lane,
+                args.kind,
+                repo,
+                worktree,
+                target,
+                issue=args.issue,
+                pr=args.pr,
+                sandboxed=chosen == "plain" and agent == "codex",
             )
             parts = (preamble, dispatch.contract(args.kind), spec, *(text for _, text in rules))
             brief = blobs.put(root, dispatch.compose(*parts).encode())
@@ -440,7 +431,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
                 lanes.update_record(root, resumed, resumed_by=lane)
         except ERRORS as error:
-            raise abandon(kind, error, **data) from None
+            raise abandon(error) from None
         # Outside the `try`: a failed append leaves a launched lane, which is the retire's to stop.
         expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
         expectation |= {"what": "worker_done by due", "due_at": due_at}
@@ -813,10 +804,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 )
             elif not head:
                 try:
-                    # Work is what steward did not leave there: a refused start's tree just as its removal
-                    # left it (`abandon`) holds only its checkout and what its setup wrote. Any other tree
-                    # holds what its removal deletes (`_work`). A tree with submodules is refused first,
-                    # either way.
+                    # Work is what its removal deletes (`_work`); a tree with submodules is refused first.
                     # The repo the lane started on, whatever project.toml says now; an older steward's
                     # record names none, so project.toml's for its repo, while it still has one.
                     slug = launch.get("slug")
@@ -830,11 +818,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                         ) from None
                     source = root / "src" / launch["repo"]
                     _no_submodules(source, lane, launch, slug)
-                    left_as = launch.get("left_as")
-                    if left_as and left_as == _as_left(source, launch):
-                        head, work = dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD"), []
-                    else:
-                        head, work = _work(source, launch, slug)
+                    head, work = _work(source, launch, slug)
                     if not linked:
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
@@ -1014,47 +998,6 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         ", and steward does not check submodules; inspect them and keep what you need, then run "
         f"{_removal(modules)}, and retire or resume the lane again",
     )
-
-
-def _as_left(source: Path, launch: dict) -> str | None:
-    """The lane's tree as it is, for `lane retire` to tell it from what a refused start's removal left
-    (`left_as`): its HEAD, its index and submodules' commits as `git status` shows them, and every entry's
-    path, mode and content, ignored or not, so any change since tells, whatever the clock. None for a tree
-    without its git link, or one the owner cannot read in full, which retire then checks in full."""
-    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
-    if not dispatch.whole(worktree, gitdir):
-        return None
-
-    def unreadable(error: OSError) -> None:
-        raise error
-
-    try:
-        found = []
-        for directory, dirs, files in os.walk(worktree, onerror=unreadable):
-            for name in dirs + files:
-                path = Path(directory, name)
-                entry = path.lstat()
-                if stat.S_ISREG(entry.st_mode):
-                    with path.open("rb") as file:
-                        content = hashlib.file_digest(file, "sha256").hexdigest()
-                else:
-                    content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
-                found.append(repr((str(path.relative_to(worktree)), entry.st_mode, content)))
-        head = dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD")
-        status = dispatch.lane_git(
-            source,
-            gitdir,
-            worktree,
-            "status",
-            "--porcelain=v2",
-            "--ignore-submodules=dirty",
-            errors="surrogateescape",
-        )
-    except (Refused, OSError):
-        return None
-    return hashlib.sha256(
-        "\n".join([head, status, *sorted(found)]).encode(errors="surrogateescape")
-    ).hexdigest()
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

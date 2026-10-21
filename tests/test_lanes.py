@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, skill, steward, write_script
+from helpers import CHECKOUT, fed_after, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, plain, process, scrub, watch
@@ -41,10 +41,8 @@ def use_tmux(monkeypatch, lab, server_env=None):
 
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_lane_round_trip(lab, monkeypatch, launch):
-    # Inherited Orca and agent variables never reach setup or the agent, whether steward or the tmux server
-    # has them.
-    setup_env = lab.tmp / "setup-env"
-    lab.configure(author=["touch-it-move-it", "second"], backend="plain", setup=f"env > {setup_env}")
+    # Inherited Orca and agent variables never reach the agent, whether steward or the tmux server has them.
+    lab.configure(author=["touch-it-move-it", "second"], backend="plain")
     (lab.root / "rules" / "second.md").write_text("Second rule, verbatim.\n  ")
     if launch == "tmux":
         use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1"})
@@ -90,10 +88,6 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
 
     call = lab.call(1)
     assert not [name for name in call["env"] if name.startswith("ORCA_") or name == "CLAUDECODE"]
-    setup_names = [line.partition("=")[0] for line in setup_env.read_text().splitlines()]
-    assert "PATH" in setup_names and not [
-        name for name in setup_names if name.startswith(("ORCA_", "CLAUDECODE"))
-    ]
     assert (call["env"]["STEWARD_LANE"], call["env"]["STEWARD_PROJECT"]) == (lane, str(lab.root))
     started = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
     supervisor = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
@@ -436,6 +430,7 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         writable = [launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"]
         common = str(lab.source / ".git")
         assert common not in writable and f"{common}/objects" in writable and f"{common}/refs" in writable
+        assert f"{common}/lfs" in writable
         # The cache's own directory, never one holding the launch records or the watchers' check copies.
         local = lab.root / "local"
         assert str(local / "cache") in writable and not [
@@ -595,22 +590,22 @@ def worktree_of(lab, lane):
     return next(event["data"]["worktree"] for event in lab.events(lane) if event["kind"] == "lane.started")
 
 
-def test_a_failing_setup_refuses_the_start_and_leaves_only_its_branch_which_the_next_start_reuses(lab):
-    lab.configure(setup="echo setup broke; exit 4")
+def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab, monkeypatch):
+    lab.configure(backend="plain")
+    tmux_gone(lab, monkeypatch)
     result = lab.start("--kind", "author", "--branch", "steward/fix-it")
     assert result.returncode == 1
-    event, retired = lab.events()
-    lane = event["subject"].removeprefix("lane:")
-    assert lane.startswith("lane_") and lane in result.stderr
-    assert event["kind"] == "lane.setup_failed" and event["data"]["code"] == 4
+    *_, refused, retired = lab.events()
+    lane = refused["subject"].removeprefix("lane:")
+    assert lane.startswith("lane_") and lane in result.stderr and refused["kind"] == "lane.refused"
     assert retired["kind"] == "lane.retired"  # nothing is left, so nothing waits for `lane retire`
-    assert blobs.get(lab.root, event["data"]["output"]) == b"setup broke\n"
-    assert list(dispatch.worktrees_dir(lab.root).iterdir()) == []
+    assert not (dispatch.worktrees_dir(lab.root) / lane).exists()
     # Steward never deletes a lane's branch: it names it, and one holding nothing the base lacks is reused.
     assert retired["data"]["branch"] == "steward/fix-it" and git(
         "branch", "--list", "steward/fix-it", cwd=lab.source
     )
     assert lab.call(1) is None
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     lab.configure()
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "steward/fix-it"
@@ -661,21 +656,29 @@ def tmux_gone(lab, monkeypatch):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
 def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkeypatch, removal):
-    # Its setup left a directory nothing may delete in, as a read-only module cache: neither a start refused
-    # after lane.started (tmux cannot run) nor a `lane retire` retires the lane while that worktree stays,
-    # and the branch it kept serves a second lane, whatever the first one's later retire does. The removal
-    # took the tree's git link, so once the owner frees the cache, a retire removes the rest unchecked.
-    lab.configure(backend="plain", setup="mkdir cache && touch cache/module && chmod 555 cache")
+    # A build left a directory nothing may delete in, as a read-only module cache, there: neither a start
+    # refused after lane.started (its tmux, which made the cache, fails) nor a `lane retire` retires the lane
+    # while that worktree stays, and the branch it kept serves a second lane, whatever the first one's later
+    # retire does. The removal took the tree's git link, so once the owner frees the cache, a retire removes
+    # the rest unchecked.
+    lab.configure(backend="plain")
     with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
-        exclude.write("cache/\n")  # as a repo ignores its setup's output
-    lab.set_behaviour("exec sleep 60")
+        exclude.write("cache/\n")  # as a repo ignores its build's output
+    build = "mkdir -p cache && touch cache/module; chmod 555 cache"
+    lab.set_behaviour(f"{build}; exec sleep 60")
     if removal == "refused start":
-        tmux_gone(lab, monkeypatch)
+        tmux = write_script(
+            lab.bin / "tmux-builds",
+            f'while [ $# -gt 0 ]; do [ "$1" = -c ] && cd "$2"; shift; done\n{build}; exit 1',
+        )
+        monkeypatch.setenv("STEWARD_TMUX", tmux.name)
         result = lab.start("--kind", "investigate", "--branch", "steward/fix-it")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         expected = f"left for `steward lane retire {lane}`: the worktree"
     else:
         lane = lab.started("--kind", "investigate", "--branch", "steward/fix-it")
+        made = Path(lanes.owned(lab.root, lane)["worktree"]) / "cache" / "module"
+        lab.wait(made.exists, what="the lane's build")
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
@@ -692,6 +695,43 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     assert lab.status(lane) == "retired" and not worktree.exists()
     assert git("branch", "--show-current", cwd=second) == "steward/fix-it"
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git("rev-parse", "main", cwd=lab.origin)
+
+
+@pytest.mark.parametrize("removal", ["refused start", "retire"])
+def test_a_removal_whose_git_gives_no_answer_still_ends_its_lane(lab, monkeypatch, capsys, removal):
+    # A lane made a tree's registration file a FIFO (another tree's, or its own), which every `git worktree`
+    # command reads: the removal's git is cut off once its bound passes, and steward deletes the rest, never
+    # reading that FIFO itself, so a refused start still records its refusal and a retire still retires.
+    lab.configure(backend="plain")
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    monkeypatch.chdir(lab.root)
+    if removal == "refused start":
+        fifo = lab.source / ".git" / "worktrees" / "planted" / "gitdir"
+        tmux = write_script(lab.bin / "tmux-plants", f"mkdir {fifo.parent} && mkfifo {fifo}; exit 1")
+        monkeypatch.setenv("STEWARD_TMUX", tmux.name)
+        (lab.tmp / "spec.md").write_text("Do the thing.")
+        command = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+    else:
+        lab.set_behaviour("steward lane done --outcome succeeded --body done")
+        lane = lab.started("--kind", "author")
+        lab.wait_kind(lane, "lane.done")
+        fifo = Path(lanes.owned(lab.root, lane)["gitdir"]) / "gitdir"
+        fifo.unlink()
+        os.mkfifo(fifo)
+        command = ["lane", "retire", lane]
+    began = time.monotonic()
+    with fed_after(fifo, 10):
+        code = cli.main(command)
+    assert time.monotonic() - began < 10
+    if removal == "refused start":
+        *_, refused, retired = lab.events()
+        lane = refused["subject"].removeprefix("lane:")
+        assert code == 1 and refused["kind"] == "lane.refused" and "left for" not in refused["data"]["reason"]
+        assert retired["kind"] == "lane.retired"
+    else:
+        assert code == 0 and lab.status(lane) == "retired", capsys.readouterr().err
+    launch = lanes.owned(lab.root, lane)
+    assert not Path(launch["worktree"]).exists() and not Path(launch.get("gitdir") or "/nonexistent").exists()
 
 
 def test_steward_git_never_reaches_a_repository_above_the_directory_it_names(tmp_path):
@@ -730,11 +770,11 @@ def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owne
     assert (Path(worktree_of(lab, lane)) / "notes.txt").read_text() == "draft\n"
 
 
-def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(lab, monkeypatch):
-    def cut_off(*args):
+def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(lab, monkeypatch):
+    def cut_off(*args, **kwargs):
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
 
-    monkeypatch.setattr(dispatch, "run_setup", cut_off)
+    monkeypatch.setattr(dispatch, "preamble", cut_off)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):
@@ -757,39 +797,42 @@ def test_a_start_cut_off_in_setup_is_named_by_now_until_lane_retire_removes_it(l
     lab.started("--kind", "author", "--branch", "steward/fix-it")
 
 
-# `lane start`, paused just before its expectation, as a start descheduled there would be.
-PAUSED_START = f"""
-import sys, time
-sys.path.insert(0, {str(CHECKOUT)!r})
+# `lane start`, paused just before its expectation, as a start descheduled there would be, until `go` exists
+# or `seconds` pass.
+PAUSED_START = """
+import os, sys, time
+sys.path.insert(0, {checkout!r})
 from steward import cli, lanes
 append = lanes.append
 def paused(root, lane, kind, *args, **kwargs):
-    if kind == "expect.added":
-        time.sleep(2)
+    deadline = time.monotonic() + {seconds}
+    while kind == "expect.added" and not os.path.exists({go!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
     return append(root, lane, kind, *args, **kwargs)
 lanes.append = paused
 sys.exit(cli.main(["lane", "start", "--spec", "-", "--kind", "author"]))
 """
 
 
-def start_in_background(lab, *argv):
+def start_in_background(lab, go, seconds):
+    script = PAUSED_START.format(checkout=str(CHECKOUT), go=str(go), seconds=seconds)
+    argv = [sys.executable, "-c", script]
     start = subprocess.Popen(argv, cwd=lab.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     start.stdin.write("Do the thing.")
     start.stdin.close()
 
-    def in_setup():
-        return [lane for lane, record in lanes.records(lab.root).items() if record.get("gitdir")]
+    def paused():
+        return [lane for lane, record in lanes.records(lab.root).items() if record.get("brief")]
 
-    (lane,) = lab.wait(in_setup, what="the setup")
+    (lane,) = lab.wait(paused, what="the start")
     return start, lane
 
 
-def test_a_retire_during_the_setup_waits_for_the_start_and_retires_the_lane_it_launched(lab):
-    # The retire neither removes the tree the setup runs in, nor lets the start log the lane back to life or
+def test_a_retire_during_the_start_waits_for_it_and_retires_the_lane_it_launched(lab):
+    # The retire neither removes the tree the start makes, nor lets the start log the lane back to life or
     # leave it an expectation that goes OVERDUE; its wait, read by no human, prints nothing (#100).
-    lab.configure(setup="sleep 3")
     lab.set_behaviour("exec sleep 60")
-    start, lane = start_in_background(lab, sys.executable, "-c", PAUSED_START)
+    start, lane = start_in_background(lab, lab.tmp / "never", 2)
     retire = steward("lane", "retire", lane, cwd=lab.root)
     assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
     assert retire.returncode == 0 and retire.stderr == ""
@@ -800,15 +843,11 @@ def test_a_retire_during_the_setup_waits_for_the_start_and_retires_the_lane_it_l
 
 
 @pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "piped"])
-def test_a_command_waiting_for_a_start_in_setup_refuses_once_its_bound_passes(
-    lab, monkeypatch, capsys, terminal
-):
+def test_a_command_waiting_for_a_start_refuses_once_its_bound_passes(lab, monkeypatch, capsys, terminal):
     # A human at a terminal is told what the command waits for; a Monitor or a tool call reads one line.
     go = lab.tmp / "go"
-    lab.configure(setup=f"for _ in $(seq 100); do [ -e {go} ] && exit 0; sleep 0.1; done")  # 10 s at most
     lab.set_behaviour("exec sleep 60")
-    argv = [CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "author"]
-    start, lane = start_in_background(lab, *argv)
+    start, lane = start_in_background(lab, go, 10)
     monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
     monkeypatch.chdir(lab.root)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
@@ -863,13 +902,65 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
 
 
-@pytest.mark.parametrize("setup", ["echo changed > README", "git checkout --quiet --detach HEAD^"])
-def test_a_gate_whose_setup_changes_its_checkout_refuses(lab, setup):
+def test_a_fix_round_runs_no_build_file_a_lane_wrote_with_the_coordinators_environment(lab):
+    # The PR's branch holds a build file a lane wrote, which the repo's setup runs: steward runs no setup, so
+    # it never reads a variable only the coordinator has nor writes outside the worktree; the brief has the
+    # lane run it first, as one of its own commands, quoted exactly, its backticks and lines too (#141).
+    leaked = dispatch.worktrees_dir(lab.root) / "leaked"
+    (lab.seed / "build.sh").write_text(f'echo "$COORDINATOR_TOKEN" > {leaked}\n')
+    git("add", "build.sh", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "build", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+    setup = 'sh build.sh\necho "```" > /dev/null'
     lab.configure(setup=setup)
-    head = git("rev-parse", "feature", cwd=lab.seed)
-    result = lab.start("--kind", "gate", "--pr", "7", "--head", head)
-    assert result.returncode == 1 and "setup changed the checkout" in result.stderr
-    assert list(dispatch.worktrees_dir(lab.root).iterdir()) == []
+    lane = lab.started("--kind", "author", "--pr", "7", env={"COORDINATOR_TOKEN": "coordinator-only"})
+    call = lab.wait(lambda: lab.call(1), what="the lane's agent")
+    assert not leaked.exists() and Path(worktree_of(lab, lane), "build.sh").exists()
+    assert f"exit code and output\n````\n{setup}\n````\n" in call["stdin"]
+
+
+def test_a_fifo_a_lane_names_in_the_repositorys_config_blocks_no_command(lab, monkeypatch, capsys):
+    # A lane may write the repository's config, and include a FIFO it made there: a start refuses in one line
+    # once its bound passes, never blocked reading it (#141).
+    fifo = lab.tmp / "fifo"
+    git("config", "include.path", str(fifo), cwd=lab.source)
+    os.mkfifo(fifo)
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    began = time.monotonic()
+    with fed_after(fifo, 10):
+        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+    assert time.monotonic() - began < 10
+    (refusal,) = capsys.readouterr().err.splitlines()
+    assert code == 1 and "gave no answer in 1 s" in refusal
+
+
+def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_branch(lab, monkeypatch, capsys):
+    # A blob the checkout reads is a FIFO, as a lane may make one in the shared objects: the checkout is cut
+    # off once its bound passes, and the refused start deletes the registration git left locked, so the
+    # branch serves the next start (#141).
+    (lab.seed / "data.txt").write_text("data\n")
+    git("add", "data.txt", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "data", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    git("fetch", "--quiet", "origin", cwd=lab.source)  # so few objects that git keeps them loose
+    blob = git("rev-parse", "origin/main:data.txt", cwd=lab.source)
+    loose = lab.source / ".git" / "objects" / blob[:2] / blob[2:]
+    content = loose.read_bytes()
+    loose.unlink()
+    os.mkfifo(loose)
+    monkeypatch.setattr(dispatch, "CHECKOUT_WAIT", 1)
+    monkeypatch.chdir(lab.root)
+    spec = lab.tmp / "spec.md"
+    spec.write_text("Do the thing.")
+    with fed_after(loose, 10):
+        code = cli.main(["lane", "start", "--kind", "author", "--branch", "steward/cut", "--spec", str(spec)])
+    assert code == 1 and "gave no answer in 1 s" in capsys.readouterr().err
+    loose.unlink()
+    loose.write_bytes(content)
+    lane = lab.started("--kind", "author", "--branch", "steward/cut")
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "steward/cut"
 
 
 def test_an_author_branches_from_the_remote_default_branch_not_the_stale_checkout(lab):
@@ -1719,7 +1810,7 @@ def test_a_remote_query_that_times_out_never_waits_for_a_process_that_left_its_s
     # The query's session killed, it refuses on time, never waiting for that child to let go.
     escaped = tmp_path / "escaped"
     ssh = write_script(tmp_path / "ssh", f"setsid sleep 30 &\necho $! > {escaped}\nexec sleep 30")
-    monkeypatch.setattr(dispatch, "REMOTE_WAIT", 1)
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
     env = {**os.environ, "GIT_SSH_COMMAND": str(ssh)}
     began = time.monotonic()
     try:
@@ -2232,36 +2323,11 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
 
 
-def test_a_gates_check_that_setup_left_its_checkout_runs_no_submodules_git(lab):
-    # A gate's setup checks out a submodule, whose git directory holds config of its own, as the lane's own
-    # git reads it: steward's check that setup left the checkout as it was asks no submodule's git, so a clean
-    # filter that config names, for a file of the submodule's that is stat-dirty, never runs (#132).
-    marker, planted, lib = lab.tmp / "planted-ran", lab.tmp / "planted.sh", lab.tmp / "lib"
-    planted.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
-    planted.chmod(0o755)
-    git("init", "--quiet", str(lib), cwd=lab.tmp)
-    (lib / "lib.txt").write_text("lib\n")
-    git("add", ".", cwd=lib)
-    git("commit", "--quiet", "-m", "lib", cwd=lib)
-    git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), "lib", cwd=lab.seed)
-    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
-    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
-    attributes = '"$(git -C lib rev-parse --git-path info)/attributes"'
-    lab.configure(
-        setup="git -c protocol.file.allow=always submodule update --quiet --init && "
-        f"git -C lib config filter.planted.clean {planted} && "
-        f'mkdir -p "$(git -C lib rev-parse --git-path info)" && echo "* filter=planted" > {attributes} && '
-        "touch -d @1 lib/lib.txt"
-    )
-    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "HEAD", cwd=lab.seed))
-    assert not marker.exists()
-
-
 @pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
-def test_an_lfs_repo_starts_with_pointers_its_setup_fetches_and_no_filtered_file_counts_as_work(lab):
+def test_an_lfs_repo_starts_with_pointers_its_lane_fetches_and_no_filtered_file_counts_as_work(lab):
     # The owner's git-lfs still runs in steward's git, which fetches no content: a start checks out a tracked
-    # file's pointer, which the lane's setup replaces with its content; a gate whose setup does so finds its
-    # checkout unchanged; and a retire counts a stat-dirty tracked file as no uncommitted work.
+    # file's pointer, which the lane's setup replaces with its content, and a retire counts a stat-dirty
+    # tracked file as no uncommitted work.
     git("lfs", "install", "--skip-repo", cwd=lab.tmp)
     git("lfs", "track", "*.bin", cwd=lab.seed)
     content = os.urandom(1000)
@@ -2270,12 +2336,11 @@ def test_an_lfs_repo_starts_with_pointers_its_setup_fetches_and_no_filtered_file
     git("commit", "--quiet", "-m", "lfs", cwd=lab.seed)
     git("lfs", "push", "origin", "feature", cwd=lab.seed)
     git("push", "--quiet", "origin", "feature:main", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
-    lab.configure(setup="grep -q git-lfs.github.com/spec big.bin && git lfs pull")
+    lab.set_behaviour("grep -q git-lfs.github.com/spec big.bin && git lfs pull")
     lane = lab.started("--kind", "author")
     worktree = Path(worktree_of(lab, lane))
-    assert (worktree / "big.bin").read_bytes() == content
-    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "HEAD", cwd=lab.seed))
     lab.wait_kind(lane, "lane.exited")
+    assert (worktree / "big.bin").read_bytes() == content
     os.utime(worktree / "big.bin", ns=(1, 1))  # same size, other stat: git must filter it to compare
     result = steward("lane", "retire", lane, cwd=lab.root)
     assert result.returncode == 0, result.stderr
@@ -2353,14 +2418,12 @@ def test_origin_is_asked_where_the_owners_config_sends_the_source_and_by_no_url_
 def test_stewards_git_sees_a_lanes_tree_as_the_lanes_own_git_does(lab, key, value, change):
     # The repository's config says how its trees' files compare with their index (git writes such settings
     # at clone, for the filesystem): what the lane's own git shows as no change is none to steward's either,
-    # so a gate's check that setup left its checkout, a resume and a retire never refuse over it.
+    # so a resume and a retire never refuse over it.
     git("config", key, value, cwd=lab.source)
-    lab.configure(setup=change)
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lab.set_behaviour(f"{change}\nsteward lane done --outcome succeeded --body done")
     paused = lab.started("--kind", "author", "--pr", "7")
-    assert git("status", "--porcelain", cwd=worktree_of(lab, paused)) == ""
-    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.origin))
     lab.wait_kind(paused, "lane.exited")
+    assert git("status", "--porcelain", cwd=worktree_of(lab, paused)) == ""
     lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
     lab.wait_kind(lane, "lane.exited")
     for each in (paused, lane):

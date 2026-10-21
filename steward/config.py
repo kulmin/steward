@@ -232,7 +232,8 @@ timezone = "{local_timezone()}"
 # slug = "kulmin/steward"       # the GitHub owner/name
 # role = "primary"              # primary, submodule, ops or reference
 # default_branch = "main"
-# setup = ""                    # runs in every new lane worktree before the agent starts
+# setup = ""                    # the lane runs it first in its new worktree (a Codex lane in its sandbox,
+#                               # which writes neither HOME nor the repo's shared git config: DESIGN §2)
 
 [dispatch]
 backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain

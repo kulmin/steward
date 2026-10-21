@@ -1,12 +1,12 @@
 """The Orca dispatch backend (DESIGN §2): the plain backend's worktrees, shown in Orca, agents dispatched as
 Orca workers, and lane messages as Orca orchestration messages.
 
-`lane start` binds the coordinator's Run, if it has none, before it makes the lane id, so a Run refusal
-makes nothing. Steward makes the worktree under the root with git, as the plain backend does, and runs the
-repo's `setup`; once Orca has discovered the worktree, it creates the task and dispatches the worker into
-it, so Orca never starts an agent on an unchecked tree and a refused start leaves no task behind. Every Orca
-message a lane sends, and every one the coordinator reads, is also the same steward event as under the plain
-backend, with the Orca message id in `message`, so the log does not depend on the backend.
+`lane start` binds the coordinator's Run, if it has none, before it makes the lane id, so a Run refusal makes
+nothing. Steward makes the worktree under the root with git, as the plain backend does; once Orca has
+discovered the worktree, it creates the task and dispatches the worker into it, so Orca never starts an agent
+on an unchecked tree and a refused start leaves no task behind. Every Orca message a lane sends, and every one
+the coordinator reads, is also the same steward event as under the plain backend, with the Orca message id in
+`message`, so the log does not depend on the backend.
 
 The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
 worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
@@ -344,7 +344,7 @@ class OrcaBackend(DispatchBackend):
         """Whether an Orca lane this host started may be in `worker-start` still: its Run is on record
         (`start` records it just before), its dispatch is not, and its lane's lock is held, as `lane start`
         holds it until it records the dispatch, and its end releases it, however it ends. No worker of a
-        start still in its setup can have sent anything, so that setup holds no message."""
+        start still in its checkout can have sent anything, so that start holds no message."""
         return any(
             record.get("backend") == "orca"
             and record.get("run")

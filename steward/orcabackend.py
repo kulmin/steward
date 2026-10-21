@@ -134,7 +134,7 @@ class OrcaBackend(DispatchBackend):
                 else ("update-ref", "--no-deref", "HEAD", "HEAD")
             )
             try:
-                lane_git(gitdir, worktree, *detach)
+                lane_git(source, gitdir, worktree, *detach)
             except Refused as error:
                 return [
                     left(worktree, gitdir, "git could not detach it from its branch (", *parts(error), ")")

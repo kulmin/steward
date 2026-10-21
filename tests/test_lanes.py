@@ -6,6 +6,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -629,7 +630,7 @@ def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     # checkout: the start refuses and never resets it.
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
-    source = tmp_path / "source"
+    source = tmp_path / "src" / "source"
     git("init", "--quiet", f"--object-format={object_format}", str(source), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=source)
     base = git("rev-parse", "HEAD", cwd=source)
@@ -1223,7 +1224,9 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
         git("update-ref", "refs/pull/7/head", "feature", cwd=origin)
         commit = git("commit-tree", "main^{tree}", "-p", "main", "-m", "the twin's own", cwd=origin)
         git("update-ref", "refs/heads/Feature", commit, cwd=origin)
-        git("remote", "set-url", "origin", str(origin), cwd=lab.source)
+        # The whole URL, which outranks the lab's shorter rewrite: the owner's config, as a start reads it.
+        rewrite = f"url.{origin.with_suffix('')}.insteadOf"
+        git("config", "--global", rewrite, "https://github.com/kulmin/app.git", cwd=lab.tmp)
         git("fetch", "--quiet", "origin", cwd=lab.source)
     elif twin == "upstream":
         git("branch", "Steward/wip", "main", cwd=lab.origin)
@@ -1681,9 +1684,10 @@ def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
     query = (
         "import signal; from pathlib import Path; from steward import dispatch\n"
         "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
-        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote=True)'
+        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote="git@github.com:o/r.git")'
     )
-    env = {**os.environ, "PYTHONPATH": str(CHECKOUT), "GIT_SSH_COMMAND": str(ssh)}
+    git("config", "--global", "core.sshCommand", str(ssh), cwd=tmp_path)  # the owner's, as a query takes it
+    env = {**os.environ, "PYTHONPATH": str(CHECKOUT)}
     process = subprocess.Popen([sys.executable, "-c", query], env=env, stderr=subprocess.DEVNULL)
     group = None
     try:
@@ -1720,7 +1724,9 @@ def test_a_remote_query_that_times_out_never_waits_for_a_process_that_left_its_s
     began = time.monotonic()
     try:
         with pytest.raises(dispatch.Refusal, match="gave no answer in 1 s"):
-            dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote=True)
+            dispatch.git(
+                "ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote="git@github.com:o/r.git"
+            )
         assert time.monotonic() - began < 10
     finally:
         with contextlib.suppress(FileNotFoundError, ProcessLookupError):
@@ -1873,15 +1879,6 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
         ),
         # what git can still read, named, and what it cannot, said so
         ("retire", "lib", True, f"{DETACHED}; {UNKNOWN}", ", 1 commits not pushed, at HEAD "),
-        ("retire", "lib", False, "git config extensions.worktreeConfig true", "cannot list lane"),
-        (
-            "retire",
-            "lib",
-            True,
-            # git's error echoes the value a lane set in its config: withheld, and `modules` still named
-            f"git -C lib stash -q; git submodule --quiet deinit --force lib; git config core.abbrev {TOKEN}",
-            "/modules (withheld)",
-        ),
         (
             "resume",
             "lib",
@@ -1922,8 +1919,6 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
         "a gitlink a key header across lines in a hand-written index",
         "unreadable index, its error not UTF-8",
         "unreadable index, a commit only its HEAD holds",
-        "worktrees that read their own config",
-        "unlistable, git's error shaped like keys",
         "resume, deinit'd with a stash",
         "resume, its path shaped like keys",
         "resume, a commit only its HEAD holds and a new file",
@@ -2001,12 +1996,13 @@ def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(
     # or a casefold tmpfs, mounted here in a user and mount namespace) puts a/b in A, which then holds it.
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
-    tree = """git init -q r && git -C r commit -q --allow-empty -m base && git -C r worktree add -q ../t
-for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-parse HEAD),$path"; done
+    tree = """git init -q src/r && git -C src/r commit -q --allow-empty -m base
+git -C src/r worktree add -q ../../t
+for path; do git -C t update-index --add --cacheinfo "160000,$(git -C src/r rev-parse HEAD),$path"; done
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
-tree = {"gitdir": Path("r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
-lanecmd._no_submodules("lane_X", tree, "o/r")'"""
+tree = {"gitdir": Path("src/r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
+lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     if casefold:
         if not shutil.which("unshare"):
             pytest.skip("no unshare here, to mount a casefold tmpfs")
@@ -2029,7 +2025,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     # every prefix (161 s where `git status` took 0.76 s, on the walk that did).
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
-    repo, tree = tmp_path / "repo", tmp_path / "tree"
+    repo, tree = tmp_path / "src" / "repo", tmp_path / "tree"
     git("init", "--quiet", str(repo), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
     git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
@@ -2043,7 +2039,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
         lanecmd._no_submodules(
-            "lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree}, "o/r"
+            repo, "lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree}, "o/r"
         )
     assert time.monotonic() - start < 5 * status + 1, status
 
@@ -2126,10 +2122,11 @@ def test_a_lane_cut_off_in_its_launch_resumes_once_the_owner_stopped_its_agent(l
     assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, lane)).split() == commits
 
 
-@pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])
+@pytest.mark.parametrize("plant", ["submodule", "fsmonitor", "filter"])
 def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
     # The coordinator's git runs as the owner, outside any agent sandbox: a filter the lane set in a submodule
-    # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config.
+    # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config, nor a filter driver
+    # it defines there that its tree's attributes pick.
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
@@ -2145,9 +2142,273 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
         git("config", "filter.planted.clean", str(planted), cwd=sub)
         git("add", "sub", cwd=worktree)
         os.utime(sub / ".gitattributes", ns=(1, 1))  # same size, other stat: git must filter it to compare
+    elif plant == "filter":
+        Path(worktree, ".gitattributes").write_text("* filter=planted\n")
+        git("config", "filter.planted.clean", str(planted), cwd=lab.source)
+        os.utime(Path(worktree, "README"), ns=(1, 1))  # same size, other stat: git must filter it to compare
     else:
         git("config", "core.fsmonitor", str(planted), cwd=lab.source)
     steward("lane", "retire", lane, cwd=lab.root)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "git config core.fsmonitor {planted}",
+        "cp {planted} .git/hooks/post-checkout && "
+        "git config hook.planted.command {planted} && git config hook.planted.event post-checkout",
+        "git config core.sshCommand {planted} && git config core.askPass {planted} && "
+        "git config credential.helper '!{planted}' && "
+        "git config url.ssh://git@example.invalid/app.insteadOf https://github.com/kulmin/app.git",
+        "echo '* filter=planted' > .git/info/attributes && "
+        "git config filter.planted.smudge {planted} && git config filter.planted.required true",
+        "git config protocol.ext.allow always && "
+        "git config 'url.ext::sh -c touch% {marker}.insteadOf' https://github.com/kulmin/app.git",
+        "echo '* filter=planted' > .git/info/attributes && "
+        "printf '[filter \"planted\"]\\n\\tsmudge = {planted}\\n' > {planted}.config && "
+        "git config include.path {planted}.config",
+        "echo '* filter=planted' > .git/info/attributes && "
+        "printf '[filter \"planted\"]\\n\\tsmudge = {planted}\\n' > {planted}.config && "
+        "git config 'includeIf.gitdir:**/worktrees/**.path' {planted}.config",
+        "echo '* filter=planted' > .git/info/attributes && "
+        "printf '[filter \"planted\"]\\n\\tsmudge = {planted}\\n' > {planted}.config && "
+        "git config 'includeIf.onbranch:feature.path' {planted}.config",
+        "git remote set-url origin git@github.com:kulmin/app.git && "
+        "git config --global url.{origin}.insteadOf git@github.com:kulmin/app",
+        "",
+    ],
+    ids=[
+        "an fsmonitor",
+        "a hook, in the hooks directory and in config",
+        "an ssh command, askpass and credential helper by a URL rewrite",
+        "a filter driver its attributes pick",
+        "an ext:: URL a rewrite names",
+        "a filter driver in a file its config includes",
+        "a filter driver in a file its config includes for a worktree's git directory",
+        "a filter driver in a file its config includes for a lane's branch",
+        "origin by ssh, which the owner's config sends to origin",
+        "a rewrite to an ext:: URL in the environment",
+    ],
+)
+def test_a_start_runs_nothing_and_fetches_nothing_a_lane_wrote_in_the_shared_repository_names(lab, plant):
+    # Every lane's tree shares the source repository's config, hooks and attributes, which a lane may write. A
+    # later start, a fix round's that asks origin for the PR's branch, runs its git as the owner, in the
+    # coordinator's environment, yet runs no command they name, nor fetches anything but origin's own:
+    # GitHub's repo of the slug, by https or, as origin's URL picks, by ssh, both as the owner's own config
+    # sends them (#128, #132). Nor does a `GIT_*` variable of the environment it runs in, which a lane's may
+    # set, reach its git.
+    marker, planted = lab.tmp / "planted-ran", lab.tmp / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    shell = plant.format(planted=planted, marker=marker, origin=lab.origin.with_suffix(""))
+    subprocess.run(shell, shell=True, cwd=lab.source, check=True)
+    git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+    rewrite = f"'url.ext::sh -c touch% {marker}.insteadOf'='https://github.com/kulmin/app.git'"
+    given = {"GIT_CONFIG_PARAMETERS": f"'protocol.ext.allow'='always' {rewrite}"}
+    lane = lab.started("--kind", "author", "--pr", "7", env=None if plant else given)
+    assert not marker.exists()
+    assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
+
+
+@pytest.mark.parametrize("clone", ["--separate-git-dir={tmp}/app-git", "--depth=1"], ids=["apart", "shallow"])
+def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart_or_shallow(lab, clone):
+    # A source cloned with its git directory elsewhere (`.git` is a file), or shallow, as main's start took
+    # it: a fix round's start fetches the PR's branch, which forks below where the shallow clone ends.
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    for message in ("one", "two"):
+        git("commit", "--quiet", "--allow-empty", "-m", message, cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    shutil.rmtree(lab.source)
+    git("clone", "--quiet", clone.format(tmp=lab.tmp), f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    assert (lab.source / ".git").is_file() or (lab.source / ".git" / "shallow").is_file()
+    lane = lab.started("--kind", "author", "--pr", "7")
+    assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
+
+
+def test_a_gates_check_that_setup_left_its_checkout_runs_no_submodules_git(lab):
+    # A gate's setup checks out a submodule, whose git directory holds config of its own, as the lane's own
+    # git reads it: steward's check that setup left the checkout as it was asks no submodule's git, so a clean
+    # filter that config names, for a file of the submodule's that is stat-dirty, never runs (#132).
+    marker, planted, lib = lab.tmp / "planted-ran", lab.tmp / "planted.sh", lab.tmp / "lib"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    planted.chmod(0o755)
+    git("init", "--quiet", str(lib), cwd=lab.tmp)
+    (lib / "lib.txt").write_text("lib\n")
+    git("add", ".", cwd=lib)
+    git("commit", "--quiet", "-m", "lib", cwd=lib)
+    git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), "lib", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+    attributes = '"$(git -C lib rev-parse --git-path info)/attributes"'
+    lab.configure(
+        setup="git -c protocol.file.allow=always submodule update --quiet --init && "
+        f"git -C lib config filter.planted.clean {planted} && "
+        f'mkdir -p "$(git -C lib rev-parse --git-path info)" && echo "* filter=planted" > {attributes} && '
+        "touch -d @1 lib/lib.txt"
+    )
+    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "HEAD", cwd=lab.seed))
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
+def test_an_lfs_repo_starts_with_pointers_its_setup_fetches_and_no_filtered_file_counts_as_work(lab):
+    # The owner's git-lfs still runs in steward's git, which fetches no content: a start checks out a tracked
+    # file's pointer, which the lane's setup replaces with its content; a gate whose setup does so finds its
+    # checkout unchanged; and a retire counts a stat-dirty tracked file as no uncommitted work.
+    git("lfs", "install", "--skip-repo", cwd=lab.tmp)
+    git("lfs", "track", "*.bin", cwd=lab.seed)
+    content = os.urandom(1000)
+    (lab.seed / "big.bin").write_bytes(content)
+    git("add", ".gitattributes", "big.bin", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "lfs", cwd=lab.seed)
+    git("lfs", "push", "origin", "feature", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature:main", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+    lab.configure(setup="grep -q git-lfs.github.com/spec big.bin && git lfs pull")
+    lane = lab.started("--kind", "author")
+    worktree = Path(worktree_of(lab, lane))
+    assert (worktree / "big.bin").read_bytes() == content
+    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "HEAD", cwd=lab.seed))
+    lab.wait_kind(lane, "lane.exited")
+    os.utime(worktree / "big.bin", ns=(1, 1))  # same size, other stat: git must filter it to compare
+    result = steward("lane", "retire", lane, cwd=lab.root)
+    assert result.returncode == 0, result.stderr
+    assert not worktree.exists()
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
+def test_a_start_asks_no_host_a_committed_lfsconfig_names_and_leaves_pointers(lab):
+    # A commit's `.lfsconfig` names the LFS host of the trees that check it out, and a lane may commit one:
+    # steward's own checkout of that commit, as the owner, fetches no content, so it asks no host at all,
+    # neither the one that file names nor origin (#132). That host refuses every connection, so asking it
+    # fails the checkout.
+    git("lfs", "install", "--skip-repo", cwd=lab.tmp)
+    with socket.socket() as host:  # bound, never listening
+        host.bind(("127.0.0.1", 0))
+        lfsconfig = f"git config -f .lfsconfig lfs.url http://127.0.0.1:{host.getsockname()[1]}/lfs"
+        commit = (
+            "git lfs track '*.bin' && head -c 1000 /dev/urandom > big.bin && git add -A && "
+            f"git commit -qm lfs && {lfsconfig} && git add .lfsconfig && git commit -qm lfsconfig"
+        )
+        subprocess.run(commit, shell=True, cwd=lab.seed, check=True, capture_output=True)
+        # Without git-lfs's pre-push hook, which asks the host the `.lfsconfig` names.
+        no_hook = ("-c", "core.hooksPath=/dev/null")
+        git(*no_hook, "push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+        lane = lab.started("--kind", "author", "--pr", "7")
+        assert Path(worktree_of(lab, lane), "big.bin").read_bytes().startswith(b"version https://git-lfs")
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        None,
+        "gitdir:{source}/",
+        pytest.param(
+            "hasconfig:remote.*.url:https://github.com/kulmin/app.git",
+            marks=pytest.mark.skipif(
+                tuple(map(int, git("--version", cwd="/").split()[2].split(".")[:2])) < (2, 36),
+                reason="git before 2.36 never matches hasconfig:",
+            ),
+        ),
+    ],
+    ids=["in its config", "in its includeIf gitdir:", "in its includeIf hasconfig: on origin's URL"],
+)
+def test_origin_is_asked_where_the_owners_config_sends_the_source_and_by_no_url_in_argv(lab, condition):
+    # The owner's config may send origin elsewhere for this repository alone (an `includeIf "gitdir:"`, as
+    # for a second GitHub identity, or `"hasconfig:remote.*.url:"` on origin's URL), to a URL that holds a
+    # credential: a fix round's query of origin, its fetch and a retire's query go there, and no git steward
+    # runs has that URL in its argv (#128, #132). Origin by any other URL is a repository that does not
+    # exist.
+    real, secret = shutil.which("git"), "owner:hunter2"
+    git("config", "--global", "--unset", f"url.{lab.origin.with_suffix('')}.insteadOf", cwd=lab.tmp)
+    git("config", "--global", f"url.{lab.tmp}/nowhere/.insteadOf", "https://github.com/", cwd=lab.tmp)
+    owner = lab.tmp / "owner.gitconfig"
+    rewrite = f"url.file://{secret}@localhost{lab.origin.with_suffix('')}.insteadOf"
+    where = ("--file", str(owner)) if condition else ("--global",)
+    git("config", *where, rewrite, "https://github.com/kulmin/app", cwd=lab.tmp)
+    if condition:
+        included = f"includeIf.{condition.format(source=lab.source)}.path"
+        git("config", "--global", included, str(owner), cwd=lab.tmp)
+    argv = lab.tmp / "argv"
+    write_script(lab.bin / "git", f'printf "%s\\n" "$*" >> {argv}\nexec {real} "$@"')
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.done")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert secret not in argv.read_text()
+
+
+@pytest.mark.parametrize(
+    "key, value, change",
+    [("core.filemode", "false", "chmod +x README"), ("core.ignorecase", "true", "echo app > readme")],
+    ids=["a mode git does not trust", "a name of another case"],
+)
+def test_stewards_git_sees_a_lanes_tree_as_the_lanes_own_git_does(lab, key, value, change):
+    # The repository's config says how its trees' files compare with their index (git writes such settings
+    # at clone, for the filesystem): what the lane's own git shows as no change is none to steward's either,
+    # so a gate's check that setup left its checkout, a resume and a retire never refuse over it.
+    git("config", key, value, cwd=lab.source)
+    lab.configure(setup=change)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    assert git("status", "--porcelain", cwd=worktree_of(lab, paused)) == ""
+    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.origin))
+    lab.wait_kind(paused, "lane.exited")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    lab.wait_kind(lane, "lane.exited")
+    for each in (paused, lane):
+        result = steward("lane", "retire", each, cwd=lab.root)
+        assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "plant, args, reached",
+    [
+        ("git config diff.external {planted}", ["diff", "HEAD~"], "diff --git"),
+        (
+            "echo '* diff=planted' > .gitattributes && git config diff.planted.textconv {planted}",
+            ["log", "-p"],
+            "diff --git",
+        ),
+        (
+            "echo '* merge=planted' > .gitattributes && git config merge.planted.driver {planted}",
+            ["-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "side"],
+            "CONFLICT (content)",
+        ),
+        (
+            "git config log.showSignature true && git config gpg.program {planted}",
+            ["log", "--format=%s"],
+            "main",
+        ),
+    ],
+    ids=["an external diff", "a textconv", "a merge driver", "a gpg program"],
+)
+def test_no_git_of_stewards_runs_a_command_config_names(tmp_path, monkeypatch, plant, args, reached):
+    # What no start, retire or resume runs yet, a diff, a merge or a signed commit's log, runs nothing the
+    # repository's config names either, even where the tree's attributes pick it: every git of steward's on a
+    # lane's repository runs against a common directory of steward's own (`dispatch.source_git`, #132). Each
+    # gets as far as the command would run: a merge as far as its conflict.
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    marker, planted, repo = tmp_path / "planted-ran", tmp_path / "planted.sh", tmp_path / "src" / "repo"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    # Main and a side branch that both change README, and HEAD signed, as far as its header says, so a check
+    # of it runs the gpg program.
+    signature = 'print "gpgsig -----BEGIN PGP SIGNATURE-----"; print " -----END PGP SIGNATURE-----"'
+    made = f"""
+        git init --quiet --initial-branch=main {repo} && cd {repo}
+        echo base > README && git add README && git commit --quiet -m base
+        git checkout --quiet -b side && echo side > README && git commit --quiet -am side
+        git checkout --quiet main && echo main > README && git commit --quiet -am main
+        git cat-file commit HEAD | awk '1; /^committer /{{{signature}}}' > signed
+        git update-ref HEAD "$(git hash-object -t commit -w signed)" && rm signed
+    """
+    subprocess.run(made + plant.format(planted=planted), shell=True, cwd=tmp_path, check=True)
+    assert reached in dispatch.source_git(repo, *args, check=False)
     assert not marker.exists()
 
 

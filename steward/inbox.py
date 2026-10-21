@@ -151,8 +151,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it is
     not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
     it read (a watcher's next pull logs that quietly), and whether Orca answered."""
-    launches = lanes.records(root)
-    runs = lanes.orca_runs(launches, kept(root))
+    runs = lanes.orca_runs(lanes.records(root), kept(root))
     if not runs:
         return {}, True
     unpulled: dict[str, str] = {}
@@ -169,12 +168,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))
-    live = lanes.orca_runs(launches)
-    said = {
-        run: f"{', '.join(runs[run])} report there, and this process cannot pull it: {why}"
-        + ("" if run in live else remedy(run))
-        for run, why in unpulled.items()
-    }
+    said = {run: cannot_pull(run, runs[run], why) for run, why in unpulled.items()}
     if held and not interval:  # a command says what it held
         said[mine] = f"its batch stays unread there until a pull logs it, as {held} (drain again)"
     return said, answered
@@ -206,20 +200,24 @@ def keep(root: Path, run: str, mark: bool) -> None:
             os.replace(staging, path)
 
 
-def remedy(run: str) -> str:
-    """What the owner can do about a kept Run no live lane records, which this process cannot pull."""
+def cannot_pull(run: str, names: list[str], why: str) -> str:
+    """Why this process cannot pull `run`, as NOPULL, a drain, a retire and doctor say it: naming the live
+    lanes that report there (`lanes.orca_runs`), or, for a kept Run with none, what the owner can do."""
+    if names:
+        return f"{', '.join(names)} report there, and this process cannot pull it: {why}"
     return (
-        f"; it may hold a message no pull logged: a drain in the terminal that coordinates it, while no "
-        f"inbox watcher runs here, logs that and stops pulling it once it is empty; once that terminal is "
-        f"closed, `steward inbox drain --drop {run}` stops pulling it, losing what it may hold"
+        f"it is kept with no live lane, and this process cannot pull it: {why}; it may hold a message no "
+        f"pull logged: a drain in the terminal that coordinates it, while no inbox watcher runs here, logs "
+        f"that and stops pulling it once it is empty; once that terminal is closed, `steward inbox drain "
+        f"--drop {run}` stops pulling it, losing what it may hold"
     )
 
 
 def _drop(root: Path, environ: Mapping[str, str], run: str) -> None:
     """Unkeep `run` on the owner's word, unless this terminal coordinates it, and so can pull what it holds:
     Orca must say which Run this terminal coordinates. Whether the terminal that coordinates it is still open
-    nobody can tell here, so that is the owner's to know (`remedy`). A live lane's Run is pulled kept or not,
-    and its last retire keeps it again."""
+    nobody can tell here, so that is the owner's to know (`cannot_pull`). A live lane's Run is pulled kept or
+    not, and its last retire keeps it again."""
     if run not in kept(root):
         raise Refused(f"no kept Run {run}")
     try:

@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from steward import process
 from steward.config import ConfigError, read
 
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
@@ -142,35 +143,32 @@ def _slugs(root: Path) -> set[str]:
 
 def _common_dir(path: Path) -> Path | None:
     """The git directory shared by every worktree of the clone at `path`, or None outside a git checkout."""
-    result = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", errors="surrogateescape")
-    return Path(result.stdout.strip()).resolve() if result and result.returncode == 0 else None
+    out = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", errors="surrogateescape")
+    return Path(out.strip()).resolve() if out is not None else None
 
 
 def remote_slug(cwd: Path) -> str | None:
     """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout."""
-    result = _git(cwd, "config", "--get", "remote.origin.url")
-    url = result.stdout.strip() if result else ""
-    match = GITHUB_REMOTE.fullmatch(url)
+    match = GITHUB_REMOTE.fullmatch((_git(cwd, "config", "--get", "remote.origin.url") or "").strip())
     return match.group(1) if match else None
 
 
-def _git(cwd: Path, *args: str, errors: str = "strict") -> subprocess.CompletedProcess[str] | None:
-    """git `args` at `cwd`, its output decoded by `errors` (a path keeps bytes that are not UTF-8 with
-    `surrogateescape`), or None where git cannot run. It refuses once `GIT_WAIT` seconds pass, so no file a
-    lane made (a FIFO a lane-written `include.path` names, in a clone under a project's `src/`) blocks a
-    command (#141)."""
+def _git(cwd: Path, *args: str, errors: str = "strict") -> str | None:
+    """The output of git `args` at `cwd`, decoded by `errors` (a path keeps bytes that are not UTF-8 with
+    `surrogateescape`), or None where git cannot run or fails. It refuses once `GIT_WAIT` seconds pass, so no
+    file a lane made (a FIFO a lane-written `include.path` names, in a clone under a project's `src/`) blocks
+    a command (#141), and runs in a process group of its own, which never outlives the call
+    (`process.group`)."""
     from steward.dispatch import GIT_WAIT  # which imports this module
 
     try:
-        return subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            errors=errors,
-            timeout=GIT_WAIT,
-        )
-    except subprocess.TimeoutExpired:
-        raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
+        with process.group(
+            ["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors=errors
+        ) as child:
+            try:
+                out, _ = child.communicate(timeout=GIT_WAIT)
+            except subprocess.TimeoutExpired:
+                raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
     except OSError:
         return None
+    return out if child.returncode == 0 else None

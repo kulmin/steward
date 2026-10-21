@@ -14,14 +14,13 @@ import fcntl
 import json
 import os
 import shutil
-import signal
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import environment, lanes
+from steward import environment, lanes, process
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -132,20 +131,6 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     return root, why
 
 
-def cancel() -> None:
-    """End the Orca call in flight and fail every later one at once, for a process that stops. Safe in a
-    signal handler, which is where a watcher calls it: its own session keeps the CLI from Ctrl-C."""
-    global _cancelled
-    _cancelled = True
-    for process in list(_running):
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-
-
-_running: set[subprocess.Popen] = set()  # the CLI processes in flight, which `cancel` ends
-_cancelled = False
-
-
 def _run(
     command: str,
     args: list[str],
@@ -154,38 +139,28 @@ def _run(
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
 ) -> tuple[int, str, str]:
-    """Run the CLI in its own process group, which a timeout or `cancel` kills whole, and so does `until`,
-    asked every `every` seconds, once it holds (Ended)."""
-    process = subprocess.Popen(
+    """Run the CLI in a process group of its own (`process.group`), which a timeout kills whole, and so
+    does `until`, asked every `every` seconds, once it holds (Ended)."""
+    with process.group(
         [command, *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=dict(environ),
         text=True,
-        start_new_session=True,
-    )
-    _running.add(process)
-    try:
-        if _cancelled:  # cancelled before this process was in `_running`
-            os.killpg(process.pid, signal.SIGKILL)
+    ) as child:
         deadline = time.monotonic() + timeout
         while True:
             left = deadline - time.monotonic()
             try:  # a retried `communicate` loses no output
-                out, err = process.communicate(timeout=min(every, left) if until else left)
+                out, err = child.communicate(timeout=min(every, left) if until else left)
                 break
             except subprocess.TimeoutExpired:
                 if until is None or left <= every:
                     raise
                 if until():
                     raise Ended from None
-    finally:  # however it is left (a timeout, Ended, `until` raising), the CLI never outlives the call
-        if process.returncode is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-        _running.discard(process)
-    return process.returncode, out, err
+    return child.returncode, out, err
 
 
 def probe(environ: Mapping[str, str]) -> dict | None:
@@ -234,8 +209,6 @@ def call(
         raise OrcaError(f"{verb}: {error}") from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
-    if _cancelled:
-        raise Unanswered(f"{verb} was cancelled, as steward stops")
     return _result(verb, code, out, err)
 
 

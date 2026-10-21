@@ -16,7 +16,6 @@ import argparse
 import datetime
 import os
 import re
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -24,7 +23,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, watch
+from steward import cache, clock, config, events, lanecmd, lanes, log, process, watch
 from steward.config import parse_duration
 from steward.dispatch import Refused
 from steward.lanes import as_text
@@ -212,20 +211,17 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
         command = check.read_text()
     except FileNotFoundError:
         return False
-    check = subprocess.Popen(
+    with process.group(  # its own group, which a timeout ends whole; once cancelled, it raises Cancelled
         ["sh", "-c", command],
         cwd=root,
         env=dict(environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
-        start_new_session=True,  # its own group, which a timeout ends whole
-    )
-    try:
-        return check.wait(timeout=CHECK_TIMEOUT) == 0
-    except subprocess.TimeoutExpired:
-        os.killpg(check.pid, signal.SIGKILL)
-        check.wait()
-        return False
+    ) as check:
+        try:
+            return check.wait(timeout=CHECK_TIMEOUT) == 0
+        except subprocess.TimeoutExpired:
+            return False
 
 
 def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: str) -> None:

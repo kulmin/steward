@@ -187,7 +187,7 @@ def git(
     env: Mapping[str, str] | None = None,
     errors: str = "replace",
     stdin: str = "",
-    remote: bool = False,
+    remote: str | None = None,
 ) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory that
     is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the project
@@ -200,14 +200,16 @@ def git(
     stands in for an object that it or any git it runs reads (#122). No checkout fetches LFS content, so
     git-lfs asks no host (`add_worktree`). A `cwd` that is gone, or no directory, refuses as git's failure
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
-    kind that may reach a host, allows https, ssh and file, and runs in the source against steward's own
-    common directory (`source_git`): the owner's global and system config applies, an `includeIf "gitdir:"`
-    or `"onbranch:"` of theirs as in that repository, but not one on a `"hasconfig:remote.*.url:"`, which
-    reads repository config and finds no remote in steward's own; and no config a lane wrote picks its URL or
-    transport. It waits on no one: it runs in a session of its own, so no terminal for ssh to ask on, with
-    git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh,
-    or to a local repository, whatever transport the owner's config names; nor does it outlive its call,
-    however it is left (its time up, a Ctrl-C its session no longer gets)."""
+    kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
+    `remote.origin.url`; it allows https, ssh and file, and runs in the source against steward's own common
+    directory (`source_git`). The owner's global and system config applies, each `includeIf` of theirs
+    matching as in the repository, save `"hasconfig:remote.*.url:"`, which matches the remote URLs that
+    config sets and, on a call that may reach origin, the URL steward asks origin by (`origin_url`), never one
+    the repository's config sets. No config a lane wrote picks its URL or transport. It waits on no one: it
+    runs in a session of its own, so no terminal for ssh to ask on, with git's prompt and every askpass off,
+    and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh, or to a local repository, whatever
+    transport the owner's config names; nor does it outlive its call, however it is left (its time up, a
+    Ctrl-C its session no longer gets)."""
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
@@ -222,19 +224,20 @@ def git(
             "SSH_ASKPASS_REQUIRE": "never",
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
         }
+    settings = (*OFF, f"remote.origin.url={remote}") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     try:
         with subprocess.Popen(
-            ["git", *(word for setting in OFF for word in ("-c", setting)), *args],
+            ["git", *(word for setting in settings for word in ("-c", setting)), *args],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**environment, **(env or {}), **fixed},
-            start_new_session=remote,
+            start_new_session=remote is not None,
         ) as process:
             try:
                 stdout, stderr = process.communicate(stdin.encode(), timeout=REMOTE_WAIT if remote else None)
@@ -270,8 +273,11 @@ def own_common(source: Path) -> Path:
     repository's says of how to read it copied by value (`COPIED`, not `worktreeConfig`, which reads a
     `config.worktree` a lane may write), a key set without a value as true; all else git reads there links
     to the shared one (`LINKED`). So a git run against it reads no other config a lane may write, no file
-    such config includes (`includeIf` too) and no `info/attributes`: only the owner's global and system
-    config, whose LFS filter, credential helper and ssh still apply (#132)."""
+    such config includes (`includeIf` too) and no `info/attributes`, while the owner's LFS filter,
+    credential helper and ssh still apply (#132). The owner's global and system config applies, each
+    `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which matches the
+    remote URLs that config sets and, on a call that may reach origin, the URL steward asks origin by
+    (`origin_url`), never one the repository's config sets."""
     own = source.parent.parent / "local" / "git" / source.name
     if own.is_dir():
         return own
@@ -303,7 +309,7 @@ def own_common(source: Path) -> Path:
 
 
 def source_git(
-    source: Path, *args: str, check: bool = True, errors: str = "replace", remote: bool = False
+    source: Path, *args: str, check: bool = True, errors: str = "replace", remote: str | None = None
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`)."""
     own = {"GIT_COMMON_DIR": str(own_common(source))}
@@ -384,7 +390,7 @@ def _fetch(source: Path, url: str, ref: str, into: str) -> None:
     the source repository's config, which a lane may write (#128, #132), and with the source's objects, refs
     and shallow file: origin sends only what is new, and a shallow source gets what its boundary needs."""
     fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-    source_git(source, *fetch, url, f"+{ref}:{into}", remote=True)
+    source_git(source, *fetch, url, f"+{ref}:{into}", remote=url)
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:
@@ -394,7 +400,7 @@ def pr_branch(source: Path, url: str, pr: int) -> str:
     pull = f"refs/pull/{pr}/head"
     # Lines split on \n alone, which no ref name holds: one may hold any other line break. Names keep their
     # bytes, so one that is not UTF-8 is never taken for another.
-    listed = source_git(source, "ls-remote", url, pull, "refs/heads/*", errors="surrogateescape", remote=True)
+    listed = source_git(source, "ls-remote", url, pull, "refs/heads/*", errors="surrogateescape", remote=url)
     lines = listed.split("\n")
     refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines if line)}
     if pull not in refs:

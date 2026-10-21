@@ -560,10 +560,13 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
         # it (#122). So steward asks GitHub's `slug` by its own URL (`origin_url`), through its own common
-        # directory (`dispatch.source_git`), where the owner's global or system rewrite of it applies, save
-        # one on an `includeIf "hasconfig:"` (`dispatch.git`), and no lane's does.
+        # directory (`dispatch.source_git`), where no lane's rewrite of it applies (`dispatch.git`). The
+        # owner's global and system config applies, each `includeIf` of theirs matching as in the repository,
+        # save `"hasconfig:remote.*.url:"`, which matches the remote URLs that config sets and, on a call that
+        # may reach origin, the URL steward asks origin by (`origin_url`), never one the repository's config
+        # sets.
         url = dispatch.origin_url(gitdir.parent.parent, slug)
-        listed = dispatch.source_git(source, "ls-remote", url, remote=True).split("\n")
+        listed = dispatch.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.

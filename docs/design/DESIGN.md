@@ -513,9 +513,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest links to the
   repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no other repo config,
   `config.worktree`, included file or `info/attributes` a lane may write, only the owner's global and system
-  config (#132), an `includeIf "gitdir:"` or `"onbranch:"` of theirs matching as in the repo, so a query of
-  origin goes where the owner's git sends it; but not one on a `"hasconfig:remote.*.url:"`, which reads repo
-  config and finds no remote in steward's directory, so a rewrite of origin it holds does not apply. Its
+  config (#132), so a query of origin goes where the owner's git sends it. The owner's global and system
+  config applies, each `includeIf` of theirs matching as in the repository, save
+  `"hasconfig:remote.*.url:"`, which matches the remote URLs that config sets and, on a call that may reach
+  origin, the URL steward asks origin by (`origin_url`), never one the repository's config sets. Its
   checkout leaves each LFS file as its pointer, so git-lfs asks no host, whatever a committed `.lfsconfig`
   names: a lane that needs the content fetches it itself, with the lane's own git (`git lfs pull` in the
   repo's `setup`). It never checks a submodule's content, whose git

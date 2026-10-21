@@ -1684,7 +1684,7 @@ def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
     query = (
         "import signal; from pathlib import Path; from steward import dispatch\n"
         "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
-        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote=True)'
+        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote="git@github.com:o/r.git")'
     )
     git("config", "--global", "core.sshCommand", str(ssh), cwd=tmp_path)  # the owner's, as a query takes it
     env = {**os.environ, "PYTHONPATH": str(CHECKOUT)}
@@ -1724,7 +1724,9 @@ def test_a_remote_query_that_times_out_never_waits_for_a_process_that_left_its_s
     began = time.monotonic()
     try:
         with pytest.raises(dispatch.Refusal, match="gave no answer in 1 s"):
-            dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote=True)
+            dispatch.git(
+                "ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote="git@github.com:o/r.git"
+            )
         assert time.monotonic() - began < 10
     finally:
         with contextlib.suppress(FileNotFoundError, ProcessLookupError):
@@ -2171,9 +2173,14 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
         "git config 'includeIf.gitdir:**/worktrees/**.path' {planted}.config",
         "echo '* filter=planted' > .git/info/attributes && "
         "printf '[filter \"planted\"]\\n\\tsmudge = {planted}\\n' > {planted}.config && "
-        "git config 'includeIf.onbranch:steward/**.path' {planted}.config",
+        "git config 'includeIf.onbranch:feature.path' {planted}.config",
         "git remote set-url origin git@github.com:kulmin/app.git && "
         "git config --global url.{origin}.insteadOf git@github.com:kulmin/app",
+        "git remote set-url origin git@github.com:kulmin/app.git && "
+        "git config --global url.{planted}-nowhere/.insteadOf git@github.com: && "
+        "printf '[url \"{origin}\"]\\n\\tinsteadOf = git@github.com:kulmin/app\\n' > {planted}.config && "
+        "git config --global 'includeIf.hasconfig:remote.*.url:git@github.com:kulmin/app.git.path' "
+        "{planted}.config",
         "",
     ],
     ids=[
@@ -2186,16 +2193,17 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
         "a filter driver in a file its config includes for a worktree's git directory",
         "a filter driver in a file its config includes for a lane's branch",
         "origin by ssh, which the owner's config sends to origin",
+        "origin by ssh, which the owner's config sends to origin on a condition of origin's URL",
         "a rewrite to an ext:: URL in the environment",
     ],
 )
 def test_a_start_runs_nothing_and_fetches_nothing_a_lane_wrote_in_the_shared_repository_names(lab, plant):
-    # Every lane's tree shares the source repository's config, hooks and attributes, which a lane may write.
-    # A later start, a fix round's that asks origin for the PR's branch, runs its git as the owner, in the
+    # Every lane's tree shares the source repository's config, hooks and attributes, which a lane may write. A
+    # later start, a fix round's that asks origin for the PR's branch, runs its git as the owner, in the
     # coordinator's environment, yet runs no command they name, nor fetches anything but origin's own:
     # GitHub's repo of the slug, by https or, as origin's URL picks, by ssh, both as the owner's own config
-    # sends them (#128, #132). Nor does a `GIT_*` variable of the environment it runs in, which a lane's may
-    # set, reach its git.
+    # sends them, an `includeIf "hasconfig:remote.*.url:"` of theirs on that URL too (#128, #132). Nor does a
+    # `GIT_*` variable of the environment it runs in, which a lane's may set, reach its git.
     marker, planted = lab.tmp / "planted-ran", lab.tmp / "planted.sh"
     planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
     planted.chmod(0o755)

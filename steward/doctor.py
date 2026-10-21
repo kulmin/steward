@@ -179,7 +179,9 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     if current in runs:
         names = runs[current]
         pulled += f" (Run {current}, {'of ' + ', '.join(names) if names else 'kept with no live lane'})"
-    problems = [f"Run {run}: {cannot_pull(run, names, why)}" for run, names in runs.items() if run != current]
+    problems = [
+        f"Run {run}: {cannot_pull(run, names, why, current)}" for run, names in runs.items() if run != current
+    ]
     if problems:
         return "FAIL", f"{pulled}; {'; '.join(problems)}"
     return "OK", f"{pulled}; this terminal coordinates it, so its pulls read it"

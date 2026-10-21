@@ -264,7 +264,8 @@ class OrcaBackend(DispatchBackend):
         until it is acknowledged, and steward acknowledges one only once every message in it is logged: a
         lane's message as the lane's event, any other as an `inbox.message`. A message of a lane whose
         `lane.dispatched` is not written yet holds its batch for a later pull, so it is never logged without
-        its lane, and so does one of a lane whose lock is still held after the inbox's wait (`_record`).
+        its lane, and so does, in the watcher's pull, one of a lane whose lock is still held after its wait
+        (`_record`); a drain's refuses, naming the lane, as any command does (`lanes.locked`).
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
@@ -283,14 +284,14 @@ class OrcaBackend(DispatchBackend):
             delivery, messages = orca.check(
                 self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
             )
-            if delivery is None or not all(self._log(message) for message in messages):
+            if delivery is None or not all(self._log(message, interval) for message in messages):
                 return
             due = due or (bool(interval) and undelivered())
             if due and any(message.type != "heartbeat" for message in messages):
                 return
             ack = delivery
 
-    def _log(self, message: orca.Message) -> bool:
+    def _log(self, message: orca.Message, interval: float) -> bool:
         """Log one mailbox message unless an event already records it; False to hold its batch."""
         lane = self._lane_of(message)
         kind = INBOX_KINDS.get(message.type)
@@ -300,7 +301,8 @@ class OrcaBackend(DispatchBackend):
             lane = self._lane_of(message)  # a start that ended since the lookup recorded its dispatch first
         if lane and kind:
             data = self._data(kind, message)
-            return self._record(lane, kind, data, lanes.actor(lane), wait=lanes.LOCK_WAIT)
+            wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
+            return self._record(lane, kind, data, lanes.actor(lane), wait=wait)
         subject = f"orca:{message.id}"
         connection = cache.refresh(self.root)
         try:
@@ -359,8 +361,8 @@ class OrcaBackend(DispatchBackend):
     def _record(self, lane: str, kind: str, data: dict, by: str, *, wait: float | None = None) -> bool:
         """Write the message's event unless one of the lane's events already records it. Under the lane's
         lock, which a lane holds from its Orca send to its own event, so the two are never both written.
-        The inbox says how long it waits (`wait`, `lanes.locked`) and gets False once that runs out: it then
-        holds the batch for its next pull rather than refuse."""
+        The inbox watcher says how long it waits (`wait`, `lanes.locked`) and gets False once that runs out:
+        it then holds the batch for its next pull rather than refuse."""
         with lanes.locked(self.root, lane, wait=wait) as free:
             if not free:
                 return False

@@ -1878,21 +1878,28 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
                 os.killpg(group, signal.SIGKILL)
 
 
-def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch):
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, number):
     # A Ctrl-C, a `kill` or a hangup may land after the fork, before Popen returns: the leader is not yet
-    # steward's to end, so the signal waits until it is.
-    popen, started = subprocess.Popen, []
+    # steward's to end, so the signal waits until it is. No `finally` runs after a `kill`'s default action,
+    # so the group must be ended before steward re-sends it: the stub records the leader's state then.
+    popen, started, sent = subprocess.Popen, [], []
 
     def interrupted(*args, **kwargs):
         started.append(popen(*args, **kwargs))
-        process.leave(signal.SIGINT, None)  # as the handler runs, between two bytecodes
+        process.leave(number, None)  # as the handler runs, between two bytecodes
         return started[0]
 
     monkeypatch.setattr(subprocess, "Popen", interrupted)
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
-    with pytest.raises(KeyboardInterrupt), process.group(["sleep", "60"]):
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    monkeypatch.setattr(os, "kill", lambda *_: sent.append(started[0].returncode))
+    interrupt = number == signal.SIGINT
+    outcome = pytest.raises(KeyboardInterrupt) if interrupt else contextlib.nullcontext()
+    with outcome, process.group(["sleep", "60"]):
         pass
     assert started[0].returncode == -signal.SIGKILL
+    assert sent == ([] if interrupt else [-signal.SIGKILL])
 
 
 @pytest.mark.parametrize("ended", ["time up", "watcher stop"])

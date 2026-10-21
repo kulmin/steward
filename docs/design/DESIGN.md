@@ -787,21 +787,24 @@ and never repeats an unchanged state:
   inbox's pull.
 - Stderr stays visible. A tick that fails, in its own work or in printing its lines, says so in one line and
   is retried on the next; a failure both meet (an unreadable log file) is one line. Start-up and stop meet a
-  failure of their own event alike, one line, and the watcher still starts or stops; only a start check that
-  cannot read the log refuses (the inbox watcher's, in one line naming the file). A tick waits silently
+  failure of their own event alike, one line, and the watcher still starts or stops. A tick waits silently
   for a cache another process has locked, and past the cache's bound (30 s) prints one line, `skipped a
   tick`. Ticks start an interval apart (`--interval`, 10 s), and a tick may wait for a change past its
   interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
-  proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events.
+  proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events, as
+  information only: a SIGHUP's default action or a kill -9 ends a watcher before it records its stop, so
+  whether a watcher runs is read from its lock alone, which the kernel releases however the watcher ends
+  (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
   lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
   **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
   phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host
-  (`~/Projects` is not synced to a second machine before phase 4b), and the inbox watcher instead refuses
-  when another inbox watcher for the project runs on this host (a lock) or the log shows an unstopped one
-  on another host.
+  (`~/Projects` is not synced to a second machine before phase 4b), and Orca gives a Run's mailbox only to
+  the terminal that coordinates it. So until the lease (§6.2), only the lock refuses a second inbox watcher,
+  on this host; nothing stops another host's, as no host can tell a watcher another host's log shows
+  unstopped from one that runs there.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once

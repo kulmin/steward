@@ -42,8 +42,6 @@ class Watcher:
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
     # Write the events of what changed, given the interval, which a tick that waits for a change scales.
     tick: Callable[[Path, dict[str, str], float], None]
-    # Why the watcher must not start, or None.
-    refuse: Callable[[Path, dict[str, str]], str | None] | None = None
 
 
 WATCHERS: dict[str, Watcher] = {}  # `inbox` and `expectations` register theirs; `lanes` is below
@@ -81,8 +79,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         return _watch(root, args.watcher, args.interval, environ)
-    except ERRORS as error:  # a refusal may name a host the log holds
-        print(log.shown(f"steward watch {args.watcher}: {error}"), file=sys.stderr)
+    except ERRORS as error:
+        print(f"steward watch {args.watcher}: {error}", file=sys.stderr)
         return 1
 
 
@@ -109,10 +107,22 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
 
 
 def running(root: Path, name: str) -> bool:
-    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs. The probe holds
-    that lock for an instant, so a starting watcher retries it for PROBED seconds before it refuses."""
-    with locked(_lock(root, name), timeout=0) as alone:
-        return not alone
+    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs: the one test of a
+    live watcher, as the kernel releases the lock however the watcher ends, a kill -9 too, where no event
+    can record the end (#174). The probe only reads, so `now` and `doctor` write nothing, even in a lane
+    that may not write here; it holds the lock for an instant, so a starting watcher retries it for PROBED
+    seconds before it refuses."""
+    try:
+        descriptor = os.open(_lock(root, name), os.O_RDONLY)
+    except FileNotFoundError:  # no watcher of that name ever ran here
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(descriptor)
 
 
 def _lock(root: Path, name: str) -> Path:
@@ -124,9 +134,6 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
     with locked(_lock(root, name), timeout=PROBED) as alone:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
-        reason = watcher.refuse(root, environ) if watcher.refuse else None
-        if reason:
-            raise Refused(reason)
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
         try:
             earlier = json.loads(file.read_text())
@@ -170,7 +177,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                     time.sleep(min(0.1, interval))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        finally:  # however the watcher ends, so `steward now` never shows a stopped one as running
+        finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
             data = {"watcher": name, "cursor": monitor["last_event"]}
             _attempt(
                 name,

@@ -4,7 +4,7 @@ After a compaction or a resume, root reads `steward now`, never a summary. It sh
 kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
 retired; stopped lanes with the reason their worktree was kept; starts this host left unfinished before
 `lane.started`, with their worktree; open lane questions, marking the lanes that wait for them; overdue
-expectations; the watchers with their last beat; and root's pins.
+expectations; the watchers, whether each runs, with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, events, lanecmd, lanes, log, plain
+from steward import blobs, cache, clock, config, events, lanecmd, lanes, log, plain, watch
 from steward.dispatch import Refused
 from steward.lanes import as_text
 from steward.project import resolve
@@ -99,7 +99,8 @@ def sections(
             for row in overdue
         ],
         "Watchers": [
-            f"{row['name']}  last beat {log.local(row['last_beat'], zone)}  pid {row['pid']}"
+            f"{row['name']}  {'running' if watch.running(root, row['name']) else 'stopped'}"
+            f"  last beat {log.local(row['last_beat'], zone)}  pid {row['pid']}"
             for row in monitors
         ],
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],

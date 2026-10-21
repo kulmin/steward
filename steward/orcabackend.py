@@ -17,6 +17,7 @@ messaged, and never maps a mailbox message to a lane.
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -103,7 +104,8 @@ class OrcaBackend(DispatchBackend):
         last saw it is registered, and shows the worktree."""
         self._orca(orca.ensure_repo, self.root, source)
         worktree = worktrees_dir(self.root) / lane
-        lanes.update_record(self.root, lane, worktree=str(worktree))  # first, as plain's
+        resolved = os.path.realpath(worktree)  # first, as plain's
+        lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
         return worktree
 

@@ -163,7 +163,7 @@ def _pull(
     answered, mine, coordinated, held = True, None, None, None
     try:
         # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits
-        # (#30); as Orca refuses it to a terminal that does not coordinate it, a refused one is another's
+        # (#30); whose it is is asked only once its pull is refused (below)
         if len(runs) == 1:
             mine = next(iter(runs))
         else:
@@ -177,6 +177,9 @@ def _pull(
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))
+        if len(runs) == 1:  # any error refuses it, so its remedy hangs on whose it is, as beside other Runs
+            with contextlib.suppress(orca.OrcaError):
+                coordinated = orca.current_run(environ, pull=True)
     said = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
     remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held

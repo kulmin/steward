@@ -323,14 +323,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   with what the owner can do (`inbox.cannot_pull`, which picks it in one place, `_remedy`), so no message
   names a retired lane (#149). When Orca said this terminal coordinates it, and refused its pull all the
   same: a pull here, the inbox watcher's or, while none runs on this host, `steward inbox drain`'s, which
-  logs what it holds once Orca gives it (#153). Otherwise (another terminal coordinates it, or Orca did not
-  say which one does: a lone Run is pulled without asking, and Orca refuses that pull only to another
-  terminal): drain in the terminal that coordinates it, while no inbox watcher runs on this host, which logs
-  what it holds and clears the mark once Orca answers with no batch; or, once that terminal is closed,
-  `steward inbox drain --drop <run>`, which clears the mark and loses what the Run may hold. The drop
-  refuses only while this terminal coordinates that Run or Orca does not say which one it coordinates:
-  nothing tells steward whether the terminal that coordinates it is still open, so a drop elsewhere while it
-  is open loses a message a drain there would log, and the owner drops only once it is closed.
+  logs what it holds once Orca gives it (#153). A lone Run is pulled without asking, and once that pull is
+  refused (any Orca error refuses it), Orca is asked which Run this terminal coordinates, so a Run's remedy
+  depends on whose it is, never on how many Runs there are. Otherwise (another terminal coordinates it, or
+  Orca did not say which one does): drain in the terminal that coordinates it, while no inbox watcher runs
+  on this host, which logs what it holds and clears the mark once Orca answers with no batch; or, once that
+  terminal is closed, `steward inbox drain --drop <run>`, which clears the mark and loses what the Run may
+  hold. The drop refuses only while this terminal coordinates that Run or Orca does not say which one it
+  coordinates: nothing tells steward whether the terminal that coordinates it is still open, so a drop
+  elsewhere while it is open loses a message a drain there would log, and the owner drops only once it is
+  closed.
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one with its live lanes, which that
   terminal cannot pull: those lanes' steward reports are events already, and only the messages they sent

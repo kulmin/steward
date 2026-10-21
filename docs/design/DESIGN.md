@@ -232,13 +232,16 @@ belongs to a host, not a project. Everything that changes over time is an event 
   mailbox reads, only with that evidence: the coordinator's Orca terminal at its root, as steward defines it
   elsewhere. `ORCA_WORKTREE_ID`, which Orca sets in each terminal, names a project root: it holds a
   `project.toml` in a repository of its own, so neither a lane worktree nor a worktree Orca made of the
-  root's repository, whose `.git` is a file, counts. The Orca-terminal test above holds there, but for its
-  multiplexer clause: a tmux started in the coordinator's terminal stays the coordinator's (#81), and a plain
-  lane's session carries `$STEWARD_LANE`. And the role rule says coordinator, so no variable names a lane
-  and the physical cwd is at or below that root, outside its `local/`. Without it, the command refuses
-  before the CLI runs and names why. The absence of a lane signal
-  is never the evidence, so a lane that clears its variables (`env -u`), empties its environment (`env -i`)
-  or runs from a scratch cwd changes nothing in Orca. `init` reads the same evidence before it calls Orca at
+  root's repository, whose `.git` is a file, counts. The Orca-terminal test above holds there, its
+  multiplexer clause included: a new tmux, screen or zellij session gets its server's environment, not its
+  client's, so a lane's session on a server the coordinator's terminal started carries no lane variable and
+  the coordinator's `ORCA_*`, and no variable tells it from the coordinator. Only the coordinator's pull of
+  its own Run's mailbox (`watch inbox`, `inbox drain`), which changes nothing in Orca but that Run's read
+  state, skips that clause, so a tmux started in the coordinator's terminal still pulls (#81). And the role
+  rule says coordinator, so no variable names a lane and the physical cwd is at or below that root, outside
+  its `local/`. Without it, the command refuses before the CLI runs and names why. The absence of a lane
+  signal is never the evidence, so a lane that clears its variables (`env -u`), empties its environment
+  (`env -i`) or runs from a scratch cwd changes nothing in Orca. `init` reads the same evidence before it calls Orca at
   all: it registers only the root the terminal is at, and for any other root it sets up the root and says in
   one line to run `steward init` in an Orca terminal there. A lane that sets `ORCA_WORKTREE_ID` to the root's
   and cds there would forge the evidence, but such a lane could as well run `orca-ide` itself, which no

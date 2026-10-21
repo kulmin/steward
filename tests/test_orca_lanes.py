@@ -22,8 +22,8 @@ from steward.project import registry_path
 
 
 @pytest.fixture
-def lab(project, tmp_path, fake_bin, monkeypatch):
-    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch)
+def lab(project, tmp_path, fake_bin, monkeypatch, made):
+    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
 def orca_calls(lab):
@@ -847,7 +847,8 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     # the lane, and the inbox watcher holds the batch with the lane's message, both silent; a drain, run by
     # the coordinator, says why it delivered nothing; a later tick finds the lane retired (#127). The retire
     # ends the Run's last live lane, and the next pull still reads it: the message is logged once (#140).
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "4")
+    removed = lab.tmp / "removed"
+    monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
     monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
@@ -871,6 +872,7 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
         )
         (late,) = [entry for entry in mailbox(lab, "run:run_test") if entry["body"] == "late"]
         assert not late["read"] and "lane.escalation" not in lab.kinds(lane)
+        removed.touch()  # Orca's removal ends
         assert retire.communicate(timeout=30) == (f"retired {lane}\n", "")
     watch._tick_lanes(lab.root, dict(os.environ))
     assert capsys.readouterr() == ("", "") and lab.status(lane) == "retired"

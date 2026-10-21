@@ -33,13 +33,16 @@ def role(
     lane's worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is
     never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`
     and the worktrees compare as real paths, so a symlinked `local/` never moves a cwd out of its lane or
-    `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names by the real path git records."""
+    `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names by the real path git records. A linked
+    git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
+    (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone."""
     if environ.get("STEWARD_LANE"):
         return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
     if lanes.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
         or (root is not None and os.path.realpath(path.parent) == os.path.realpath(worktrees_dir(root)))
+        or _linked(path)
     ):
         return "lane", path.name, f"ORCA_WORKTREE_ID names the lane worktree {path}"
     lane = lanes.at(launches, cwd)
@@ -50,6 +53,18 @@ def role(
     if root is not None and cwd.is_relative_to(root):
         return "coordinator", None, "the cwd is at or below the project root"
     return "unknown", None, "not a lane, and the cwd is outside the project root"
+
+
+def _linked(worktree: Path) -> bool:
+    """Whether `worktree` is a linked git worktree, as every lane's is: its `.git` is a file naming a
+    `<common>/worktrees/<name>` git directory. That needs no root, so it holds wherever the lane's clone,
+    `src/` or `local/` lie (#136); a project root and each clone in its `src/` are main worktrees, whose
+    `.git` is a directory or, with `--separate-git-dir`, a file naming none."""
+    try:
+        text = (worktree / ".git").read_text(errors="surrogateescape")
+    except OSError:  # no `.git`, or a directory
+        return False
+    return Path(text.removeprefix("gitdir:").strip()).parent.name == "worktrees"
 
 
 def in_local(cwd: Path, root: Path) -> bool:

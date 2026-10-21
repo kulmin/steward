@@ -302,23 +302,58 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
     # role there is coordinator. A lane its variables name refuses `init` before it writes anything; one
     # that clears them or empties its environment, in its worktree or a scratch cwd, inits the root and says
     # why Orca is left alone, as the coordinator does for a root its terminal is not at; at its root, it
-    # registers.
+    # registers. A lane is one from its own linked git worktree, whatever root owns it or it targets (#136):
+    # an Orca lane of a project whose local/ is a symlink, whose ORCA_WORKTREE_ID holds the physical path git
+    # records, refuses too, also with its HOME and config home redirected to a scratch dir, with its src/
+    # linked as well, or with a clone that is a worktree of one elsewhere.
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
     worktree.mkdir(parents=True)
     in_lane = {**os.environ, "ORCA_TERMINAL_HANDLE": "term_lane", "ORCA_PANE_KEY": "pane_lane"}
     in_lane["ORCA_WORKTREE_ID"] = f"repo_app::{worktree}"
+    other, third = lab.tmp / "other", lab.tmp / "third"
+    for link in (other / "local", third / "local", third / "src"):  # each to <root name>-<dir>
+        (lab.tmp / f"{link.parent.name}-{link.name}").mkdir()
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(lab.tmp / f"{link.parent.name}-{link.name}")
+    for clone in (other / "src" / "app", third / "src" / "app"):
+        git("clone", "--quiet", str(lab.origin), str(clone), cwd=lab.tmp)
+    lane_add = ("worktree", "add", "--quiet", "--detach")
+    git(*lane_add, str(third / "src" / "elsewhere"), cwd=other / "src" / "app")
+    for lane, repo in [
+        ("lane_01Y", other / "src" / "app"),
+        ("lane_01Z", third / "src" / "app"),
+        ("lane_01W", third / "src" / "elsewhere"),
+    ]:
+        git(*lane_add, str(repo.parents[1] / "local" / "worktrees" / lane), cwd=repo)  # as `lane start` does
+    linked = lab.tmp / "other-local" / "worktrees" / "lane_01Y"  # the physical paths git records
+    in_src, of_elsewhere = (lab.tmp / "third-local" / "worktrees" / lane for lane in ("lane_01Z", "lane_01W"))
+    in_linked = {**in_lane, "ORCA_WORKTREE_ID": f"repo_other::{linked}"}
+    home = lab.tmp / "scratch-home"  # a lane's own, whose registry names no root
+    redirected = {**in_linked, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
     scratch, registry = lab.tmp / "scratch", registry_path(os.environ).read_text()
     for env, cwd, target, why in [
         (in_lane, lab.tmp, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
         (in_lane, worktree, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
         ({**os.environ, **lab.lane_env("lane_01X")}, lab.tmp, scratch, "STEWARD_LANE=lane_01X"),
         (in_lane, lab.root, lab.root, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+        (in_linked, linked, scratch, f"ORCA_WORKTREE_ID names the lane worktree {linked}"),
+        (redirected, linked, scratch, f"ORCA_WORKTREE_ID names the lane worktree {linked}"),
+        *[
+            (
+                {**in_lane, "ORCA_WORKTREE_ID": f"repo_third::{path}"},
+                path,
+                scratch,
+                f"ORCA_WORKTREE_ID names the lane worktree {path}",
+            )
+            for path in (in_src, of_elsewhere)
+        ],
     ]:
         refused = init(target, cwd, env)
         assert refused.returncode == 1 and refused.stdout == "", refused.stdout
         assert f"refused: this command writes to {target}" in refused.stderr
         assert f"the role here is lane ({why})" in refused.stderr
-    assert (orca_calls(lab), scratch.exists(), registry_path(os.environ).read_text()) == ([], False, registry)
+    written = (scratch.exists(), home.exists(), registry_path(os.environ).read_text())
+    assert (orca_calls(lab), written) == ([], (False, False, registry))
 
     cleared = {name: value for name, value in in_lane.items() if name != "ORCA_WORKTREE_ID"}  # `env -u`
     emptied = {name: os.environ[name] for name in ("PATH", "HOME", "XDG_CONFIG_HOME", "FAKE_ORCA_STATE")}
@@ -370,6 +405,34 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
     made = init(lab.root, lab.root, os.environ)  # the coordinator, in its terminal at the root
     assert made.returncode == 0, made.stderr
     assert f"registered in Orca: {lab.root}\nregistered in Orca: {lab.source}\n" in made.stdout
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[[projects]\n", "[[projects]]\npath = '/x'\n", '[[projects]]\nroot = "/a\\u0000b"\n'],
+    ids=["toml", "entry", "nul"],
+)
+def test_a_registry_steward_cannot_read_refuses_only_what_reads_it(lab, text):
+    # A lane is placed from its own worktree, never from the registry (#136), so under a registry steward
+    # cannot read the coordinator still starts an Orca lane and pulls, the lane still reports, and doctor
+    # names the role. `init`, which registers, refuses on one line naming the file before it writes anything,
+    # in any terminal: here no ORCA_WORKTREE_ID names a root, so only `init` itself can refuse.
+    registry = registry_path(os.environ)
+    registry.write_text(text)
+    lab.set_behaviour(
+        "steward lane heartbeat --phase testing\nsteward lane done --outcome succeeded --body done\n"
+    )
+    lane = lab.started("--kind", "author", "--issue", "4", spec="Build the thing.\n")
+    lab.wait_kind(lane, "lane.done")
+    assert "lane.heartbeat" in lab.kinds(lane)
+    assert orca.coordinator(os.environ, pull=True)[0] == lab.root
+    checks = {check["name"]: check for check in doctor.diagnose(None, dict(os.environ), lab.root)["checks"]}
+    assert checks["role"]["detail"].startswith("coordinator (")
+    scratch = lab.tmp / "scratch"
+    unnamed = {name: value for name, value in os.environ.items() if name != "ORCA_WORKTREE_ID"}
+    refused = init(scratch, lab.tmp, unnamed)
+    assert (refused.returncode, refused.stdout, refused.stderr.count("\n")) == (1, "", 1)
+    assert refused.stderr.startswith(f"steward init: {registry}: ") and not scratch.exists()
 
 
 def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, monkeypatch):

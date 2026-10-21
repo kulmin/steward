@@ -17,7 +17,6 @@ from steward.inbox import cannot_pull, kept
 from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
-HELP = "check the project and the environment: Orca, agent, role and dispatch backend"
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
 MIN_GIT = (2, 32)

@@ -17,9 +17,6 @@ from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
 
-HELP = "show the project's events in log order, optionally filtered"
-NOTE_HELP = "log a note: a judgement or an owner statement worth keeping"
-
 
 class UsageError(ValueError):
     """An argument is malformed: exit 2, as argparse does for one."""

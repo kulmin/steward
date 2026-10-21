@@ -37,7 +37,6 @@ from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
 
-HELP = "start, steer and retire lanes, or report from inside one"
 ERRORS = (
     Refused,
     ProjectError,

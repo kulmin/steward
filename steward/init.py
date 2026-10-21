@@ -12,7 +12,6 @@ from steward import config, dispatch, orca, syncthing, watch
 from steward.config import ConfigError
 from steward.project import ProjectError, register, registered, registry_path, utf8
 
-HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
 # An allow-list: the code repos are their own clones, the state syncs by Syncthing and the rest (memory/,
 # local/, archive/) is no config, so the root's repository has none of them.

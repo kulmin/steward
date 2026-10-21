@@ -24,9 +24,6 @@ from steward.dispatch import Refused
 from steward.lanes import as_text
 from steward.project import resolve
 
-HELP = "show the current state: lanes, questions, expectations, watchers and pins"
-PIN_HELP = "pin a current priority, shown by `steward now`; prints its id"
-UNPIN_HELP = "remove a pin"
 LIVE = ("starting", "running", "asked")
 
 

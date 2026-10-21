@@ -16,7 +16,6 @@ from steward import scrub
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
 
-HELP = "store content in the project's blob store, or print a stored blob"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PREFIX = "blob:"
 

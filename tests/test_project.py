@@ -79,11 +79,16 @@ def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
     )
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["directory", "link"])
 @pytest.mark.parametrize("argv", [["blob", "cat", "x"], ["doctor"]])
-def test_a_registered_root_a_locale_reads_otherwise_is_refused_in_one_line(tmp_path, argv):
+def test_a_registered_root_a_locale_reads_otherwise_is_refused_in_one_line(tmp_path, argv, linked):
     """A root projects.toml holds as UTF-8 text, found by a clone's remote in the C locale with UTF-8 mode
-    off, which reads a path as ASCII: refused as from every other source (test_init), on stderr or stdout."""
+    off, which reads a path as ASCII: refused as from every other source (test_init), on stderr or stdout.
+    Also when it is a link to an ASCII path, as a root moved away with a link left in its place."""
     make_project(tmp_path / "café", slug="o/app")
+    if linked:
+        (tmp_path / "café").rename(tmp_path / "moved")
+        (tmp_path / "café").symlink_to(tmp_path / "moved")
     worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
     result = steward(*argv, cwd=worktree, env={"LC_ALL": "C", "PYTHONUTF8": "0"})
     refusal = (

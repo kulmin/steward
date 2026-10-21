@@ -21,6 +21,13 @@ def test_help():
     assert result.stdout.startswith("usage: steward")
 
 
+def test_help_with_stdout_closed_exits_0():
+    # Python then has no sys.stdout, so argparse writes the help to stderr.
+    closed = ["sh", "-c", '"$0" --help >&-', CHECKOUT / "bin" / "steward"]
+    result = subprocess.run(closed, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stderr.startswith("usage: steward"), result.stderr
+
+
 @pytest.mark.parametrize("args", [["no-such-command"], []], ids=["unknown", "missing"])
 def test_bad_subcommand_exits_2_with_usage_on_stderr(args):
     result = steward(*args)

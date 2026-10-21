@@ -214,7 +214,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _body(text: str) -> str:
-    return sys.stdin.read() if text == "-" else text
+    # UTF-8 under any locale, as the brief is (`start`), and a byte that is not stays a surrogate escape
+    return sys.stdin.buffer.read().decode(errors="surrogateescape") if text == "-" else text
 
 
 BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}

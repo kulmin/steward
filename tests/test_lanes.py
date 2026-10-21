@@ -137,6 +137,20 @@ def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(l
     assert lab.call(1) is None
 
 
+def test_a_body_on_stdin_is_read_as_utf8_under_any_locale(lab):
+    # The C locale with UTF-8 mode off, where Python reads stdin as ASCII, as the brief is (above).
+    go = lab.tmp / "go"
+    lab.set_behaviour(f"while [ ! -e {go} ]; do sleep 0.05; done\n")
+    lane = lab.started("--kind", "author")
+    send, env = ["lane", "send", lane, "--body", "-"], {"LC_ALL": "C", "PYTHONUTF8": "0"}
+    sent = steward(*send, cwd=lab.root, stdin="Résumé ✓\n".encode(), text=False, env=env)
+    assert sent.returncode == 0, sent.stderr
+    messages = [event["data"]["text"] for event in lab.events(lane) if event["kind"] == "lane.message"]
+    assert messages == ["Résumé ✓\n"]
+    go.touch()
+    lab.wait_kind(lane, "lane.exited")
+
+
 def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_writes(lab, tmp_path):
     # A line break and ESC in the root too, which the one line shows as escapes.
     registry = Path(os.environ["XDG_CONFIG_HOME"], "steward")

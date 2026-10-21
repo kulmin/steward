@@ -30,7 +30,9 @@ class Resolution:
     source: str  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
 
     def __post_init__(self) -> None:
-        utf8(self.root.resolve())  # whatever the source, a registered root that links to such a path too
+        # whatever the source: a registered root as it is spelled, and the path it links to
+        utf8(self.root)
+        utf8(self.root.resolve())
 
 
 def utf8(root: Path) -> Path:

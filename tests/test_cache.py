@@ -8,6 +8,7 @@ import resource
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 from helpers import CHECKOUT, steward
@@ -301,16 +302,27 @@ def test_a_refresh_that_runs_out_of_disk_reports_that_error(project):
     assert (result.returncode, result.stderr) == (1, "steward log: disk I/O error\n")
 
 
-def test_a_lock_sqlite_does_not_wait_for_is_reported_with_the_time_actually_waited(project):
-    # A switch to WAL mode that meets a lock fails at once, without SQLite's busy wait: here a cache another
-    # process created, still in rollback mode, and holds.
+def test_a_switch_to_wal_mode_that_meets_a_lock_waits_for_it_up_to_the_bound(project, monkeypatch):
+    # SQLite gives up on this lock at once, without its busy wait: a cache another process created, still in
+    # rollback mode, and holds, as a concurrent first refresh does (#152). The bound is cut to 1 s at first.
+    monkeypatch.setattr(cache, "WAIT", 1.0)
     cache.path(project).parent.mkdir(parents=True)  # no command has made it yet
-    with contextlib.closing(sqlite3.connect(cache.path(project), isolation_level=None)) as holder:
+    with contextlib.closing(
+        sqlite3.connect(cache.path(project), isolation_level=None, check_same_thread=False)
+    ) as holder:
         holder.execute("BEGIN IMMEDIATE")
         with pytest.raises(cache.Busy) as caught:
             cache.refresh(project)
-    said = re.fullmatch(r"the cache was locked by another process; gave up after (.+) s", str(caught.value))
-    assert said and float(said[1]) < cache.WAIT
+        prefix = "the cache was locked by another process; gave up after "
+        said = re.fullmatch(re.escape(prefix) + r"(.+) s", str(caught.value))
+        assert said and float(said[1]) >= cache.WAIT
+        monkeypatch.undo()  # the bound restored, the lock released within it: the refresh waits, then runs
+        release = threading.Timer(0.1, holder.execute, ("COMMIT",))
+        release.start()
+        try:
+            cache.refresh(project).close()
+        finally:
+            release.join()
 
 
 def test_an_error_without_a_sqlite_code_is_reported_as_it_is(project):

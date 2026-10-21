@@ -56,8 +56,7 @@ PROJECTIONS: dict[str, Callable[[sqlite3.Connection, dict], None]] = {}
 
 
 class Busy(sqlite3.OperationalError):
-    """Another process held a lock on the cache that this one gave up waiting for: past WAIT, or at once where
-    SQLite does not wait (a switch to WAL mode)."""
+    """Another process held a lock on the cache past WAIT, the bound this one waits for it."""
 
 
 def path(root: Path) -> Path:
@@ -89,7 +88,16 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     path(root).parent.mkdir(parents=True, exist_ok=True)
     connection, warnings, started = connect(root), [], time.monotonic()
     try:
-        connection.execute("PRAGMA journal_mode=WAL")
+        # The switch to WAL mode reads the header and then writes it, and SQLite does not wait for a lock met
+        # between the two (another process's first refresh of a new cache), so it is tried again up to WAIT.
+        while True:
+            try:
+                connection.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as error:
+                if not _busy(error) or time.monotonic() - started >= WAIT:
+                    raise
+                time.sleep(0.01)
         # A commit then waits for no disk flush with the write lock held: the cache is disposable, and WAL
         # keeps it whole through a crash, losing at most the last refreshes, which the next one redoes.
         connection.execute("PRAGMA synchronous=NORMAL")
@@ -111,12 +119,16 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
             print(shown(warning), file=sys.stderr)
     except BaseException as error:  # a warning that cannot be printed too
         connection.close()
-        # An error CPython raises itself (a column that is not UTF-8) has no SQLite code.
-        if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+        if _busy(error):
             waited = time.monotonic() - started
             raise Busy(f"the cache was locked by another process; gave up after {waited:.1f} s") from None
         raise
     return connection
+
+
+def _busy(error: BaseException) -> bool:
+    # An error CPython raises itself (a column that is not UTF-8) has no SQLite code.
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
 
 
 def _reset(connection: sqlite3.Connection) -> None:

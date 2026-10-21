@@ -1,11 +1,23 @@
 #!/usr/bin/env python3
 """Launcher: runs the steward package from the checkout this file lives in, also through a symlink."""
 
+import codecs
+import locale
 import os
 import sys
 
 if sys.version_info < (3, 11):  # noqa: UP036 - the guard is for an older python3 on PATH
     sys.exit("steward needs Python 3.11 or later; python3 is {}.{}".format(*sys.version_info[:2]))
+
+# Paths, argv, stdio, files and every child's argv are UTF-8 under any locale (DESIGN §2): under one that is
+# not UTF-8, steward runs again in Python's UTF-8 mode, before it reads an argument or a file. The exec keeps
+# the PID, and so the exit status its caller waits for, every signal sent to it and each one it ignores. -X
+# utf8 is a flag, which no child inherits, and the process it starts holds it, so steward execs at most once.
+if "utf8" not in sys._xoptions and {
+    codecs.lookup(sys.getfilesystemencoding()).name,  # paths, argv and children's argv
+    codecs.lookup(locale.getpreferredencoding(False)).name,  # stdio and a file opened without an encoding
+} != {"utf-8"}:
+    os.execv(sys.executable, [sys.executable, "-X", "utf8", *sys.orig_argv[1:]])
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 

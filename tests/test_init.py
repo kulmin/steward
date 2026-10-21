@@ -137,6 +137,18 @@ def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
     assert registered(os.environ) == []
 
 
+def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_text(tmp_path):
+    # The C locale with UTF-8 mode off, where Python reads a path and writes text as ASCII, as a Latin-1
+    # locale reads them as Latin-1: project.toml (which holds a §) and the registry are UTF-8, and the root
+    # printed and registered is naïve, beside a root already registered as UTF-8 text (#180).
+    project.register(tmp_path / "café", os.environ)
+    root = tmp_path / "naïve"
+    result = steward("init", str(root), env={"LC_ALL": "C", "PYTHONUTF8": "0"})
+    assert result.returncode == 0, result.stderr
+    assert f"registered: {root}\n" in result.stdout, result.stdout
+    assert registered(os.environ) == [tmp_path / "café", root]
+
+
 def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     (tmp_path / ".stfolder").mkdir()
     root = tmp_path / "project"

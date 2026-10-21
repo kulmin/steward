@@ -44,7 +44,7 @@ def host_id(environ: Mapping[str, str]) -> str:
     """This machine's id, generated once into `~/.config/steward/host-id`: the name of its log directory."""
     path = registry_path(environ).with_name("host-id")
     try:
-        text = path.read_text().strip()
+        text = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         text = _create_host_id(path)
     if not HOST_ID.fullmatch(text):
@@ -56,7 +56,7 @@ def _create_host_id(path: Path) -> str:
     name = re.sub(r"[^a-z0-9]+", "-", socket.gethostname().partition(".")[0].lower()).strip("-") or "host"
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.with_name(f".host-id.{secrets.token_hex(8)}")
-    staging.write_text(f"{name}-{secrets.token_hex(4)}\n")
+    staging.write_text(f"{name}-{secrets.token_hex(4)}\n", encoding="utf-8")
     try:
         # A link never replaces an existing file, so of two first runs racing, one id wins for both.
         os.link(staging, path)
@@ -64,7 +64,7 @@ def _create_host_id(path: Path) -> str:
         pass
     finally:
         staging.unlink()
-    return path.read_text().strip()
+    return path.read_text(encoding="utf-8").strip()
 
 
 def ulid(moment_ms: int) -> str:

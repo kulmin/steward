@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from steward import config, dispatch, orca, syncthing, watch
+from steward import config, dispatch, log, orca, syncthing, watch
 from steward.config import ConfigError
 from steward.project import ProjectError, register, registered, registry_path, utf8
 
@@ -30,7 +30,7 @@ def run(args: argparse.Namespace) -> int:
         root = utf8(Path(os.path.expanduser(args.dir or args.project or ".")).resolve())
         return init(root, dict(os.environ))
     except (ConfigError, ProjectError, OSError, dispatch.Refused, orca.OrcaError) as error:
-        print(f"steward init: {error}", file=sys.stderr)
+        print(log.inert(f"steward init: {error}"), file=sys.stderr)
         return 1
 
 
@@ -59,31 +59,31 @@ def _init(root: Path, environ: dict[str, str]) -> int:
             )
         for path in LAYOUT:
             (root / path).mkdir(parents=True, exist_ok=True)
-        with toml.open("x") as file:
+        with toml.open("x", encoding="utf-8") as file:
             file.write(config.skeleton())
-        print(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}")
+        print(log.inert(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}"))
     project = config.load(root)
     _repository(root)
     if register(root, environ):
-        print(f"registered: {root}")
+        print(log.inert(f"registered: {root}"))
     else:
-        print(f"ok: {root} is registered")
+        print(log.inert(f"ok: {root} is registered"))
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)
     if at != root:
         if orca.cli(environ):  # Orca may run here
             why = why if at is None else f"this is the Orca terminal of {at}"
-            print(f"not registered in Orca: {root} ({why}); run `steward init` in an Orca terminal there")
+            said = f"not registered in Orca: {root} ({why}); run `steward init` in an Orca terminal there"
+            print(log.inert(said))
     elif orca.probe(environ) is not None:
         for path in (root, *clones(project)):
             outcome = orca.ensure_repo(environ, root, path, show=True)
-            print(
-                {
-                    "added": f"registered in Orca: {path}",
-                    "shown": f"set to show its lane worktrees in Orca: {path}",
-                }.get(outcome, f"ok: {path} is in Orca")
-            )
+            said = {
+                "added": f"registered in Orca: {path}",
+                "shown": f"set to show its lane worktrees in Orca: {path}",
+            }.get(outcome, f"ok: {path} is in Orca")
+            print(log.inert(said))
     return 0
 
 
@@ -127,7 +127,7 @@ def _repository(root: Path) -> None:
         shutil.rmtree(partial)
     ignore = root / ".gitignore"
     if not ignore.exists():  # a synced root may already have the other machine's
-        ignore.write_text(GITIGNORE)
+        ignore.write_text(GITIGNORE, encoding="utf-8")
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity
@@ -136,4 +136,4 @@ def _repository(root: Path) -> None:
     root_git(root, *pinned, *own, "commit", "--quiet", "-m", COMMIT)
     root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
     partial.rename(root / ".git")
-    print(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}")
+    print(log.inert(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}"))

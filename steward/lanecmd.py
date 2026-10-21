@@ -206,12 +206,13 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
     except (*ERRORS, ValueError) as error:  # it may name what a lane, git, Orca or the owner wrote
-        print(log.shown(f"steward lane {args.action}: {recordable(*dispatch.parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward lane {args.action}: {recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, UsageError) else 1
 
 
 def _body(text: str) -> str:
-    return sys.stdin.read() if text == "-" else text
+    # UTF-8 under any locale, as the brief is (`start`), and a byte that is not stays a surrogate escape
+    return sys.stdin.buffer.read().decode(errors="surrogateescape") if text == "-" else text
 
 
 BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}
@@ -260,7 +261,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
     backend = BACKENDS[chosen](root, environ)
-    spec = sys.stdin.read() if args.spec == "-" else Path(args.spec).read_text()
+    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
+    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
+        errors="surrogateescape"
+    )
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
     rules = dispatch.snippets(project, args.kind)
@@ -514,14 +518,16 @@ def recordable(*parts: str) -> str:
     owner still reads the reason and the remedy the caller wrote. Only when those hold one too, a fixed reason
     that holds nothing of it, and so no caller's remedy. The scrub reads the bytes, since an escape's last
     digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
-    prints it (`log.shown`), since joining its lines can complete a key header."""
+    prints it, since joining its lines (`log.shown`) can complete a key header and a line break's escape
+    (`log.inert`, as `run` prints) the `n` of an npm token."""
 
     def unrecordable(reason: str) -> str | None:
         try:
             raw = os.fsencode(reason)
         except UnicodeEncodeError:
             return "a surrogate that stands for no byte"
-        name = scrub.found(raw) or scrub.found(log.shown(dispatch.escaped(reason)))
+        shown = dispatch.escaped(reason)
+        name = scrub.found(raw) or scrub.found(log.shown(shown)) or scrub.found(log.inert(shown))
         return name and f"a secret-shaped string ({name})"
 
     reason = "".join(parts)
@@ -883,7 +889,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             reason = recordable(*_joined(reasons))
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
-            print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
+            print(log.inert(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
             return 1
         run = _retired(root, lane, environ)
     from steward import expect, inbox, watch  # which import this module

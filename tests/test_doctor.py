@@ -54,6 +54,16 @@ def test_doctor_fails_with_exit_1_when_no_project_resolves(tmp_path):
     assert any(line.startswith("OK    orca.in_terminal  no (no project") for line in lines), lines
 
 
+@pytest.mark.parametrize("locale", ["C.UTF-8", "en_US.UTF-8"])
+def test_a_project_path_that_is_not_utf8_prints_escaped(tmp_path, locale):
+    # Python writes such a byte raw under C.UTF-8 (0x9b, a C1 CSI) and refuses it under en_US.UTF-8.
+    flag = os.fsdecode(os.fsencode(tmp_path) + b"/\xff\x9b31m")
+    result = steward("doctor", "--project", flag, env={"LC_ALL": locale}, text=False)
+    assert b"Traceback" not in result.stderr, result.stderr
+    line = f"FAIL  project           --project names {tmp_path}/\\xff\\x9b31m, which has no project.toml\n"
+    assert line.encode() in result.stdout and b"\x9b" not in result.stdout, result.stdout
+
+
 @pytest.mark.parametrize(
     ("version", "status", "detail"),
     [

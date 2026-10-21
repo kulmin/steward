@@ -38,7 +38,7 @@ def run(args: argparse.Namespace) -> int:
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(f"steward now: {error}", file=sys.stderr)
+        print(log.inert(f"steward now: {error}"), file=sys.stderr)
         return 1
     for title, lines in found.items():
         print(title)
@@ -149,7 +149,7 @@ def run_pin(args: argparse.Namespace) -> int:
             root, "pin.added", actor="root", subject=f"pin:{ident}", data=data, environ=environ, inline=inline
         )
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(f"steward pin: {error}", file=sys.stderr)
+        print(log.inert(f"steward pin: {error}"), file=sys.stderr)
         return 1
     print(ident)
     return 0
@@ -173,7 +173,7 @@ def run_unpin(args: argparse.Namespace) -> int:
         data = {"id": args.id}
         events.append(root, "pin.removed", actor="root", subject=f"pin:{args.id}", data=data, environ=environ)
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(f"steward unpin: {error}", file=sys.stderr)
+        print(log.inert(f"steward unpin: {error}"), file=sys.stderr)
         return 1
     return 0
 

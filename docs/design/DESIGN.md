@@ -718,9 +718,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     included: a Claude lane has no sandbox, and a Codex lane's sandbox writes the repo's whole `refs` and
     `logs`, and its `reftable` in a reftable-format repo (`git_dirs`). The grant is not narrowed to the lane's
     own branch (#158): fetch writes every remote-tracking ref, `stash` and `notes` need the refs root,
-    `pack-refs`, maintenance or `fetch --prune` would remove narrower directories under a running lane, and a
-    planted symlink would turn them into a path outside the repo, while the default Claude lane would stay
-    unsandboxed anyway.
+    `pack-refs`, maintenance or `fetch --prune` outside the sandbox would remove narrower directories under a
+    running lane, and a planted symlink would turn them into a path outside the repo, while the default Claude
+    lane would stay unsandboxed anyway. A Codex lane can create and move refs but cannot delete one in a
+    files-format repo with a `packed-refs` file, as every clone has (#165): `branch -D`, the local half of
+    `push --delete` and `fetch --prune` fail, and each commit prints one harmless `packed-refs.lock` error as
+    it removes the `AUTO_MERGE` pseudo-ref, though the commit succeeds. A ref deletion takes
+    `packed-refs.lock` in the git directory's root, which is not granted, because granting it would also grant
+    `config` and `hooks`, which stay read-only. A lane's work deletes no ref: it commits and pushes its own
+    branch. A reftable-format repo has no such limit, because every ref write stays under `reftable`.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

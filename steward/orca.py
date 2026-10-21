@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import environment
+from steward import environment, lanes
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -97,6 +97,36 @@ def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, str]
     if not path or Path(path).resolve() != at.resolve():
         return False, f"ORCA_* are not for {at}; {names}"
     return True, f"{handle} at {path}"
+
+
+def coordinator(environ: Mapping[str, str]) -> tuple[Path | None, str]:
+    """The project root this process is the coordinator of, and why, or None and why not: the positive
+    evidence steward needs before it registers, creates, changes or removes anything in the owner's Orca,
+    which a lane reaches too (#124). It is the coordinator's Orca terminal at its root as steward defines it
+    elsewhere: `ORCA_WORKTREE_ID` names a project root, a project.toml in a repository of its own (the `.git`
+    of a worktree, a lane's or one Orca made of the root's repository, is a file), `in_terminal` holds there
+    but for its multiplexer clause, and the role rule (`environment.role`) says coordinator: no variable
+    names a lane, and the physical cwd is at or below the root, outside its `local/`. A multiplexer started
+    in the coordinator's terminal stays the coordinator's (#81); a lane's session carries the lane's
+    variables, which the role rule refuses."""
+    path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
+    if not path:
+        return None, "ORCA_WORKTREE_ID is not set"
+    root = Path(os.path.realpath(path))  # never raises on a symlink loop
+    if not ((root / "project.toml").is_file() and (root / ".git").is_dir()):
+        return None, f"ORCA_WORKTREE_ID names {root}, which is no project root"
+    served = {name: value for name, value in environ.items() if name not in MULTIPLEXERS}
+    terminal, why = in_terminal(served, root)  # a multiplexer's session stays its terminal's (#81)
+    if not terminal:
+        return None, why
+    try:
+        cwd = Path.cwd()
+    except FileNotFoundError:
+        return None, "the cwd no longer exists"
+    role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
+    if role != "coordinator":
+        return None, f"the role here is {role} ({reason})"
+    return root, why
 
 
 def cancel() -> None:
@@ -184,12 +214,12 @@ def call(
     """Run one Orca command with `--json` and return its `result`; OrcaError when it failed, Ended when
     `until` (see `_run`) ended it. A command that is not `own`, a lane's own message or mailbox read, is the
     coordinator's and may register, create, change or remove something in the owner's Orca, which a lane
-    reaches too: it runs only with the evidence that this is the coordinator (`environment.coordinator`), and
+    reaches too: it runs only with the evidence that this is the coordinator (`coordinator`), and
     never without it (#124)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if not own:
-        root, why = environment.coordinator(environ)
+        root, why = coordinator(environ)
         if root is None:
             raise OrcaError(f"{verb}: refused: this is no coordinator's Orca terminal at its root ({why})")
     if command is None:

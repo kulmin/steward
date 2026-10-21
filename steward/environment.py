@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import lanes
+from steward.dispatch import worktrees_dir
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 
@@ -32,11 +33,14 @@ def role(
     lane's worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is
     never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`
     and the worktrees compare as real paths, so a symlinked `local/` never moves a cwd out of its lane or
-    `local/`."""
+    `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names by the real path git records."""
     if environ.get("STEWARD_LANE"):
         return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
-    if path.parent.parts[-2:] == ("local", "worktrees") and lanes.NAME.fullmatch(path.name):
+    if lanes.NAME.fullmatch(path.name) and (
+        path.parent.parts[-2:] == ("local", "worktrees")
+        or (root is not None and os.path.realpath(path.parent) == os.path.realpath(worktrees_dir(root)))
+    ):
         return "lane", path.name, f"ORCA_WORKTREE_ID names the lane worktree {path}"
     lane = lanes.at(launches, cwd)
     if lane:
@@ -46,28 +50,6 @@ def role(
     if root is not None and cwd.is_relative_to(root):
         return "coordinator", None, "the cwd is at or below the project root"
     return "unknown", None, "not a lane, and the cwd is outside the project root"
-
-
-def coordinator(environ: Mapping[str, str]) -> tuple[Path | None, str]:
-    """The project root this process is the coordinator of, and why, or None and why not: the positive
-    evidence steward needs before it registers, creates, changes or removes anything in the owner's Orca,
-    which a lane reaches too (#124). Orca sets `$ORCA_WORKTREE_ID` (`<repo id>::<path>`) in each terminal,
-    and everything started there inherits it; it is the evidence when it names a project root (it holds a
-    project.toml) and the (physical) cwd is at or under that root, outside its `local/`, where only lanes run.
-    A lane's terminal names its worktree, and a cleared or emptied environment names nothing."""
-    path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
-    if not path:
-        return None, "ORCA_WORKTREE_ID is not set"
-    root = Path(os.path.realpath(path))  # never raises on a symlink loop
-    try:
-        cwd = Path.cwd()
-    except FileNotFoundError:
-        return None, "the cwd no longer exists"
-    if not (root / "project.toml").is_file():
-        return None, f"ORCA_WORKTREE_ID names {root}, which is no project root"
-    if not cwd.is_relative_to(root) or in_local(cwd, root):
-        return None, f"the cwd {cwd} is not at or below {root} outside its local/"
-    return root, f"ORCA_WORKTREE_ID names {root}, and the cwd is there"
 
 
 def in_local(cwd: Path, root: Path) -> bool:

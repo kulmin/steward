@@ -115,11 +115,13 @@ def test_a_lane_notes_as_itself(project):
         ("src", "root"),
         ("worktree", "lane:lane_01W"),
         ("local", None),
+        ("root, from an Orca lane", "lane:lane_01W"),
     ],
 )
 def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, where, actor):
     # Only a lane is under local/, so a note there in no live lane's worktree is refused, never root's; the
-    # lookup compares real paths, so a symlinked local/ does not lose the lane.
+    # lookup compares real paths, so a symlinked local/ does not lose the lane, nor an Orca lane that cds to
+    # the root, whose ORCA_WORKTREE_ID names its worktree by the real path git records.
     if linked:
         (tmp_path / "elsewhere").mkdir()
         (project / "local").symlink_to(tmp_path / "elsewhere")
@@ -132,8 +134,10 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
         "src": project / "src",
         "worktree": worktree / "src",
         "local": worktree.parent,
+        "root, from an Orca lane": project,
     }[where]
-    noted = steward("note", "who wrote this", "--project", str(project), cwd=cwd)
+    env = {"ORCA_WORKTREE_ID": f"repo::{os.path.realpath(worktree)}"} if "Orca" in where else {}
+    noted = steward("note", "who wrote this", "--project", str(project), cwd=cwd, env=env)
     assert noted.returncode == (0 if actor else 1), noted.stderr
     noters = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
     assert noters == ([actor] if actor else []), noted.stderr

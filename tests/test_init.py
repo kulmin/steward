@@ -241,7 +241,13 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     (root / "project.toml").write_text(repos)
     for name in ("app", "lib"):  # docs is not cloned on this machine
         git("init", "--quiet", str(root / "src" / name), cwd=root)
-    monkeypatch.setenv("ORCA_WORKTREE_ID", f"repo_root::{root}")  # the coordinator's Orca terminal
+    terminal = {
+        "ORCA_TERMINAL_HANDLE": "term_1",
+        "ORCA_PANE_KEY": "pane_1",
+        "ORCA_WORKTREE_ID": f"repo::{root}",
+    }
+    for name, value in terminal.items():  # the coordinator's Orca terminal
+        monkeypatch.setenv(name, value)
     assert steward("init", str(root), cwd=root).returncode == 0  # Orca does not answer
 
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])

@@ -210,7 +210,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
   may cd up out of its worktree. The cwd is physical, and `local/` and each worktree compare as real paths,
-  so a symlinked `local/` never moves a cwd out of its lane or out of `local/`. The lookup reads the launch
+  so a symlinked `local/` never moves a cwd out of its lane or out of `local/`, nor a lane out of the
+  worktree `ORCA_WORKTREE_ID` names: git records a worktree, and Orca names it, by its real path. The lookup reads the launch
   records alone: a lane may write the log and the cache, so an event or cache row of its own never makes the
   root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Of the
   inherited `ORCA_*` variables (a 2026-10-14 test found that Codex workers inherit them), only
@@ -228,9 +229,14 @@ belongs to a host, not a project. Everything that changes over time is an event 
   the coordinator. `init`, which names its own root, runs outside it too, but never in a lane.
   **Orca changes need positive evidence of the coordinator (#124).** A lane reaches the owner's Orca, whose
   CLI cannot undo a `repo add`, so `orca.call` runs an Orca command, other than a lane's own messages and
-  mailbox reads, only with that evidence: `ORCA_WORKTREE_ID`, which Orca sets in each terminal, names a
-  project root (it holds a `project.toml`), and the physical cwd is at or below that root, outside its
-  `local/`. Without it, the command refuses before the CLI runs and names why. The absence of a lane signal
+  mailbox reads, only with that evidence: the coordinator's Orca terminal at its root, as steward defines it
+  elsewhere. `ORCA_WORKTREE_ID`, which Orca sets in each terminal, names a project root: it holds a
+  `project.toml` in a repository of its own, so neither a lane worktree nor a worktree Orca made of the
+  root's repository, whose `.git` is a file, counts. The Orca-terminal test above holds there, but for its
+  multiplexer clause: a tmux started in the coordinator's terminal stays the coordinator's (#81), and a plain
+  lane's session carries `$STEWARD_LANE`. And the role rule says coordinator, so no variable names a lane
+  and the physical cwd is at or below that root, outside its `local/`. Without it, the command refuses
+  before the CLI runs and names why. The absence of a lane signal
   is never the evidence, so a lane that clears its variables (`env -u`), empties its environment (`env -i`)
   or runs from a scratch cwd changes nothing in Orca. `init` reads the same evidence before it calls Orca at
   all: it registers only the root the terminal is at, and for any other root it sets up the root and says in

@@ -309,6 +309,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   follows the lanes, not the setting or the terminal: it reads Orca while a lane this host started on Orca is
   not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
   takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
+  It also reads a Run whose lanes all retired while it is *kept* (`local/monitors/inbox.kept`): a Run is kept
+  exactly while it holds a message a pull read and did not log. A pull marks it on each batch Orca hands it,
+  before it logs any of it, and clears it once it logged every message in that batch, before its
+  acknowledgement: Orca replays a batch until it is acknowledged, so a batch left unlogged comes back to the
+  next pull. Nothing else (an Orca error, a refusal, a wait `until` ended before Orca answered) changes the
+  mark. So a message read while the retire of the Run's last live lane holds that lane's lock, or by a pull
+  cut off before it logged its batch, is logged once the retire ends; a pull cut off after it logged its batch
+  (in its acknowledgement, or in the wait after it) leaves the Run unkept; a Run whose pulls read nothing is
+  never kept, and only a terminal Orca gave the Run to can keep it. A settled lane's late report is logged as
+  its event; the lane keeps its status and its first outcome, and the late report's outcome and summary are
+  its outcome when it settled without one (#140).
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
   those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,
@@ -614,7 +625,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   still in its setup or Orca's rescan has no worker that could have sent anything, so it holds no batch. A
   message of a lane whose lock is still held after the watcher's wait (60 s, a retire waiting for Orca's
   removal) holds the watcher's batch too, rather than refuse; a drain's pull refuses, naming the lane, as any
-  command does (#127). Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  command does (#127). A watcher holds a batch quietly; a drain says on stderr what it held (#140). Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
   message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
   inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
   intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the
@@ -729,7 +740,8 @@ and never repeats an unchanged state:
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
-  per Run, until a pull Orca answered leaves it out, when it cannot pull the Run of live Orca lanes (above).
+  per Run, until a pull Orca answered leaves it out, when it cannot pull a Run of live Orca lanes or a kept
+  Run (above).
   An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca
   the watcher first pulls the coordinator's mailbox into the log (above), so both backends deliver the same
   lines. A delivery

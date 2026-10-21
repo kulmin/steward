@@ -13,6 +13,7 @@ from pathlib import Path
 
 from steward import dispatch, environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
+from steward.inbox import kept
 from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
@@ -80,7 +81,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     else:
         chosen, reason = environment.backend(config.backend if config else "auto", (in_terminal, terminal))
     coordinator = config is not None and role == "coordinator"
-    runs = lanes.orca_runs(launches) if coordinator else {}
+    runs = lanes.orca_runs(launches, kept(root)) if coordinator else {}
     uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
     cli = orca.cli(environ)
@@ -161,8 +162,9 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
 
 
 def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, str]:
-    """What the inbox pull reads: of the Runs live Orca lanes recorded (`lanes.orca_runs`), the one this
-    terminal coordinates (`run-current`), as Orca gives a Run only to its coordinator's terminal."""
+    """What the inbox pull reads: of the Runs live Orca lanes recorded and those it keeps
+    (`lanes.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to its
+    coordinator's terminal."""
     if not runs:
         return "OK", "plain (no live Orca lane, and a plain lane's reports are events already)"
     if not reachable:

@@ -16,7 +16,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, git, orca_lab
 
-from steward import blobs, cli, dispatch, doctor, inbox, lanes, orca, scrub, watch
+from steward import blobs, cache, cli, dispatch, doctor, inbox, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
 from steward.project import registry_path
 
@@ -214,8 +214,14 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     raw("orchestration", "send", *elsewhere)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
+    says = (
+        "steward inbox drain: Orca's Run run_test: its batch stays unread there until a pull logs it, as a "
+        "message of dispatch ctx_x waits for a lane's start to record that dispatch (drain again)\n"
+    )
     with lanes.locked(lab.root, lane):
-        held = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+        drained = steward("inbox", "drain", cwd=lab.root)
+        assert (drained.returncode, drained.stderr) == (0, says)  # a command says what it held
+        held = drained.stdout.splitlines()
         assert re.fullmatch(r"DELIVERY d_\w+ 1 status", held[0])
         assert re.fullmatch(r"  - status msg_\w+: elsewhere", held[1]) and "secret-shaped" in held[2]
         assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
@@ -839,7 +845,8 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     # A retire holds the lane's lock while Orca removes the tree, here longer than a command waits for that
     # lock: a watcher that refused would wake the coordinator with nothing to act on. The lanes tick skips
     # the lane, and the inbox watcher holds the batch with the lane's message, both silent; a drain, run by
-    # the coordinator, says why it delivered nothing; a later tick finds the lane retired (#127).
+    # the coordinator, says why it delivered nothing; a later tick finds the lane retired (#127). The retire
+    # ends the Run's last live lane, and the next pull still reads it: the message is logged once (#140).
     monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "4")
     monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
     lab.set_behaviour("exec sleep 60")
@@ -867,6 +874,198 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
         assert retire.communicate(timeout=30) == (f"retired {lane}\n", "")
     watch._tick_lanes(lab.root, dict(os.environ))
     assert capsys.readouterr() == ("", "") and lab.status(lane) == "retired"
+    assert cli.main(["inbox", "drain"]) == 0
+    delivery, entry = capsys.readouterr().out.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", delivery) and entry == f"  {lane} escalation: late"
+    assert lab.kinds(lane).count("lane.escalation") == 1 and all(
+        entry["read"] for entry in mailbox(lab, "run:run_test")
+    )
+
+
+def test_a_pull_cut_off_before_its_ack_keeps_the_run_its_last_lane_retired_from_and_logs_nothing_twice(
+    lab, monkeypatch
+):
+    # The watcher logged the lane's message and was killed before it acknowledged the batch, and the lane's
+    # retire then ended the Run's last live lane: the next pull still reads the Run and acknowledges the
+    # replayed batch, logging none of it a second time (#140).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    log = OrcaBackend._log
+
+    def killed(self, message, interval):
+        log(self, message, interval)
+        raise KeyboardInterrupt  # as a kill, before the batch is acknowledged
+
+    monkeypatch.setattr(OrcaBackend, "_log", killed)
+    with pytest.raises(KeyboardInterrupt):
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    monkeypatch.setattr(OrcaBackend, "_log", log)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    delivery, entry = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 escalation", delivery) and entry == f"  {lane} escalation: late"
+    assert lab.kinds(lane).count("lane.escalation") == 1
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def inbox_line(lab, env=None):
+    checks = {
+        check["name"]: check
+        for check in doctor.diagnose(None, {**os.environ, **(env or {})}, lab.root)["checks"]
+    }
+    return checks["inbox"]["status"], checks["inbox"]["detail"]
+
+
+PLAIN = ("OK", "plain (no live Orca lane, and a plain lane's reports are events already)")
+OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the Run's coordinator
+
+
+@pytest.mark.parametrize("pull", ["unanswered", "ended", "fenced"])
+def test_a_batch_the_watcher_holds_keeps_its_run_until_a_watcher_pull_logs_it(lab, monkeypatch, pull):
+    # The watcher holds the batch with a lane's message while the lane's lock is held, and the lane's retire
+    # then ends the Run's last live lane. A pull Orca hands no batch (it does not answer, its wait `until`
+    # ends first, or it refuses a terminal that does not coordinate the Run) leaves the Run kept, and doctor
+    # names it; the watcher's next pull logs the message once, and then neither a pull nor doctor reads the
+    # Run (#140).
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    with lanes.locked(lab.root, lane):
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert "lane.escalation" not in lab.kinds(lane)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    if pull == "unanswered":
+
+        def unanswered(*args, **kwargs):
+            raise orca.Unanswered("no answer in time")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(orca, "check", unanswered)
+            inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    elif pull == "ended":
+
+        def ended(*args, **kwargs):
+            raise orca.Ended
+
+        with monkeypatch.context() as patched:
+            patched.setattr(orca, "_run", ended)
+            inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    else:
+        assert "consumer_fenced" in steward("inbox", "drain", cwd=lab.root, env=OTHER).stderr
+    pulled = f"orca (Run run_test, of {lane}); this terminal coordinates it, so its pulls read it"
+    assert inbox_line(lab) == ("OK", pulled)
+    inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == PLAIN
+
+
+def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_watcher_pull_logs_it(
+    lab, monkeypatch
+):
+    # One watcher pull logs and acknowledges a batch with a lane's heartbeat; meanwhile the lane's retire
+    # takes its lock and the lane sends again, so the pull holds its second batch. The retire then ends the
+    # Run's last live lane, and the watcher's next pull still reads the Run: the message is logged once
+    # (#140).
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "heartbeat", "--subject", "alive", *ids)
+    check, retiring = orca.check, contextlib.ExitStack()
+    locked = False
+
+    def second(environ, **kwargs):
+        nonlocal locked
+        if kwargs["ack"] and not locked:  # the retire takes the lane's lock, and the lane writes again
+            locked = True
+            retiring.enter_context(lanes.locked(lab.root, lane))
+            raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+        return check(environ, **kwargs)
+
+    with retiring, monkeypatch.context() as patched:
+        patched.setattr(orca, "check", second)
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert "lane.heartbeat" in lab.kinds(lane) and "lane.escalation" not in lab.kinds(lane)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == PLAIN
+
+
+def test_a_watcher_killed_in_its_wait_keeps_no_run_once_its_lanes_retired(lab, monkeypatch):
+    # Orca handed the watcher's pull nothing before a kill ended its wait, so once the Run's last live lane
+    # retired no pull reads the Run and doctor names none (#140).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+
+    def killed(*args, **kwargs):
+        raise KeyboardInterrupt  # as a kill, while Orca has handed the pull nothing
+
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "check", killed)
+        with pytest.raises(KeyboardInterrupt):
+            inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert inbox_line(lab) == PLAIN
+
+
+@pytest.mark.parametrize("cut", [None, "killed", "unanswered"])
+def test_a_pull_that_logged_its_batch_keeps_no_run_however_it_ends_after(lab, monkeypatch, cut):
+    # A pull logs a lane's message and then acknowledges its batch: Orca answers, or the pull is cut off
+    # after Orca applied the ack (the watcher killed in its wait, a drain's ack unanswered). Either way, once
+    # the lane retired no pull reads the Run, from this terminal or another one the coordinator moved to,
+    # and doctor names none (#140).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    check = orca.check
+
+    def cut_off(environ, **kwargs):
+        if not kwargs["ack"]:
+            return check(environ, **kwargs)
+        check(environ, **(kwargs | {"wait": 0.0, "until": None}))  # Orca applies the ack; its answer is lost
+        raise KeyboardInterrupt if cut == "killed" else orca.Unanswered("no answer in time")
+
+    if cut == "killed":  # the first pull returns on the batch it logged; the next acknowledges it as it waits
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    watcher = {"actor": "monitor:inbox", "interval": 0.1} if cut == "killed" else {"actor": "root"}
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "check", cut_off if cut else check)
+        with pytest.raises(KeyboardInterrupt) if cut == "killed" else contextlib.nullcontext():
+            inbox.deliver(lab.root, dict(os.environ), **watcher)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert inbox_line(lab) == inbox_line(lab, OTHER) == PLAIN
+    drained = steward("inbox", "drain", cwd=lab.root, env=OTHER)
+    assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_a_report_logged_once_its_lane_retired_is_the_lanes_outcome(lab):
+    # A lane retired without reporting done, and a pull logs its worker_done only then, as its event: the lane
+    # stays retired, and its outcome and report are that late one's, as its events say (#140).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    late = {"outcome": "succeeded", "body": "late", "message": "msg_late"}
+    assert OrcaBackend(lab.root, dict(os.environ))._record(lane, "lane.done", late, lanes.actor(lane))
+    shown = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]
+    assert (shown["status"], shown["outcome"], shown["summary"]) == ("retired", "succeeded", "late")
+
+
+@pytest.mark.parametrize("text", ["", "5"], ids=["empty", "number"])
+def test_a_kept_file_steward_cannot_read_keeps_no_run(lab, text):
+    # A crash between its staging write and its rename can leave it empty: a drain and doctor read it as
+    # keeping no Run, as they read any other file under `local/` they cannot (#140).
+    cache.monitors_dir(lab.root).mkdir(parents=True, exist_ok=True)
+    (cache.monitors_dir(lab.root) / inbox.KEPT).write_text(text)
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert (drained.returncode, drained.stderr) == (0, "") and inbox_line(lab) == PLAIN
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
@@ -931,7 +1130,9 @@ def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbo
     send = ["orchestration", "send", "--type", "status", "--subject", "aside", "--dispatch-id", "ctx_other"]
     subprocess.run(["orca-ide", *send, "--task-id", "task_other", "--json"], check=True, capture_output=True)
     with lanes.locked(lab.root, "lane_in_setup"):  # as its start holds it
-        OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False)  # bound by the refused start
+        OrcaBackend(lab.root, os.environ).inbox(
+            "run_test", 0, lambda: False, lambda read: None
+        )  # bound by the refused start
     (logged,) = [event["data"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged["subject"] == "aside"
 
@@ -957,7 +1158,7 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
     monkeypatch.setattr(lanes, "held", start_ended_first)
     ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
-    OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False)
+    OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False, lambda read: None)
     assert ended and "inbox.message" not in [event["kind"] for event in lab.events()]
     assert data_of(lab, lane, "lane.escalation")["body"] == "early"
 

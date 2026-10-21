@@ -59,7 +59,7 @@ def sections(
     overdue = connection.execute(
         "SELECT * FROM expectations WHERE state = 'overdue' ORDER BY due_at, id"
     ).fetchall()
-    monitors = connection.execute("SELECT * FROM monitors ORDER BY name").fetchall()
+    monitors = {row["name"]: row for row in connection.execute("SELECT * FROM monitors")}
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
     live, exited, settled, stopped, questions = [], [], [], [], []
     for row in rows:
@@ -87,6 +87,12 @@ def sections(
         for lane, record in lanes.records(root).items()
         if lane not in started and not record.get("retired")
     ]
+    watchers = []
+    for name in watch.names():  # every one, as doctor names them: one that never ran here has no file (#174)
+        row = monitors.get(name)
+        beat, pid = (log.local(row["last_beat"], zone), row["pid"]) if row else ("-", "-")
+        state = "running" if watch.running(root, name) else "stopped"
+        watchers.append(f"{name}  {state}  last beat {beat}  pid {pid}")
     found = {
         "Live lanes": live,
         "Exited before done": exited,
@@ -98,11 +104,7 @@ def sections(
             f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"
             for row in overdue
         ],
-        "Watchers": [
-            f"{row['name']}  {'running' if watch.running(root, row['name']) else 'stopped'}"
-            f"  last beat {log.local(row['last_beat'], zone)}  pid {row['pid']}"
-            for row in monitors
-        ],
+        "Watchers": watchers,
         "Pins": [f"{row['id']}  {row['text']}" for row in pins],
     }
     # A lane writes text shown here (its phase, its exit) and may write its own log.

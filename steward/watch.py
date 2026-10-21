@@ -47,13 +47,17 @@ class Watcher:
 WATCHERS: dict[str, Watcher] = {}  # `inbox` and `expectations` register theirs; `lanes` is below
 
 
-def configure(parser: argparse.ArgumentParser) -> None:
+def names() -> list[str]:
+    """Every watcher's name, sorted: the ones `steward watch`, doctor, `now` and the viewer all name."""
     from steward import expect, inbox  # noqa: F401 - which register their watchers, and import this module
 
+    return sorted(WATCHERS)
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    every = names()
     parser.add_argument(
-        "watcher",
-        choices=sorted(WATCHERS),
-        help="; ".join(f"{name}: {watcher.help}" for name, watcher in sorted(WATCHERS.items())),
+        "watcher", choices=every, help="; ".join(f"{name}: {WATCHERS[name].help}" for name in every)
     )
     parser.add_argument(
         "--interval",
@@ -106,15 +110,14 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
         os.close(descriptor)
 
 
-def running(root: Path, name: str) -> bool:
-    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs: the one test of a
-    live watcher, as the kernel releases the lock however the watcher ends, a kill -9 too, where no event
-    can record the end (#174). The probe only reads, so `now` and `doctor` write nothing, even in a lane
-    that may not write here; it holds the lock for an instant, so a starting watcher retries it for PROBED
-    seconds before it refuses."""
+def held(path: Path) -> bool:
+    """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
+    process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
+    write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
+    before it refuses."""
     try:
-        descriptor = os.open(_lock(root, name), os.O_RDONLY)
-    except FileNotFoundError:  # no watcher of that name ever ran here
+        descriptor = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:  # nothing ever took it
         return False
     try:
         fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -123,6 +126,12 @@ def running(root: Path, name: str) -> bool:
         return True
     finally:
         os.close(descriptor)
+
+
+def running(root: Path, name: str) -> bool:
+    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs: the one test of a
+    live watcher, as no event can record an end a kill -9 makes (#174)."""
+    return held(_lock(root, name))
 
 
 def _lock(root: Path, name: str) -> Path:

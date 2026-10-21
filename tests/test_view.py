@@ -160,6 +160,9 @@ def version(viewer, page):
 
 def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(project, serve):
     viewer = serve()
+    # A watcher that never ran here has no file; the page names it stopped all the same, as doctor does.
+    stopped = [(name, "stopped") for name in ("expectations", "inbox", "lanes")]
+    assert re.findall(r"<tr><td>(\w+)</td><td>(\w+)</td>", fetch(viewer, "/monitors")[2]) == stopped
     pages = ("/", "/monitors", "/log")
     before = {page: version(viewer, page) for page in pages}
     for page in pages:  # what a page compares the next poll with

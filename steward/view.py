@@ -119,8 +119,8 @@ def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
     offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
     if page not in WATCHER_PAGES:
         return str(offsets)
-    rows = connection.execute("SELECT * FROM monitors ORDER BY name")
-    watchers = json.dumps([(*row, watch.running(root, row["name"])) for row in rows])
+    rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
+    watchers = json.dumps([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
     return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
 
 
@@ -296,19 +296,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _monitors(self, connection: sqlite3.Connection) -> Html:
         local = self.server.local
+        known = {row["name"]: dict(row) for row in connection.execute("SELECT * FROM monitors")}
         watchers = _table(
             ("Watcher", "State", "Host", "Pid", "Started", "Last beat", "Last event"),
             (
                 (
-                    row["name"],
-                    "running" if watch.running(self.server.root, row["name"]) else "stopped",
-                    row["host"],
-                    row["pid"],
-                    local(row["started_at"]),
-                    local(row["last_beat"]),
-                    row["last_event"] or "-",
+                    name,
+                    "running" if watch.running(self.server.root, name) else "stopped",
+                    row.get("host") or "-",
+                    row.get("pid") or "-",
+                    local(row.get("started_at")),
+                    local(row.get("last_beat")),
+                    row.get("last_event") or "-",
                 )
-                for row in connection.execute("SELECT * FROM monitors ORDER BY name")
+                # Every one, as doctor names them: one that never ran here has no file (#174).
+                for name in watch.names()
+                for row in [known.get(name, {})]
             ),
         )
         expectations = _table(

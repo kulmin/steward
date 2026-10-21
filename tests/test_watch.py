@@ -242,7 +242,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     def watchers():
         report = json.loads(steward("doctor", "--json", cwd=project).stdout)
         (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
-        return line, re.findall(r"^  inbox  \w+", steward("now", cwd=project).stdout, re.M)
+        return line, re.findall(r"^  (\w+)  (\w+)  last beat", steward("now", cwd=project).stdout, re.M)
 
     first = watching("inbox", project, {"XDG_CONFIG_HOME": str(tmp_path / "otherhost")})
     assert first.line() == "START inbox -"
@@ -250,7 +250,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
         "not running: expectations, inbox, lanes; arm each as a Monitor (`steward watch <name>`)",
-        ["  inbox  stopped"],
+        [("expectations", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],  # two never ran here
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
 
@@ -258,7 +258,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     assert then.line() == "START inbox -"
     assert watchers() == (
         "not running: expectations, lanes; arm each as a Monitor (`steward watch <name>`)",
-        ["  inbox  running"],
+        [("expectations", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
     )
     then.stop()
     ended = ["monitor.started", "monitor.stopped"] if number == signal.SIGTERM else ["monitor.started"]
@@ -570,6 +570,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the owner's zone, UTC+8
         "Watchers\n"
         f"  expectations  stopped  last beat 2026-10-16 20:00:00  pid {watcher.process.pid}\n"
+        "  inbox  stopped  last beat -  pid -\n"  # never ran here
+        "  lanes  stopped  last beat -  pid -\n"
         "Pins\n"
         f"  {pin}  ship S6 first\n"
     )

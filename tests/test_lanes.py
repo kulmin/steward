@@ -2229,6 +2229,47 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         assert tree.parent.is_dir() and not tree.exists()
 
 
+@pytest.mark.parametrize(
+    "place",
+    ["local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir", "owner:local", "owner:src/app"],
+)
+def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):
+    # `git status` may write the stopped lane's index and its checkout the tree and HEAD, through a link a
+    # lane made on the way to either, into another repository (#183): the resume refuses before any git,
+    # naming the link, and what it leads to is untouched, byte for byte. An owner's link there at the lane's
+    # start is trusted, as a retire trusts it, and the resume takes the lane over.
+    if "owner" in place:
+        linked, owners = lab.root / place.partition(":")[2], lab.tmp / "owners"
+        (owners / linked.name).mkdir(parents=True)
+        with contextlib.suppress(FileNotFoundError):  # local/, made at the first start
+            linked.rename(owners / linked.name)
+        linked.symlink_to(owners / linked.name)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    resume = ("--kind", "author", "--pr", "7", "--resume", paused)
+    if "owner" in place:
+        lab.started(*resume)
+        assert lab.status(paused) == "stopped" and lanes.owned(lab.root, paused).get("resumed_by")
+        return
+    launch = lanes.owned(lab.root, paused)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
+    at, other = named.get(place, lab.root / place), lab.tmp / "other"
+    copied = lab.source / ".git" if place in (".git/worktrees", "gitdir") else at
+    shutil.copytree(copied, other, symlinks=True)
+    shutil.rmtree(at)
+    at.symlink_to(other / at.relative_to(copied))
+    led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, lab.source / ".git")]
+    files = (path for base in led for path in base.rglob("*") if path.is_file())
+    held = {path: path.read_bytes() for path in files if path.is_relative_to(other)}
+    kept = lab.start(*resume)
+    link = f"{at} is a link, which the resume's git would follow"
+    assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert {path: path.read_bytes() for path in held} == held
+    assert lab.status(paused) == "stopped" and not lanes.owned(lab.root, paused).get("resumed_by")
+
+
 MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it

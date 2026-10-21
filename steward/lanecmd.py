@@ -474,6 +474,9 @@ def _hand_over(
         try:
             if kept:
                 raise Refusal(*kept)
+            # Before any git of the resume's, `git status` writing the index and checkout the tree (#183)
+            if cause := _followed(launch, "the resume's git"):
+                raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, "; clear that, then resume it")
             gitdir, branch, source = Path(launch["gitdir"]), launch["branch"], root / "src" / repo.name
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
             if any(dispatch.lane_git(source, gitdir, worktree, *each) for each in CHANGES):
@@ -602,17 +605,18 @@ def _removal(paths: list[Path]) -> str:
     )
 
 
-def _followed(launch: dict) -> tuple[str, ...] | None:
-    """Why git's, Orca's and steward's removal of the lane's tree would follow a link out of the repository
-    and the tree (#176), as a refusal's parts, or None: a link at the tree or its git directory, or at a
-    directory above either, looked for from / down, one component at a time, so none is read through, or the
-    tree's recorded path leading elsewhere than at its start, through a link of the owner's there then. Only
-    what a lane could change since its start is checked: its real paths then (`_resolved`), so an owner's link
-    on their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. Never raises."""
+def _followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
+    """Why git's, Orca's and steward's removal of the lane's tree, or the git `by` names, would follow a link
+    out of the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its
+    git directory, or at a directory above either, looked for from / down, one component at a time, so none
+    is read through, or the tree's recorded path leading elsewhere than at its start, through a link of the
+    owner's there then. Only what a lane could change since its start is checked: its real paths then
+    (`_resolved`), so an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory,
+    is trusted. Never raises."""
     paths = _resolved(launch)
     above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
     if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
-        return (f"{link} is a link, which its removal would follow",)
+        return (f"{link} is a link, which {by} would follow",)
     if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
         return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
     return None

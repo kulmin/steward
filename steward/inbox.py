@@ -45,7 +45,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         description="Acknowledge each --ack delivery (one you processed), then print every delivery still "
         "pending, each entry under its `DELIVERY <id> <count> <types>` line. Acknowledge only what you "
         "processed: a delivery that arrived since the last drain stays pending and is printed again. "
-        "--drop a kept Run first, once no terminal that can pull it is left.",
+        "--drop a kept Run first, once the terminal that coordinates it is closed.",
     )
     drain.add_argument(
         "--ack",
@@ -59,7 +59,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="<run>",
-        help="stop pulling a kept Orca Run this terminal cannot pull, losing what it may hold; may repeat",
+        help="stop pulling a kept Orca Run, losing what it may hold: only once the terminal that coordinates "
+        "it is closed, as a drain there logs it (refused in that terminal alone); may repeat",
     )
 
 
@@ -207,15 +208,17 @@ def keep(root: Path, run: str, mark: bool) -> None:
 def remedy(run: str) -> str:
     """What the owner can do about a kept Run no live lane records, which this process cannot pull."""
     return (
-        f"; it may hold a message no pull logged: a drain in the terminal that coordinates it logs that, or, "
-        f"once no such terminal is left, `steward inbox drain --drop {run}` stops pulling it"
+        f"; it may hold a message no pull logged: a drain in the terminal that coordinates it, while no "
+        f"inbox watcher runs here, logs that and stops pulling it once it is empty; once that terminal is "
+        f"closed, `steward inbox drain --drop {run}` stops pulling it, losing what it may hold"
     )
 
 
 def _drop(root: Path, environ: Mapping[str, str], run: str) -> None:
     """Unkeep `run` on the owner's word, unless this terminal coordinates it, and so can pull what it holds:
-    Orca must say which Run this terminal coordinates. A live lane's Run is pulled kept or not, and its last
-    retire keeps it again."""
+    Orca must say which Run this terminal coordinates. Whether the terminal that coordinates it is still open
+    nobody can tell here, so that is the owner's to know (`remedy`). A live lane's Run is pulled kept or not,
+    and its last retire keeps it again."""
     if run not in kept(root):
         raise Refused(f"no kept Run {run}")
     try:

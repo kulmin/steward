@@ -9,7 +9,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import doctor, environment, lanes
+from steward import doctor, environment, inbox, lanes
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
@@ -167,18 +167,18 @@ CANNOT = f"and this process cannot pull it: this terminal coordinates {FIXTURE_R
             "FAIL",
             f"orca (Runs {FIXTURE_RUN}); Orca does not answer, so every pull fails",
         ),
-        (["run_other"], "answers", "FAIL", f"orca; lane_01O report to Run run_other, {CANNOT}"),
+        (["run_other"], "answers", "FAIL", f"orca; Run run_other: lane_01O report there, {CANNOT}"),
         (
             ["run_older", FIXTURE_RUN],
             "answers",
             "FAIL",
-            f"orca (Run {FIXTURE_RUN}, of lane_01P); lane_01O report to Run run_older, {CANNOT}",
+            f"orca (Run {FIXTURE_RUN}, of lane_01P); Run run_older: lane_01O report there, {CANNOT}",
         ),
         (
             [FIXTURE_RUN, "run_newer"],
             "answers",
             "FAIL",
-            f"orca (Run {FIXTURE_RUN}, of lane_01O); lane_01P report to Run run_newer, {CANNOT}",
+            f"orca (Run {FIXTURE_RUN}, of lane_01O); Run run_newer: lane_01P report there, {CANNOT}",
         ),
     ],
     ids=["its-coordinator", "orca-does-not-answer", "another-runs-terminal", "an-older-run", "a-newer-run"],
@@ -202,6 +202,27 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     assert checks["backend"]["detail"].endswith("`lane start` does not need Orca, the inbox does")
     assert checks["orca.reachable"]["status"] == ("OK" if fake == "answers" else "FAIL")
     assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == (status, detail)
+
+
+@pytest.mark.parametrize(
+    ("live", "named"), [(False, "kept with no live lane"), (True, "of lane_live")], ids=["kept", "live"]
+)
+def test_doctors_inbox_line_names_only_the_live_lanes_of_a_run_however_many_it_had(
+    project, fake_bin, live, named
+):
+    # A coordinator's Run kept once its last lane retired named every lane it ever had, some 300 on one line
+    # (#149): the line names the Run's live lanes, or says it is kept with none.
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
+    for n in range(300):
+        record = {"backend": "orca", "kind": "author", "run": FIXTURE_RUN, "retired": True}
+        lanes.write_record(project, f"lane_{n:03}", record)
+    if live:
+        lanes.write_record(project, "lane_live", {"backend": "orca", "kind": "author", "run": FIXTURE_RUN})
+    inbox.keep(project, FIXTURE_RUN, True)
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+    checks = {check["name"]: check for check in report["checks"]}
+    pulled = f"orca (Run {FIXTURE_RUN}, {named}); this terminal coordinates it, so its pulls read it"
+    assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == ("OK", pulled)
 
 
 @pytest.mark.parametrize(

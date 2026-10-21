@@ -967,7 +967,7 @@ def test_a_batch_the_watcher_holds_keeps_its_run_until_a_watcher_pull_logs_it(la
             inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     else:
         assert "consumer_fenced" in steward("inbox", "drain", cwd=lab.root, env=OTHER).stderr
-    pulled = f"orca (Run run_test, of {lane}); this terminal coordinates it, so its pulls read it"
+    pulled = "orca (Run run_test, kept with no live lane); this terminal coordinates it, so its pulls read it"
     assert inbox_line(lab) == ("OK", pulled)
     inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == ("OK", pulled)
@@ -1139,11 +1139,11 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
         for name, value in OTHER.items():
             moved.setenv(name, value)
         raw("orchestration", "run-create", "--objective", "moved")
-    remedy = inbox.remedy("run_test")
+    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold"
     drained = steward("inbox", "drain", cwd=lab.root, env=OTHER)
-    assert drained.returncode == 0 and drained.stderr.endswith(f"{remedy}\n")
+    assert drained.returncode == 0 and drained.stderr.endswith(f"{remedy}\n") and lane not in drained.stderr
     status, detail = inbox_line(lab, OTHER)
-    assert status == "FAIL" and detail.endswith(remedy)
+    assert status == "FAIL" and detail.endswith(remedy) and lane not in detail  # no retired lane (#149)
     here = steward("inbox", "drain", "--drop", "run_test", cwd=lab.root)
     assert (here.returncode, here.stderr) == (
         1,

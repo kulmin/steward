@@ -505,11 +505,13 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
     does. Where it folds case and normalization, a loose file or directory of another case (a
     refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to every git that reads or writes
     it, while git's packed lookup and its listings go by the bytes. Asked of the filesystem itself, so a store
-    that folds nothing never refuses. The refusal's remedy packs every ref, then removes what is left at each
-    twin: a reflog, a symbolic ref or a directory, which no pack holds. It removes a twin by the path the
-    start reads, which opens the twin there, where that path is steward's own text; a twin that only a name
-    steward did not write opens, a name a refusal may withhold, it names in words, since a command runs only
-    as printed."""
+    that folds nothing never refuses. The refusal's remedy is words, never a command: a link a lane plants on
+    a path under the common directory, before the refusal or after it, would redirect a printed deletion, and
+    git's pack-refs follows one too. They say to check that no directory under refs/ or logs/ is a link, to
+    pack every ref, then to delete what is left at each twin: a reflog, a symbolic ref or a directory, which
+    no pack holds. They name a twin by the path the start reads, which opens the twin there, where that path
+    is steward's own text; a twin that only a name steward did not write opens, a name a refusal may
+    withhold, they describe."""
     common = common_dir(source)
     opened = {}  # each path, as its parts, that opens another's file or directory: what it reads, and that
     for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
@@ -533,18 +535,18 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
             removed.add(read)
         else:
             named = True
-    command = f"git -C {quoted(source)} pack-refs --all"
-    if removed:
-        command += " && rm -rf " + " ".join(map(quoted, sorted(removed)))
+    left = [", ".join(map(quoted, sorted(removed)))] if removed else []
+    if named:
+        left.append(
+            f"in {quoted(common)}, each twin the pack leaves: the path under refs/ or logs/ that differs "
+            "only in case or normalization from the start of a ref's path the start reads, or of its reflog's"
+        )
     raise Refusal(
         *said,
-        f"another ref's, on this filesystem, which folds case; `{command}` packs each ref by its bytes",
-        " and removes what no pack holds" if removed else "",
-        f"; then delete, in {quoted(common)}, each twin it leaves: the path under refs/ or logs/ that "
-        "differs only in case or normalization from the start of a ref's path the start reads, or of its "
-        "reflog's"
-        if named
-        else "",
+        "another ref's, on this filesystem, which folds case; check that no directory under ",
+        f"{quoted(common / 'refs')} or {quoted(common / 'logs')} is a link, then pack every ref of ",
+        f"{quoted(source)} by its bytes (git pack-refs --all) and delete what is left that no pack holds: ",
+        ", and ".join(left),
     )
 
 

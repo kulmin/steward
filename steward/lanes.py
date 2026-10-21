@@ -444,11 +444,11 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
             ),
         )
         return
-    row = connection.execute("SELECT status FROM lanes WHERE id = ?", (lane,)).fetchone()
+    row = connection.execute("SELECT status, outcome FROM lanes WHERE id = ?", (lane,)).fetchone()
     if row is None:
         return
-    if kind == "lane.done" and row["status"] in TERMINAL:
-        return  # a settled lane keeps its first outcome
+    if kind == "lane.done" and row["outcome"] is not None:
+        return  # a lane keeps its first outcome, as `fold` does, even one it reported once it settled
     if kind == "lane.exited":  # asked or exited by the lane's open ask: its events up to this one decide
         before = connection.execute(
             "SELECT * FROM events WHERE subject = ? AND (hlc, host, id) <= (?, ?, ?) ORDER BY hlc, host, id",

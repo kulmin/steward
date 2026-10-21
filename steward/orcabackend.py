@@ -270,7 +270,9 @@ class OrcaBackend(DispatchBackend):
         does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
         drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` on the
         first batch Orca hands it, before it logs any of it, and `keep(False)` once it logged every message
-        it read, so a pull that holds a batch, or is cut off in between, leaves the Run kept (`inbox.kept`).
+        it read, so a pull that holds a batch, or is cut off in between, leaves the Run kept (`inbox.kept`);
+        and `keep(False)` whenever Orca answers it with no batch, as then the Run holds none a pull read and
+        left, which clears a mark a pull cut off after Orca applied its ack left behind.
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
@@ -286,12 +288,16 @@ class OrcaBackend(DispatchBackend):
         while True:
             wait = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
-            delivery, messages = orca.check(
-                self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
-            )
-            if delivery is None:
+            try:
+                delivery, messages = orca.check(
+                    self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
+                )
+            except orca.Ended:  # no answer, so only an ack sent after logging all it read clears the mark
                 if ack:
                     keep(False)
+                return None
+            if delivery is None:  # Orca replays a batch until it is acknowledged: none is left unlogged
+                keep(False)
                 return None
             if not ack:
                 keep(True)

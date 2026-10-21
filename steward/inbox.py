@@ -167,11 +167,12 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
 
 def kept(root: Path) -> set[str]:
     """The Runs that hold a message a pull read and did not log: a Run is kept from the first batch Orca
-    hands a pull of it until a pull of it logs every message it read (`OrcaBackend.inbox`), and nothing else
-    (an Orca error, a refusal, a pull that read nothing) changes that. Each is pulled, whether a live lane
-    recorded it or not, so a message read while the retire of its Run's last live lane holds that lane's lock
-    is logged once the retire ends (#140). Only a terminal Orca gave the Run to marks it, so a Run is kept
-    for another terminal only when it read a message there and moved on before it logged it."""
+    hands a pull of it until a pull of it logs every message it read, or Orca answers a pull of it with no
+    batch (`OrcaBackend.inbox`), and nothing else (an Orca error, a refusal, no answer) changes that. Each is
+    pulled, whether a live lane recorded it or not, so a message read while the retire of its Run's last live
+    lane holds that lane's lock is logged once the retire ends (#140). Only a terminal Orca gave the Run to
+    marks it, so a Run is kept for another terminal only when it read a message there and moved on before it
+    logged it."""
     try:
         runs = json.loads((cache.monitors_dir(root) / KEPT).read_text())
     except (OSError, ValueError, RecursionError):  # none yet, cut off before its rename, or unreachable

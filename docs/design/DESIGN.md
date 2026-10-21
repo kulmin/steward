@@ -311,12 +311,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
   It also reads a Run whose lanes all retired while it is *kept* (`local/monitors/inbox.kept`): a Run is kept
   exactly while it holds a message a pull read and did not log. A pull marks it on the first batch Orca hands
-  it, before it logs any of it, and only a pull of it that logs every message it read clears it; nothing else
-  (an Orca error, a refusal, a pull that read nothing) changes the mark. So a message read while the retire
-  of the Run's last live lane holds that lane's lock, or by a pull cut off before its acknowledgement, is
-  logged once the retire ends; a Run whose pulls read nothing is never kept, and only a terminal Orca gave
-  the Run to can keep it. A settled lane's late report is logged as its event, which keeps its first outcome
-  (#140).
+  it, before it logs any of it, and clears it once it logged every message it read, or whenever Orca answers
+  it with no batch: Orca replays a batch until it is acknowledged, and steward acknowledges only a batch it
+  logged, so then the Run holds nothing a pull read and left. Nothing else (an Orca error, a refusal, a wait
+  `until` ended before Orca answered) changes the mark. So a message read while the retire of the Run's last
+  live lane holds that lane's lock, or by a pull cut off before its acknowledgement, is logged once the retire
+  ends; a pull cut off after Orca applied its acknowledgement leaves the Run kept only until the next pull
+  Orca answers; a Run whose pulls read nothing is never kept, and only a terminal Orca gave the Run to can
+  keep it. A settled lane's late report is logged as its event; the lane keeps its status and its first
+  outcome, and the late report's outcome and summary are its outcome when it settled without one (#140).
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
   those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,

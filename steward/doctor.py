@@ -13,7 +13,7 @@ from pathlib import Path
 
 from steward import dispatch, environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
-from steward.inbox import kept, remedy
+from steward.inbox import cannot_pull, kept
 from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
@@ -128,7 +128,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} ({reason}); {then}")
     inbox = None
     if coordinator:  # the coordinator's pull
-        status, detail = _inbox(runs, lanes.orca_runs(launches), environ, reachable)
+        status, detail = _inbox(runs, environ, reachable)
         check("inbox", status, detail)
         inbox = {"chosen": "orca" if runs else "plain", "reason": detail}
 
@@ -161,12 +161,11 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
     return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
-def _inbox(
-    runs: dict[str, list[str]], live: dict[str, list[str]], environ: dict[str, str], reachable: bool
-) -> tuple[str, str]:
-    """What the inbox pull reads: of the Runs live Orca lanes recorded (`live`) and those it keeps
+def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, str]:
+    """What the inbox pull reads: of the Runs live Orca lanes recorded and those it keeps
     (`lanes.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to its
-    coordinator's terminal; for a kept Run it cannot read, what the owner can do (`remedy`)."""
+    coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live lanes
+    only, so the line stays one readable line however many lanes it had (#149)."""
     if not runs:
         return "OK", "plain (no live Orca lane, and a plain lane's reports are events already)"
     if not reachable:
@@ -176,13 +175,11 @@ def _inbox(
         why = f"this terminal coordinates {current or 'no Run'}"
     except orca.OrcaError as error:
         current, why = None, str(error)
-    pulled = f"orca (Run {current}, of {', '.join(runs[current])})" if current in runs else "orca"
-    problems = [
-        f"{', '.join(names)} report to Run {run}, and this process cannot pull it: {why}"
-        + ("" if run in live else remedy(run))
-        for run, names in runs.items()
-        if run != current
-    ]
+    pulled = "orca"
+    if current in runs:
+        names = runs[current]
+        pulled += f" (Run {current}, {'of ' + ', '.join(names) if names else 'kept with no live lane'})"
+    problems = [f"Run {run}: {cannot_pull(run, names, why)}" for run, names in runs.items() if run != current]
     if problems:
         return "FAIL", f"{pulled}; {'; '.join(problems)}"
     return "OK", f"{pulled}; this terminal coordinates it, so its pulls read it"

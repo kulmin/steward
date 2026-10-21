@@ -64,7 +64,14 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
         return []
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
-    return [Path(entry["root"]) for entry in data.get("projects", [])]
+    try:
+        roots = [Path(entry["root"]) for entry in data.get("projects", [])]
+    except (KeyError, TypeError):
+        roots = None
+    # a NUL, which TOML can escape, makes every path call raise ValueError
+    if roots is None or any("\0" in str(root) for root in roots):
+        raise ProjectError(f"{path}: not a list of [[projects]] tables, each with a root path")
+    return roots
 
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:

@@ -723,7 +723,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     lane would stay unsandboxed anyway. A Codex lane can create and update refs but cannot delete one in a
     files-format repo (#165): a ref deletion takes `packed-refs.lock` in the git directory's root, which is not
     granted, because granting it would also grant `config` and `hooks`, which stay read-only. So any git
-    operation that has to delete a ref or a pseudo-ref fails or leaves it behind: for example, a rebase or
+    operation that has to delete a ref fails or leaves it behind: for example, a rebase or
     cherry-pick, with or without conflicts, leaves `CHERRY_PICK_HEAD`, and `branch -m` fails. #167 tracks
     making these work. A reftable-format repo has no such limit, because every ref write stays under
     `reftable`.

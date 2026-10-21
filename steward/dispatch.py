@@ -62,6 +62,15 @@ OFF = (
 # git reads there but its config and `info`, of which only `info/exclude` is linked, so ignored files stay
 # ignored. Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
+# What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
+# format and extensions, which say how to read its objects and refs, and the settings that change only how a
+# tree's files compare with its index, which git writes at clone for the filesystem or the owner sets, so
+# steward's git sees a lane's tree as the lane's own git does. None names a program, a path, a URL or a file
+# to include. As `git config --get-regexp` matches them: lowercase.
+COPIED = (
+    r"^(core\.(repositoryformatversion|filemode|symlinks|ignorecase|precomposeunicode|autocrlf|eol|checkstat"
+    r"|trustctime)|extensions\..+)$"
+)
 REMOTE_WAIT = 60  # seconds a query of a remote may take (`git`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 
@@ -253,25 +262,25 @@ def common_dir(source: Path) -> Path:
 
 def own_common(source: Path) -> Path:
     """Steward's own git common directory for the repository of the checkout `source` (`<root>/src/<name>`):
-    `<root>/local/git/<name>`, outside every lane's sandbox, made once. Its config is steward's, the
-    repository's format version and extensions copied by value (not `worktreeConfig`, which reads a
-    `config.worktree` a lane may write); all else git reads there links to the shared one (`LINKED`). So a
-    git run against it reads no config a lane may write, no file such config includes (`includeIf` too) and
-    no `info/attributes`: only the owner's global and system config, whose LFS filter, credential helper and
-    ssh still apply (#132)."""
+    `<root>/local/git/<name>`, outside every lane's sandbox, made once. Its config is steward's, what the
+    repository's says of how to read it copied by value (`COPIED`, not `worktreeConfig`, which reads a
+    `config.worktree` a lane may write), a key set without a value as true; all else git reads there links
+    to the shared one (`LINKED`). So a git run against it reads no other config a lane may write, no file
+    such config includes (`includeIf` too) and no `info/attributes`: only the owner's global and system
+    config, whose LFS filter, credential helper and ssh still apply (#132)."""
     own = source.parent.parent / "local" / "git" / source.name
     if own.is_dir():
         return own
     common = common_dir(source)
-    expression = r"^(core\.repositoryformatversion|extensions\..+)$"
-    found = git("config", "--file", str(common / "config"), "-z", "--get-regexp", expression, cwd=Path("/"))
+    found = git("config", "--file", str(common / "config"), "-z", "--get-regexp", COPIED, cwd=Path("/"))
     partial = None
     try:
         own.parent.mkdir(parents=True, exist_ok=True)
         partial = Path(tempfile.mkdtemp(prefix=f".{source.name}.", dir=own.parent))  # whole, or never `own`
-        for key, _, value in (entry.partition("\n") for entry in found.split("\0") if entry):
+        config = str(partial / "config")
+        for key, valued, value in (entry.partition("\n") for entry in found.split("\0") if entry):
             if key != "extensions.worktreeconfig":
-                git("config", "--file", str(partial / "config"), key, value, cwd=Path("/"))
+                git("config", "--file", config, key, value if valued else "true", cwd=Path("/"))
         (partial / "info").mkdir()
         (common / "logs").mkdir(exist_ok=True)  # which git makes only once it needs it, never through a link
         for name in LINKED.split():
@@ -503,11 +512,23 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
 def add_worktree(source: Path, path: Path, target: Target) -> None:
     """The lane's checkout: `git worktree add` at `path`, and its checkout, against steward's own common
     directory (`source_git`), so the only filter that runs is one the owner's config defines, as git-lfs,
-    which then fetches what it needs from origin's URL (`Target.url`)."""
+    which then fetches what it needs from origin (`Target.url`) and no other host, whatever a `.lfsconfig`
+    the checkout holds names: its endpoint is `lfs.url`, which as config outranks that file and every other
+    key that picks one (`remote.lfsdefault`, `remote.<name>.lfsurl`). It is the endpoint git-lfs takes from
+    the URL git fetches origin from, once the owner's config rewrote it: by http, its `/info/lfs`; by ssh
+    or as a local repository, that URL. Origin is named a remote too (`remote.origin.url`): git-lfs's
+    transfer from a local repository takes only a remote's endpoint."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     (own_common(source) / "worktrees").readlink().mkdir(exist_ok=True)  # git deletes it once no tree is left
-    origin = ("-c", f"remote.origin.url={target.url}")
+    fetched = git("ls-remote", "--get-url", target.url, cwd=Path("/"))
+    if re.match(r"https?://", fetched):
+        endpoint = f"{fetched}/info/lfs"
+    elif "://" in fetched or re.match(r"[^/]+:", fetched):  # ssh or file, whose path names the repository
+        endpoint = fetched
+    else:  # a local path, as git reads it in the source
+        endpoint = Path(source, fetched).as_uri()
+    origin = ("-c", f"remote.origin.url={target.url}", "-c", f"lfs.url={endpoint}")
     source_git(source, *origin, "worktree", "add", "--quiet", *options, str(path), start)
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in

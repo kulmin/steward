@@ -6,6 +6,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -2272,6 +2273,71 @@ def test_an_lfs_repo_starts_with_its_content_and_no_filtered_file_counts_as_work
     result = steward("lane", "retire", lane, cwd=lab.root)
     assert result.returncode == 0, result.stderr
     assert not worktree.exists()
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
+@pytest.mark.parametrize("start", ["a fix round's", "a gate's", "a resume's"])
+def test_a_start_fetches_lfs_content_from_origin_whatever_host_a_committed_lfsconfig_names(lab, start):
+    # A commit's `.lfsconfig` names the LFS host of the trees that check it out, and a lane may commit one:
+    # steward's own checkout of that commit, as the owner, still fetches the content from origin, and asks
+    # no host that file names, by `lfs.url` or by a remote it picks (#132). That host refuses every
+    # connection, so asking it fails the checkout.
+    git("lfs", "install", "--skip-repo", cwd=lab.tmp)
+    with socket.socket() as host:  # bound, never listening
+        host.bind(("127.0.0.1", 0))
+        named = f"http://127.0.0.1:{host.getsockname()[1]}/lfs"
+        keys = {"lfs.url": named, "remote.lfsdefault": "named", "remote.named.lfsurl": named}
+        lfsconfig = " && ".join(f"git config -f .lfsconfig {key} {value}" for key, value in keys.items())
+        # Content only origin has, then the `.lfsconfig`: git-lfs reads one in its own tree too.
+        commit = (
+            "git lfs track '*.bin' && head -c 1000 /dev/urandom > big.bin && git add -A && "
+            f"git commit -qm lfs && git lfs push origin feature && {lfsconfig} && git add .lfsconfig && "
+            "git commit -qm lfsconfig"
+        )
+        if start == "a resume's":  # its stopped lane committed it
+            lab.set_behaviour(f"{commit}\nsteward lane done --outcome succeeded --body paused")
+            paused = lab.started("--kind", "author", "--pr", "7")
+            lab.wait_kind(paused, "lane.exited")
+            tree = Path(worktree_of(lab, paused))
+            content = (tree / "big.bin").read_bytes()
+            # Older than its index, so no status cleans it into the store again, which then has to fetch it.
+            os.utime(tree / "big.bin", ns=(1, 1))
+            git("update-index", "--refresh", cwd=tree)
+            shutil.rmtree(lab.source / ".git" / "lfs" / "objects")
+            lab.set_behaviour("exec sleep 60")
+            lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+        else:
+            subprocess.run(commit, shell=True, cwd=lab.seed, check=True, capture_output=True)
+            # Without git-lfs's pre-push hook, which asks the host the `.lfsconfig` names.
+            no_hook = ("-c", "core.hooksPath=/dev/null")
+            git(*no_hook, "push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+            content, head = (lab.seed / "big.bin").read_bytes(), git("rev-parse", "HEAD", cwd=lab.seed)
+            gate = ("--kind", "gate", "--head", head) if start == "a gate's" else ("--kind", "author")
+            lane = lab.started(*gate, "--pr", "7")
+        assert Path(worktree_of(lab, lane), "big.bin").read_bytes() == content
+
+
+@pytest.mark.parametrize(
+    "key, value, change",
+    [("core.filemode", "false", "chmod +x README"), ("core.ignorecase", "true", "echo app > readme")],
+    ids=["a mode git does not trust", "a name of another case"],
+)
+def test_stewards_git_sees_a_lanes_tree_as_the_lanes_own_git_does(lab, key, value, change):
+    # The repository's config says how its trees' files compare with their index (git writes such settings
+    # at clone, for the filesystem): what the lane's own git shows as no change is none to steward's either,
+    # so a gate's check that setup left its checkout, a resume and a retire never refuse over it.
+    git("config", key, value, cwd=lab.source)
+    lab.configure(setup=change)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    assert git("status", "--porcelain", cwd=worktree_of(lab, paused)) == ""
+    lab.started("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.origin))
+    lab.wait_kind(paused, "lane.exited")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    lab.wait_kind(lane, "lane.exited")
+    for each in (paused, lane):
+        result = steward("lane", "retire", each, cwd=lab.root)
+        assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(

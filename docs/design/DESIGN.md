@@ -505,9 +505,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   git steward runs on a lane's repository, a git common directory of steward's own
   (`<project>/local/git/<repo>`, `dispatch.own_common`), never what the worktree's `.git` pointer or its
   `commondir` name, which a lane may flip at any moment. That directory's config is steward's (the repo's
-  format and extensions, copied by value) and the rest links to the repo's refs, objects, reflogs, shallow
-  file and worktrees, so that git reads no repo config, `config.worktree`, included file or `info/attributes`
-  a lane may write, only the owner's global and system config (#132); it never checks a submodule's content,
+  format and extensions, and the settings that change only how a tree's files compare with its index, as
+  `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest links to the
+  repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no other repo config,
+  `config.worktree`, included file or `info/attributes` a lane may write, only the owner's global and system
+  config (#132), and its checkout's git-lfs asks origin, whatever a committed `.lfsconfig` names; it never
+  checks a submodule's content,
   whose git reads the config and hooks a lane wrote in the submodule's git directory, and finds submodules
   only as the index's paths and directory listings, never parsing a byte a lane wrote into a git option,
   config or environment variable, so `lane retire` and `lane start --resume` refuse a tree that holds any; and

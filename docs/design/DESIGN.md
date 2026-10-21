@@ -850,8 +850,8 @@ merged. **So the database is never synced.**
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI
   call and watcher tick, in a write transaction that waits on neither the disk (`synchronous=NORMAL`: the
   cache is disposable) nor a reader of its warnings. A command or tick that finds it locked waits up to 30 s,
-  and past that says in one line that the cache was locked and how long it waited, which is no time at all
-  where SQLite does not wait (a switch to WAL mode that meets a lock). It is rebuilt from scratch when the
+  and past that says in one line that the cache was locked and how long it waited; a switch to WAL mode, which
+  SQLite does not wait for, is tried again until then. It is rebuilt from scratch when the
   schema version changes, when a file shrank or vanished, or when `steward cache rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
   JSONL; phase 1 measured 100,000 events (about 100 days) at under 4 s. The viewer and every query read the cache.
 - **Three kinds of data, treated differently:**

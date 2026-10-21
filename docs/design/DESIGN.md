@@ -456,9 +456,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   took before any agent ran there (`removing` on the launch record, which a removal that leaves the link whole
   clears); one a removal left whole is checked again, launched or not, so work its owner added since is kept,
   and one whose link went any other way, or was never on record, is refused, as git cannot check it.
-  A tree a lane made a link on the way to (the tree, its git directory, or the `worktrees` directory that
-  holds that), which git's, Orca's and steward's removal would each follow out of the repository and the
-  tree, into another repository too, stays, all of it, and the refusal names the link (#176).
+  A tree a lane made a link on the way to (any directory from the root down to the tree or to its git
+  directory, `local`, `local/worktrees`, `src`, the repository, its `.git` and that one's `worktrees`, or the
+  tree or its git directory itself), which git's, Orca's and steward's removal would each follow out of the
+  repository and the tree, into another repository too, stays, all of it, and the refusal names the link
+  (#176). Steward looks for one a component at a time from the root down, before it reads anything through
+  one, a lock git keeps there too.
   Each refusal names every tree
   left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or
   gone (or never recorded: the owner makes what is left deletable, then retires the lane).
@@ -483,10 +486,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   owner's own, to commit and push that work or keep what they need and discard it, then retire the lane, as the
   refusal says; for one with submodules, to inspect them and keep what they need. To discard it, every refusal
   of a tree says, in words and no command, how to remove the tree's directory and its git directory, whichever
-  of them is still there: check that neither directory that holds them (`local/worktrees`, and the
-  `worktrees` directory of the repository's git directory) is a link, then make each one's directories
-  writable and delete it with all it holds, a link there alone, never what it points to, naming only the
-  launch record's paths, so the next retire finds no tree to check. A command would follow a link a lane
+  of them is still there: check that none of the directories on their way from the root, the same ones
+  steward's removal checks, is a link, then make each one's directories readable, writable and searchable
+  (owner `rwx`; a directory left mode 000 needs all three before it can be deleted) and delete it with all it
+  holds, a link there alone, never what it points to, naming only the launch record's paths, so the next
+  retire finds no tree to check. A command would follow a link a lane
   made on its way, as `rm -rf` does at any directory above the path it is given (#176). Removing
   the directory alone would leave the git directory, which that retire checks. Before those words, the
   refusal names what it deletes that a retire refuses to, as the launch record's git directory reads it
@@ -494,7 +498,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   changes, read as the index stages them and, with the directory there, as they differ from the index or are
   new, never through a submodule's git, and the commits no remote has, with HEAD; what git cannot read, it
   says it could not check, with what git said. Where only `<gitdir>/modules` holds submodules, the refusal's
-  step is the same words for it alone, the git directory and the `worktrees` directory above it the ones to
+  step is the same words for it alone, the directories from the root down to the git directory the ones to
   check, then a retire or resume of the lane, whose own checks and backend remove the tree; a held
   gitlink path, and an index steward cannot list, whatever refused, no step short of the tree's removal clears:
   the refusal names the cause, says so and gives that removal. Whatever refuses, the refusal names what

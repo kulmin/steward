@@ -1656,12 +1656,13 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
 def removed_as_told(text: str) -> bool:
     """A person's removal of a lane's tree as the refusal `text` words it, naming each path and holding no
     command (#176): refused, deleting nothing, when a directory the words say to check is a link; else each
-    path deleted with all it holds, its own directories made writable first, a link deleted alone. Whether it
-    deleted."""
+    path deleted with all it holds, its own directories made readable, writable and searchable first, a link
+    deleted alone. Whether it deleted."""
     assert not re.search(r"\brm\b", text), text
     told = re.search(
-        "check that none of (.+?) is a link, then make the directories in (.+?) writable and delete each "
-        "with all it holds, a link alone, never what it points to",
+        "check that none of (.+?) is a link, then make the directories in (.+?) readable, writable and "
+        r"searchable by you \(u\+rwx\) and delete each with all it holds, a link alone, never what it "
+        "points to",
         text,
     )
     assert told, text
@@ -2119,31 +2120,45 @@ def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_dir
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
-def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_git_directory(lab):
-    # A lane may make the `worktrees` directory that holds its git directory a link into another repository,
-    # which every removal of its tree would follow, git's, Orca's, steward's and a person's (#176). The
-    # refusal's words say to check for one, so a person who follows them deletes nothing, and once the tree is
-    # clean, the retire refuses, naming the link, until the owner clears it. Nothing outside the repository
-    # and the tree is touched.
-    lab.set_behaviour("echo edit > notes.txt\nsteward lane done --outcome succeeded --body done")
+@pytest.mark.parametrize("place", ["local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"])
+def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):
+    # A lane may make a directory on the way from the root to its tree or its git directory, or either of
+    # those, a link into another repository, which every removal of its tree would follow, git's, Orca's,
+    # steward's and a person's (#176). Steward looks for one from the root down before it reads through one,
+    # so the retire refuses, naming the link, though git keeps the tree locked there, until the owner clears
+    # it; and a person who follows the refusal's words deletes nothing there, a link at the tree or its git
+    # directory deleted alone. What the link leads to is untouched, byte for byte.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
     launch = lanes.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    shared, other = gitdir.parent, lab.tmp / "other.git"
-    shutil.copytree(shared.parent, other, symlinks=True)  # its refs and objects, so git reads the tree there
-    shutil.rmtree(shared)
-    shared.symlink_to(other / "worktrees")
-    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
+    at, other = named.get(place, lab.root / place), lab.tmp / "other"
+    # A git directory with its repository's refs and objects, so git reads the tree there
+    copied = lab.source / ".git" if place in (".git/worktrees", "gitdir") else at
+    shutil.copytree(copied, other, symlinks=True)
+    shutil.rmtree(at)
+    at.symlink_to(other / at.relative_to(copied))
+    (gitdir / "locked").write_text("")
+
+    def held() -> dict[Path, bytes]:  # what the links lead to of the tree and the repository
+        led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, lab.source / ".git")]
+        files = (path for base in led for path in base.rglob("*") if path.is_file())
+        return {path: path.read_bytes() for path in files if path.is_relative_to(other)}
+
+    before = held()
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    link = f"{at} is a link, which its removal would follow"
+    assert kept.returncode == 1 and link in kept.stderr, kept.stderr
+    assert held() == before
+    (worktree / "notes.txt").write_text("edit\n")
+    before = held()
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "holds work" in kept.stderr, kept.stderr
-    assert not removed_as_told(kept.stderr)
-    (worktree / "notes.txt").unlink()
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    link = f"{shared} is a link, which its removal would follow"
-    assert kept.returncode == 1 and link in kept.stderr, kept.stderr
-    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
-    assert (worktree / ".git").is_file() and lab.status(lane) == "stopped"
+    assert removed_as_told(kept.stderr) == (place in ("tree", "gitdir"))
+    assert {path: path.read_bytes() for path in before} == before
+    assert lab.status(lane) == "stopped"
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'

@@ -240,6 +240,25 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
+def test_text_from_orca_no_event_can_hold_is_logged_withheld_and_its_batch_acknowledged(lab):
+    # Orca's JSON may hold a lone surrogate: one that stands for a byte is logged escaped, one that stands for
+    # none withheld, so the pull acknowledges the batch rather than refuse it on every pull (#110).
+    raw("orchestration", "run-create", "--objective", "steward")
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    launch = {"backend": "orca", "run": "run_test"}
+    (lanes.state_dir(lab.root) / "lane_x.launch.json").write_text(json.dumps(launch))
+    sent = ["--to", "run:run_test", "--type", "status", "--subject", "s"]
+    for body in ("r\udce9sum", "unpaired"):
+        raw("orchestration", "send", *sent, "--body", body)
+    state = lab.orca / "state.json"
+    state.write_text(state.read_text().replace("unpaired", "\\ud800"))
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    logged = [event["data"]["body"] for event in lab.events() if event["kind"] == "inbox.message"]
+    assert logged[0] == "r\\xe9sum" and "withheld" in logged[1] and "surrogate" in logged[1], logged
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
 def mailbox(lab, handle):
     return [
         entry

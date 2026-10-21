@@ -506,7 +506,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   own text, which holds no byte a lane wrote, gets a fixed reason that holds none of it, and says to remove the
   tree and its git directory. The scrub reads the bytes before they are escaped, as an escape's last digit
   would hide a secret right after it, and the text as a terminal prints it, its lines joined, which can
-  complete a key header. The backend sets `launched` on the launch record, under the lane's lock, just before
+  complete a key header. The same rule holds every refusal `lane start` records, before its launch record
+  and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
+  or `inbox` prints, whatever it names. The backend sets `launched` on the launch record, under the lane's lock, just before
   anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and clears it
   only on its own refusal that confirms nothing started. While it is set, a refused start keeps the worktree
   and names it, for `lane retire` and its checks; with
@@ -685,7 +687,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
   per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
   cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
-  holds a secret-shaped string is logged with the refusal in its place, so it can never stall the inbox. The sender holds the lane lock from its
+  holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
+  that rule withholds it, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before

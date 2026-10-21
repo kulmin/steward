@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
-from steward.dispatch import Refused
+from steward.dispatch import Refused, Written, parts
 from steward.orcabackend import OrcaBackend
 from steward.project import resolve
 
@@ -86,6 +86,7 @@ def run(args: argparse.Namespace) -> int:
         # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
         unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
+            why = lanecmd.recordable(Written(why))  # which may hold what Orca said
             print(log.shown(f"steward inbox {args.action}: Orca's Run {orca_run}: {why}"), file=sys.stderr)
         connection = cache.refresh(root)
         try:
@@ -93,7 +94,7 @@ def run(args: argparse.Namespace) -> int:
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(f"steward inbox {args.action}: {error}", file=sys.stderr)
+        print(log.shown(f"steward inbox {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     for data, entries in pending:
         if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
@@ -172,7 +173,11 @@ def _pull(
             marks = functools.partial(keep, root, mine)
             held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
-        print(log.shown(f"steward: the Orca inbox: {error}"), file=sys.stderr, flush=True)
+        print(
+            log.shown(f"steward: the Orca inbox: {lanecmd.recordable(*parts(error))}"),
+            file=sys.stderr,
+            flush=True,
+        )
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))

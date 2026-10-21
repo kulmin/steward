@@ -475,10 +475,11 @@ class OrcaBackend(DispatchBackend):
         if asked.answer is None or asked.answer_id is None:
             return None
         data = {"ask": ask, "text": asked.answer, "message": asked.answer_id}
+        data = _scrubbed(data)  # printed as recorded
         # Recorded unless `lane reply` did (it holds the lock until its event is written): a reply sent with
         # `orca-ide` directly still settles the ask in the log.
         self._record(lane, "lane.reply", data, lanes.actor(lane))
-        return {"id": asked.answer_id, "kind": "lane.reply", "data": data, "text": asked.answer}
+        return {"id": asked.answer_id, "kind": "lane.reply", "data": data, "text": data["text"]}
 
     def check(self, lane: str) -> list[dict]:
         """The lane's mailbox batch; a reply already printed (by `lane ask`) is acked but not shown again.
@@ -491,9 +492,10 @@ class OrcaBackend(DispatchBackend):
             kind = "lane.reply" if message.thread in state.asks else "lane.message"
             if kind == "lane.reply":
                 data["ask"] = message.thread
+            data = _scrubbed(data)  # printed as recorded
             self._record(lane, kind, data, lanes.actor(lane))  # unless the coordinator's command did
             if message.id not in state.read:
-                unread.append({"id": message.id, "kind": kind, "data": data, "text": message.body})
+                unread.append({"id": message.id, "kind": kind, "data": data, "text": data["text"]})
         return unread
 
     def mark_read(self, lane: str, ids: list[str], via: str) -> None:
@@ -504,13 +506,13 @@ class OrcaBackend(DispatchBackend):
 
 
 def _scrubbed(data: dict) -> dict:
-    """A read message's data with any text the scrubber refuses replaced by the refusal, so a message that
-    holds a secret is still logged, and its batch acknowledged, without the secret."""
+    """A read message's data with each text as `lanecmd.recordable` records it, so a message that holds a
+    secret, or text no event can hold, is still logged, and its batch acknowledged, without it."""
+    from steward.lanecmd import recordable  # which imports this module
+
     clean = {}
     for key, value in data.items():
-        try:
-            scrub.check("\n".join(events.strings(value)))  # of any type: a payload's value may be anything
-        except scrub.SecretError as error:
-            value = str(error) if isinstance(value, str) else [str(error)]
-        clean[key] = value
+        text = "\n".join(events.strings(value))  # of any type: a payload's value may be anything
+        shown = recordable(Written(text))
+        clean[key] = value if shown == text else shown if isinstance(value, str) else [shown]
     return clean

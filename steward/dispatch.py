@@ -77,12 +77,13 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 
 
 class Refused(Exception):
-    """`lane start` (or another lane command) refuses; the message says why."""
+    """`lane start` (or another lane command) refuses; the message says why, a name in it as its bytes
+    (surrogate escapes), which `lanecmd.recordable` scrubs before it escapes them to print or record."""
 
 
 class Written(str):
     """Text in a refusal that steward did not write: what git, Orca or any other command said, and what was
-    read from a lane's tree or git directory. The one part of a refusal `lanecmd._recordable` withholds."""
+    read from a lane's tree or git directory. The one part of a refusal `lanecmd.recordable` withholds."""
 
 
 class Refusal(Refused):
@@ -419,7 +420,7 @@ def pr_branch(source: Path, url: str, pr: int) -> str:
         if tip == sha and ref.startswith("refs/heads/")
     ]
     if len(heads) != 1:
-        where = f"the tips of {', '.join(map(escaped, heads))}" if heads else "the tip of no branch"
+        where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
         raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
     (name,) = heads
     return name
@@ -437,7 +438,7 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     path = None
     for line in source_git(source, "worktree", "list", "--porcelain", errors="surrogateescape").split("\n"):
         if line.startswith("worktree "):
-            path = escaped(line.removeprefix("worktree ")) if path is not None else escaped(str(source))
+            path = line.removeprefix("worktree ") if path is not None else str(source)
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
             raise Refused(f"branch {name} is checked out in the worktree {path}")
@@ -503,7 +504,7 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
     remedy = f"git -C {quoted(source)} pack-refs --all && rm -rf {twins}"
     said += f", another ref's, on this filesystem, which folds case; `{remedy}` packs each ref by its bytes"
     said += " and removes what no pack holds"
-    raise Refused(escaped(said))
+    raise Refused(said)
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:

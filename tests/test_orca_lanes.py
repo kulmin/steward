@@ -1355,17 +1355,26 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
 ):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS" if start == "failed" else "FAKE_ORCA_START_MALFORMED", "1")
-    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")
-    assert "Orca kept its agent terminal" in lab.start("--kind", "investigate").stderr
+    key = "AIza" + "b" * 35
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", key if "key" in start else "retained")
+    started = lab.start("--kind", "investigate").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
+    if "key" in start:  # Orca's text withheld, steward's reason and remedy kept
+        worktree = data_of(lab, lane, "lane.started")["worktree"]
+        assert started == (
+            f"steward lane start: {lane}: steward withheld what it did not write, which holds a "
+            "secret-shaped string (Google API key): Orca: withheld, and Orca kept its agent terminal "
+            "(worker-release: withheld), so the worktree stays: stop the worker first; left for "
+            f"`steward lane retire {lane}`: the worktree {worktree}, where its agent may still write\n"
+        )
+    else:
+        assert "Orca kept its agent terminal (worker-release: retained)" in started
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
     (terminal,) = [entry["terminal"] for entry in dispatches.values()]
     # An answer without `effects` names no terminal to check, so the owner closes it and says so.
     advice, flags = (
         (f"terminal {terminal} ", []) if start == "failed" else ("--agent-stopped", ["--agent-stopped"])
     )
-    if "key" in start:  # withheld, and the remedy still named
-        monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "AIza" + "b" * 35)
     refused = steward("lane", "retire", lane, cwd=lab.root)
     assert refused.returncode == 1 and advice in refused.stderr and "None" not in refused.stderr
     stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]

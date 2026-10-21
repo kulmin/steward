@@ -477,9 +477,8 @@ def _hand_over(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
                 )
             head = Written(dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD"))
-            tip = Written(
-                dispatch.source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
-            )
+            ref = ("refs/heads/", Written(branch))
+            tip = Written(dispatch.source_git(source, "rev-parse", "--verify", "--quiet", ref))
             if head != tip:
                 raise Refusal(
                     f"lane {lane}'s worktree is at ", head, f", not at the tip of its branch {branch}"
@@ -612,7 +611,9 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`run`)
             raise Refusal(f"{option} ", Written(name), " is not UTF-8")
-        read = dispatch.source_git(source, "check-ref-format", "--branch", name, errors="surrogateescape")
+        read = dispatch.source_git(
+            source, "check-ref-format", "--branch", Written(name), errors="surrogateescape"
+        )
         if read != name:
             raise Refusal(
                 f"{option} ", Written(name), " is not taken as given; git reads it as ", Written(read)
@@ -648,8 +649,11 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for ref in (each.lstrip("\n") for each in heads.split("\0")):
         name = ref.removeprefix("refs/heads/")
         if dispatch.folded(name) == dispatch.folded(branch) and name != branch:
-            raise Refused(
-                f"{what} {branch} differs only in case or normalization from the local branch {name}"
+            raise Refusal(
+                f"{what} ",
+                Written(branch),
+                " differs only in case or normalization from the local branch ",
+                Written(name),
             )
     dispatch.unfolded(source, {*refs, "refs/remotes/origin/HEAD"})
 

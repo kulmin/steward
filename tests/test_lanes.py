@@ -623,7 +623,18 @@ WITHHELD = "steward withheld what it did not write, which holds a secret-shaped 
     ("cause", "said"),
     [
         pytest.param("a worktree path", "branch withheld is checked out in the worktree withheld", id="path"),
-        pytest.param("git", "git withheld failed: withheld", id="git"),
+        pytest.param(
+            "git",
+            "git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules {url} "
+            "+refs/heads/withheld:refs/remotes/origin/withheld failed: withheld",
+            id="git",
+        ),
+        # A lane's ref below the PR's branch, which git names when it refuses to make the branch.
+        pytest.param(
+            "a lane's ref",
+            "git worktree add --quiet --no-checkout -b withheld {worktree} {sha} failed: withheld",
+            id="ref",
+        ),
         pytest.param("tmux", "tmux new-session failed: withheld", id="tmux"),
     ],
 )
@@ -641,15 +652,23 @@ def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds
         args += ["--branch", "steward/fix-it"]
     elif cause == "git":
         args += ["--base", GITHUB_TOKEN]  # which origin lacks
+    elif cause == "a lane's ref":
+        git("branch", f"feature/{GITHUB_TOKEN}", "main", cwd=lab.source)
+        args += ["--pr", "7"]
     else:
         tmux = write_script(lab.bin / "tmux-says", f"echo {GITHUB_TOKEN} >&2; exit 1")
         monkeypatch.setenv("STEWARD_TMUX", tmux.name)
     result = lab.start(*args)
     refused = next(event for event in lab.events() if event["kind"] == "lane.refused")
     lane, reason = refused["subject"].removeprefix("lane:"), refused["data"]["reason"]
+    said = said.format(
+        url="https://github.com/kulmin/app.git",
+        worktree=dispatch.worktrees_dir(lab.root) / lane,
+        sha=git("rev-parse", "feature", cwd=lab.origin),
+    )
     assert result.returncode == 1 and reason == WITHHELD + said and f"{lane}: {reason}" in result.stderr
     assert GITHUB_TOKEN not in result.stderr + json.dumps(lab.events())
-    assert lab.kinds(lane)[-1] == ("lane.retired" if cause == "tmux" else "lane.refused")
+    assert lab.kinds(lane)[-1] == ("lane.refused" if cause in ("a worktree path", "git") else "lane.retired")
 
 
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
@@ -1058,12 +1077,14 @@ NOT_A_LANE_BRANCH = "is not a new lane branch: steward/ and lowercase letters an
 
 
 def names_lab(lab):
-    """The names table's lab: on origin, trunk (the default_branch), TRUNK, HOTFIX, -x, stash and HEAD, each a
-    commit of its own and the head of PR #8, #10, #9, #12, #13 and #14, and main's tip PR #11's head. The
-    source clone fetches only trunk, so a ref a start writes or moves shows. In the source clone the ref
-    refs/stash and the tag origin/stash at trunk's tip, and the branches stash and steward/kept at main,
-    behind origin's stash and trunk. Returns the source's refs and worktrees."""
-    for pr, name in ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash"), (14, "HEAD")):
+    """The names table's lab: on origin, trunk (the default_branch), TRUNK, HOTFIX, -x, stash, HEAD and a
+    token, each a commit of its own and the head of PR #8, #10, #9, #12, #13, #14 and #15, and main's tip PR
+    #11's head. The source clone fetches only trunk, so a ref a start writes or moves shows. In the source
+    clone the ref refs/stash and the tag origin/stash at trunk's tip, and the branches stash, steward/kept
+    and the token in upper case at main, behind origin's stash and trunk. Returns the source's refs and
+    worktrees."""
+    named = ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash"), (14, "HEAD"))
+    for pr, name in (*named, (15, GITHUB_TOKEN)):
         tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", name, cwd=lab.seed)
         git("push", "--quiet", "origin", f"{tip}:refs/heads/{name}", cwd=lab.seed)
         git("update-ref", f"refs/pull/{pr}/head", tip, cwd=lab.origin)
@@ -1079,6 +1100,7 @@ def names_lab(lab):
     git("tag", "origin/stash", "refs/remotes/origin/trunk", cwd=lab.source)
     git("branch", "stash", "main", cwd=lab.source)
     git("branch", "steward/kept", "main", cwd=lab.source)
+    git("branch", GITHUB_TOKEN.upper(), "main", cwd=lab.source)
     return git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
 
 
@@ -1102,6 +1124,13 @@ def names_lab(lab):
         # A withheld name leaves steward's reason, and what a lane branch is, in place.
         pytest.param(
             ("--branch", GITHUB_TOKEN), f"--branch withheld {NOT_A_LANE_BRANCH}", id="a-token-branch"
+        ),
+        # And one that differs only in case from a local branch keeps that reason.
+        pytest.param(
+            ("--pr", "15"),
+            f"steward lane start: {WITHHELD}PR #15's branch withheld differs only in case or normalization "
+            "from the local branch withheld\n",
+            id="a-token-case-twin",
         ),
         pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
         # origin's branch HEAD: fetched to origin/HEAD, it would move origin/main, the symref's target.
@@ -1316,6 +1345,12 @@ def folding(tmp_path):
         pytest.skip("needs a --basetemp on a filesystem that folds case")
 
 
+UNFOLD = (
+    ' packs each ref by its bytes, and then deleting each path named after "opens", in that checkout\'s git '
+    "directory, removes what no pack holds"
+)
+
+
 @pytest.mark.parametrize(
     ("start", "twin", "meant", "opened"),
     [
@@ -1377,9 +1412,10 @@ def folding(tmp_path):
 def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     lab, folding, start, twin, meant, opened
 ):
-    # Refused before it makes anything, naming the files and a remedy; once that ran, as pasted into a shell,
-    # every ref but a symbolic one keeps its tip, and the same start starts on the ref it meant, and the
-    # lane's push lands on its upstream, both still found after the next pack.
+    # Refused before it makes anything, naming the files and a remedy; once the owner ran it, its command as
+    # pasted into a shell and the deletions its words name, every ref but a symbolic one keeps its tip, and
+    # the same start starts on the ref it meant, and the lane's push lands on its upstream, both still found
+    # after the next pack.
     common = lab.source / ".git"
     if twin == "remote":
         sensitive = lab.tmp / "sensitive"
@@ -1411,13 +1447,14 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", *start)
     left = [opened] if twin in ("packed", "empty") else [f"logs/{opened}", opened]  # and its reflog's twin
-    rm = " ".join(shlex.quote(str(common / each)) for each in left)
-    remedy = f"git -C {shlex.quote(str(lab.source))} pack-refs --all && rm -rf {rm}"
+    remedy = f"git -C {shlex.quote(str(lab.source))} pack-refs --all"
     assert result.returncode == 1 and f"{meant} opens {opened}," in result.stderr
-    assert f"`{remedy}`" in result.stderr
+    said = f", another ref's, on this filesystem, which folds case; `{remedy}`{UNFOLD}\n"
+    assert result.stderr.endswith(said)
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
     subprocess.run(remedy, shell=True, cwd=lab.tmp, check=True)
+    subprocess.run(["rm", "-rf", *(str(common / each) for each in left)], check=True)  # as the words say
     assert not (lab.tmp / "PWNED").exists()
     symbolic = twin in ("symbolic", "symlink")
     kept = [line for line in refs[0].splitlines() if not (symbolic and line.endswith("\trefs/heads/Steward"))]
@@ -1428,6 +1465,16 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     git("pack-refs", "--all", cwd=lab.source)
     assert git("rev-parse", "HEAD^", cwd=worktree) == tip
     assert git("rev-parse", "@{upstream}", cwd=worktree) == git("rev-parse", "HEAD", cwd=worktree)
+
+
+def test_a_withheld_twin_leaves_a_remedy_that_runs_as_printed(lab, folding):
+    # The files a secret-shaped branch name opens are withheld, and the remedy still names none of them: no
+    # command with a placeholder, which would remove ./withheld and leave the twins.
+    git("branch", "Steward/kept", "main", cwd=lab.source)
+    result = lab.start("--kind", "author", "--branch", "steward/" + GITHUB_TOKEN.lower())
+    remedy = f"`git -C {shlex.quote(str(lab.source))} pack-refs --all`{UNFOLD}"
+    said = f"withheld, another ref's, on this filesystem, which folds case; {remedy}"
+    assert result.returncode == 1 and result.stderr == f"steward lane start: {WITHHELD}{said}\n"
 
 
 @pytest.mark.parametrize(
@@ -2145,7 +2192,7 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
     # Withholding what steward did not write leaves the secret there: a fixed reason, which holds none of it.
     reason = lanecmd.recordable("in " + TOKEN + " for ", lanecmd.Written("lib"))
-    assert not scrub.found(reason) and reason.startswith("steward withheld the reason"), reason
+    assert reason == "steward withheld the reason, which holds a secret-shaped string (Google API key)"
 
 
 @pytest.mark.parametrize(

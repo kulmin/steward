@@ -188,8 +188,8 @@ class OrcaBackend(DispatchBackend):
             # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
             if dispatch:
                 lanes.update_record(self.root, lane, dispatch=dispatch, terminal=error.terminal)
-            raise Refused(
-                f"Orca: {error}, and {running}, so the worktree stays: stop the worker first"
+            raise Refusal(
+                "Orca: ", *parts(error), ", and ", *running, ", so the worktree stays: stop the worker first"
             ) from None
         data = {
             "task": worker.task,
@@ -200,12 +200,13 @@ class OrcaBackend(DispatchBackend):
         lanes.update_record(self.root, lane, **data)  # first: what the coordinator acts on
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
-    def _fence(self, error: orca.OrcaError, dispatch: str | None) -> str | None:
+    def _fence(self, error: orca.OrcaError, dispatch: str | None) -> tuple[str, ...] | None:
         """After a failed `worker-start`: stop the dispatch it left and close its agent terminal, which Orca
-        keeps even for a failed start. None when nothing can still write to the worktree, else why not."""
+        keeps even for a failed start. None when nothing can still write to the worktree, else why not, as a
+        refusal's parts."""
         if dispatch is None:
             return (
-                "no dispatch names a worker it may have started"
+                ("no dispatch names a worker it may have started",)
                 if isinstance(error, orca.Unanswered)
                 else None
             )
@@ -213,8 +214,10 @@ class OrcaBackend(DispatchBackend):
             orca.stop_worker(self.environ, dispatch)
             released = orca.release_worker(self.environ, dispatch)
         except orca.OrcaError as failure:
-            return f"stopping its dispatch {dispatch} failed ({failure})"
-        return None if released in RELEASED else f"Orca kept its agent terminal (worker-release: {released})"
+            return ("stopping its dispatch ", Written(dispatch), " failed (", *parts(failure), ")")
+        if released in RELEASED:
+            return None
+        return ("Orca kept its agent terminal (worker-release: ", Written(released), ")")
 
     def _dispatched(self, lane: str) -> dict:
         """The lane's launch record, once `start` added the dispatch it made."""

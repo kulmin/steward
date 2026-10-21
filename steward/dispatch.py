@@ -183,7 +183,7 @@ def worktrees_dir(root: Path) -> Path:
 
 
 def git(
-    *args: str,
+    *args: str | tuple[str, ...],
     cwd: Path,
     check: bool = True,
     env: Mapping[str, str] | None = None,
@@ -236,11 +236,13 @@ def git(
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said. Its command
-    # names what the owner, a lane or origin chose (a branch, a path), so a refusal holds it as `Written`.
-    command = Written(" ".join(args))
+    # is steward's text, but for a name the owner, a lane or origin chose (a branch, a config key), which its
+    # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name).
+    words = [(arg,) if isinstance(arg, str) else arg for arg in args]
+    command = [part for word in words for part in (" ", *word)][1:]
     try:
         with subprocess.Popen(
-            ["git", *(word for setting in settings for word in ("-c", setting)), *args],
+            ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -251,7 +253,7 @@ def git(
             try:
                 stdout, stderr = process.communicate(stdin.encode(), timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal("git ", command, f" in {cwd} gave no answer in {wait} s") from None
+                raise Refusal("git ", *command, f" in {cwd} gave no answer in {wait} s") from None
             finally:  # its session too: the ssh or credential helper it started, which would outlive it
                 if process.returncode is None:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -259,10 +261,10 @@ def git(
                     # transport `setsid`s) may hold them open, so a drain would wait as long as it lives.
                     process.wait()
     except OSError as error:
-        raise Refusal("git ", command, f" could not run in {cwd}: {error.strerror}") from None
+        raise Refusal("git ", *command, f" could not run in {cwd}: {error.strerror}") from None
     if check and process.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
-        raise Refusal("git ", command, " failed: ", Written(said))
+        raise Refusal("git ", *command, " failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return stdout.decode(errors=errors).removesuffix("\n")
 
@@ -300,7 +302,8 @@ def own_common(source: Path) -> Path:
         config = str(partial / "config")
         for key, valued, value in (entry.partition("\n") for entry in found.split("\0") if entry):
             if key != "extensions.worktreeconfig":
-                git("config", "--file", config, key, value if valued else "true", cwd=Path("/"))
+                value = Written(value) if valued else "true"
+                git("config", "--file", config, Written(key), value, cwd=Path("/"))
         (partial / "info").mkdir()
         (common / "logs").mkdir(exist_ok=True)  # which git makes only once it needs it, never through a link
         for name in LINKED.split():
@@ -319,7 +322,11 @@ def own_common(source: Path) -> Path:
 
 
 def source_git(
-    source: Path, *args: str, check: bool = True, errors: str = "replace", remote: str | None = None
+    source: Path,
+    *args: str | tuple[str, ...],
+    check: bool = True,
+    errors: str = "replace",
+    remote: str | None = None,
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`)."""
     own = {"GIT_COMMON_DIR": str(own_common(source))}
@@ -371,14 +378,15 @@ def resolve_target(
     in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
-        _fetch(source, url, f"refs/pull/{pr}/head", ref)
+        _fetch(source, url, f"refs/pull/{pr}/head:{ref}")
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
             raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return Target(sha, None, None, "detached")
     if pr is not None:
-        _fetch(source, url, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
-        remote = source_git(source, "rev-parse", f"refs/remotes/origin/{branch}")
+        name = Written(branch)
+        _fetch(source, url, "refs/heads/", name, ":refs/remotes/origin/", name)
+        remote = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         if adopt is None:
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
@@ -396,19 +404,21 @@ def resolve_target(
             )
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
-    _fetch(source, url, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
-    sha = source_git(source, "rev-parse", f"refs/remotes/origin/{base}")
+    name = Written(base)
+    _fetch(source, url, "refs/heads/", name, ":refs/remotes/origin/", name)
+    sha = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
-def _fetch(source: Path, url: str, ref: str, into: str) -> None:
-    """`ref` of origin, at `url`, into `into`, the one ref this writes: no tag it would follow, no FETCH_HEAD
-    and no submodule's ref, so a fetch never moves a ref steward does not name and walk (`unfolded`). As every
-    git of steward's in the source, against steward's own common directory (`source_git`), so it reads none of
-    the source repository's config, which a lane may write (#128, #132), and with the source's objects, refs
-    and shallow file: origin sends only what is new, and a shallow source gets what its boundary needs."""
+def _fetch(source: Path, url: str, *refspec: str) -> None:
+    """The `refspec` of origin, at `url`, given as its parts, forced: the one ref this writes, no tag it would
+    follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and walk
+    (`unfolded`). As every git of steward's in the source, against steward's own common directory
+    (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
+    and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
+    gets what its boundary needs."""
     fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-    source_git(source, *fetch, url, f"+{ref}:{into}", remote=url)
+    source_git(source, *fetch, url, ("+", *refspec), remote=url)
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:
@@ -454,10 +464,11 @@ def _local(source: Path, name: str, remote: str) -> str | None:
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
             raise Refusal("branch ", Written(name), " is checked out in the worktree ", Written(path))
-    local = source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False) or None
+    ref = ("refs/heads/", Written(name))
+    local = source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False) or None
     if local is None:
         return None
-    if not _contains(source, f"refs/remotes/origin/{remote}", local):
+    if not _contains(source, ("refs/remotes/origin/", Written(remote)), local):
         raise Refusal(
             "the local branch ",
             Written(name),
@@ -500,7 +511,8 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
     directory of another case (a refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to
     every git that reads or writes it, while git's packed lookup and its listings go by the bytes. Asked of
     the filesystem itself, so a store that folds nothing never refuses. The refusal's remedy packs every ref,
-    then removes what is left at each twin: a reflog, a symbolic ref or a directory, which no pack holds."""
+    then says to delete what is left at each twin: a reflog, a symbolic ref or a directory, which no pack
+    holds. In words, since a twin is a name a refusal may withhold, and a command runs only as printed."""
     common = common_dir(source)
     opened = {}  # each path that opens another's file or directory: that file or directory
     for path in (each for ref in sorted(refs) for each in (ref, f"logs/{ref}")):
@@ -518,17 +530,15 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
     if not opened:
         return
     said = Written(", ".join(f"{path} opens {twin.relative_to(common)}" for path, twin in opened.items()))
-    twins = Written(" ".join(map(quoted, sorted(set(opened.values())))))
-    remedy = (f"`git -C {quoted(source)} pack-refs --all && rm -rf ", twins, "` packs each ref by its bytes")
     raise Refusal(
         said,
-        ", another ref's, on this filesystem, which folds case; ",
-        *remedy,
-        " and removes what no pack holds",
+        ", another ref's, on this filesystem, which folds case; "
+        f"`git -C {quoted(source)} pack-refs --all` packs each ref by its bytes, and then deleting each path "
+        'named after "opens", in that checkout\'s git directory, removes what no pack holds',
     )
 
 
-def _contains(source: Path, tip: str, commit: str) -> bool:
+def _contains(source: Path, tip: str | tuple[str, ...], commit: str) -> bool:
     return source_git(source, "rev-list", "--count", commit, "--not", tip) == "0"
 
 
@@ -539,12 +549,13 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
     makes the start refuse instead of being reset away."""
     if target.branch is None:
         return ["--detach"], target.sha
+    branch = Written(target.branch)
     if target.local is None:
-        return ["-b", target.branch], target.sha
-    source_git(source, "update-ref", f"refs/heads/{target.branch}", target.sha, target.local)
+        return ["-b", branch], target.sha
+    source_git(source, "update-ref", ("refs/heads/", branch), target.sha, target.local)
     # A branch name, which checkout and worktree add read as refs/heads/<branch> before a tag or any ref of
     # that short name; refs/heads/<branch> itself would detach.
-    return [], target.branch
+    return [], branch
 
 
 def add_worktree(source: Path, path: Path, target: Target) -> None:
@@ -575,13 +586,13 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
         # the repository's own config, which the lane's git reads.
-        config = str(common_dir(source) / "config")
+        config, branch = str(common_dir(source) / "config"), Written(target.branch)
         for key, value in (
             ("remote", "origin"),
             ("pushRemote", "origin"),
-            ("merge", f"refs/heads/{target.branch}"),
+            ("merge", ("refs/heads/", branch)),
         ):
-            git("config", "--file", config, f"branch.{target.branch}.{key}", value, cwd=Path("/"))
+            git("config", "--file", config, ("branch.", branch, f".{key}"), value, cwd=Path("/"))
 
 
 def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
@@ -648,7 +659,12 @@ def git_dirs(gitdir: Path) -> list[Path]:
 
 
 def lane_git(
-    source: Path, gitdir: Path, worktree: Path, *args: str, errors: str = "replace", stdin: str = ""
+    source: Path,
+    gitdir: Path,
+    worktree: Path,
+    *args: str | tuple[str, ...],
+    errors: str = "replace",
+    stdin: str = "",
 ) -> str:
     """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
     sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the

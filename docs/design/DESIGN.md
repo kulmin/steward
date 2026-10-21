@@ -498,8 +498,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and printed as it is, its bytes that are not UTF-8 as backslash escapes. Steward's own text in it is only
   what steward wrote: its literals and the launch record's paths. Everything else is marked as not steward's
   where it comes in, whatever the refusal: what git prints or answers on error (which can echo a value a lane
-  set in its git config), the command git ran, which names branches and paths, what Orca and tmux answer, the
-  names given as `--base`, `--branch` or read from origin, and the names read from the tree or its git
+  set in its git config), what Orca and tmux answer, the names given as `--base`, `--branch` or read from
+  origin or the repository's refs and config, also where they stand in the command git ran (whose step,
+  flags, SHAs and `refs/heads/` prefixes stay steward's), and the names read from the tree or its git
   directory, each as its own part, so a withheld part leaves the rest of the sentence in place; an error
   nothing marks counts as not steward's, whole. When the text holds a secret-shaped string, steward withholds
   every part it did not write, whole, and says so, naming the pattern; steward's own text stays, so the owner
@@ -511,7 +512,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   complete a key header. The same rule holds every refusal `lane start` records, before its launch record
   and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
   or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
-  untrusted parts withheld. The backend sets `launched` on the launch record, under the lane's lock, just before
+  untrusted parts withheld. A remedy is a command that runs as printed, or words: none holds a part that may
+  be withheld, so where the names to remove may be (a case twin's), it says in words what to delete. The
+  backend sets `launched` on the launch record, under the lane's lock, just before
   anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and clears it
   only on its own refusal that confirms nothing started. While it is set, a refused start keeps the worktree
   and names it, for `lane retire` and its checks; with

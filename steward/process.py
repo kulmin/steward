@@ -102,26 +102,56 @@ def _group_exists(pgid: int) -> bool:
 @contextlib.contextmanager
 def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a process group of its own for the block. However
-    the block is left (an exception, a SIGTERM or SIGHUP that `cli.main` makes one, `cancel`), a leader that
-    still runs is killed with its whole group, and reaped within `REAP_WAIT` seconds: never by draining its
-    pipes, which a process that left the group (a transport's `setsid` child) may hold open for as long as it
-    lives. Once the leader has ended by itself, what is left of its group is a daemon it meant to leave (git's
-    credential cache), which is never signalled."""
-    child = subprocess.Popen(argv, start_new_session=True, **options)
-    _running.add(child)
+    the block is left (an exception, a signal `leave` makes one, `cancel`), a leader that is not reaped is
+    killed with its whole group, and reaped within `REAP_WAIT` seconds: never by draining its pipes, which a
+    process that left the group (a transport's `setsid` child) may hold open for as long as it lives. Once
+    the leader has ended by itself, what is left of its group is a daemon it meant to leave (git's
+    credential cache), which is never signalled. A signal `leave` takes while the leader starts ends steward
+    once the leader is in this block's hands."""
+    global _held
+    child, _held = None, []
     try:
+        try:
+            child = subprocess.Popen(argv, start_new_session=True, **options)
+            _running.add(child)
+        finally:
+            held, _held = _held, None
+            if held:
+                leave(held[0], None)
         if cancelled:  # cancelled before this process was in `_running`
-            os.killpg(child.pid, signal.SIGKILL)
+            _kill(child)
         yield child
     finally:
-        if child.returncode is None:  # not reaped, so the group is still its own
-            os.killpg(child.pid, signal.SIGKILL)
-        for pipe in (child.stdin, child.stdout, child.stderr):
-            if pipe:
-                pipe.close()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            child.wait(REAP_WAIT)
-        _running.discard(child)
+        if child is not None:
+            _kill(child)
+            for pipe in (child.stdin, child.stdout, child.stderr):
+                if pipe:
+                    pipe.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(REAP_WAIT)
+            _running.discard(child)
+
+
+def _kill(child: subprocess.Popen) -> None:
+    """SIGKILL the group `child` leads unless `child` is reaped, which only the OS knows for sure: Popen
+    records a reap after it, and a signal may come between."""
+    try:
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:  # reaped: its group is gone, or a daemon it meant to leave
+        return
+    os.killpg(child.pid, signal.SIGKILL)
+
+
+def leave(number: int, frame: object) -> None:
+    """`cli.main`'s handler for SIGINT, SIGTERM and SIGHUP: steward leaves by an exception, Ctrl-C's
+    KeyboardInterrupt or a SystemExit, so every `finally` runs; while `group` starts a process, once it can.
+    """
+    if _held is not None:
+        _held.append(number)
+    elif number == signal.SIGINT:
+        raise KeyboardInterrupt
+    else:
+        sys.exit(128 + number)
 
 
 def cancel() -> None:
@@ -130,9 +160,9 @@ def cancel() -> None:
     global cancelled
     cancelled = True
     for child in list(_running):
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
+        _kill(child)
 
 
 _running: set[subprocess.Popen] = set()  # the groups in flight, which `cancel` ends
+_held: list[int] | None = None  # while `group` starts a process, the signals `leave` holds until it can act
 cancelled = False

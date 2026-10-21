@@ -185,6 +185,8 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             met = "its lane reported done"
         elif row["check_cmd"] and _passes(root, _check_path(root, row["id"]), environ):
             met = "its check passed"
+        if process.cancelled:  # a stop killed its check, or kills the next: the next watcher judges them all
+            return
         # Decided on the state as it is now, under the lock `expect close` takes: a check may run a minute.
         with watch.locked(_lock_path(root)):
             state = _state(root, row["id"])

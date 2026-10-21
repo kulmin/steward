@@ -23,6 +23,7 @@ from steward import (
     lanes,
     log,
     now,
+    process,
     view,
     watch,
 )
@@ -119,12 +120,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    # A SIGTERM or SIGHUP (a `kill`, a closed terminal) leaves steward as a Ctrl-C does, by an exception, so
-    # every `finally` runs and no process group it started outlives it (`process.group`). One that is ignored,
-    # as under nohup, stays ignored.
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(number) == signal.SIG_DFL:
-            signal.signal(number, lambda number, frame: sys.exit(128 + number))
+    # A Ctrl-C, SIGTERM or SIGHUP (a `kill`, a closed terminal) leaves steward by an exception, so every
+    # `finally` runs and no process group it started outlives it (`process.leave`). One that is ignored, as
+    # under nohup, stays ignored.
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
+            signal.signal(number, process.leave)
     args = build_parser().parse_args(argv)
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))

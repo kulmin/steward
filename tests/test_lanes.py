@@ -2213,7 +2213,7 @@ def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
     ("gitlinks", "held"),
     [
         pytest.param(["ü.git", "deps/第三方.git"], None, id="names no rule compares"),
-        pytest.param(["A", "a/b"], "(B)", id="under another in another case", marks=pytest.mark.folding),
+        pytest.param(["A", "a/b"], "(A)", id="under another in another case", marks=pytest.mark.folding),
         pytest.param(
             ["\u00e9", "e\u0301/b"],
             "(\u00e9)",

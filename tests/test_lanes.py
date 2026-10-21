@@ -630,22 +630,22 @@ def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     # checkout: the start refuses and never resets it.
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
-    source, url = tmp_path / "src" / "source", "https://github.com/o/source.git"
+    source = tmp_path / "src" / "source"
     git("init", "--quiet", f"--object-format={object_format}", str(source), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=source)
     base = git("rev-parse", "HEAD", cwd=source)
     git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=source)
     work = git("rev-parse", "HEAD", cwd=source)
-    dispatch.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch", url))
+    dispatch.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch"))
     git("branch", "reused", base, cwd=source)
     dispatch.add_worktree(
-        source, tmp_path / "reused", dispatch.Target(work, "reused", "main", "new-branch", url, base)
+        source, tmp_path / "reused", dispatch.Target(work, "reused", "main", "new-branch", base)
     )
     assert git("rev-parse", "made", "reused", cwd=source).split() == [base, work]
     git("branch", "changed", work, cwd=source)
     for checked in (None, base):  # it appeared since the check, or moved on since
         with pytest.raises(dispatch.Refused):
-            target = dispatch.Target(base, "changed", "main", "new-branch", url, checked)
+            target = dispatch.Target(base, "changed", "main", "new-branch", checked)
             dispatch.add_worktree(source, tmp_path / f"changed-{checked}", target)
         assert git("rev-parse", "changed", cwd=source) == work
 
@@ -2251,9 +2251,9 @@ def test_a_gates_check_that_setup_left_its_checkout_runs_no_submodules_git(lab):
 
 
 @pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
-def test_an_lfs_repo_starts_with_its_content_and_no_filtered_file_counts_as_work(lab):
-    # The owner's git-lfs, in their global config, still runs in steward's git: a start checks out a tracked
-    # file's content, fetched from origin, not its pointer; a gate whose setup pulls LFS content finds its
+def test_an_lfs_repo_starts_with_pointers_its_setup_fetches_and_no_filtered_file_counts_as_work(lab):
+    # The owner's git-lfs still runs in steward's git, which fetches no content: a start checks out a tracked
+    # file's pointer, which the lane's setup replaces with its content; a gate whose setup does so finds its
     # checkout unchanged; and a retire counts a stat-dirty tracked file as no uncommitted work.
     git("lfs", "install", "--skip-repo", cwd=lab.tmp)
     git("lfs", "track", "*.bin", cwd=lab.seed)
@@ -2263,7 +2263,7 @@ def test_an_lfs_repo_starts_with_its_content_and_no_filtered_file_counts_as_work
     git("commit", "--quiet", "-m", "lfs", cwd=lab.seed)
     git("lfs", "push", "origin", "feature", cwd=lab.seed)
     git("push", "--quiet", "origin", "feature:main", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
-    lab.configure(setup="git lfs pull")
+    lab.configure(setup="grep -q git-lfs.github.com/spec big.bin && git lfs pull")
     lane = lab.started("--kind", "author")
     worktree = Path(worktree_of(lab, lane))
     assert (worktree / "big.bin").read_bytes() == content
@@ -2276,45 +2276,50 @@ def test_an_lfs_repo_starts_with_its_content_and_no_filtered_file_counts_as_work
 
 
 @pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
-@pytest.mark.parametrize("start", ["a fix round's", "a gate's", "a resume's"])
-def test_a_start_fetches_lfs_content_from_origin_whatever_host_a_committed_lfsconfig_names(lab, start):
+def test_a_start_asks_no_host_a_committed_lfsconfig_names_and_leaves_pointers(lab):
     # A commit's `.lfsconfig` names the LFS host of the trees that check it out, and a lane may commit one:
-    # steward's own checkout of that commit, as the owner, still fetches the content from origin, and asks
-    # no host that file names, by `lfs.url` or by a remote it picks (#132). That host refuses every
-    # connection, so asking it fails the checkout.
+    # steward's own checkout of that commit, as the owner, fetches no content, so it asks no host at all,
+    # neither the one that file names nor origin (#132). That host refuses every connection, so asking it
+    # fails the checkout.
     git("lfs", "install", "--skip-repo", cwd=lab.tmp)
     with socket.socket() as host:  # bound, never listening
         host.bind(("127.0.0.1", 0))
-        named = f"http://127.0.0.1:{host.getsockname()[1]}/lfs"
-        keys = {"lfs.url": named, "remote.lfsdefault": "named", "remote.named.lfsurl": named}
-        lfsconfig = " && ".join(f"git config -f .lfsconfig {key} {value}" for key, value in keys.items())
-        # Content only origin has, then the `.lfsconfig`: git-lfs reads one in its own tree too.
+        lfsconfig = f"git config -f .lfsconfig lfs.url http://127.0.0.1:{host.getsockname()[1]}/lfs"
         commit = (
             "git lfs track '*.bin' && head -c 1000 /dev/urandom > big.bin && git add -A && "
-            f"git commit -qm lfs && git lfs push origin feature && {lfsconfig} && git add .lfsconfig && "
-            "git commit -qm lfsconfig"
+            f"git commit -qm lfs && {lfsconfig} && git add .lfsconfig && git commit -qm lfsconfig"
         )
-        if start == "a resume's":  # its stopped lane committed it
-            lab.set_behaviour(f"{commit}\nsteward lane done --outcome succeeded --body paused")
-            paused = lab.started("--kind", "author", "--pr", "7")
-            lab.wait_kind(paused, "lane.exited")
-            tree = Path(worktree_of(lab, paused))
-            content = (tree / "big.bin").read_bytes()
-            # Older than its index, so no status cleans it into the store again, which then has to fetch it.
-            os.utime(tree / "big.bin", ns=(1, 1))
-            git("update-index", "--refresh", cwd=tree)
-            shutil.rmtree(lab.source / ".git" / "lfs" / "objects")
-            lab.set_behaviour("exec sleep 60")
-            lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
-        else:
-            subprocess.run(commit, shell=True, cwd=lab.seed, check=True, capture_output=True)
-            # Without git-lfs's pre-push hook, which asks the host the `.lfsconfig` names.
-            no_hook = ("-c", "core.hooksPath=/dev/null")
-            git(*no_hook, "push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
-            content, head = (lab.seed / "big.bin").read_bytes(), git("rev-parse", "HEAD", cwd=lab.seed)
-            gate = ("--kind", "gate", "--head", head) if start == "a gate's" else ("--kind", "author")
-            lane = lab.started(*gate, "--pr", "7")
-        assert Path(worktree_of(lab, lane), "big.bin").read_bytes() == content
+        subprocess.run(commit, shell=True, cwd=lab.seed, check=True, capture_output=True)
+        # Without git-lfs's pre-push hook, which asks the host the `.lfsconfig` names.
+        no_hook = ("-c", "core.hooksPath=/dev/null")
+        git(*no_hook, "push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+        lane = lab.started("--kind", "author", "--pr", "7")
+        assert Path(worktree_of(lab, lane), "big.bin").read_bytes().startswith(b"version https://git-lfs")
+
+
+@pytest.mark.parametrize("included", [False, True], ids=["in its config", "in its includeIf gitdir:"])
+def test_origin_is_asked_where_the_owners_config_sends_the_source_and_by_no_url_in_argv(lab, included):
+    # The owner's config may send origin elsewhere for this repository alone (an `includeIf "gitdir:"`, as
+    # for a second GitHub identity), to a URL that holds a credential: a fix round's query of origin, its
+    # fetch and a retire's query go there, and no git steward runs has that URL in its argv (#132). Origin
+    # by any other URL is a repository that does not exist.
+    real, secret = shutil.which("git"), "owner:hunter2"
+    git("config", "--global", "--unset", f"url.{lab.origin.with_suffix('')}.insteadOf", cwd=lab.tmp)
+    git("config", "--global", f"url.{lab.tmp}/nowhere/.insteadOf", "https://github.com/", cwd=lab.tmp)
+    owner = lab.tmp / "owner.gitconfig"
+    rewrite = f"url.file://{secret}@localhost{lab.origin.with_suffix('')}.insteadOf"
+    where = ("--file", str(owner)) if included else ("--global",)
+    git("config", *where, rewrite, "https://github.com/kulmin/app", cwd=lab.tmp)
+    if included:
+        git("config", "--global", f"includeIf.gitdir:{lab.source}/.path", str(owner), cwd=lab.tmp)
+    argv = lab.tmp / "argv"
+    write_script(lab.bin / "git", f'printf "%s\\n" "$*" >> {argv}\nexec {real} "$@"')
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.done")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert secret not in argv.read_text()
 
 
 @pytest.mark.parametrize(

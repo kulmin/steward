@@ -279,7 +279,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
     # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
     # nothing. A gate checks out the PR's head detached.
-    pr = dispatch.pr_branch(url, args.pr) if args.kind != "gate" and args.pr is not None else None
+    pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
     _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
@@ -559,10 +559,10 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
     try:
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
-        # it (#122). So steward asks GitHub's `slug` by its own URL (`origin_url`), from outside any
-        # repository, where no rewrite of it a lane wrote applies.
+        # it (#122). So steward asks GitHub's `slug` by its own URL (`origin_url`), through its own common
+        # directory (`dispatch.source_git`), where the owner's rewrite of it applies and no lane's does.
         url = dispatch.origin_url(gitdir.parent.parent, slug)
-        listed = dispatch.git("ls-remote", url, cwd=Path("/"), remote=True).split("\n")
+        listed = dispatch.source_git(source, "ls-remote", url, remote=True).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.

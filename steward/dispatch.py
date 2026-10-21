@@ -197,17 +197,20 @@ def git(
     `protocol.*.allow`), so neither a promisor's lazy fetch nor a submodule's. Nor does any `GIT_*` variable
     of the environment steward runs in, which a lane's may set (a `GIT_DIR`, a `GIT_CONFIG_*`), reach it: only
     `env`, steward's own for the call. No replace ref, which any lane may write in the shared repository,
-    stands in for an object that it or any git it runs reads (#122). A `cwd` that is gone, or no directory,
-    refuses as git's failure does. Its input is `stdin`, which holds any count of revisions an argv cannot. A
-    `remote` call, the one kind that may reach a host, allows https, ssh and file, and runs from `/`, outside
-    every repository, or against steward's own common directory, so no config a lane wrote picks its URL or
-    transport. It waits on no one: it runs in a session of its own, so no terminal for ssh to ask on, with
-    git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh,
-    or to a local repository, whatever transport the owner's config names; nor does it outlive its call,
-    however it is left (its time up, a Ctrl-C its session no longer gets)."""
+    stands in for an object that it or any git it runs reads (#122). No checkout fetches LFS content, so
+    git-lfs asks no host (`add_worktree`). A `cwd` that is gone, or no directory, refuses as git's failure
+    does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
+    kind that may reach a host, allows https, ssh and file, and runs in the source against steward's own
+    common directory (`source_git`): the owner's config applies as it does to that repository, an
+    `includeIf "gitdir:"` too, and no config a lane wrote picks its URL or transport. It waits on no one: it
+    runs in a session of its own, so no terminal for ssh to ask on, with git's prompt and every askpass off,
+    and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh, or to a local repository, whatever
+    transport the owner's config names; nor does it outlive its call, however it is left (its time up, a
+    Ctrl-C its session no longer gets)."""
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
+        "GIT_LFS_SKIP_SMUDGE": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
     }
     if remote:
@@ -314,7 +317,6 @@ class Target:
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
     mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
-    url: str  # origin's (`origin_url`), from which the owner's LFS filter fetches the checkout's content
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
 
@@ -356,22 +358,22 @@ def resolve_target(
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
             raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
-        return Target(sha, None, None, "detached", url)
+        return Target(sha, None, None, "detached")
     if pr is not None:
         _fetch(source, url, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
         remote = source_git(source, "rev-parse", f"refs/remotes/origin/{branch}")
         if adopt is None:
-            return Target(remote, branch, None, "pr-branch", url, _local(source, branch, branch))
+            return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
             raise Refused(f"PR #{pr}'s branch is {branch}, not {stopped}, the branch of the lane it resumes")
         if not _contains(source, tip, remote):
             raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
-        return Target(tip, branch, None, "pr-branch", url, tip)
+        return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
     _fetch(source, url, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
     sha = source_git(source, "rev-parse", f"refs/remotes/origin/{base}")
-    return Target(sha, branch, base, "new-branch", url, _local(source, branch, base))
+    return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
 def _fetch(source: Path, url: str, ref: str, into: str) -> None:
@@ -384,14 +386,14 @@ def _fetch(source: Path, url: str, ref: str, into: str) -> None:
     source_git(source, *fetch, url, f"+{ref}:{into}", remote=True)
 
 
-def pr_branch(url: str, pr: int) -> str:
+def pr_branch(source: Path, url: str, pr: int) -> str:
     """The branch on `origin` whose tip is PR #`pr`'s head: the branch a lane with `pr` works on, a gate
     excepted. Read from origin, never fetched: no ref moves before the start has checked the name
     (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
     pull = f"refs/pull/{pr}/head"
     # Lines split on \n alone, which no ref name holds: one may hold any other line break. Names keep their
     # bytes, so one that is not UTF-8 is never taken for another.
-    listed = git("ls-remote", url, pull, "refs/heads/*", cwd=Path("/"), errors="surrogateescape", remote=True)
+    listed = source_git(source, "ls-remote", url, pull, "refs/heads/*", errors="surrogateescape", remote=True)
     lines = listed.split("\n")
     refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines if line)}
     if pull not in refs:
@@ -512,24 +514,13 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
 def add_worktree(source: Path, path: Path, target: Target) -> None:
     """The lane's checkout: `git worktree add` at `path`, and its checkout, against steward's own common
     directory (`source_git`), so the only filter that runs is one the owner's config defines, as git-lfs,
-    which then fetches what it needs from origin (`Target.url`) and no other host, whatever a `.lfsconfig`
-    the checkout holds names: its endpoint is `lfs.url`, which as config outranks that file and every other
-    key that picks one (`remote.lfsdefault`, `remote.<name>.lfsurl`). It is the endpoint git-lfs takes from
-    the URL git fetches origin from, once the owner's config rewrote it: by http, its `/info/lfs`; by ssh
-    or as a local repository, that URL. Origin is named a remote too (`remote.origin.url`): git-lfs's
-    transfer from a local repository takes only a remote's endpoint."""
+    which leaves each file it tracks as its pointer (`GIT_LFS_SKIP_SMUDGE` in `git`), so it asks no host,
+    whatever a committed `.lfsconfig` names: a lane that needs the content fetches it itself, with its own
+    git (`git lfs pull` in the repo's `setup`)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     (own_common(source) / "worktrees").readlink().mkdir(exist_ok=True)  # git deletes it once no tree is left
-    fetched = git("ls-remote", "--get-url", target.url, cwd=Path("/"))
-    if re.match(r"https?://", fetched):
-        endpoint = f"{fetched}/info/lfs"
-    elif "://" in fetched or re.match(r"[^/]+:", fetched):  # ssh or file, whose path names the repository
-        endpoint = fetched
-    else:  # a local path, as git reads it in the source
-        endpoint = Path(source, fetched).as_uri()
-    origin = ("-c", f"remote.origin.url={target.url}", "-c", f"lfs.url={endpoint}")
-    source_git(source, *origin, "worktree", "add", "--quiet", *options, str(path), start)
+    source_git(source, "worktree", "add", "--quiet", *options, str(path), start)
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
         # the repository's own config, which the lane's git reads.

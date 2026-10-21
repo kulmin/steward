@@ -235,7 +235,9 @@ def git(
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
-    # refusal's text always has replacements, so it can be printed and recorded whatever git said.
+    # refusal's text always has replacements, so it can be printed and recorded whatever git said. Its command
+    # names what the owner, a lane or origin chose (a branch, a path), so a refusal holds it as `Written`.
+    command = Written(" ".join(args))
     try:
         with subprocess.Popen(
             ["git", *(word for setting in settings for word in ("-c", setting)), *args],
@@ -249,7 +251,7 @@ def git(
             try:
                 stdout, stderr = process.communicate(stdin.encode(), timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal(f"git {' '.join(args)} in {cwd} gave no answer in {wait} s") from None
+                raise Refusal("git ", command, f" in {cwd} gave no answer in {wait} s") from None
             finally:  # its session too: the ssh or credential helper it started, which would outlive it
                 if process.returncode is None:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -257,10 +259,10 @@ def git(
                     # transport `setsid`s) may hold them open, so a drain would wait as long as it lives.
                     process.wait()
     except OSError as error:
-        raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
+        raise Refusal("git ", command, f" could not run in {cwd}: {error.strerror}") from None
     if check and process.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
-        raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
+        raise Refusal("git ", command, " failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return stdout.decode(errors=errors).removesuffix("\n")
 
@@ -372,7 +374,7 @@ def resolve_target(
         _fetch(source, url, f"refs/pull/{pr}/head", ref)
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
-            raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
+            raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return Target(sha, None, None, "detached")
     if pr is not None:
         _fetch(source, url, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
@@ -381,9 +383,17 @@ def resolve_target(
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
-            raise Refused(f"PR #{pr}'s branch is {branch}, not {stopped}, the branch of the lane it resumes")
+            raise Refusal(
+                f"PR #{pr}'s branch is ",
+                Written(branch),
+                ", not ",
+                Written(stopped),
+                ", the branch of the lane it resumes",
+            )
         if not _contains(source, tip, remote):
-            raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
+            raise Refusal(
+                "origin/", Written(branch), " has commits that the resumed lane's ", Written(tip), " lacks"
+            )
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
     _fetch(source, url, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
@@ -420,8 +430,10 @@ def pr_branch(source: Path, url: str, pr: int) -> str:
         if tip == sha and ref.startswith("refs/heads/")
     ]
     if len(heads) != 1:
-        where = f"the tips of {', '.join(heads)}" if heads else "the tip of no branch"
-        raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
+        where = ("the tips of ", Written(", ".join(heads))) if heads else ("the tip of no branch",)
+        raise Refusal(
+            f"PR #{pr}'s head ", Written(sha), " is ", *where, " on origin, so its branch is unknown"
+        )
     (name,) = heads
     return name
 
@@ -441,12 +453,18 @@ def _local(source: Path, name: str, remote: str) -> str | None:
             path = line.removeprefix("worktree ") if path is not None else str(source)
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
-            raise Refused(f"branch {name} is checked out in the worktree {path}")
+            raise Refusal("branch ", Written(name), " is checked out in the worktree ", Written(path))
     local = source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False) or None
     if local is None:
         return None
     if not _contains(source, f"refs/remotes/origin/{remote}", local):
-        raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
+        raise Refusal(
+            "the local branch ",
+            Written(name),
+            " has commits that origin/",
+            Written(remote),
+            " lacks; it is left as is",
+        )
     return local
 
 
@@ -499,12 +517,15 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
             at /= part
     if not opened:
         return
-    said = ", ".join(f"{path} opens {twin.relative_to(common)}" for path, twin in opened.items())
-    twins = " ".join(map(quoted, sorted(set(opened.values()))))
-    remedy = f"git -C {quoted(source)} pack-refs --all && rm -rf {twins}"
-    said += f", another ref's, on this filesystem, which folds case; `{remedy}` packs each ref by its bytes"
-    said += " and removes what no pack holds"
-    raise Refused(said)
+    said = Written(", ".join(f"{path} opens {twin.relative_to(common)}" for path, twin in opened.items()))
+    twins = Written(" ".join(map(quoted, sorted(set(opened.values())))))
+    remedy = (f"`git -C {quoted(source)} pack-refs --all && rm -rf ", twins, "` packs each ref by its bytes")
+    raise Refusal(
+        said,
+        ", another ref's, on this filesystem, which folds case; ",
+        *remedy,
+        " and removes what no pack holds",
+    )
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:

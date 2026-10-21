@@ -16,7 +16,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, git, orca_lab
 
-from steward import blobs, cache, cli, dispatch, doctor, inbox, lanes, orca, scrub, watch
+from steward import blobs, cache, cli, dispatch, doctor, inbox, lanes, orca, orcabackend, scrub, watch
 from steward.orcabackend import OrcaBackend
 from steward.project import registry_path
 
@@ -257,6 +257,13 @@ def test_text_from_orca_no_event_can_hold_is_logged_withheld_and_its_batch_ackno
     logged = [event["data"]["body"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged[0] == "r\\xe9sum" and "withheld" in logged[1] and "surrogate" in logged[1], logged
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
+    # An ask's options: one escaped or withheld item leaves the others as they are, one option each.
+    token = "ghp_" + "A1b2" * 9
+    (yes, escaped, withheld) = orcabackend._scrubbed({"options": ["yes", "n\udce9", token]})["options"]
+    assert (yes, escaped) == ("yes", "n\\xe9") and "withheld" in withheld and token not in withheld
 
 
 def mailbox(lab, handle):

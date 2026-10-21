@@ -498,17 +498,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and printed as it is, its bytes that are not UTF-8 as backslash escapes. Steward's own text in it is only
   what steward wrote: its literals and the launch record's paths. Everything else is marked as not steward's
   where it comes in, whatever the refusal: what git prints or answers on error (which can echo a value a lane
-  set in its git config), what Orca answers, and the names read from the tree or its git directory; an error
+  set in its git config), the command git ran, which names branches and paths, what Orca and tmux answer, the
+  names given as `--base`, `--branch` or read from origin, and the names read from the tree or its git
+  directory, each as its own part, so a withheld part leaves the rest of the sentence in place; an error
   nothing marks counts as not steward's, whole. When the text holds a secret-shaped string, steward withholds
   every part it did not write, whole, and says so, naming the pattern; steward's own text stays, so the owner
   still reads every step and launch-record path, `modules` and its command among them, the removal of the tree
   and its git directory, and `--agent-stopped` where Orca kept the agent's terminal. Only a secret in steward's
-  own text, which holds no byte a lane wrote, gets a fixed reason that holds none of it, and says to remove the
-  tree and its git directory. The scrub reads the bytes before they are escaped, as an escape's last digit
+  own text, which holds no byte a lane wrote, gets a fixed reason that holds none of it and names no remedy,
+  since no remedy fits every caller. The scrub reads the bytes before they are escaped, as an escape's last digit
   would hide a secret right after it, and the text as a terminal prints it, its lines joined, which can
   complete a key header. The same rule holds every refusal `lane start` records, before its launch record
   and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
-  or `inbox` prints, whatever it names. The backend sets `launched` on the launch record, under the lane's lock, just before
+  or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
+  untrusted parts withheld. The backend sets `launched` on the launch record, under the lane's lock, just before
   anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and clears it
   only on its own refusal that confirms nothing started. While it is set, a refused start keeps the worktree
   and names it, for `lane retire` and its checks; with
@@ -688,7 +691,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
   cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
-  that rule withholds it, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
+  that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before

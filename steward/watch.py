@@ -255,7 +255,10 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:  # a refusal as it reads, any other error with its type
-            said = dispatch.parts(error) if isinstance(error, ERRORS) else (dispatch.Written(repr(error)),)
+            if isinstance(error, ERRORS):
+                said = dispatch.parts(error)
+            else:  # its type is steward's to name; only its arguments are what the error said
+                said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
             print(
                 log.shown(f"steward watch lanes: {lane}: {lanecmd.recordable(*said)}"),
                 file=sys.stderr,

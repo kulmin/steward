@@ -616,12 +616,23 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
 
 
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9
+WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
 
 
-@pytest.mark.parametrize("cause", ["a worktree path", "git", "tmux"])
-def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds(lab, monkeypatch, cause):
+@pytest.mark.parametrize(
+    ("cause", "said"),
+    [
+        pytest.param("a worktree path", "branch withheld is checked out in the worktree withheld", id="path"),
+        pytest.param("git", "git withheld failed: withheld", id="git"),
+        pytest.param("tmux", "tmux new-session failed: withheld", id="tmux"),
+    ],
+)
+def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds(
+    lab, monkeypatch, cause, said
+):
     # A source repository's worktree path, git's stderr and tmux's, before the launch record and after it: the
-    # refusal is still recorded, and neither the record nor the print holds the token (#105).
+    # refusal is still recorded, and neither the record nor the print holds the token (#105), only what
+    # steward did not write is withheld, in place, and no other command's remedy stands in for it.
     lab.configure(backend="plain")
     args = ["--kind", "author"]
     if cause == "a worktree path":
@@ -636,7 +647,7 @@ def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds
     result = lab.start(*args)
     refused = next(event for event in lab.events() if event["kind"] == "lane.refused")
     lane, reason = refused["subject"].removeprefix("lane:"), refused["data"]["reason"]
-    assert result.returncode == 1 and "withheld" in reason and f"{lane}: {reason}" in result.stderr
+    assert result.returncode == 1 and reason == WITHHELD + said and f"{lane}: {reason}" in result.stderr
     assert GITHUB_TOKEN not in result.stderr + json.dumps(lab.events())
     assert lab.kinds(lane)[-1] == ("lane.retired" if cause == "tmux" else "lane.refused")
 
@@ -1083,7 +1094,15 @@ def names_lab(lab):
         pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
         pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
         # Scrubbed as its bytes, before the escape's last digit could hide the token from its pattern (#110).
-        pytest.param(("--base", "\udce9ghp_" + "A1b2" * 9), "withheld", id="not-utf8-base-beside-a-token"),
+        pytest.param(
+            ("--base", "\udce9" + GITHUB_TOKEN),
+            "--base withheld is not UTF-8",
+            id="not-utf8-base-beside-a-token",
+        ),
+        # A withheld name leaves steward's reason, and what a lane branch is, in place.
+        pytest.param(
+            ("--branch", GITHUB_TOKEN), f"--branch withheld {NOT_A_LANE_BRANCH}", id="a-token-branch"
+        ),
         pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
         # origin's branch HEAD: fetched to origin/HEAD, it would move origin/main, the symref's target.
         pytest.param(("--pr", "14"), "'HEAD' is not a valid branch name", id="as-given-pr-branch-head"),
@@ -2124,10 +2143,9 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
 
 
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
-    # Withholding what steward did not write leaves the secret there; the step still clears the lane
+    # Withholding what steward did not write leaves the secret there: a fixed reason, which holds none of it.
     reason = lanecmd.recordable("in " + TOKEN + " for ", lanecmd.Written("lib"))
     assert not scrub.found(reason) and reason.startswith("steward withheld the reason"), reason
-    assert "remove the worktree and its git directory yourself" in reason, reason
 
 
 @pytest.mark.parametrize(

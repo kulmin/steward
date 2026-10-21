@@ -184,7 +184,7 @@ class OrcaBackend(DispatchBackend):
                 orca.fail_task(self.environ, task)
             if running is None:
                 lanes.update_record(self.root, lane, launched=False)
-                raise Refused(f"Orca: {error}") from None
+                raise Refusal("Orca: ", *parts(error)) from None
             # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
             if dispatch:
                 lanes.update_record(self.root, lane, dispatch=dispatch, terminal=error.terminal)
@@ -510,9 +510,16 @@ def _scrubbed(data: dict) -> dict:
     secret, or text no event can hold, is still logged, and its batch acknowledged, without it."""
     from steward.lanecmd import recordable  # which imports this module
 
+    def shown(value):  # of any type: a payload's value may be anything
+        text = "\n".join(events.strings(value))
+        said = recordable(Written(text))
+        return value if said == text else said
+
     clean = {}
     for key, value in data.items():
-        text = "\n".join(events.strings(value))  # of any type: a payload's value may be anything
-        shown = recordable(Written(text))
-        clean[key] = value if shown == text else shown if isinstance(value, str) else [shown]
+        # A list item by item, so one withheld or escaped leaves the others as they are; whole only when the
+        # items, as they print line by line, hold what none holds alone.
+        each = [shown(item) for item in value] if isinstance(value, list) else value
+        whole = shown(each)
+        clean[key] = each if whole is each else whole if isinstance(value, str) else [whole]
     return clean

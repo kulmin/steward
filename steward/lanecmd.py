@@ -279,7 +279,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         try:
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
-            raise Refused(f"Orca: {error}") from None
+            raise Refusal("Orca: ", *dispatch.parts(error)) from None
     resumed = lanes.resolve(root, args.resume) if args.resume else None
     adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
@@ -511,11 +511,11 @@ def recordable(*parts: str) -> str:
     (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash
     escapes. When it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may
     hold one), which no record can, every part steward did not write (`Written`) is withheld, whole: what is
-    left of a text once a secret is cut out can complete another. Steward's own parts stay, so the owner
-    still reads every step and path steward chose. Only when those hold one too, a fixed reason that holds
-    nothing of it. The scrub reads the bytes, since an escape's last digit, right before a secret, would hide
-    it from the patterns' left guard, and the text as a terminal prints it (`log.shown`), since joining its
-    lines can complete a key header."""
+    left of a text once a secret is cut out can complete another. Steward's own parts stay in place, so the
+    owner still reads the reason and the remedy the caller wrote. Only when those hold one too, a fixed reason
+    that holds nothing of it, and so no caller's remedy. The scrub reads the bytes, since an escape's last
+    digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
+    prints it (`log.shown`), since joining its lines can complete a key header."""
 
     def unrecordable(reason: str) -> str | None:
         try:
@@ -532,10 +532,7 @@ def recordable(*parts: str) -> str:
     kept = f"steward withheld what it did not write, which holds {what}: {kept}"
     if not unrecordable(kept):
         return dispatch.escaped(kept)
-    return (
-        f"steward withheld the reason, which holds {what}; inspect the worktree, keep what you need, remove "
-        "the worktree and its git directory yourself, then retire the lane"
-    )
+    return f"steward withheld the reason, which holds {what}"
 
 
 def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
@@ -606,7 +603,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     does a ref of another case or normalization: each ref the start reads or writes is the one of its bytes,
     as on a case-sensitive store."""
     if args.branch is not None and not LANE_BRANCH.fullmatch(args.branch):
-        raise Refused(f"--branch {args.branch} is not a new lane branch: {LANE_BRANCH_IS}")
+        raise Refusal("--branch ", Written(args.branch), f" is not a new lane branch: {LANE_BRANCH_IS}")
     what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
     base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
     # The base, and a PR's branch: git expands a shorthand like @{-1} only later, into a name this check never
@@ -614,10 +611,12 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # git takes, but steward's records and briefs hold only UTF-8.
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`run`)
-            raise Refused(f"{option} {name} is not UTF-8")
+            raise Refusal(f"{option} ", Written(name), " is not UTF-8")
         read = dispatch.source_git(source, "check-ref-format", "--branch", name, errors="surrogateescape")
         if read != name:
-            raise Refused(f"{option} {name} is not taken as given; git reads it as {read}")
+            raise Refusal(
+                f"{option} ", Written(name), " is not taken as given; git reads it as ", Written(read)
+            )
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
     # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
     # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
@@ -638,7 +637,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
     if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
-        raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
+        raise Refusal(f"{what} ", Written(branch), " is a base branch; a lane never works on one")
     # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
     # names come NUL-ended, as data, since one may hold any other whitespace, and as their bytes, so one that
     # is not UTF-8, never the branch's twin, is never taken for one. Only the one of the same bytes is the
@@ -855,12 +854,9 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         try:
             why = inbox.deliver(root, environ, actor="root")[0].get(run)
         except ERRORS as error:  # a message of a locked lane, say: the lane is retired all the same
-            why = f"its pull failed, so it stays kept for the next one: {error}"
-        if why:  # which may hold what Orca said
-            print(
-                log.shown(f"steward lane retire: Orca's Run {run}: {recordable(Written(why))}"),
-                file=sys.stderr,
-            )
+            why = ("its pull failed, so it stays kept for the next one: ", *dispatch.parts(error))
+        if why:
+            print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
     print(f"retired {lane}")
     return 0
 

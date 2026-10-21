@@ -722,13 +722,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     running lane, and a planted symlink would turn them into a path outside the repo, while the default Claude
     lane would stay unsandboxed anyway. A Codex lane can create and update refs but cannot delete one in a
     files-format repo (#165): a ref deletion takes `packed-refs.lock` in the git directory's root, which is not
-    granted, because granting it would also grant `config` and `hooks`, which stay read-only. So `branch -D`,
-    `branch -m`, the local half of `push --delete` and `fetch --prune` fail, and each commit prints a
-    `packed-refs.lock` error, though it succeeds. Some commands exit 0 but leave a ref behind: `--continue`
-    after a conflicted rebase or cherry-pick leaves `CHERRY_PICK_HEAD` and `REBASE_HEAD`, so `git status`
-    reports a cherry-pick in progress and later commits take the picked commit's author, and `stash pop` of
-    the last entry leaves `refs/stash`. #167 tracks making these work. A reftable-format repo has no such
-    limit, because every ref write stays under `reftable`.
+    granted, because granting it would also grant `config` and `hooks`, which stay read-only. So any git
+    operation that has to delete a ref or a pseudo-ref fails or leaves it behind: for example, a rebase or
+    cherry-pick, with or without conflicts, leaves `CHERRY_PICK_HEAD`, and `branch -m` fails. #167 tracks
+    making these work. A reftable-format repo has no such limit, because every ref write stays under
+    `reftable`.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

@@ -1183,6 +1183,25 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
     assert [event["subject"] for event in logged(project, "inbox.nopull")] == ["run:run_a"]
 
 
+@pytest.mark.parametrize("surface", ["tick", "inbox pull"])
+def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, surface):
+    # A Monitor takes each line for one of steward's: what git or Orca said over several lines is one (#151).
+    said = "check exited 1: first\nsecond"
+
+    def refuse(*args, **kwargs):
+        raise (watch.Refused if surface == "tick" else inbox.orca.Unanswered)(said)
+
+    if surface == "tick":
+        watch._attempt("lanes", refuse)
+        prefix = "steward watch lanes"
+    else:
+        lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
+        monkeypatch.setattr(inbox.orca, "check", refuse)
+        inbox._tick(project, dict(os.environ), 0.0)
+        prefix = "steward: the Orca inbox"
+    assert capsys.readouterr().err == f"{prefix}: check exited 1: first second\n"
+
+
 def test_a_pull_takes_every_batch_of_the_run_however_many_messages_wait(orca):
     # Gate r3's probe 2 on PR #51: Orca hands a pull 50 messages a batch at most (its peek, 100), so a lane's
     # report behind another lane's heartbeats is in a later batch, and still delivered.

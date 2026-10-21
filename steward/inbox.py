@@ -164,7 +164,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
             marks = functools.partial(keep, root, mine)
             held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
-        print(f"steward: the Orca inbox: {error}", file=sys.stderr, flush=True)
+        print(log.shown(f"steward: the Orca inbox: {error}"), file=sys.stderr, flush=True)
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))

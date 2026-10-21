@@ -923,6 +923,17 @@ def inbox_line(lab, env=None):
 PLAIN = ("OK", "plain (no live Orca lane, and a plain lane's reports are events already)")
 
 
+def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
+    # An Orca upgrade removed `orca-ide` for one tick, and the watcher woke the coordinator with the
+    # refusal's repr, `Refusal('Orca: ', …)`, rather than its text (#151).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    capsys.readouterr()
+    watch._tick_lanes(lab.root, {**os.environ, "ORCA_CLI_COMMAND": "orca-gone"})
+    said = f"steward watch lanes: {lane}: Orca: the Orca CLI orca-gone is not on PATH\n"
+    assert capsys.readouterr() == ("", said)
+
+
 def watcher_runs(lab):
     """As while this host's inbox watcher runs, so a retire leaves the pull to it (`watch.running`)."""
     return watch.locked(cache.monitors_dir(lab.root) / "inbox.lock")

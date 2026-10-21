@@ -271,7 +271,7 @@ def state_dir(root: Path) -> Path:
 
 
 @contextlib.contextmanager
-def locked(root: Path, lane: str) -> Iterator[None]:
+def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool]:
     """Hold the lane's lock. The supervisor, `lane reply` and `lane send` take it, so a reply never lands
     between the supervisor's last look for unread messages and its `lane.exited`. It lives outside the
     worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
@@ -280,13 +280,21 @@ def locked(root: Path, lane: str) -> Iterator[None]:
     `lane start` holds it through its setup, which nothing bounds, so a command that has to wait refuses
     after LOCK_WAIT, in one line naming the lane: the coordinator never hangs on a lane's setup. It says it
     waits only on a terminal, where a human may wonder: a watcher's Monitor, a coordinator's tool call or a
-    log reads a wait that gets the lock as nothing at all (#100)."""
+    log reads a wait that gets the lock as nothing at all (#100).
+
+    A watcher says how long it waits (`wait`) and gets whether it holds the lock, never a refusal: `lane
+    retire` holds it while Orca removes the tree, up to REMOVAL_WAIT, as long as LOCK_WAIT, and a refusal
+    would wake the coordinator with nothing to act on (#127)."""
     from steward import watch  # which imports this module
 
     path = _local(root, lane, ".lock")
+    if wait is not None:
+        with watch.locked(path, timeout=wait) as free:
+            yield free
+        return
     with watch.locked(path, timeout=0) as free:
         if free:
-            yield
+            yield True
             return
     held_by = "by its start until it launches or refuses, or by another steward command"
     if sys.stderr.isatty():
@@ -294,7 +302,7 @@ def locked(root: Path, lane: str) -> Iterator[None]:
     with watch.locked(path, timeout=LOCK_WAIT) as free:
         if not free:
             raise Refused(f"lane {lane} is still locked after {LOCK_WAIT:g} s, {held_by}; try again later")
-        yield
+        yield True
 
 
 def held(root: Path, lane: str) -> bool:

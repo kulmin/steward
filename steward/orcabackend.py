@@ -264,7 +264,7 @@ class OrcaBackend(DispatchBackend):
         until it is acknowledged, and steward acknowledges one only once every message in it is logged: a
         lane's message as the lane's event, any other as an `inbox.message`. A message of a lane whose
         `lane.dispatched` is not written yet holds its batch for a later pull, so it is never logged without
-        its lane.
+        its lane, and so does one of a lane whose lock is still held after the inbox's wait (`_record`).
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
@@ -299,8 +299,8 @@ class OrcaBackend(DispatchBackend):
                 return False
             lane = self._lane_of(message)  # a start that ended since the lookup recorded its dispatch first
         if lane and kind:
-            self._record(lane, kind, self._data(kind, message), lanes.actor(lane))
-            return True
+            data = self._data(kind, message)
+            return self._record(lane, kind, data, lanes.actor(lane), wait=lanes.LOCK_WAIT)
         subject = f"orca:{message.id}"
         connection = cache.refresh(self.root)
         try:
@@ -356,16 +356,21 @@ class OrcaBackend(DispatchBackend):
             return {"phase": phase if isinstance(phase, str) else None, "message": message.id}
         return {"body": message.body, "message": message.id}
 
-    def _record(self, lane: str, kind: str, data: dict, by: str) -> None:
+    def _record(self, lane: str, kind: str, data: dict, by: str, *, wait: float | None = None) -> bool:
         """Write the message's event unless one of the lane's events already records it. Under the lane's
-        lock, which a lane holds from its Orca send to its own event, so the two are never both written."""
-        with lanes.locked(self.root, lane):
+        lock, which a lane holds from its Orca send to its own event, so the two are never both written.
+        The inbox says how long it waits (`wait`, `lanes.locked`) and gets False once that runs out: it then
+        holds the batch for its next pull rather than refuse."""
+        with lanes.locked(self.root, lane, wait=wait) as free:
+            if not free:
+                return False
             state = lanes.read(self.root, lane)
             if state is None or data["message"] in state.seen:
-                return
+                return True
             if kind not in lanes.MESSAGE_KINDS and state.status in lanes.TERMINAL:
-                return  # a settled lane keeps its outcome
+                return True  # a settled lane keeps its outcome
             lanes.append(self.root, lane, kind, _scrubbed(data), self.environ, by=by)
+        return True
 
     def alive(self, lane: str) -> bool:
         """Whether the lane's worker still owns its task. The worker list is read once per Run, and again for

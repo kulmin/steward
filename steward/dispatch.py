@@ -87,18 +87,22 @@ class Written(str):
     read from a lane's tree or git directory. The one part of a refusal `lanecmd.recordable` withholds."""
 
 
-class Refusal(Refused):
-    """A refusal as its parts: steward's own text (its literals and the launch record's paths), and the rest,
+class Parted(Exception):
+    """An error as its parts: steward's own text (its literals and the launch record's paths), and the rest,
     `Written`."""
 
     def __str__(self) -> str:
         return "".join(self.args)
 
 
+class Refusal(Refused, Parted):
+    """A refusal as its parts."""
+
+
 def parts(error: Exception) -> tuple[str, ...]:
-    """`error`'s message as a refusal's parts: a `Refusal`'s own; any other's whole, as `Written`, since
-    nothing in it marks what steward wrote."""
-    return error.args if isinstance(error, Refusal) else (Written(str(error)),)
+    """`error`'s message as a refusal's parts: a `Parted` error's own (a `Refusal`, an `orca.OrcaError`); any
+    other's whole, as `Written`, since nothing in it marks what steward wrote."""
+    return error.args if isinstance(error, Parted) else (Written(str(error)),)
 
 
 class DispatchBackend(abc.ABC):

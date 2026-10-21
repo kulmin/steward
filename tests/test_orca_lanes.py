@@ -23,6 +23,7 @@ from steward import (
     dispatch,
     doctor,
     inbox,
+    lanecmd,
     lanes,
     orca,
     orcabackend,
@@ -304,6 +305,22 @@ def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
     token = "ghp_" + "A1b2" * 9
     (yes, escaped, withheld) = orcabackend._scrubbed({"options": ["yes", "n\udce9", token]})["options"]
     assert (yes, escaped) == ("yes", "n\\xe9") and "withheld" in withheld and token not in withheld
+
+
+@pytest.mark.parametrize(
+    "out, said",
+    [
+        ("orca-ide: lost the connection to the app with KEY", "worker-start exited 1: withheld"),
+        ('{"ok": false, "error": {"code": "internal_error", "message": "KEY"}}', "worker-start: withheld"),
+    ],
+)
+def test_an_orca_refusal_withholds_only_what_orca_said(out, said):
+    # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).
+    with pytest.raises(orca.OrcaError) as refused:
+        orca._result("worker-start", 1, out.replace("KEY", "AIza" + "b" * 35), "")
+    assert lanecmd.recordable(*dispatch.parts(refused.value)) == (
+        f"steward withheld what it did not write, which holds a secret-shaped string (Google API key): {said}"
+    )
 
 
 def mailbox(lab, handle):
@@ -1404,8 +1421,9 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
         worktree = data_of(lab, lane, "lane.started")["worktree"]
         assert started == (
             f"steward lane start: {lane}: steward withheld what it did not write, which holds a "
-            "secret-shaped string (Google API key): Orca: withheld, and Orca kept its agent terminal "
-            "(worker-release: withheld), so the worktree stays: stop the worker first; left for "
+            "secret-shaped string (Google API key): Orca: worker-start: result.effects is missing or not a "
+            "list, and Orca kept its agent terminal (worker-release: withheld), so the worktree stays: stop "
+            "the worker first; left for "
             f"`steward lane retire {lane}`: the worktree {worktree}, where its agent may still write\n"
         )
     else:

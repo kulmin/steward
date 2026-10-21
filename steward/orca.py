@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import environment, lanes, process
+from steward.dispatch import Parted, Written
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -35,12 +36,12 @@ SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 
 
-class OrcaError(Exception):
-    """An Orca call failed; the message names the command and Orca's reason, and `code` is the error code Orca
-    answered, if any."""
+class OrcaError(Parted):
+    """An Orca call failed; its parts name the command and Orca's reason, what Orca said and all else steward
+    did not write `Written`, and `code` is the error code Orca answered, if any."""
 
-    def __init__(self, message: str, code: object = None):
-        super().__init__(message)
+    def __init__(self, *parts: str, code: object = None):
+        super().__init__(*parts)
         self.code = code
 
 
@@ -60,8 +61,8 @@ class StartFailed(OrcaError):
     """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
     leave behind, still running or holding the agent terminal `terminal`."""
 
-    def __init__(self, message: str, dispatch: str | None, terminal: str | None):
-        super().__init__(message)
+    def __init__(self, *parts: str, dispatch: str | None, terminal: str | None):
+        super().__init__(*parts)
         self.dispatch, self.terminal = dispatch, terminal
 
 
@@ -200,13 +201,14 @@ def call(
     if not own:
         root, why = coordinator(environ, pull)
         if root is None:
-            raise OrcaError(f"{verb}: refused: this is no coordinator's Orca terminal at its root ({why})")
+            refused = ": refused: this is no coordinator's Orca terminal at its root ("
+            raise OrcaError(verb, refused, Written(why), ")")
     if command is None:
-        raise OrcaError(f"the Orca CLI {_name(environ)} is not on PATH")
+        raise OrcaError("the Orca CLI ", Written(_name(environ)), " is not on PATH")
     try:
         code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
     except OSError as error:
-        raise OrcaError(f"{verb}: {error}") from None
+        raise OrcaError(f"{verb}: ", Written(str(error))) from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
     return _result(verb, code, out, err)
@@ -216,13 +218,14 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     try:
         document = json.loads(out)
     except ValueError:
-        raise Unanswered(f"{verb} exited {code}: {(err or out).strip()[-500:] or 'no output'}") from None
+        said = (err or out).strip()[-500:]
+        raise Unanswered(f"{verb} exited {code}: ", Written(said) if said else "no output") from None
     if not isinstance(document, dict):
         raise ContractError(f"{verb}: the output is not a JSON object")
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
-        reason = f"{verb}: {error.get('code', 'error')}: {error.get('message', 'no message')}"
-        raise OrcaError(reason, error.get("code"))
+        said = f"{error.get('code', 'error')}: {error.get('message', 'no message')}"
+        raise OrcaError(f"{verb}: ", Written(said), code=error.get("code"))
     result = document.get("result")
     if not isinstance(result, dict):
         raise ContractError(f"{verb}: result is missing or not an object")
@@ -462,7 +465,8 @@ def start_worker(
         state = _get(result, "state", str, verb)
         if state != "ready":
             stage = result.get("failedStage") or result.get("stage")
-            raise StartFailed(f"{verb}: the worker is {state} (stage {stage})", dispatch, terminal)
+            said = (Written(state), " (stage ", Written(str(stage)), ")")
+            raise StartFailed(f"{verb}: the worker is ", *said, dispatch=dispatch, terminal=terminal)
         _get(result, "effects", list, verb)
         return Dispatched(
             _get(result, "runId", str, verb),
@@ -473,7 +477,7 @@ def start_worker(
     except ContractError as error:
         if dispatch is None:
             raise  # a worker may run, and nothing names it
-        raise StartFailed(str(error), dispatch, terminal) from None
+        raise StartFailed(*error.args, dispatch=dispatch, terminal=terminal) from None
 
 
 def workers(environ: Mapping[str, str], run: str) -> list[Worker]:
@@ -577,7 +581,7 @@ def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> st
     another machine), which the lane gets instead of this one."""
     result = call(environ, "orchestration", "reply", "--id", ask_id, "--body", body, "--run", run)
     if _get(result, "duplicate", bool, "reply"):
-        raise OrcaError(f"reply: ask {ask_id} already has an answer, which the lane gets instead")
+        raise OrcaError("reply: ask ", Written(ask_id), " already has an answer, which the lane gets instead")
     return _get(result, "message.id", str, "reply")
 
 

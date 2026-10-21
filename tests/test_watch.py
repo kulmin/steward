@@ -21,6 +21,7 @@ from helpers import CHECKOUT, steward
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, lanes, process, watch
+from steward.dispatch import Written
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
 from steward.plain import PlainBackend
@@ -1214,14 +1215,14 @@ def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(p
     inbox.keep(project, "run_a", True)
 
     def check(*args, **kwargs):
-        raise inbox.orca.OrcaError("orchestration check: ghp_" + "A1b2" * 9 + " \ud800")
+        raise inbox.orca.OrcaError("orchestration check: ", Written("ghp_" + "A1b2" * 9 + " \ud800"))
 
     monkeypatch.setattr(inbox.orca, "check", check)
     monkeypatch.setattr(inbox, "_SAID", {})
     for _ in range(2):
         inbox._tick(project, dict(os.environ), 0.0)
     (text,) = [event["data"]["text"] for event in logged(project, "inbox.nopull")]
-    said = "it is kept with no live lane, and this process cannot pull it: withheld; it may hold a message"
+    said = "it is kept with no live lane, and this process cannot pull it: orchestration check: withheld;"
     assert said in text and "`steward inbox drain --drop run_a` stops pulling it" in text, text
     assert "ghp_" not in text
 

@@ -317,8 +317,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   mark. So a message read while the retire of the Run's last live lane holds that lane's lock, or by a pull
   cut off before it logged its batch, is logged once the retire ends; a pull cut off after it logged its batch
   (in its acknowledgement, or in the wait after it) leaves the Run unkept; a Run whose pulls read nothing is
-  never kept, and only a terminal Orca gave the Run to can keep it. A settled lane's late report is logged as its event; the lane keeps its status and its first
-  outcome, and the late report's outcome and summary are its outcome when it settled without one (#140).
+  never kept, and only a terminal Orca gave the Run to can keep it. A settled lane's late report is logged as
+  its event; the lane keeps its status and its first outcome, and the late report's outcome and summary are
+  its outcome when it settled without one (#140).
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
   those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,

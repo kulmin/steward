@@ -963,6 +963,39 @@ def test_a_batch_the_watcher_holds_keeps_its_run_until_a_watcher_pull_logs_it(la
     assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == PLAIN
 
 
+def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_watcher_pull_logs_it(
+    lab, monkeypatch
+):
+    # One watcher pull logs and acknowledges a batch with a lane's heartbeat; meanwhile the lane's retire
+    # takes its lock and the lane sends again, so the pull holds its second batch. The retire then ends the
+    # Run's last live lane, and the watcher's next pull still reads the Run: the message is logged once
+    # (#140).
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "heartbeat", "--subject", "alive", *ids)
+    check, retiring = orca.check, contextlib.ExitStack()
+    locked = False
+
+    def second(environ, **kwargs):
+        nonlocal locked
+        if kwargs["ack"] and not locked:  # the retire takes the lane's lock, and the lane writes again
+            locked = True
+            retiring.enter_context(lanes.locked(lab.root, lane))
+            raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+        return check(environ, **kwargs)
+
+    with retiring, monkeypatch.context() as patched:
+        patched.setattr(orca, "check", second)
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert "lane.heartbeat" in lab.kinds(lane) and "lane.escalation" not in lab.kinds(lane)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == PLAIN
+
+
 def test_a_watcher_killed_in_its_wait_keeps_no_run_once_its_lanes_retired(lab, monkeypatch):
     # Orca handed the watcher's pull nothing before a kill ended its wait, so once the Run's last live lane
     # retired no pull reads the Run and doctor names none (#140).

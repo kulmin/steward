@@ -250,14 +250,13 @@ def orca_runs(launches: Mapping[str, dict], kept: Collection[str] = ()) -> dict[
     the coordinator's Runs, which these lanes report to; and each Run `kept` (`inbox.kept`) once all its
     lanes retired, with none, so no message names every lane a Run ever had (#149). From the launch records,
     as `worktrees`, in their order."""
-    every: dict[str, list[str]] = {}
-    live: dict[str, list[str]] = {}
+    runs: dict[str, list[str]] = {}
     for lane, launch in launches.items():
         if launch["backend"] == "orca" and launch.get("run"):
-            every.setdefault(launch["run"], []).append(lane)
+            live = runs.setdefault(launch["run"], [])
             if not launch.get("retired"):
-                live.setdefault(launch["run"], []).append(lane)
-    return {run: live.get(run, []) for run in every if run in live or run in kept}
+                live.append(lane)
+    return {run: live for run, live in runs.items() if live or run in kept}
 
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:

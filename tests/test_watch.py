@@ -229,16 +229,42 @@ def test_one_inbox_watcher_per_project(project, watching):
     assert (second.process.returncode, lines) == (1, []) and "another `steward watch inbox` runs" in errors
     first.stop()
 
-    # The log shows one on another host that never stopped: phase 1 has no lease to settle it.
-    other = project / "state" / "log" / "otherhost-0badc0de"
-    other.mkdir()
-    started = {"v": 1, "id": events.ulid(0), "ts": T0, "hlc": "1789999999999-0000", "host": other.name}
-    started |= {"epoch": 0, "actor": "monitor:inbox", "kind": "monitor.started", "subject": "monitor:inbox"}
-    (other / "2026-10-16.jsonl").write_text(json.dumps({**started, "data": {}}) + "\n")
-    refused = watching("inbox", project)
-    lines, errors = refused.rest()
-    assert (refused.process.returncode, lines) == (1, []) and "otherhost-0badc0de" in errors
-    assert "never stopped" in errors
+
+@pytest.mark.parametrize(
+    "number", [signal.SIGHUP, signal.SIGTERM, signal.SIGKILL], ids=["HUP", "TERM", "KILL"]
+)
+def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say_which_runs(
+    project, watching, tmp_path, number
+):
+    # A SIGHUP's default action and a kill -9 end a watcher before it records its stop; the kernel releases
+    # its lock all the same, which is all the next watcher, `steward now` and doctor read (#174). The first
+    # runs as another host, whose unstopped record once refused this host's watcher for good.
+    def watchers():
+        report = json.loads(steward("doctor", "--json", cwd=project).stdout)
+        (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
+        return line, re.findall(r"^  (\w+)  (\w+)  last beat", steward("now", cwd=project).stdout, re.M)
+
+    first = watching("inbox", project, {"XDG_CONFIG_HOME": str(tmp_path / "otherhost")})
+    assert first.line() == "START inbox -"
+    first.process.send_signal(number)
+    assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
+    assert watchers() == (
+        "not running: expectations, inbox, lanes; arm each as a Monitor (`steward watch <name>`)",
+        [("expectations", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],  # two never ran here
+    )
+    assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
+
+    then = watching("inbox", project)
+    assert then.line() == "START inbox -"
+    assert watchers() == (
+        "not running: expectations, lanes; arm each as a Monitor (`steward watch <name>`)",
+        [("expectations", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
+    )
+    then.stop()
+    ended = ["monitor.started", "monitor.stopped"] if number == signal.SIGTERM else ["monitor.started"]
+    here = events.host_id(os.environ)
+    kinds = [(event["host"] == here, event["kind"]) for event in logged(project, "monitor")]
+    assert kinds == [*((False, kind) for kind in ended), (True, "monitor.started"), (True, "monitor.stopped")]
 
 
 def expect(root, *args, clock=T0):
@@ -430,16 +456,12 @@ FORGED, FORGED_INERT = "x\x1b]0;pwned\x07\t\u202e", r"x\x1b]0;pwned\x07\t\u202e"
             ],
         ),
         (
-            ("watch", "inbox"),
-            [f"steward watch inbox: an inbox watcher started on otherhost-{FORGED_INERT} at "],
-        ),
-        (
             ("log",),
             [f"steward: skipped an invalid line in {{}}/otherhost-{FORGED_INERT}/2026-10-16.jsonl, line 1 "],
         ),
         ((), [f"steward watch lanes: lane_{FORGED_INERT}: "]),
     ],
-    ids=["inbox drain", "watch inbox", "log", "watch"],
+    ids=["inbox drain", "log", "watch"],
 )
 def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line(
     project, watching, surface, expected
@@ -464,7 +486,7 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
     ]
     (other / "2026-10-16.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in ["torn", *lines]))
     if surface:
-        errors = steward(*surface, cwd=project, timeout=20).stderr  # a watcher let through is killed
+        errors = steward(*surface, cwd=project, timeout=20).stderr
     else:  # the lanes watcher fails on the forged lane each tick, and starts from a cursor a forged line set
         monitor = {"last_event": f"ev_{FORGED}", "cursor": None}
         directory = cache.monitors_dir(project)
@@ -547,7 +569,9 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "Overdue expectations\n"
         f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the owner's zone, UTC+8
         "Watchers\n"
-        f"  expectations  last beat 2026-10-16 20:00:00  pid {watcher.process.pid}\n"
+        f"  expectations  stopped  last beat 2026-10-16 20:00:00  pid {watcher.process.pid}\n"
+        "  inbox  stopped  last beat -  pid -\n"  # never ran here
+        "  lanes  stopped  last beat -  pid -\n"
         "Pins\n"
         f"  {pin}  ship S6 first\n"
     )
@@ -649,10 +673,10 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(project, watching):
     # A synced day file this user cannot read fails the tick's refresh and then the print's, alike; the next
-    # tick, with the file readable again, delivers. The file is made after START, since the inbox watcher
-    # refuses to start while it cannot read one. Each tick is held at a lock, never timed: a tick of `watch
-    # inbox` takes the pull lock, then the deliver lock, which it holds through its refresh and so the cache's
-    # write lock.
+    # tick, with the file readable again, delivers. The file is made after START, whose event would fail on it
+    # too (the next test). Each tick is held at a lock, never timed: a tick of `watch inbox` takes the pull
+    # lock, then the deliver lock, which it holds through its refresh and so the cache's write lock.
+    cache.refresh(project).close()  # the cache whose write lock the test holds
     monitors = cache.monitors_dir(project)
     directory = events.log_dir(project) / "other-0000"
     directory.mkdir()
@@ -704,21 +728,6 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and
         unreadable.chmod(0o644)
     said += watcher.rest()[1].encode()
     assert said.decode() == f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n" * 3
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
-def test_an_inbox_watcher_that_cannot_read_a_log_file_refuses_to_start_naming_it(project):
-    # Its start check reads the log for an inbox watcher on another host, so it cannot say none runs.
-    directory = events.log_dir(project) / "other-0000"
-    directory.mkdir()
-    unreadable = directory / "2026-10-16.jsonl"
-    unreadable.touch(mode=0o000)
-    try:
-        result = steward("watch", "inbox", cwd=project, timeout=20)  # one let through runs on, and is killed
-    finally:
-        unreadable.chmod(0o644)
-    assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
 
 
 def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_reply_lands(plain, watching):

@@ -46,7 +46,8 @@ def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):
     (project / "project.toml").write_text('ci_jobs = ["check"]\n[dispatch]\nlease = true\n')
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert report["ok"]
-    assert [check["detail"] for check in report["checks"] if check["status"] == "WARN"] == [
+    project_warnings = [check for check in report["checks"] if check["name"] == "project"]
+    assert [check["detail"] for check in project_warnings if check["status"] == "WARN"] == [
         "project.toml: unknown key ci_jobs",
         "project.toml: unknown key dispatch.lease",
     ]

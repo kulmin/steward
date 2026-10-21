@@ -19,8 +19,10 @@ judgement. It never does a lane's work itself.
    `steward watch inbox`, `steward watch expectations` and `steward watch lanes`. Each prints a `START`
    line first; a watcher that has not printed it is not armed. "the background shell make a monitor please
    not a background shell"
-4. Re-arm a watcher when its Monitor ends. The watcher resumes after the last line it printed, so a re-arm
-   repeats at most one line, with the same subject; skip a subject you already handled.
+4. Re-arm a watcher when its Monitor ends, or when doctor's `watchers` line or `steward now` says it is
+   stopped (they read the lock a running watcher holds, however it ended). The watcher resumes after the
+   last line it printed, so a re-arm repeats at most one line, with the same subject; skip a subject you
+   already handled.
 
 Codex: arm the watchers through the `codex-monitors` plugin and re-arm each at most every 30 minutes, or use
 the native no-waiter loop.

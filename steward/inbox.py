@@ -334,29 +334,6 @@ def _text(root: Path, value: object) -> str:
     return plain.text_of(root, value).strip()
 
 
-def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
-    """Phase 1 has no lease (DESIGN §2): one inbox watcher per project, so none while the log shows one on
-    another host that never stopped. This host's is the watcher lock."""
-    host = events.host_id(environ)
-    connection = cache.refresh(root)
-    try:
-        rows = connection.execute(
-            "SELECT host, kind, ts FROM events WHERE actor = 'monitor:inbox' AND host != ?"
-            " AND kind IN ('monitor.started', 'monitor.stopped') ORDER BY hlc, host, id",
-            (host,),
-        ).fetchall()
-    finally:
-        connection.close()
-    last = {row["host"]: row for row in rows}
-    running = [row for row in last.values() if row["kind"] == "monitor.started"]
-    if running:
-        row = running[0]
-        return (
-            f"an inbox watcher started on {row['host']} at {row['ts']} and never stopped; stop it there first"
-        )
-    return None
-
-
 _SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and still cannot, with their remedy
 
 
@@ -383,5 +360,4 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     "or `steward inbox drain --drop <run>`); read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
-    _refuse,
 )

@@ -173,7 +173,7 @@ def kept(root: Path) -> set[str]:
     of its Run's last live lane holds that lane's lock is logged once the retire ends (#140)."""
     try:
         return set(json.loads((cache.monitors_dir(root) / KEPT).read_text()))
-    except FileNotFoundError:
+    except OSError:  # none yet, or a `local/` no path reaches (a symlink loop), which doctor still reports on
         return set()
 
 

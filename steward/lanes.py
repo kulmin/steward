@@ -18,7 +18,7 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -245,14 +245,18 @@ def worktrees(launches: Mapping[str, dict]) -> dict[str, Path]:
     }
 
 
-def orca_runs(launches: Mapping[str, dict]) -> dict[str, list[str]]:
+def orca_runs(launches: Mapping[str, dict], kept: Collection[str] = ()) -> dict[str, list[str]]:
     """Orca Run → the lanes this host launched on Orca and has not retired that recorded it at their start:
-    the coordinator's Runs, which these lanes report to. From the launch records, as `worktrees`."""
-    found: dict[str, list[str]] = {}
+    the coordinator's Runs, which these lanes report to; and each Run `kept` (`inbox.kept`) once all its
+    lanes retired, with all of them. From the launch records, as `worktrees`, in their order."""
+    every: dict[str, list[str]] = {}
+    live: dict[str, list[str]] = {}
     for lane, launch in launches.items():
-        if launch["backend"] == "orca" and launch.get("run") and not launch.get("retired"):
-            found.setdefault(launch["run"], []).append(lane)
-    return found
+        if launch["backend"] == "orca" and launch.get("run"):
+            every.setdefault(launch["run"], []).append(lane)
+            if not launch.get("retired"):
+                live.setdefault(launch["run"], []).append(lane)
+    return {run: live.get(run, names) for run, names in every.items() if run in live or run in kept}
 
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:
@@ -440,11 +444,11 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
             ),
         )
         return
-    row = connection.execute("SELECT status FROM lanes WHERE id = ?", (lane,)).fetchone()
+    row = connection.execute("SELECT status, outcome FROM lanes WHERE id = ?", (lane,)).fetchone()
     if row is None:
         return
-    if kind == "lane.done" and row["status"] in TERMINAL:
-        return  # a settled lane keeps its first outcome
+    if kind == "lane.done" and row["outcome"] is not None:
+        return  # a lane keeps its first outcome, as `fold` does, even one it reported once it settled
     if kind == "lane.exited":  # asked or exited by the lane's open ask: its events up to this one decide
         before = connection.execute(
             "SELECT * FROM events WHERE subject = ? AND (hlc, host, id) <= (?, ?, ?) ORDER BY hlc, host, id",

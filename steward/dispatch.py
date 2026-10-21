@@ -1,8 +1,8 @@
 """Dispatch: the `DispatchBackend` interface and the backend-independent half of `lane start` (DESIGN §2).
 
 Both backends share the order: the lane id first, then the checkout (a gate's exact PR head, a fix round's PR
-branch, or a new branch at the fetched base), then the repo's `setup`, and only then the agent. Every refusal
-after the lane id exists is an event of the lane.
+branch, or a new branch at the fetched base), and only then the agent, whose first step is the repo's
+`setup` (`preamble`). Every refusal after the lane id exists is an event of the lane.
 """
 
 from __future__ import annotations
@@ -20,21 +20,19 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import blobs
 from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
-from steward.scrub import SecretError
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-# Environment the agent and `setup` never inherit: Orca's (so a lane never acts as the Orca terminal it was
+# Environment the agent never inherits: Orca's (so a lane never acts as the Orca terminal it was
 # started from) and the agent markers `doctor` reads (so the lane detects its own agent, not the
 # coordinator's).
 SCRUBBED_PREFIXES = ("ORCA_",)
 SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # And no git they run starts git's detached `git maintenance run --auto` (after a commit, fetch or merge),
-# which could still be writing into the lane's .git when `lane retire`, or the removal after a failed setup,
-# deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
-# GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
+# which could still be writing into the lane's .git when `lane retire` deletes it. As a `git -c` would, it
+# goes last in GIT_CONFIG_PARAMETERS, which outranks every config file, GIT_CONFIG_COUNT and an earlier
+# entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
 # githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).
 HOOKS = (
@@ -71,7 +69,7 @@ COPIED = (
     r"^(core\.(repositoryformatversion|filemode|symlinks|ignorecase|precomposeunicode|autocrlf|eol|checkstat"
     r"|trustctime)|extensions\..+)$"
 )
-REMOTE_WAIT = 60  # seconds a query of a remote may take (`git`)
+GIT_WAIT = 60  # seconds any git of steward's may take (`git`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
@@ -165,7 +163,7 @@ class DispatchBackend(abc.ABC):
 
 
 def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """What the agent and `setup` run with: `environ` scrubbed, with git's detached maintenance off."""
+    """What the agent runs with: `environ` scrubbed, with git's detached maintenance off."""
     env = {
         name: value
         for name, value in environ.items()
@@ -206,10 +204,12 @@ def git(
     matching as in the repository, save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and
     git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
     URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
-    picks its URL or transport. It waits on no one: it runs in a session of its own, so no terminal for ssh to
-    ask on, with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by
-    https or ssh, or to a local repository, whatever transport the owner's config names; nor does it outlive
-    its call, however it is left (its time up, a Ctrl-C its session no longer gets)."""
+    picks its URL or transport. It asks no one: no terminal for ssh to ask on, with git's prompt and every
+    askpass off. It goes by https or ssh, or to a local repository, whatever transport the owner's config
+    names. No call waits on anything for long, a file a lane made neither (a FIFO a lane-written
+    `include.path`, its index or a `.gitattributes` names, #141): each runs in a session of its own and
+    refuses once `GIT_WAIT` seconds pass, nor does it outlive its call, however it is left (its time up, a
+    Ctrl-C its session no longer gets)."""
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
@@ -237,14 +237,14 @@ def git(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**environment, **(env or {}), **fixed},
-            start_new_session=remote is not None,
+            start_new_session=True,
         ) as process:
             try:
-                stdout, stderr = process.communicate(stdin.encode(), timeout=REMOTE_WAIT if remote else None)
+                stdout, stderr = process.communicate(stdin.encode(), timeout=GIT_WAIT)
             except subprocess.TimeoutExpired:
-                raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
+                raise Refusal(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
             finally:  # its session too: the ssh or credential helper it started, which would outlive it
-                if remote and process.returncode is None:
+                if process.returncode is None:
                     os.killpg(process.pid, signal.SIGKILL)
                     # Reaped, the pipes left to the `with` to close: a child that left the session (one a
                     # transport `setsid`s) may hold them open, so a drain would wait as long as it lives.
@@ -524,7 +524,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     directory (`source_git`), so the only filter that runs is one the owner's config defines, as git-lfs,
     which leaves each file it tracks as its pointer (`GIT_LFS_SKIP_SMUDGE` in `git`), so it asks no host,
     whatever a committed `.lfsconfig` names: a lane that needs the content fetches it itself, with its own
-    git (`git lfs pull` in the repo's `setup`)."""
+    git (`git lfs pull` in the repo's `setup`, which the lane runs)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     (own_common(source) / "worktrees").readlink().mkdir(exist_ok=True)  # git deletes it once no tree is left
@@ -633,29 +633,6 @@ def write_mcp_config(worktree: Path) -> Path:
     return config
 
 
-def run_setup(repo: Repo, worktree: Path, environ: Mapping[str, str]) -> tuple[int, bytes]:
-    """Run the repo's `setup` in the new worktree, with the agent's environment (`lane_env`)."""
-    if not repo.setup:
-        return 0, b""
-    result = subprocess.run(
-        ["sh", "-c", repo.setup],
-        cwd=worktree,
-        env=lane_env(environ),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    return result.returncode, result.stdout
-
-
-def output_ref(root: Path, output: bytes) -> str:
-    """Setup output as a blob; output the scrubber refuses is replaced by the refusal, never stored."""
-    try:
-        return blobs.put(root, output)
-    except SecretError as error:
-        return str(error)
-
-
 def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
     """The rule snippets for a lane kind, in `project.toml` order; a missing one refuses the start."""
     found = []
@@ -685,7 +662,7 @@ def preamble(
     issue: int | None,
     pr: int | None,
 ) -> str:
-    """The project preamble: who and where the lane is."""
+    """The project preamble: who and where the lane is, and the setup it runs first."""
     if target.mode == "detached":
         checkout = f"{target.sha} (detached: the exact head under review)"
     elif target.mode == "pr-branch":
@@ -702,6 +679,12 @@ def preamble(
     ]
     lines += [f"- Issue: #{issue}"] if issue else []
     lines += [f"- PR: #{pr}"] if pr else []
+    # The lane's to run, never steward's, so a build file a lane wrote runs only with what the lane has.
+    if repo.setup:
+        lines.append(
+            f"- Setup: run `{repo.setup}` in the worktree first; when it fails, report that as "
+            "`lane done --outcome failed`, with its exit code and output"
+        )
     return "\n".join(lines)
 
 

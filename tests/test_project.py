@@ -1,9 +1,11 @@
 import os
 import subprocess
+import time
 
 import pytest
-from helpers import steward
+from helpers import fed_after, steward
 
+from steward import dispatch
 from steward.project import ProjectError, Resolution, registry_path, resolve
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
@@ -114,6 +116,21 @@ def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone_even_wit
     result = steward("now", cwd=worktree)  # the project's own command names its config error
     assert result.returncode == 1
     assert "timezone is not a known time zone" in result.stderr
+
+
+def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path, monkeypatch):
+    # A lane may write its repository's config, and include a FIFO it made there: resolving a project from a
+    # checkout of that repository refuses in one line once its bound passes, never blocked reading it (#141).
+    make_project(tmp_path / "one", slug="o/app")
+    worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    fifo = tmp_path / "fifo"
+    subprocess.run(["git", "-C", str(worktree), "config", "include.path", str(fifo)], check=True)
+    os.mkfifo(fifo)
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    began = time.monotonic()
+    with fed_after(fifo, 10), pytest.raises(ProjectError, match="gave no answer in 1 s"):
+        resolve(None, os.environ, worktree)
+    assert time.monotonic() - began < 10
 
 
 @pytest.mark.parametrize(

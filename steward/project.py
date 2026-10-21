@@ -142,26 +142,34 @@ def _slugs(root: Path) -> set[str]:
 
 def _common_dir(path: Path) -> Path | None:
     """The git directory shared by every worktree of the clone at `path`, or None outside a git checkout."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=path,
-            capture_output=True,
-            text=True,
-            errors="surrogateescape",  # the path's bytes, which need not be UTF-8
-        )
-    except OSError:
-        return None
-    return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
+    result = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(result.stdout.strip()).resolve() if result and result.returncode == 0 else None
 
 
 def remote_slug(cwd: Path) -> str | None:
     """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout."""
-    try:
-        url = subprocess.run(
-            ["git", "config", "--get", "remote.origin.url"], cwd=cwd, capture_output=True, text=True
-        ).stdout.strip()
-    except OSError:
-        return None
+    result = _git(cwd, "config", "--get", "remote.origin.url")
+    url = result.stdout.strip() if result else ""
     match = GITHUB_REMOTE.fullmatch(url)
     return match.group(1) if match else None
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """git `args` at `cwd`, or None where git cannot run; a path it prints keeps bytes that are not UTF-8.
+    It refuses once `GIT_WAIT` seconds pass, so no file a lane made (a FIFO a lane-written
+    `include.path` names, in a clone under a project's `src/`) blocks a command (#141)."""
+    from steward.dispatch import GIT_WAIT  # which imports this module
+
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            errors="surrogateescape",
+            timeout=GIT_WAIT,
+        )
+    except subprocess.TimeoutExpired:
+        raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
+    except OSError:
+        return None

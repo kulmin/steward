@@ -1,6 +1,8 @@
+import contextlib
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -39,3 +41,24 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=None):
         input=stdin,
         timeout=timeout,
     )
+
+
+@contextlib.contextmanager
+def fed_after(fifo, seconds):
+    """Once `seconds` pass, open `fifo` for writing again and again, so whatever still blocks reading it goes
+    on: a test of a bound fails on its clock then, rather than hang."""
+    stop = threading.Event()
+
+    def feed():
+        stop.wait(seconds)
+        while not stop.wait(0.05):
+            with contextlib.suppress(OSError):  # no reader just now
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+
+    feeder = threading.Thread(target=feed, daemon=True)
+    feeder.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        feeder.join()

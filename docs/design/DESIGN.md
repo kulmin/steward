@@ -339,7 +339,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Reachability never changes the choice: when the chosen backend does not answer, `lane start` refuses with
   the reason instead of falling back, so one slow probe cannot put a headless lane into an Orca run. A lane
   keeps the backend recorded on its `lane.started` event for its whole life.
-- **Checkout and setup before the agent, on both backends.** `lane start` prepares the worktree before any
+- **Checkout before the agent, on both backends; setup is the lane's.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
   any other lane with `--pr N` (an author's fix round, an accept, an investigate) checks out that PR's head
@@ -373,14 +373,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   moves only by compare-and-swap from the tip the start checked, and an absent one
   is made by the checkout with `-b`, which git refuses once it exists, so neither backend ever resets a
   branch. Both backends check out with `git worktree add` under `<root>/local/worktrees/<lane>` (#61). Then
-  the repo's `setup` runs in the worktree, and a failure refuses the start. A gate whose `setup` changed a
-  tracked file or moved `HEAD` refuses the same way, since its tree would no longer be `<sha>`. Under Orca
+  the agent starts there. Steward runs no `setup`: the preamble tells the lane to run the repo's `setup`
+  first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
+  (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). A
+  setup that fails is the lane's `lane done --outcome failed`, and a gate whose setup changed a tracked file
+  or moved `HEAD` reports it so (`steward-gate` step 1), since its tree would no longer be `<sha>`. Under Orca
   the agent is dispatched into the worktree afterwards (`worker-start --worktree path:<p>`), so Orca never
   starts an agent on an unchecked tree; there is no `worktree create`, whose worktree Orca places in its own
   workspace directory, outside the root. The order under Orca: the fetch and every checkout refusal first (so
   a gate whose head moved never creates a worktree), then the clone's registration (`repo add` when Orca
   lacks it, then `repo set --external-worktree-visibility show`, as a new Orca repo hides worktrees it did not
-  make), `git worktree add`, `setup`, a wait until Orca has discovered the worktree (`worktree
+  make), `git worktree add`, a wait until Orca has discovered the worktree (`worktree
   show`; orca-ide 1.4.223 rescans a repo's worktrees only every 30 s and refuses `worker-start` on one it has
   not found), and only then `task-create` and `worker-start`. `task-create` needs a Run bound to the coordinator's
   terminal, so the start reads it (`run-current`) before it makes the lane id, so a Run refusal makes nothing,
@@ -418,7 +421,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   launch record to its launch and its `worker_done` expectation, or its refusal, so a `lane retire` meanwhile
   waits for it, and a start that finds its lane retired by a retire that took the lock first makes nothing
   and logs nothing. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
-  as no bound limits a setup, so the coordinator never hangs on one; it says it waits only when its stderr is
+  as Orca's discovery and readiness may take longer, so the coordinator never hangs on a start; it says it waits only when its stderr is
   a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
   `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane
   retire` appends it, with the receipt the record holds. When Orca refuses `worktree rm`, the worktree stays whole, in Orca and on disk, and a file git
@@ -437,21 +440,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   gone (or never recorded: the owner makes what is left deletable, then retires the lane).
   No git steward runs looks above the directory it names (`GIT_CEILING_DIRECTORIES`), so none reaches the
   root's repository from such a tree. A start killed
-  before `lane.started` (in `setup`, say) logs nothing, so `steward now` lists the launch records with neither
+  before `lane.started` (in its checkout, say) logs nothing, so `steward now` lists the launch records with neither
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
-  worktree it made unchecked only while no agent was ever launched there, since only its setup wrote there;
+  worktree it made unchecked only while no agent was ever launched there, since only its checkout is there;
   `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not,
   its directory gone too: while git lists a tree whose directory is gone, its git directory still holds its
   HEAD, its index and its `modules`, which the removal would delete, so the same checks read them there, its
   index's staged changes standing for the uncommitted ones its files took with them.
-  Work is what steward did not leave there: a refused start whose removal left its tree whole records that
-  tree's HEAD, its index and submodules' commits as `git status` shows them, and every entry's path, mode and
-  content, ignored or not (`left_as`), and a tree that still matches holds only its checkout and what its
-  setup wrote, so retire removes it unchecked; anything added, changed, deleted, staged or committed there
-  since is checked, by the one rule every tree has: uncommitted changes, new files counted whatever
+  What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
-  agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused before
-  either, matching or not, since steward never checks inside one (below): a gitlink path that is anything
+  agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,
+  since steward never checks inside one (below): a gitlink path that is anything
   but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
   file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through
   `..`, as written, or through a symlink at any component, which steward never follows), or anything in the
@@ -535,7 +534,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   reads the config and hooks a lane wrote in the submodule's git directory, and finds submodules
   only as the index's paths and directory listings, never parsing a byte a lane wrote into a git option,
   config or environment variable, so `lane retire` and `lane start --resume` refuse a tree that holds any; and
-  fsmonitor and hooks are off.
+  fsmonitor and hooks are off. No git steward runs waits on anything for long, a file a lane made neither (a
+  FIFO that a lane-written `include.path`, its index or a `.gitattributes` names, which git blocks on
+  reading): each runs in a session of its own and refuses in one line once 60 s pass, as do the two that
+  resolve a project from a checkout outside every project (#141).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
@@ -590,8 +592,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   session.
   The steward process that makes anything later adds it there: `spawn` the supervisor's PID, start time and
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
-  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch and what
-  its removal left (`left_as`), a failed start and `lane retire` the head they began removing the worktree
+  terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, a failed
+  start and `lane retire` the head they began removing the worktree
   at (`removing`), and `lane retire` that it retired. What runs and where, what is
   stopped (the supervisor, only while its start time and command line still match), which dispatch is
   messaged, judged and stopped, which worktree and repo are checked and removed, which session is resumed,
@@ -603,7 +605,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   message that says so; `lane retire --by-hand` records it retired once the owner stopped it and removed
   its tree. A blob whose content is not its hash's is refused, and a lane id that is not a plain name never
   names a file.
-- **The agent's environment** (and `setup`'s) drops every `ORCA_*` variable and the agent markers
+- **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
   steward checkout's `bin/` first on `PATH`. A background supervisor starts in its own session, so stopping
@@ -635,7 +637,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   message of no dispatch on record while an Orca lane's start is in `worker-start`: its launch record names
   the Run, which the start records just before `worker-start`, and no dispatch, and its lane lock is held,
   as the start holds it until it records the dispatch, however long the agent's readiness takes. A start
-  still in its setup or Orca's rescan has no worker that could have sent anything, so it holds no batch. A
+  still in its checkout or Orca's rescan has no worker that could have sent anything, so it holds no batch. A
   message of a lane whose lock is still held after the watcher's wait (60 s, a retire waiting for Orca's
   removal) holds the watcher's batch too, rather than refuse; a drain's pull refuses, naming the lane, as any
   command does (#127). A watcher holds a batch quietly; a drain says on stderr what it held (#140). Orca wakes
@@ -668,17 +670,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
   against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a
-  worktree, so the checkout refusal, `lane.setup_failed`, the snippet blobs on `lane.started` and the default
+  worktree, so the checkout refusal, the snippet blobs on `lane.started` and the default
   expectation all name the lane. Under Orca the task id and dispatch id exist only after `worker-start`;
   they are recorded on a `lane.dispatched` event as attributes of the lane, and messages that carry them map
   back to it. Every `steward lane …` command accepts either the lane id or the Orca dispatch id.
 - **Known limits (phase 1).** These are the trust boundary of today's workflow, not new exposure, and the
   owner may tighten them later:
-  - Lanes and the repo's `setup` run as the owner's user with no OS sandbox. A Claude lane's `Bash` entry is
-    unrestricted (so, unlike a Codex lane, it can also change the repo's git config), and `setup` (for example `pnpm install`) runs the checked-out PR's lifecycle scripts. Today's
-    Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's own lanes
-    on private repos. Setup gets the same scrubbed environment as the agent (no `ORCA_*`); an OS sandbox is
-    a later decision.
+  - Lanes run as the owner's user with no OS sandbox. A Claude lane's `Bash` entry is unrestricted (so,
+    unlike a Codex lane, it can also change the repo's git config), and the repo's `setup` (for example `pnpm
+    install`), which the lane runs as one of its own commands, runs the checked-out PR's lifecycle scripts.
+    Today's Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's
+    own lanes on private repos. An OS sandbox is a later decision.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
@@ -690,7 +692,7 @@ scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout and runs `setup` (above), starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
 | re-dispatching after a reboot or move | `steward lane redispatch <old lane>`: the stored brief + resume preamble, on the lane's pushed branch |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
@@ -1041,7 +1043,8 @@ change is ON HOLD):
 - **Multi-repo projects.** Each repo has a `repos` entry in `project.toml`. The GitHub watcher polls every
   `watch=true` repo in one GraphQL batch, and PR keys are `(repo, number)`. Receipts may span repos: an
   auth fix ships in a platform release through the submodule bump. Each repo's `setup` command (for
-  example `git submodule update --init && pnpm install`) runs on lane start and on resume.
+  example `git submodule update --init && pnpm install`) is the lane's first step, on lane start and on
+  resume.
 - **Customer data stays machine-local.** The legacy production dump's MANIFEST says the data must never
   leave the machine, so it goes under `local/`, which is never synced (decision 13).
 - **Migration plan for FreightClaims, for when the owner says go:**

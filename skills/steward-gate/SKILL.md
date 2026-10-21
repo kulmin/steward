@@ -21,9 +21,10 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 
 ## Running a gate (gate lane)
 
-1. **Check the head.** Fetch, and confirm that the PR head is still the SHA in your preamble and that your
-   checkout is that SHA. If the PR moved, report `lane done --outcome failed` naming both SHAs; never gate a
-   head you were not given.
+1. **Check the head.** Once your preamble's setup ran, fetch, and confirm that the PR head is still the SHA
+   in your preamble and that your checkout is that SHA with no tracked file changed. If the PR moved, or
+   setup changed the checkout, report `lane done --outcome failed` naming both SHAs or the change; never
+   gate a head you were not given.
 2. **Review.** Run `/code-review high <PR>` on that head, without `--comment`: that flag posts one write per
    finding, which the pacing rule (lane contract above) forbids. Its findings go into the verdict review in
    step 8. Let it finish before you change any file in the worktree: it reads the worktree, so a mutant left

@@ -60,7 +60,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="<run>",
         help="stop pulling a kept Orca Run, losing what it may hold: only once the terminal that coordinates "
-        "it is closed, as a drain there logs it (refused in that terminal alone); may repeat",
+        "it is closed, as a drain there logs it (refused in that terminal, or when Orca cannot say which Run "
+        "this terminal coordinates); may repeat",
     )
 
 

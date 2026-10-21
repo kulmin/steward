@@ -89,9 +89,10 @@ hold such a message, and it stays named (once by `NOPULL`, by a retire or drain 
 runs, and by doctor's `inbox` line) until a pull finds it empty or you drop it. While the old terminal is
 open, stop `watch inbox`, drain there and arm it again: that logs what the Run holds and ends it. Only once
 that terminal is closed, run `steward inbox drain --drop <run>` from your terminal: the drop discards what the
-Run holds, and steward refuses it only in the terminal that coordinates that Run, never knowing whether that
-one is still open. For any other reason, this process is not your terminal: run `steward watch inbox` and
-`steward inbox drain` from your terminal (a tmux started there will do).
+Run holds, and steward refuses it only in the terminal that coordinates that Run or when Orca cannot say which
+Run this terminal coordinates, never knowing whether that one is still open. For any other reason, this
+process is not your terminal: run `steward watch inbox` and `steward inbox drain` from your terminal (a tmux
+started there will do).
 
 ## Talking to the owner
 

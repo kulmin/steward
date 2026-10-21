@@ -85,7 +85,7 @@ def run(args: argparse.Namespace) -> int:
             _drop(root, environ, orca_run)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would
         # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
-        unpulled, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
+        unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
             print(log.shown(f"steward inbox {args.action}: Orca's Run {orca_run}: {why}"), file=sys.stderr)
         connection = cache.refresh(root)
@@ -115,20 +115,22 @@ def run(args: argparse.Namespace) -> int:
 
 def deliver(
     root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, interval: float = 0.0
-) -> tuple[dict[str, str], bool]:
+) -> tuple[dict[str, str], dict[str, str], bool]:
     """Pull the coordinator's Orca mailbox into the log (`_pull`; a watcher's, given its `interval`, waits
     until the log holds an entry to deliver), then group the entries no delivery holds into deliveries. Each
     step under its own lock, so two pulls never log one message twice and a watcher and a drain never deliver
     one entry twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never
     waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run (or,
-    for a drain's pull, why it holds a batch it read), and whether Orca answered a pull."""
+    for a drain's pull, why it holds a batch it read), the remedy that text names, by Run, and whether Orca
+    answered a pull."""
     directory = cache.monitors_dir(root)
     unpulled: dict[str, str] = {}
+    remedies: dict[str, str] = {}
     answered = False
     if pull:
         with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
             if alone:
-                unpulled, answered = _pull(root, environ, interval)
+                unpulled, remedies, answered = _pull(root, environ, interval)
     with watch.locked(directory / "inbox.deliver.lock"):
         fresh = _fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
@@ -139,10 +141,12 @@ def deliver(
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )
-    return unpulled, answered
+    return unpulled, remedies, answered
 
 
-def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict[str, str], bool]:
+def _pull(
+    root: Path, environ: Mapping[str, str], interval: float
+) -> tuple[dict[str, str], dict[str, str], bool]:
     """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`) and those `kept`,
     that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca
     gives a Run only to its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE names
@@ -150,15 +154,20 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     ever read. Lanes record several Runs once the coordinator moved terminals and got a new Run. With no such
     Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it is
     not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
-    it read (a watcher's next pull logs that quietly), and whether Orca answered."""
+    it read (a watcher's next pull logs that quietly), the remedy that text names (`cannot_pull`), and
+    whether Orca answered."""
     runs = lanes.orca_runs(lanes.records(root), kept(root))
     if not runs:
-        return {}, True
+        return {}, {}, True
     unpulled: dict[str, str] = {}
-    answered, mine, held = True, None, None
+    answered, mine, coordinated, held = True, None, None, None
     try:
-        # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits (#30)
-        mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ, pull=True)
+        # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits
+        # (#30); whose it is is asked only once its pull is refused (below)
+        if len(runs) == 1:
+            mine = next(iter(runs))
+        else:
+            mine = coordinated = orca.current_run(environ, pull=True)
         unpulled = {run: f"this terminal coordinates {mine or 'no Run'}" for run in runs if run != mine}
         if mine in runs:
             marks = functools.partial(keep, root, mine)
@@ -168,10 +177,14 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))
-    said = {run: cannot_pull(run, runs[run], why) for run, why in unpulled.items()}
+        if len(runs) == 1:  # any error refuses it, so its remedy hangs on whose it is, as beside other Runs
+            with contextlib.suppress(orca.OrcaError):
+                coordinated = orca.current_run(environ, pull=True)
+    said = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
+    remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held
         said[mine] = f"its batch stays unread there until a pull logs it, as {held} (drain again)"
-    return said, answered
+    return said, remedies, answered
 
 
 def kept(root: Path) -> set[str]:
@@ -200,23 +213,37 @@ def keep(root: Path, run: str, mark: bool) -> None:
             os.replace(staging, path)
 
 
-def cannot_pull(run: str, names: list[str], why: str) -> str:
+def cannot_pull(run: str, names: list[str], why: str, mine: str | None) -> str:
     """Why this process cannot pull `run`, as NOPULL, a drain, a retire and doctor say it: naming the live
-    lanes that report there (`lanes.orca_runs`), or, for a kept Run with none, what the owner can do."""
+    lanes that report there (`lanes.orca_runs`), or, for a kept Run with none, what the owner can do
+    (`_remedy`), given the Run Orca says this terminal coordinates (`mine`, None when it did not say)."""
+    who = f"{', '.join(names)} report there" if names else "it is kept with no live lane"
+    return f"{who}, and this process cannot pull it: {why}{_remedy(run, names, mine)}"
+
+
+def _remedy(run: str, names: list[str], mine: str | None) -> str:
+    """What the owner can do about a kept Run with no live lane: in the terminal that coordinates it
+    (`mine`), a pull, as `_drop` refuses there; in any other, once that one is closed, a drop. Nothing for a
+    Run of live lanes, whose last retire keeps it."""
     if names:
-        return f"{', '.join(names)} report there, and this process cannot pull it: {why}"
+        return ""
+    if run == mine:
+        return (
+            "; it may hold a message no pull logged, and this terminal coordinates it: a pull here (the "
+            "inbox watcher's, or `steward inbox drain` while none runs here) logs that once Orca gives it, "
+            "and stops pulling it once it is empty"
+        )
     return (
-        f"it is kept with no live lane, and this process cannot pull it: {why}; it may hold a message no "
-        f"pull logged: a drain in the terminal that coordinates it, while no inbox watcher runs here, logs "
-        f"that and stops pulling it once it is empty; once that terminal is closed, `steward inbox drain "
-        f"--drop {run}` stops pulling it, losing what it may hold"
+        f"; it may hold a message no pull logged: a drain in the terminal that coordinates it, while no "
+        f"inbox watcher runs here, logs that and stops pulling it once it is empty; once that terminal is "
+        f"closed, `steward inbox drain --drop {run}` stops pulling it, losing what it may hold"
     )
 
 
 def _drop(root: Path, environ: Mapping[str, str], run: str) -> None:
     """Unkeep `run` on the owner's word, unless this terminal coordinates it, and so can pull what it holds:
     Orca must say which Run this terminal coordinates. Whether the terminal that coordinates it is still open
-    nobody can tell here, so that is the owner's to know (`cannot_pull`). A live lane's Run is pulled kept or
+    nobody can tell here, so that is the owner's to know (`_remedy`). A live lane's Run is pulled kept or
     not, and its last retire keeps it again."""
     if run not in kept(root):
         raise Refused(f"no kept Run {run}")
@@ -331,28 +358,30 @@ def _refuse(root: Path, environ: Mapping[str, str]) -> str | None:
     return None
 
 
-_SAID: set[str] = set()  # the Runs this watcher said it cannot pull, and still cannot
+_SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and still cannot, with their remedy
 
 
 def _tick(root: Path, environ: dict[str, str], interval: float) -> None:
-    """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run until a
-    pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor says why."""
-    unpulled, answered = deliver(root, environ, actor="monitor:inbox", interval=interval)
-    for run in unpulled.keys() - _SAID:
-        data = {"text": unpulled[run]}
-        events.append(
-            root, "inbox.nopull", actor="monitor:inbox", subject=f"run:{run}", data=data, environ=environ
-        )
+    """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
+    remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
+    says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153)."""
+    unpulled, remedies, answered = deliver(root, environ, actor="monitor:inbox", interval=interval)
+    for run in unpulled:
+        if _SAID.get(run) != remedies[run]:
+            data = {"text": unpulled[run]}
+            events.append(
+                root, "inbox.nopull", actor="monitor:inbox", subject=f"run:{run}", data=data, environ=environ
+            )
     if answered:
         _SAID.clear()
-    _SAID.update(unpulled)
+    _SAID.update(remedies)
 
 
 watch.WATCHERS["inbox"] = watch.Watcher(
-    "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run it cannot pull, one "
-    "of live Orca lanes or one that may hold a message no pull logged (from each batch a pull is handed, and "
-    "from its last lane's retire, until a pull finds it empty or `steward inbox drain --drop <run>`); read "
-    "them with `steward inbox drain`",
+    "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run it cannot pull, and "
+    "again when what the owner can do changes, one of live Orca lanes or one that may hold a message no pull "
+    "logged (from each batch a pull is handed, and from its last lane's retire, until a pull finds it empty "
+    "or `steward inbox drain --drop <run>`); read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
     _refuse,

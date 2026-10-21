@@ -319,14 +319,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   retire is logged: one a pull read while that retire held the lane's lock, one a pull was cut off from, and
   one no pull read at all (#143). A settled lane's late report is logged as its event; the lane keeps its
   status and its first outcome, and the late report's outcome and summary are its outcome when it settled
-  without one (#140). A kept Run this terminal cannot pull (another terminal coordinates it) and no live lane
-  records is named without lanes, with what the owner can do (`inbox.cannot_pull`), so no message names a
-  retired lane (#149): drain in the terminal that coordinates it, while no inbox watcher runs on this host,
-  which logs what it holds and clears the mark once Orca answers with no batch; or, once that terminal is
-  closed, `steward inbox drain --drop <run>`, which clears the mark and loses what the Run may hold. The drop
-  refuses only while this terminal coordinates that Run or Orca does not say which one it coordinates:
-  nothing tells steward whether the terminal that coordinates it is still open, so a drop elsewhere while it
-  is open loses a message a drain there would log, and the owner drops only once it is closed.
+  without one (#140). A kept Run this process cannot pull and no live lane records is named without lanes,
+  with what the owner can do (`inbox.cannot_pull`, which picks it in one place, `_remedy`), so no message
+  names a retired lane (#149). When Orca said this terminal coordinates it, and refused its pull all the
+  same: a pull here, the inbox watcher's or, while none runs on this host, `steward inbox drain`'s, which
+  logs what it holds once Orca gives it (#153). A lone Run is pulled without asking, and once that pull is
+  refused (any Orca error refuses it), Orca is asked which Run this terminal coordinates, so a Run's remedy
+  depends on whose it is, never on how many Runs there are. Otherwise (another terminal coordinates it, or
+  Orca did not say which one does): drain in the terminal that coordinates it, while no inbox watcher runs
+  on this host, which logs what it holds and clears the mark once Orca answers with no batch; or, once that
+  terminal is closed, `steward inbox drain --drop <run>`, which clears the mark and loses what the Run may
+  hold. The drop refuses only while this terminal coordinates that Run or Orca does not say which one it
+  coordinates: nothing tells steward whether the terminal that coordinates it is still open, so a drop
+  elsewhere while it is open loses a message a drain there would log, and the owner drops only once it is
+  closed.
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one with its live lanes, which that
   terminal cannot pull: those lanes' steward reports are events already, and only the messages they sent
@@ -334,7 +340,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   finds it empty or `--drop` (above). Orca gives a Run's mailbox only to that Run's coordinator terminal
   (`check --run`), and refuses any other caller before it reads or acknowledges anything, so a pull never reads
   another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the coordinator's
-  terminal it still pulls. A process that cannot pull says why (a watcher once, in its `NOPULL` line; a
+  terminal it still pulls. A process that cannot pull says why (a watcher in its `NOPULL` line, below; a
   retire's or drain's stderr, as only while no inbox watcher runs do they pull), and so does `doctor`'s `inbox`
   line, which reads the caller's Run (`run-current`); `doctor` treats Orca as needed while such a lane is live
   (#55). `doctor` checks what the caller's own commands use. That line is the coordinator's alone (the role
@@ -778,8 +784,9 @@ and never repeats an unchanged state:
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
-  per Run, until a pull Orca answered leaves it out, when it cannot pull a Run of live Orca lanes or a kept
-  Run (above).
+  per Run and remedy, until a pull Orca answered leaves it out, when it cannot pull a Run of live Orca lanes
+  or a kept Run (above): Orca's refusal names a new request each time, so a refusal alone says nothing new,
+  but a Run whose last lane retires while the watcher runs is said again as kept, with its remedy (#153).
   An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca
   the watcher first pulls the coordinator's mailbox into the log (above), so both backends deliver the same
   lines. A delivery

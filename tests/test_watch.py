@@ -1110,21 +1110,28 @@ def test_a_pull_from_another_terminal_reads_no_mailbox_and_says_why(orca, variab
     assert steward("inbox", "drain", cwd=lab.root).stdout.startswith("DELIVERY ")  # the coordinator's
 
 
-def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once(orca, watching):
+def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once_and_once_more_when_it_is_kept(
+    orca, watching
+):
     # Gate r1's probe on PR #51: a watcher in a tmux, with an Orca lane live, pulled nothing and said
-    # nothing. A tmux hands on the ORCA_* of the terminal that started it, here one of no Run.
+    # nothing. A tmux hands on the ORCA_* of the terminal that started it, here one of no Run. Once the
+    # lane's retire keeps its Run, the watcher says so with what the owner can do, once (#153).
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
     watcher = watching("inbox", lab.root, env={**OTHER, **TMUX}, interval=0.2)
     assert watcher.line() == "START inbox -"
-    why = "consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
-    assert re.fullmatch(
-        rf"NOPULL run_test {lane} report there, and this process cannot pull it: orchestration check: "
-        rf"{re.escape(why)}{REQUEST}",
-        watcher.line(),
+    why = (
+        "orchestration check: consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
     )
+    said = rf"NOPULL run_test {lane} report there, and this process cannot pull it: {re.escape(why)}{REQUEST}"
+    assert re.fullmatch(said, watcher.line())
     watcher.quiet()  # several ticks, each refused as a new request: once
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    said = rf"NOPULL run_test it is kept with no live lane, and this process cannot pull it: {re.escape(why)}"
+    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold"
+    assert re.fullmatch(rf"{said}{REQUEST}; .*{re.escape(remedy)}", watcher.line())
+    watcher.quiet()
 
 
 @pytest.mark.parametrize(
@@ -1177,7 +1184,7 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
         raise next(answers)
 
     monkeypatch.setattr(inbox.orca, "check", check)
-    monkeypatch.setattr(inbox, "_SAID", set())
+    monkeypatch.setattr(inbox, "_SAID", {})
     for _ in range(3):
         inbox._tick(project, dict(os.environ), 0.0)
     assert [event["subject"] for event in logged(project, "inbox.nopull")] == ["run:run_a"]
@@ -1249,7 +1256,7 @@ def test_a_report_the_pull_meets_before_its_lane_logged_it_is_logged_and_deliver
         data = {"outcome": "succeeded", "body": "found it", "message": message["id"]}
         lanes.append(lab.root, lane, "lane.done", data, os.environ, by=lanes.actor(lane))
     pull.join(timeout=20)
-    assert said == [({}, True)] and lab.kinds(lane).count("lane.done") == 1 and acknowledged(lab)
+    assert said == [({}, {}, True)] and lab.kinds(lane).count("lane.done") == 1 and acknowledged(lab)
     assert [event["data"]["text"] for event in logged(lab.root, "inbox.delivery")] == ["1 worker_done"]
 
 

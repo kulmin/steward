@@ -1112,6 +1112,41 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
     assert inbox_line(lab, OTHER) == PLAIN and "lane.escalation" not in lab.kinds(lane)
 
 
+def test_a_refused_pull_of_this_terminals_own_kept_run_names_one_remedy_that_works_here(lab, monkeypatch):
+    # This terminal coordinates a kept Run, and Orca refuses each pull of it, first beside a Run of a lane
+    # started in another terminal and then, once that one is retired and dropped, alone: the watcher names
+    # one remedy, a pull here, once, as doctor says its pulls read it, and a drain here then pulls it (#153).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    with watcher_runs(lab):
+        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    other = lab.started("--kind", "author", env=OTHER)
+
+    def refused(*args, **kwargs):
+        raise orca.OrcaError("orchestration check: internal_error: try again")
+
+    monkeypatch.setattr(inbox, "_SAID", {})
+    monkeypatch.chdir(lab.root)
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "check", refused)
+        inbox._tick(lab.root, dict(os.environ), 0.0)
+        assert cli.main(["lane", "retire", other]) == 0
+        assert cli.main(["inbox", "drain", "--drop", data_of(lab, other, "lane.dispatched")["run"]]) == 0
+        inbox._tick(lab.root, dict(os.environ), 0.0)
+    nopull = steward("log", "--json", "--kind", "inbox.nopull", cwd=lab.root).stdout.splitlines()
+    assert [json.loads(line)["data"]["text"] for line in nopull if '"run:run_test"' in line] == [
+        "it is kept with no live lane, and this process cannot pull it: orchestration check: internal_error: "
+        "try again; it may hold a message no pull logged, and this terminal coordinates it: a pull here (the "
+        "inbox watcher's, or `steward inbox drain` while none runs here) logs that once Orca gives it, and "
+        "stops pulling it once it is empty"
+    ]
+    assert inbox_line(lab) == (
+        "OK",
+        "orca (Run run_test, kept with no live lane); this terminal coordinates it, so its pulls read it",
+    )
+    assert steward("inbox", "drain", cwd=lab.root).returncode == 0 and not inbox.kept(lab.root)
+
+
 def test_a_report_logged_once_its_lane_retired_is_the_lanes_outcome(lab):
     # A lane retired without reporting done, and a pull logs its worker_done only then, as its event: the lane
     # stays retired, and its outcome and report are that late one's, as its events say (#140).

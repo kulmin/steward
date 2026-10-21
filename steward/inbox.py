@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import sqlite3
@@ -138,8 +139,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it is
     not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
     it read (a watcher's next pull logs that quietly), and whether Orca answered."""
-    before = kept(root)
-    runs = lanes.orca_runs(lanes.records(root), before)
+    runs = lanes.orca_runs(lanes.records(root), kept(root))
     if not runs:
         return {}, True
     unpulled: dict[str, str] = {}
@@ -149,15 +149,13 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
         mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ, pull=True)
         unpulled = {run: f"this terminal coordinates {mine or 'no Run'}" for run in runs if run != mine}
         if mine in runs:
-            _keep(root, before | {mine})  # first: a pull cut off (a locked lane's refusal, a kill) keeps it
-            held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)))
+            keep = functools.partial(_keep, root, mine)
+            held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), keep)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(f"steward: the Orca inbox: {error}", file=sys.stderr, flush=True)
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))
-    if mine in runs:  # Orca handed this pull no message it did not log, unless it holds one
-        _keep(root, before | {mine} if held else before - {mine})
     said = {
         run: f"{', '.join(runs[run])} report there, and this process cannot pull it: {why}"
         for run, why in unpulled.items()
@@ -168,17 +166,24 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
 
 
 def kept(root: Path) -> set[str]:
-    """The Runs a pull read a message of that it may not have logged: each is pulled, whether a live lane
-    recorded it or not, until a pull of it logs every message it reads, so a message read while the retire
-    of its Run's last live lane holds that lane's lock is logged once the retire ends (#140)."""
+    """The Runs that hold a message a pull read and did not log: a Run is kept from the first batch Orca
+    hands a pull of it until a pull of it logs every message it read (`OrcaBackend.inbox`), and nothing else
+    (an Orca error, a refusal, a pull that read nothing) changes that. Each is pulled, whether a live lane
+    recorded it or not, so a message read while the retire of its Run's last live lane holds that lane's lock
+    is logged once the retire ends (#140). Only a terminal Orca gave the Run to marks it, so a Run is kept
+    for another terminal only when it read a message there and moved on before it logged it."""
     try:
-        return set(json.loads((cache.monitors_dir(root) / KEPT).read_text()))
-    except OSError:  # none yet, or a `local/` no path reaches (a symlink loop), which doctor still reports on
+        runs = json.loads((cache.monitors_dir(root) / KEPT).read_text())
+    except (OSError, ValueError, RecursionError):  # none yet, cut off before its rename, or unreachable
         return set()
+    return {run for run in runs if isinstance(run, str)} if isinstance(runs, list) else set()
 
 
-def _keep(root: Path, runs: set[str]) -> None:
-    if runs != kept(root):
+def _keep(root: Path, run: str, read: bool) -> None:
+    """Mark `run` kept once a pull read a batch of it, or clear it once that pull logged all it read."""
+    runs = kept(root)
+    if (run in runs) != read:
+        runs = runs | {run} if read else runs - {run}
         path = cache.monitors_dir(root) / KEPT
         staging = path.with_name(f".{path.name}.{os.getpid()}")
         staging.write_text(json.dumps(sorted(runs)))
@@ -305,8 +310,9 @@ def _tick(root: Path, environ: dict[str, str], interval: float) -> None:
 
 
 watch.WATCHERS["inbox"] = watch.Watcher(
-    "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run of live lanes that "
-    "it cannot pull; read them with `steward inbox drain`",
+    "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run it cannot pull, one "
+    "of live Orca lanes or one that holds a message a pull read and did not log; read them with "
+    "`steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
     _refuse,

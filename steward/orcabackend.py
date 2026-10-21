@@ -257,7 +257,9 @@ class OrcaBackend(DispatchBackend):
             lanes.append(self.root, lane, "lane.reply", data, self.environ, by="root")
         return message
 
-    def inbox(self, run: str, interval: float, undelivered: Callable[[], bool]) -> str | None:
+    def inbox(
+        self, run: str, interval: float, undelivered: Callable[[], bool], keep: Callable[[bool], None]
+    ) -> str | None:
         """Pull the mailbox of `run`, the coordinator's Run, into the log, a batch at a time; returns why it
         holds a batch it read, or None when it logged every message it read. Orca gives a Run's mailbox only
         to its coordinator's terminal and refuses any other caller before it reads or acknowledges anything
@@ -266,7 +268,9 @@ class OrcaBackend(DispatchBackend):
         as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
         not written yet holds its batch for a later pull, so it is never logged without its lane, and so
         does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
-        drain's refuses, naming the lane, as any command does (`lanes.locked`).
+        drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` on the
+        first batch Orca hands it, before it logs any of it, and `keep(False)` once it logged every message
+        it read, so a pull that holds a batch, or is cut off in between, leaves the Run kept (`inbox.kept`).
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
@@ -286,12 +290,17 @@ class OrcaBackend(DispatchBackend):
                 self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
             )
             if delivery is None:
+                if ack:
+                    keep(False)
                 return None
+            if not ack:
+                keep(True)
             for message in messages:
                 if held := self._log(message, interval):
                     return held
             due = due or (bool(interval) and undelivered())
             if due and any(message.type != "heartbeat" for message in messages):
+                keep(False)
                 return None
             ack = delivery
 

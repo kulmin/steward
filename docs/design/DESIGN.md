@@ -309,10 +309,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   follows the lanes, not the setting or the terminal: it reads Orca while a lane this host started on Orca is
   not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
   takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
-  It also reads a Run whose lanes all retired while a pull read a message there that it may not have logged
-  (a batch it held, or a pull cut off before its acknowledgement), until a pull of it logs every message it
-  reads, so a message read while the retire of the Run's last live lane holds that lane's lock is logged
-  once the retire ends; a settled lane's late report is logged as its event, which keeps its first outcome
+  It also reads a Run whose lanes all retired while it is *kept* (`local/monitors/inbox.kept`): a Run is kept
+  exactly while it holds a message a pull read and did not log. A pull marks it on the first batch Orca hands
+  it, before it logs any of it, and only a pull of it that logs every message it read clears it; nothing else
+  (an Orca error, a refusal, a pull that read nothing) changes the mark. So a message read while the retire
+  of the Run's last live lane holds that lane's lock, or by a pull cut off before its acknowledgement, is
+  logged once the retire ends; a Run whose pulls read nothing is never kept, and only a terminal Orca gave
+  the Run to can keep it. A settled lane's late report is logged as its event, which keeps its first outcome
   (#140).
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
@@ -734,7 +737,8 @@ and never repeats an unchanged state:
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
-  per Run, until a pull Orca answered leaves it out, when it cannot pull the Run of live Orca lanes (above).
+  per Run, until a pull Orca answered leaves it out, when it cannot pull a Run of live Orca lanes or a kept
+  Run (above).
   An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca
   the watcher first pulls the coordinator's mailbox into the log (above), so both backends deliver the same
   lines. A delivery

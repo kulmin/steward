@@ -647,11 +647,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   process group.
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, an expectation's check) runs as the leader of a process group of its own (`process.group`).
-  However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a leader that has not exited by
-  itself is SIGKILLed whole and its leader reaped within 2 s, never by draining a pipe a `setsid` child may
-  hold; the signal handler does this itself before steward goes on as without it, and a signal the caller
-  ignores (`nohup`) stays ignored. A watcher's stop cancels the group in flight, and what a cancelled group
-  did is recorded nowhere (#135).
+  However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
+  SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
+  `setsid` child may hold; the signal handler does this itself before steward goes on as without it, and a
+  signal the caller ignores (`nohup`) stays ignored. A call that finished leaves what is left of its group
+  alone, a daemon that closed its output (git's credential cache). A watcher's stop cancels the group in
+  flight, and whatever a cancelled group then did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.

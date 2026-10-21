@@ -110,11 +110,12 @@ class Cancelled(BaseException):
 @contextlib.contextmanager
 def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), a leader that
-    has not exited by itself is killed with its whole group and reaped within REAP_WAIT seconds, never by
-    draining its pipes, which a process that left the group (a transport's `setsid` child) may hold open as
-    long as it lives. What is left of the group of a leader that exited by itself is a daemon it meant to
-    leave (git's credential cache), never signalled. After `cancel` the block raises Cancelled."""
+    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), a leader the
+    block has not reaped, as its call never finished, is killed with its whole group and then reaped within
+    REAP_WAIT seconds, never by draining its pipes, which a process that left the group (a transport's
+    `setsid` child) may hold open as long as it lives. What is left of the group of a leader the block reaped
+    has closed the call's output, so it is a daemon the leader meant to leave (git's credential cache), never
+    signalled. After `cancel`, whatever the block raised or returned, it raises Cancelled."""
     global _held
     child, _held = None, []
     try:
@@ -128,8 +129,6 @@ def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
         if cancelled:
             raise Cancelled
         yield child
-        if cancelled:
-            raise Cancelled
     finally:
         if child is not None:
             _end(child)
@@ -137,12 +136,15 @@ def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
                 if pipe:
                     pipe.close()
             _running.discard(child)
+        if cancelled:  # a call `cancel` cut short may still time out or fail: no result either way
+            raise Cancelled
 
 
 def _end(child: subprocess.Popen) -> None:
-    """SIGKILL the group `child` leads unless it has exited by itself, which only a reap tells (Popen's
-    `poll`, which never signals what it reaped), then reap it within REAP_WAIT seconds."""
-    if child.poll() is None:
+    """SIGKILL the group `child` leads unless it is reaped (Popen records each reap it makes), then reap it
+    within REAP_WAIT seconds: until then the leader, a zombie too, holds its group's number for it, so the
+    kill never reaches another group, and reaches every member however the leader ended."""
+    if child.returncode is None:
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(child.pid, signal.SIGKILL)
     with contextlib.suppress(subprocess.TimeoutExpired):

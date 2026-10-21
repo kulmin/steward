@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from helpers import CHECKOUT, fed_after, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
+from steward.project import ProjectError, remote_slug
 
 
 @pytest.fixture
@@ -1774,7 +1776,10 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
     # (doctor's probe) and a watcher's check, each holding a process of its group. A watcher stopped mid-check
     # records nothing of the check it cut short.
     started = tmp_path / "started"
-    hold = f"sleep 60 & echo $! > {started}.new && mv {started}.new {started}; wait"
+    # A call's leader exits, a member of its group still holding its output; a check, which has no output
+    # steward reads, has finished once its leader exits, so its leader waits for the member
+    then = "wait" if child == "expectation check" else "exit 0"
+    hold = f"sleep 60 & echo $! > {started}.new && mv {started}.new {started}; {then}"
     real, argv, cwd, env = shutil.which("git"), ["doctor"], project, {}
     if child == "git":
         write_script(fake_bin / "git", f'case " $* " in *" remote ") {hold};; esac\nexec {real} "$@"')
@@ -1859,32 +1864,55 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch):
     assert started[0].returncode == -signal.SIGKILL
 
 
-@pytest.mark.parametrize("call", ["remote query", "Orca call"])
-def test_a_call_that_times_out_never_waits_for_a_process_that_left_its_group(monkeypatch, tmp_path, call):
-    # A transport may `setsid` a child that keeps the call's stderr open (the owner's GIT_SSH_COMMAND, say).
-    # The call's group killed, it refuses on time, never waiting for that child to let go.
-    escaped = tmp_path / "escaped"
-    holder = write_script(tmp_path / "ssh", f"setsid sleep 30 &\necho $! > {escaped}\nexec sleep 30")
+@pytest.mark.parametrize("ended", ["time up", "watcher stop"])
+@pytest.mark.parametrize("call", ["git", "checkout's git", "Orca call"])
+def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_says_nothing_of_it(
+    monkeypatch, fake_bin, tmp_path, capsys, call, ended
+):
+    # The call's leader exits, leaving its output held by a member of its group and by a process that left
+    # the group (a transport's `setsid` child, say). Cut short, the call kills that member, its leader gone or
+    # not, and ends on time, never waiting for the other to let go. Cut short by a watcher's stop, whatever
+    # the call meets then (its time up) is no failure of the tick, which says nothing of it.
+    member, escaped = tmp_path / "member", tmp_path / "escaped"
+    write_script(
+        fake_bin / ("orca-ide" if call == "Orca call" else "git"),
+        f"setsid sleep 30 & echo $! > {escaped}\nsleep 30 & echo $! > {member}.new\nmv {member}.new {member}",
+    )
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    monkeypatch.setattr(process, "cancelled", False)
+    calls = {
+        "git": lambda: dispatch.git("status", cwd=tmp_path),
+        "checkout's git": lambda: remote_slug(tmp_path),
+        "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=1),
+    }
+
+    def stop():  # as the watcher's handler does, once the call is under way
+        deadline = time.monotonic() + 10
+        while not member.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.cancel()
+
+    stopping = threading.Thread(target=stop)
     began = time.monotonic()
     try:
-        if call == "remote query":
-            monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
-            env = {**os.environ, "GIT_SSH_COMMAND": str(holder)}
-            with pytest.raises(dispatch.Refusal, match="gave no answer in 1 s"):
-                dispatch.git(
-                    "ls-remote",
-                    "git@github.com:o/r.git",
-                    cwd=Path("/"),
-                    env=env,
-                    remote="git@github.com:o/r.git",
-                )
+        if ended == "time up":
+            with pytest.raises((dispatch.Refusal, ProjectError, orca.Unanswered), match="answer"):
+                calls[call]()
         else:
-            with pytest.raises(subprocess.TimeoutExpired):
-                orca._run(str(holder), [], dict(os.environ), 1)
+            stopping.start()
+            watch._attempt("inbox", calls[call])
+            assert capsys.readouterr().err == ""
         assert time.monotonic() - began < 10
+        pid, deadline = int(member.read_text()), time.monotonic() + 5
+        while process.start_time(pid) is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert process.start_time(pid) is None, f"the {call}'s member {pid} still runs"
     finally:
-        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-            os.kill(int(escaped.read_text()), signal.SIGKILL)
+        if stopping.is_alive():
+            stopping.join()
+        for held in (member, escaped):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                os.kill(int(held.read_text()), signal.SIGKILL)
 
 
 def test_retire_counts_against_every_tip_origin_holds_however_many(lab):

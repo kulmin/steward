@@ -570,8 +570,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   which git blocks on reading): each runs in a session of its own and refuses in one line once its bound
   passes, 60 s (`GIT_WAIT`), save the checkout of a lane's tree, which writes all of it and so gets an hour
   (`CHECKOUT_WAIT`), apart from the `worktree add --no-checkout` that reads every registration. The two
-  gits that resolve a project from a checkout outside every project refuse once 60 s pass too; they start
-  no child, so they need no session of their own (#141). A bound that fires leaves nothing half-done on
+  gits that resolve a project from a checkout outside every project refuse once 60 s pass too, each in a
+  session of its own (#141, #135). A bound that fires leaves nothing half-done on
   record: a removal git did not finish, steward finishes, as one git refused, so a retire still retires or
   records `lane.stopped`, and a refused start still records `lane.refused`; a checkout cut off leaves no
   registration holding the branch, since the start deletes the one it made.
@@ -654,6 +654,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   lives on (an orphaned agent) is still stopped through the group, since a PID is never reused while a
   process group of that number exists; stopping signals the supervisor's
   process group.
+- **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
+  CLI call, an expectation's check) runs as the leader of a process group of its own (`process.group`).
+  However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
+  SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
+  `setsid` child may hold; the signal handler does this itself before steward goes on as without it, and a
+  signal the caller ignores (`nohup`) stays ignored. A call that finished leaves what is left of its group
+  alone, a daemon that closed its output (git's credential cache). A watcher's stop cancels the group in
+  flight, and whatever a cancelled group then did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.

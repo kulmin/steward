@@ -293,6 +293,14 @@ def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watc
     assert too_long.returncode == 1 and "4096" in too_long.stderr  # refused, never shown as a blob ref
 
 
+def test_a_watcher_started_under_nohup_runs_on_through_a_hangup(project, watching):
+    watcher = watching("expectations", project, launcher=("nohup", CHECKOUT / "bin" / "steward"))
+    assert watcher.line() == "START expectations -"
+    watcher.process.send_signal(signal.SIGHUP)
+    watcher.quiet(1.5)
+    watcher.stop()
+
+
 def test_a_watcher_killed_mid_tick_and_rearmed_loses_no_line_and_repeats_none_it_printed(project, watching):
     # The kill lands while a tick is held in a check, after an earlier tick printed an OVERDUE and once this
     # tick has written a MET it has not printed: `held` holds only once `unprinted`'s check has passed, and a

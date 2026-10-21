@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,7 +17,8 @@ import pytest
 from helpers import CHECKOUT, fed_after, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, plain, process, scrub, watch
+from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
+from steward.project import ProjectError, remote_slug
 
 
 @pytest.fixture
@@ -1894,28 +1896,68 @@ def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
 
 
-def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
-    # A Ctrl-C reaches steward alone, since its remote query runs in a session of its own; the query's git
-    # and the ssh it started end with it all the same, never left running.
-    started, ssh = tmp_path / "ssh-pid", tmp_path / "ssh"
-    ssh.write_text(f"#!/bin/sh\necho $$ > {started}.new && mv {started}.new {started}\nexec sleep 60\n")
-    ssh.chmod(0o755)
-    query = (
-        "import signal; from pathlib import Path; from steward import dispatch\n"
-        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
-        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote="git@github.com:o/r.git")'
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=["INT", "TERM", "HUP"])
+@pytest.mark.parametrize("child", ["git", "checkout's git", "Orca call", "expectation check"])
+def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
+    project, fake_bin, tmp_path, child, number
+):
+    # However steward is ended (a Ctrl-C, a `kill`, its terminal closed), every group it started ends with
+    # it: a git of steward's (doctor's), the git that finds the project of a checkout, an Orca CLI call
+    # (doctor's probe) and a watcher's check, each holding a process of its group. A watcher stopped mid-check
+    # records nothing of the check it cut short.
+    started = tmp_path / "started"
+    # A call's leader exits, a member of its group still holding its output; a check, which has no output
+    # steward reads, has finished once its leader exits, so its leader waits for the member
+    then = "wait" if child == "expectation check" else "exit 0"
+    hold = f"sleep 60 & echo $! > {started}.new && mv {started}.new {started}; {then}"
+    real, argv, cwd, env = shutil.which("git"), ["doctor"], project, {}
+    if child == "git":
+        write_script(fake_bin / "git", f'case " $* " in *" remote ") {hold};; esac\nexec {real} "$@"')
+    elif child == "checkout's git":
+        write_script(
+            fake_bin / "git", f'case " $* " in *" remote.origin.url "*) {hold};; esac\nexec {real} "$@"'
+        )
+        argv, cwd = ["now"], tmp_path
+    elif child == "Orca call":
+        write_script(fake_bin / "orca-ide", hold)
+        env = {"STEWARD_ORCA_TIMEOUT": "60"}
+    else:
+        check = write_script(tmp_path / "check", f"{hold}; exit 0")
+        add = [
+            "expect",
+            "add",
+            "--what",
+            "x",
+            "--due",
+            "1m",
+            "--check",
+            str(check),
+        ]  # due an hour before the watch
+        added = steward(*add, cwd=project, env={"STEWARD_CLOCK": "2026-10-16T10:00:00Z"})
+        assert added.returncode == 0, added.stderr
+        argv, env = ["watch", "expectations", "--interval", "0.1"], {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}
+
+    def defaults():  # a background run's shell ignores both, which steward would keep
+        for ignored in (signal.SIGINT, signal.SIGHUP):
+            signal.signal(ignored, signal.SIG_DFL)
+
+    ended = subprocess.Popen(
+        [CHECKOUT / "bin" / "steward", *argv],
+        cwd=cwd,
+        env={**os.environ, **env},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,  # so the group of a git of steward's own is never the test's
+        preexec_fn=defaults,
     )
-    git("config", "--global", "core.sshCommand", str(ssh), cwd=tmp_path)  # the owner's, as a query takes it
-    env = {**os.environ, "PYTHONPATH": str(CHECKOUT)}
-    process = subprocess.Popen([sys.executable, "-c", query], env=env, stderr=subprocess.DEVNULL)
     group = None
     try:
         deadline = time.monotonic() + 30
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         group = os.getpgid(int(started.read_text()))
-        process.send_signal(signal.SIGINT)
-        assert process.wait(timeout=30) != 0
+        ended.send_signal(number)
+        ended.wait(timeout=30)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
@@ -1924,32 +1966,85 @@ def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
                 break
             time.sleep(0.05)
         else:
-            raise AssertionError(f"the query's git or ssh still runs, in process group {group}")
+            raise AssertionError(f"the {child} still runs, in process group {group}")
+        if child == "expectation check":
+            recorded = steward("log", "--json", "--kind", "expect", cwd=project).stdout.splitlines()
+            assert [json.loads(line)["kind"] for line in recorded] == ["expect.added"]
     finally:
-        process.kill()
-        process.wait()
+        ended.kill()
+        ended.wait()
         if group is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(group, signal.SIGKILL)
 
 
-def test_a_remote_query_that_times_out_never_waits_for_a_process_that_left_its_session(monkeypatch, tmp_path):
-    # A transport may `setsid` a child that keeps the query's stderr open (the owner's GIT_SSH_COMMAND, say).
-    # The query's session killed, it refuses on time, never waiting for that child to let go.
-    escaped = tmp_path / "escaped"
-    ssh = write_script(tmp_path / "ssh", f"setsid sleep 30 &\necho $! > {escaped}\nexec sleep 30")
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
-    env = {**os.environ, "GIT_SSH_COMMAND": str(ssh)}
+def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch):
+    # A Ctrl-C, a `kill` or a hangup may land after the fork, before Popen returns: the leader is not yet
+    # steward's to end, so the signal waits until it is.
+    popen, started = subprocess.Popen, []
+
+    def interrupted(*args, **kwargs):
+        started.append(popen(*args, **kwargs))
+        process.leave(signal.SIGINT, None)  # as the handler runs, between two bytecodes
+        return started[0]
+
+    monkeypatch.setattr(subprocess, "Popen", interrupted)
+    monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
+    with pytest.raises(KeyboardInterrupt), process.group(["sleep", "60"]):
+        pass
+    assert started[0].returncode == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("ended", ["time up", "watcher stop"])
+@pytest.mark.parametrize("call", ["git", "checkout's git", "Orca call"])
+def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_says_nothing_of_it(
+    monkeypatch, fake_bin, tmp_path, capsys, call, ended
+):
+    # The call's leader exits, leaving its output held by a member of its group and by a process that left
+    # the group (a transport's `setsid` child, say). Cut short, the call kills that member, its leader gone or
+    # not, and ends on time, never waiting for the other to let go. Cut short by a watcher's stop, whatever
+    # the call meets then (its time up) is no failure of the tick, which says nothing of it. The fake writes
+    # its member long before the call's 5 s are up: the time up, and the stop that waits for it, come later.
+    member, escaped = tmp_path / "member", tmp_path / "escaped"
+    write_script(
+        fake_bin / ("orca-ide" if call == "Orca call" else "git"),
+        f"setsid sleep 30 & echo $! > {escaped}\nsleep 30 & echo $! > {member}.new\nmv {member}.new {member}",
+    )
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 5)
+    monkeypatch.setattr(process, "cancelled", False)
+    calls = {
+        "git": lambda: dispatch.git("status", cwd=tmp_path),
+        "checkout's git": lambda: remote_slug(tmp_path),
+        "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=5),
+    }
+
+    def stop():  # as the watcher's handler does, once the call is under way
+        deadline = time.monotonic() + 10
+        while not member.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.cancel()
+
+    stopping = threading.Thread(target=stop)
     began = time.monotonic()
     try:
-        with pytest.raises(dispatch.Refusal, match="gave no answer in 1 s"):
-            dispatch.git(
-                "ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote="git@github.com:o/r.git"
-            )
+        if ended == "time up":
+            with pytest.raises((dispatch.Refusal, ProjectError, orca.Unanswered), match="answer"):
+                calls[call]()
+        else:
+            stopping.start()
+            watch._attempt("inbox", calls[call])
+            assert capsys.readouterr().err == ""
         assert time.monotonic() - began < 10
+        pid, deadline = int(member.read_text()), time.monotonic() + 5
+        while process.start_time(pid) is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert process.start_time(pid) is None, f"the {call}'s member {pid} still runs"
     finally:
-        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-            os.kill(int(escaped.read_text()), signal.SIGKILL)
+        if stopping.is_alive():
+            stopping.join()
+        for held in (member, escaped):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                os.kill(int(held.read_text()), signal.SIGKILL)
 
 
 def test_retire_counts_against_every_tip_origin_holds_however_many(lab):

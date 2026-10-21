@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
+import signal
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import __version__, environment, lanes, log
+from steward import __version__, environment, lanes, log, process
 from steward.dispatch import Refused
 from steward.project import ProjectError, resolve
 
@@ -172,6 +173,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # However steward is ended (a Ctrl-C, a `kill`, its terminal closed), no process group it started
+    # outlives it; a signal the caller ignores, as nohup ignores SIGHUP, stays ignored.
+    process.catch(process.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     args = build_parser().parse_args(argv)
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))

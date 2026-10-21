@@ -14,7 +14,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
@@ -23,6 +22,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from steward import process
 from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
 
@@ -214,9 +214,9 @@ def git(
     askpass off. It goes by https or ssh, or to a local repository, whatever transport the owner's config
     names. No call waits on anything for long, a file a lane made neither (a FIFO a lane-written
     `include.path`, its index, a `.gitattributes` or a tree's registration names, #141): each runs in a
-    session of its own and refuses once `wait` seconds pass (`GIT_WAIT`, or `CHECKOUT_WAIT` for the checkout
-    that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is left (its
-    time up, a Ctrl-C its session no longer gets)."""
+    process group of its own and refuses once `wait` seconds pass (`GIT_WAIT`, or `CHECKOUT_WAIT` for the
+    checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
+    left (`process.group`)."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -241,29 +241,22 @@ def git(
     # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name).
     words = [(arg,) if isinstance(arg, str) else arg for arg in args]
     command = [part for word in words for part in (" ", *word)][1:]
-    try:
-        with subprocess.Popen(
+    try:  # its group too: the ssh or credential helper it started, which would outlive it
+        with process.group(
             ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**environment, **(env or {}), **fixed},
-            start_new_session=True,
-        ) as process:
+        ) as child:
             try:
-                stdout, stderr = process.communicate(stdin.encode(), timeout=wait)
+                stdout, stderr = child.communicate(stdin.encode(), timeout=wait)
             except subprocess.TimeoutExpired:
                 raise Refusal("git ", *command, f" in {cwd} gave no answer in {wait} s") from None
-            finally:  # its session too: the ssh or credential helper it started, which would outlive it
-                if process.returncode is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    # Reaped, the pipes left to the `with` to close: a child that left the session (one a
-                    # transport `setsid`s) may hold them open, so a drain would wait as long as it lives.
-                    process.wait()
     except OSError as error:
         raise Refusal("git ", *command, f" could not run in {cwd}: {error.strerror}") from None
-    if check and process.returncode != 0:
+    if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
         raise Refusal("git ", *command, " failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.

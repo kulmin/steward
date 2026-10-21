@@ -470,9 +470,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   owner's link at the root, `local/`, `src/<repo>` or its git directory (`--separate-git-dir`), there then,
   is on neither. A link at either, or at any directory above either, looked for a component at a time from /
   down, is a lane's, and so is a tree path that now leads elsewhere than its real one, through an owner's
-  link re-pointed. A record an older steward wrote holds no real path for the tree: its `local/worktrees`
-  is taken as it resolves at the retire, an owner's link there or above it trusted, and the tree itself is
-  checked. Steward checks before it reads anything there: retire checks neither work there (git's
+  link re-pointed. A record an older steward wrote holds no real path for the tree: its `local/` is taken as
+  it resolves at the retire, an owner's link there or above it trusted, and `local/worktrees` and the tree
+  itself are checked. Steward checks before it reads anything there: retire checks neither work there (git's
   status may write that index) nor a lock git keeps there.
   Each refusal names every tree
   left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or

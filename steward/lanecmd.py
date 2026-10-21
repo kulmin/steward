@@ -621,10 +621,10 @@ def _followed(launch: dict) -> tuple[str, ...] | None:
 def _resolved(launch: dict) -> list[Path]:
     """The lane's tree and its git directory, whichever is on record, as real paths when its start made
     them, before any agent ran there: the tree's `resolved` and its `gitdir`, which git records real. An older
-    steward's record has only the tree's `worktree`: its directory, `local/worktrees`, is taken as it resolves
-    now, an owner's link there or above it trusted, and the tree itself is still checked."""
+    steward's record has only the tree's `worktree`: its `local/` is taken as it resolves now, an owner's link
+    there or above it trusted, and `local/worktrees` and the tree itself are still checked."""
     worktree = Path(launch["worktree"])
-    tree = Path(launch.get("resolved") or Path(os.path.realpath(worktree.parent), worktree.name))
+    tree = Path(launch.get("resolved") or Path(os.path.realpath(worktree.parents[1]), *worktree.parts[-2:]))
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 

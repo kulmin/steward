@@ -2170,7 +2170,16 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
 
 
 @pytest.mark.parametrize(
-    "layout", ["local", "src/app", "apart", "local, re-pointed", "local, legacy", "local, legacy, linked"]
+    "layout",
+    [
+        "local",
+        "src/app",
+        "apart",
+        "local, re-pointed",
+        "local, legacy",
+        "local, legacy, linked",
+        "local, legacy, worktrees linked",
+    ],
 )
 def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, layout):
     # An owner may link the root's local/ or src/<repo> elsewhere, or clone with its git directory apart, so
@@ -2178,7 +2187,7 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
     # a clean lane that is done retires, its tree removed. An owner's link a lane re-points later would lead
     # the removal elsewhere: the retire refuses, naming where, and what it leads to is untouched (#176). A
     # lane an older steward started has no `resolved`: the owner's link is trusted as it is now, and a link
-    # the lane made at its tree is refused.
+    # the lane made at its tree or at local/worktrees is refused.
     if layout == "apart":
         shutil.rmtree(lab.source)
         clone = ["clone", "--quiet", f"--separate-git-dir={lab.tmp}/app-git", f"file://{lab.origin}"]
@@ -2204,10 +2213,11 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         copy = other / "worktrees" / lane
         refusal = f"leads to {copy}, not to {tree} as at its start"
     elif layout.endswith("linked"):
-        shutil.copytree(tree, other, symlinks=True)
-        shutil.rmtree(tree)
-        tree.symlink_to(other)
-        refusal = f"{tree} is a link, which its removal would follow"
+        at = tree.parent if "worktrees" in layout else tree
+        shutil.copytree(at, other, symlinks=True)
+        shutil.rmtree(at)
+        at.symlink_to(other)
+        refusal = f"{at} is a link, which its removal would follow"
     held = {path: path.read_bytes() for path in copy.rglob("*") if path.is_file()}
     retired = steward("lane", "retire", lane, cwd=lab.root)
     if held:

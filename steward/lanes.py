@@ -18,7 +18,7 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -245,14 +245,18 @@ def worktrees(launches: Mapping[str, dict]) -> dict[str, Path]:
     }
 
 
-def orca_runs(launches: Mapping[str, dict]) -> dict[str, list[str]]:
+def orca_runs(launches: Mapping[str, dict], kept: Collection[str] = ()) -> dict[str, list[str]]:
     """Orca Run → the lanes this host launched on Orca and has not retired that recorded it at their start:
-    the coordinator's Runs, which these lanes report to. From the launch records, as `worktrees`."""
+    the coordinator's Runs, which these lanes report to; and each Run `kept` (`inbox.kept`) once all its
+    lanes retired, with all of them. From the launch records, as `worktrees`."""
     found: dict[str, list[str]] = {}
+    every: dict[str, list[str]] = {}
     for lane, launch in launches.items():
-        if launch["backend"] == "orca" and launch.get("run") and not launch.get("retired"):
-            found.setdefault(launch["run"], []).append(lane)
-    return found
+        if launch["backend"] == "orca" and launch.get("run"):
+            every.setdefault(launch["run"], []).append(lane)
+            if not launch.get("retired"):
+                found.setdefault(launch["run"], []).append(lane)
+    return {run: every[run] for run in kept if run in every} | found
 
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:

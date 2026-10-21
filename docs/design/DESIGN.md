@@ -309,6 +309,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   follows the lanes, not the setting or the terminal: it reads Orca while a lane this host started on Orca is
   not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
   takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
+  It also reads a Run whose lanes all retired while a pull read a message there that it may not have logged
+  (a batch it held, or a pull cut off before its acknowledgement), until a pull of it logs every message it
+  reads, so a message read while the retire of the Run's last live lane holds that lane's lock is logged
+  once the retire ends; a settled lane's late report is logged as its event, which keeps its first outcome
+  (#140).
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
   those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,
@@ -614,7 +619,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   still in its setup or Orca's rescan has no worker that could have sent anything, so it holds no batch. A
   message of a lane whose lock is still held after the watcher's wait (60 s, a retire waiting for Orca's
   removal) holds the watcher's batch too, rather than refuse; a drain's pull refuses, naming the lane, as any
-  command does (#127). Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
+  command does (#127). A watcher holds a batch quietly; a drain says on stderr what it held (#140). Orca wakes the coordinator's terminal for a Run message ("You have 1 orchestration
   message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
   inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
   intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the

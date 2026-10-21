@@ -30,6 +30,7 @@ from steward.project import resolve
 HELP = "drain the lane reports delivered to the coordinator, acknowledging those it processed"
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message")
+KEPT = "inbox.kept"  # the Runs `kept`; not `.json`, which names a watcher's file here (`cache`)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -106,8 +107,8 @@ def deliver(
     until the log holds an entry to deliver), then group the entries no delivery holds into deliveries. Each
     step under its own lock, so two pulls never log one message twice and a watcher and a drain never deliver
     one entry twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never
-    waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run, and
-    whether Orca answered a pull."""
+    waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run (or,
+    for a drain's pull, why it holds a batch it read), and whether Orca answered a pull."""
     directory = cache.monitors_dir(root)
     unpulled: dict[str, str] = {}
     answered = False
@@ -129,33 +130,59 @@ def deliver(
 
 
 def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict[str, str], bool]:
-    """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`), that this process's
-    terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca gives a Run only to
-    its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE names that terminal (a
-    tmux started there inherits it), and refuses any other caller, so no other mailbox is ever read. Lanes
-    record several Runs once the coordinator moved terminals and got a new Run. With no live Orca lane there
-    is nothing to pull, as a plain lane's reports are events already. Returns, by Run with live lanes, why it
-    is not pulled (Orca's refusal, or the Run this terminal coordinates), and whether Orca answered."""
-    runs = lanes.orca_runs(lanes.records(root))
+    """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`) and those `kept`,
+    that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca
+    gives a Run only to its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE names
+    that terminal (a tmux started there inherits it), and refuses any other caller, so no other mailbox is
+    ever read. Lanes record several Runs once the coordinator moved terminals and got a new Run. With no such
+    Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it is
+    not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
+    it read (a watcher's next pull logs that quietly), and whether Orca answered."""
+    before = kept(root)
+    runs = lanes.orca_runs(lanes.records(root), before)
     if not runs:
         return {}, True
     unpulled: dict[str, str] = {}
-    answered = True
+    answered, mine, held = True, None, None
     try:
         # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits (#30)
         mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ, pull=True)
         unpulled = {run: f"this terminal coordinates {mine or 'no Run'}" for run in runs if run != mine}
         if mine in runs:
-            OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)))
+            _keep(root, before | {mine})  # first: a pull cut off (a locked lane's refusal, a kill) keeps it
+            held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)))
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(f"steward: the Orca inbox: {error}", file=sys.stderr, flush=True)
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), str(error))
-    return {
+    if mine in runs:  # Orca handed this pull no message it did not log, unless it holds one
+        _keep(root, before | {mine} if held else before - {mine})
+    said = {
         run: f"{', '.join(runs[run])} report there, and this process cannot pull it: {why}"
         for run, why in unpulled.items()
-    }, answered
+    }
+    if held and not interval:  # a command says what it held
+        said[mine] = f"its batch stays unread there until a pull logs it, as {held} (drain again)"
+    return said, answered
+
+
+def kept(root: Path) -> set[str]:
+    """The Runs a pull read a message of that it may not have logged: each is pulled, whether a live lane
+    recorded it or not, until a pull of it logs every message it reads, so a message read while the retire
+    of its Run's last live lane holds that lane's lock is logged once the retire ends (#140)."""
+    try:
+        return set(json.loads((cache.monitors_dir(root) / KEPT).read_text()))
+    except FileNotFoundError:
+        return set()
+
+
+def _keep(root: Path, runs: set[str]) -> None:
+    if runs != kept(root):
+        path = cache.monitors_dir(root) / KEPT
+        staging = path.with_name(f".{path.name}.{os.getpid()}")
+        staging.write_text(json.dumps(sorted(runs)))
+        os.replace(staging, path)
 
 
 def _fresh(root: Path) -> list[sqlite3.Row]:

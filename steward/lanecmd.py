@@ -1059,14 +1059,16 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     while True:
         reply = backend.answer(lane, ask_id, max(0.0, deadline - time.monotonic()))
         if reply is not None:
-            print("\n".join(map(log.inert, reply["text"].splitlines())), flush=True)  # each line inert
+            print(_said(reply["text"]), flush=True)
             backend.mark_read(lane, [reply["id"]], "ask")  # only once printed: a kill before keeps it unread
             return 0
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print(
-                f"steward lane ask: no reply yet; get it with `steward lane ask --resume {ask_id}` "
-                "or `steward lane check`",
+                log.inert(
+                    f"steward lane ask: no reply yet; get it with `steward lane ask --resume {ask_id}` "
+                    "or `steward lane check`"
+                ),
                 file=sys.stderr,
             )
             return NO_REPLY
@@ -1077,15 +1079,21 @@ def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
     backend = _backend(root, lane, environ)
     unread = backend.check(lane)
-    for message in unread:  # what Orca or another lane wrote, each line inert
+    for message in unread:  # what Orca or another lane wrote
         if message["kind"] == "lane.reply":
             said = f"reply to {message['data'].get('ask')}: {message['text']}"
         else:
             said = f"message {message['id']}: {message['text']}"
-        print("\n".join(map(log.inert, said.splitlines())))
+        print(_said(said))
     sys.stdout.flush()
     backend.mark_read(lane, [message["id"] for message in unread], "check")  # only once printed
     return 0
+
+
+def _said(text: str) -> str:
+    """What Orca or another lane wrote, as `lane ask` and `lane check` print it: each line inert, and each
+    after the first indented, as `inbox` shows a delivery, so no line of it reads as one steward printed."""
+    return "\n  ".join(map(log.inert, text.splitlines()))
 
 
 def supervise(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

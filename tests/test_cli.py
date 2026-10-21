@@ -93,25 +93,26 @@ def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
 
 
 @pytest.mark.parametrize(
-    ("script", "says"),
+    ("script", "command", "says"),
     [
-        ('cd gone && rmdir "$PWD" && exec "$0" pin x', "the cwd no longer exists"),
-        ('ln -s loop loop && exec "$0" pin x --project loop', "loop"),
+        ('cd gone && rmdir "$PWD" && exec "$0" pin x', "pin", "the cwd no longer exists"),
+        ('ln -s loop loop && exec "$0" pin x --project loop', "pin", "loop"),
         (
             "git init -q && git config remote.origin.url \"$(printf 'https://github.com/a/b\\377')\" && "
-            'exec "$0" pin x',
-            "utf-8",
+            'exec "$0" cache rebuild',
+            "cache rebuild",
+            "the origin remote's repo a/b\ufffd is in no registered project",
         ),
     ],
     ids=["deleted cwd", "symlink loop", "non-UTF-8 origin URL"],
 )
-def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script, says):
+def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script, command, says):
     (tmp_path / "gone").mkdir()
     result = subprocess.run(
         ["sh", "-c", script, CHECKOUT / "bin" / "steward"], cwd=tmp_path, capture_output=True, text=True
     )
     assert result.returncode == 1
-    assert result.stderr.startswith("steward pin: ") and result.stderr.count("\n") == 1, result.stderr
+    assert result.stderr.startswith(f"steward {command}: ") and result.stderr.count("\n") == 1, result.stderr
     assert says in result.stderr
 
 

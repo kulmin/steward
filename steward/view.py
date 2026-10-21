@@ -180,7 +180,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     status, title, body = 400, "Bad filter", Html(f"<p>{_html(error)}</p>")
         except (*lanecmd.ERRORS, ValueError) as error:
             status, title, version = 500, "Error", "-"
-            body = Html(f"<p>The cache could not be read: {_html(error)}</p>")
+            body = Html(f"<p>The cache could not be read: {_html(lanecmd.recordable(*parts(error)))}</p>")
         self._send(
             status, "text/html", self._document(title, body, version), {"Content-Security-Policy": POLICY}
         )

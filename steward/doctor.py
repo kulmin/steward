@@ -76,9 +76,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if role == "lane":
         launch, refused = lanes.write_gate(root, lane) if root else (None, None)
         chosen, reason = (
-            (launch["backend"], f"{lane} started on it")
+            (launch["backend"], (Written(lane), " started on it"))
             if launch
-            else ("plain", f"no launch record of {lane} here")
+            else ("plain", ("no launch record of ", Written(lane), " here"))
         )
     else:
         chosen, reason = environment.backend(config.backend if config else "auto", (in_terminal, terminal))
@@ -91,7 +91,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     reachable = workers is not None
     check("orca.cli", "FAIL" if needs_orca and not cli else "OK", Written(cli) if cli else "not found")
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
-    check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} (", Written(terminal), ")")
+    check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} (", *terminal, ")")
     if reachable:
         status, *detail = _contract(workers, environ if in_terminal else None)
         check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, *detail)
@@ -100,7 +100,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
-    check("role", status, f"{role} (", Written(why), ")", *(("; ", Written(refused)) if refused else ()))
+    check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *_root_repo(config.root))
     if config:
@@ -127,9 +127,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         idle = "it writes nothing" if refused else "this caller starts no lane"
         then = (f"{idle}, so " if chosen == "orca" else "") + "Orca is not needed"
         then += ", though it answers" if reachable else ""
-    # Its reason may name what a lane's environment says (an Orca terminal's variables), so the report's too
-    reason = lanecmd.recordable(Written(reason))
-    check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} ({reason}); {then}")
+    check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} (", *reason, f"); {then}")
     inbox = None
     if coordinator:  # the coordinator's pull
         check("inbox", *_inbox(runs, environ, reachable))
@@ -149,7 +147,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         },
         "agent": agent,
         "role": role,
-        "backend": {"chosen": chosen, "reason": reason},
+        "backend": {"chosen": chosen, "reason": lanecmd.recordable(*reason)},  # as the check shows it
         "inbox": inbox,
     }
 
@@ -214,35 +212,29 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
     repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
     out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3). A
-    remote's remedy is a command only while the config it writes is the repository's own file: git writes a
-    config through a link, which a lane may have made (§6.5), so then it says what to do in words."""
+    remote's remedy is words, never a command: git writes a config through a link, a `.git` file or a
+    `commondir`, which a lane may have made (§6.5), and a name may hold what no printed command can."""
     init = f"run `steward init {dispatch.quoted(root)}`"
     if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
-    problems: list[tuple[str, ...]] = []
-    config = root / ".git" / "config"
-    linked = (root / ".git").is_symlink() or not (root / ".git").is_dir() or config.is_symlink()
-    # By their bytes, as git said them (`Written`), shown escaped and quoted: a name may hold U+00A0, or bytes
-    # that are not UTF-8. A name may start with `-`, which no `remote remove` form takes on both git 2.32 and
-    # current git.
-    for remote in filter(None, root_git(root, "remote", check=False, errors="surrogateescape").split("\n")):
-        if linked:
-            remedy = (
-                f"git reaches {config} through a link or a .git file, which no command steward prints "
-                "follows: remove the remote by hand where that leads",
-            )
-        else:
-            section = Written(dispatch.quoted(f"remote.{remote}"))
-            remedy = (f"run `git -C {dispatch.quoted(root)} config --remove-section ", section, "`")
-        problems.append(("remote ", Written(remote), ", but it stays local; ", *remedy))
+    remove = (
+        f"; remove that remote's section from the git config of {root} by hand, after checking that git "
+        "does not reach its git directory or config through a link"
+    )
+    # By their bytes, as git said them (`Written`), shown escaped: a name may hold U+00A0, or bytes that are
+    # not UTF-8.
+    remotes = root_git(root, "remote", check=False, errors="surrogateescape").split("\n")
+    problems: list[tuple[str, ...]] = [
+        ("remote ", Written(remote), ", but it stays local", remove) for remote in filter(None, remotes)
+    ]
     if syncthing.synced(root / ".git"):
         problems.append(
             (f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore",)
         )
     if problems:
-        return "WARN", *[part for problem in problems for part in ("; ", *problem)][1:]
+        return "WARN", *lanecmd._joined(problems)
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 

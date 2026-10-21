@@ -147,12 +147,14 @@ def _common_dir(path: Path) -> Path | None:
 
 
 def remote_slug(cwd: Path) -> str | None:
-    """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout."""
-    match = GITHUB_REMOTE.fullmatch((_git(cwd, "config", "--get", "remote.origin.url") or "").strip())
+    """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout. A byte of its
+    URL that is not UTF-8 is replaced, so it names no registered repo."""
+    url = _git(cwd, "config", "--get", "remote.origin.url", errors="replace")
+    match = GITHUB_REMOTE.fullmatch((url or "").strip())
     return match.group(1) if match else None
 
 
-def _git(cwd: Path, *args: str, errors: str = "strict") -> str | None:
+def _git(cwd: Path, *args: str, errors: str) -> str | None:
     """The output of git `args` at `cwd`, decoded by `errors` (a path keeps bytes that are not UTF-8 with
     `surrogateescape`), or None where git cannot run or fails. It refuses once `GIT_WAIT` seconds pass, so no
     file a lane made (a FIFO a lane-written `include.path` names, in a clone under a project's `src/`) blocks

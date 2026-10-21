@@ -79,27 +79,28 @@ def _name(environ: Mapping[str, str]) -> str:
 MULTIPLEXERS = {"TMUX": "tmux", "STY": "screen", "ZELLIJ": "zellij"}
 
 
-def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, str]:
+def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, tuple[str, ...]]:
     """Whether this process runs in a live Orca terminal at `at` (the project root, or a lane's recorded
-    worktree), and why. Everything an Orca terminal starts inherits its `ORCA_*` variables, a multiplexer's
-    server too, which hands them to every later session; so they count only outside a multiplexer and when
-    `ORCA_WORKTREE_ID` (`<repo id>::<path>`, which Orca sets in each terminal) names `at`."""
+    worktree), and why (a refusal's parts, what `ORCA_*` say `Written`). Everything an Orca terminal starts
+    inherits its `ORCA_*` variables, a multiplexer's server too, which hands them to every later session; so
+    they count only outside a multiplexer and when `ORCA_WORKTREE_ID` (`<repo id>::<path>`, which Orca sets in
+    each terminal) names `at`."""
     handle = environ.get("ORCA_TERMINAL_HANDLE")
     if not (handle and environ.get("ORCA_PANE_KEY")):
-        return False, "ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY are not set"
+        return False, ("ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY are not set",)
     path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
-    names = f"they name {handle} at {path or 'no worktree'}"
+    named = (Written(handle), " at ", Written(path) if path else "no worktree")
     for variable, multiplexer in MULTIPLEXERS.items():
         if environ.get(variable):
-            return False, f"ORCA_* inherited through {multiplexer} (${variable} is set); {names}"
+            return False, (f"ORCA_* inherited through {multiplexer} (${variable} is set); they name ", *named)
     if at is None:
-        return False, f"no project or lane worktree to compare ORCA_* with; {names}"
+        return False, ("no project or lane worktree to compare ORCA_* with; they name ", *named)
     if not path or Path(path).resolve() != at.resolve():
-        return False, f"ORCA_* are not for {at}; {names}"
-    return True, f"{handle} at {path}"
+        return False, (f"ORCA_* are not for {at}; they name ", *named)
+    return True, named
 
 
-def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | None, str]:
+def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | None, tuple[str, ...]]:
     """The project root this process is the coordinator of, and why, or None and why not: the positive
     evidence steward needs before it registers, creates, changes or removes anything in the owner's Orca,
     which a lane reaches too (#124). It is the coordinator's Orca terminal at its root as steward defines it
@@ -114,10 +115,10 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     terminal still pulls and watches its lanes (#81)."""
     path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
     if not path:
-        return None, "ORCA_WORKTREE_ID is not set"
+        return None, ("ORCA_WORKTREE_ID is not set",)
     root = Path(os.path.realpath(path))  # never raises on a symlink loop
     if not ((root / "project.toml").is_file() and (root / ".git").is_dir()):
-        return None, f"ORCA_WORKTREE_ID names {root}, which is no project root"
+        return None, ("ORCA_WORKTREE_ID names ", Written(str(root)), ", which is no project root")
     served = {name: value for name, value in environ.items() if not (pull and name in MULTIPLEXERS)}
     terminal, why = in_terminal(served, root)
     if not terminal:
@@ -125,10 +126,10 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     try:
         cwd = Path.cwd()
     except FileNotFoundError:
-        return None, "the cwd no longer exists"
+        return None, ("the cwd no longer exists",)
     role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
     if role != "coordinator":
-        return None, f"the role here is {role} ({reason})"
+        return None, (f"the role here is {role} (", *reason, ")")
     return root, why
 
 
@@ -203,7 +204,7 @@ def call(
         root, why = coordinator(environ, pull)
         if root is None:
             refused = ": refused: this is no coordinator's Orca terminal at its root ("
-            raise OrcaError(verb, refused, Written(why), ")")
+            raise OrcaError(verb, refused, *why, ")")
     if command is None:
         raise OrcaError("the Orca CLI ", Written(_name(environ)), " is not on PATH")
     try:

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import __version__, environment, lanes, log, process
-from steward.dispatch import Refused, Written, parts
+from steward.dispatch import Refused, parts
 from steward.project import ProjectError, resolve
 
 READ, WRITE, LANE = "read", "write", "lane"
@@ -220,25 +220,25 @@ def _refusal(
                 return (
                     f"refused: a lane supervises only itself, and only the coordinator of {root} another "
                     f"lane; the role here is {role} (",
-                    Written(why),
+                    *why,
                     f"). {SCRATCH}",
                 )
             lane = args.lane
         if not lane and environment.in_local(cwd, root):  # only a lane is there, so `note` is never root's
             return (
                 f"refused: the role here is {role} (",
-                Written(why),
+                *why,
                 f"); a lane runs steward from its worktree. {SCRATCH}",
             )
         refused = lanes.write_gate(root, lane)[1] if lane else None
-        return ("refused: ", Written(refused), f". {SCRATCH}") if refused else None
+        return ("refused: ", *refused, f". {SCRATCH}") if refused else None
     if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None
     writes = (
         f"refused: this command writes to {root}, so only its coordinator runs it, at or below its root but "
         f"outside its local/, and the role here is {role} ("
     )
-    refusal = (writes, Written(why), ").")
+    refusal = (writes, *why, ").")
     if role == "unknown":  # an Orca lane under local/ or outside the root too, so name a lane's place as well
         refusal += (
             f" A coordinator runs it from {root} or below, outside {root / 'local'}. "

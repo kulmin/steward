@@ -296,7 +296,7 @@ belongs to a host, not a project. Everything that changes over time is an event 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
 Orca fails only when the caller's own commands use it (below); an unknown role, a `project.toml` key this
 version does not know (a newer steward may have written it) and a root repository Orca cannot use warn, each
-with its fix (`steward init <root>`, `git config --remove-section remote.<name>`, or the `.stignore` line).
+with its fix (`steward init <root>`, the remote's section to remove by hand, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
 They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `report` and
@@ -1329,9 +1329,10 @@ its CLI is installed on this host today. The current Secret Service provider is 
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
-  withhold. `doctor`'s remedy for the root repository's remote (`git config --remove-section`) names the
-  remote as git said it, so the scrub withholds it there with the rest of what git said, and it is words
-  only when git would reach the config through a link or a `.git` file, which a lane may have made (#169).
+  withhold. `doctor`'s remedy for the root repository's remote is words only, never a command: git writes a
+  config through a link, a `.git` file or a `commondir`, which a lane may have made, and a name with a
+  control character prints no runnable command (#169). It names the remote as git said it, which the scrub
+  withholds with the rest of what git said.
 - **Every refusal and detail steward prints goes through the same rule** (`lanecmd.recordable`), in every
   command: what git, Orca, tmux, a lane's environment or `project.toml` said is withheld when it holds a
   secret-shaped string, and shown inert, and a byte that is not UTF-8 in what a command said is decoded with

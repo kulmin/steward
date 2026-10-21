@@ -1,7 +1,6 @@
 import json
 import os
 import shutil
-import subprocess
 import time
 from pathlib import Path
 
@@ -28,6 +27,15 @@ def project(tmp_path, monkeypatch):
 def in_orca(root):
     """The variables of an Orca terminal at `root`."""
     return {**IN_ORCA, "ORCA_WORKTREE_ID": f"repo_root::{root}"}
+
+
+def remedy(root):
+    """Doctor's remedy for a remote of the root repository, in words: git writes a config through a link, a
+    `.git` file or a `commondir`, which a lane may have made, so no command it prints is safe (#169)."""
+    return (
+        f"remove that remote's section from the git config of {root} by hand, after checking that git does "
+        "not reach its git directory or config through a link"
+    )
 
 
 def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, fake_bin):
@@ -126,7 +134,7 @@ def test_role(project, environ, where, role):
     line = next(check for check in report["checks"] if check["name"] == "role")
     assert (report["role"], line["detail"]) == (
         role,
-        f"{role} ({environment.role(environ, cwd, project, lanes.records(project))[2]})",
+        f"{role} ({''.join(environment.role(environ, cwd, project, lanes.records(project))[2])})",
     )
 
 
@@ -301,6 +309,18 @@ def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(
     assert checks["orca.reachable"] == ("OK", "no")
 
 
+def test_doctor_withholds_a_secret_shaped_lane_id_and_keeps_its_own_words(project):
+    # A lane sets its own STEWARD_LANE: a secret-shaped one is withheld wherever doctor names it, in the text
+    # and the JSON report alike, and doctor's own words around it stay.
+    report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": GITHUB_TOKEN}, project)
+    checks = {check["name"]: check["detail"] for check in report["checks"]}
+    assert GITHUB_TOKEN not in json.dumps(report)
+    gate = f"withheld is no lane in {project}, so it writes nothing there"
+    assert checks["role"] == f"{WITHHELD}lane (STEWARD_LANE=withheld); {gate}"
+    assert checks["backend"].startswith(f"{WITHHELD}plain (no launch record of withheld here); ")
+    assert report["backend"]["reason"] == f"{WITHHELD}no launch record of withheld here"
+
+
 @pytest.mark.parametrize(
     ("variables", "reason"),
     [
@@ -372,8 +392,7 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert root_repo()[0] == "OK"
     git("remote", "add", "origin\u00a0", "git@github.com:o/r", cwd=project)
     status, detail = root_repo()
-    remove = f"`git -C '{project}' config --remove-section 'remote.origin\u00a0'`"
-    assert status == "WARN" and remove in detail
+    assert status == "WARN" and f"remote origin\u00a0, but it stays local; {remedy(project)}" in detail
     git("remote", "remove", "origin\u00a0", cwd=project)
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
@@ -399,52 +418,26 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     assert status == "WARN" and f"`steward init '{project}'`" in detail
 
 
-def test_doctors_hint_to_remove_a_remote_runs_as_pasted(tmp_path):
-    # Under a root whose path is shell syntax, for a remote whose name starts with `-` and is not UTF-8.
-    root = tmp_path / "my $(touch${IFS}PWNED) root"
-    assert steward("init", str(root)).returncode == 0
-    subprocess.run(["git", "remote", "add", "--", b"-bad\xff", "git@github.com:o/r"], cwd=root, check=True)
-    report = doctor.diagnose(str(root), dict(os.environ), root)
-    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
-    subprocess.run(check["detail"].split("`")[1], shell=True, cwd=tmp_path, check=True)
-    assert not (tmp_path / "PWNED").exists()
-    assert git("remote", cwd=root) == ""
-
-
 @pytest.mark.parametrize(
     ("name", "shown"),
     [
+        pytest.param("-bad", "-bad", id="plain"),
         pytest.param(GITHUB_TOKEN, None, id="secret"),
         pytest.param("o\x1b[2J\u202e", "o\\x1b[2J\\u202e", id="control"),
     ],
 )
 def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_words(project, name, shown):
-    # The name is git's text, which a lane may have written (#169): a secret-shaped one is withheld in the
-    # detail and its remedy alike, and a control character shows as its escape.
+    # The name is git's text, which a lane may have written (#169): a secret-shaped one is withheld, and a
+    # control character shows as its escape. The remedy is words, never a command.
     git("config", f"remote.{name}.url", "git@github.com:o/r", cwd=project)
     result = steward("doctor", cwd=project)
     (line,) = [line for line in result.stdout.splitlines() if line.startswith("WARN  root.repo")]
     if shown is None:
-        remove = f"run `git -C '{project}' config --remove-section withheld`"
-        assert (
-            line.endswith(f"{WITHHELD}remote withheld, but it stays local; {remove}")
-            and GITHUB_TOKEN not in result.stdout
-        )
+        assert line.endswith(f"{WITHHELD}remote withheld, but it stays local; {remedy(project)}")
+        assert GITHUB_TOKEN not in result.stdout
     else:
-        assert f"remote {shown}, but it stays local; run `git" in line
+        assert line.endswith(f"remote {shown}, but it stays local; {remedy(project)}"), line
         assert not {"\x1b", "\u202e"} & set(result.stdout), result.stdout
-
-
-@pytest.mark.parametrize("linked", [".git/config", ".git"])
-def test_doctor_names_no_command_that_writes_a_config_through_a_link(project, tmp_path, linked):
-    # git writes a config through a link, which a lane may have made (DESIGN §6.5), so the remedy is words.
-    git("remote", "add", "origin", "git@github.com:o/r", cwd=project)
-    (project / linked).rename(tmp_path / "elsewhere")
-    (project / linked).symlink_to(tmp_path / "elsewhere")
-    report = doctor.diagnose(str(project), dict(os.environ), project)
-    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
-    assert check["status"] == "WARN" and "remove the remote by hand" in check["detail"]
-    assert "--remove-section" not in check["detail"], check["detail"]
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

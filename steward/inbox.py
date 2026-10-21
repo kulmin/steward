@@ -28,7 +28,6 @@ from steward.dispatch import Refused
 from steward.orcabackend import OrcaBackend
 from steward.project import resolve
 
-HELP = "drain the lane reports delivered to the coordinator, acknowledging those it processed"
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message")
 KEPT = "inbox.kept"  # the Runs `kept`; not `.json`, which names a watcher's file here (`cache`)

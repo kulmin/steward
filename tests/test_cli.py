@@ -1,6 +1,8 @@
 import argparse
 import dataclasses
 import subprocess
+import sys
+import types
 
 import pytest
 from helpers import CHECKOUT, steward
@@ -26,6 +28,14 @@ def test_bad_subcommand_exits_2_with_usage_on_stderr(args):
     assert result.stderr.startswith("usage: steward")
 
 
+def test_a_command_imports_no_other_commands_web_stack(project):
+    # Only `view` serves pages: every other command, and every watcher tick, starts without its imports.
+    result = steward("now", cwd=project, env={"PYTHONPROFILEIMPORTTIME": "1"})
+    assert result.returncode == 0, result.stderr
+    imported = {line.rpartition("|")[2].strip() for line in result.stderr.splitlines() if "|" in line}
+    assert "steward.cli" in imported and not imported & {"http.server", "email", "ssl"}
+
+
 @pytest.fixture
 def frobnicate(monkeypatch):
     """Register one subcommand that writes nothing, records its arguments and exits 7."""
@@ -35,7 +45,8 @@ def frobnicate(monkeypatch):
         seen.append(args)
         return 7
 
-    command = cli.Command("frobnicate", "frobnicate the project", lambda p: None, run, cli.READ)
+    monkeypatch.setitem(sys.modules, "steward.frobnicate", types.SimpleNamespace(run=run))
+    command = cli.Command("frobnicate", "frobnicate the project", "frobnicate", cli.READ, configure=None)
     monkeypatch.setattr(cli, "COMMANDS", [command])
     return seen
 
@@ -106,7 +117,7 @@ def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, mo
 def test_every_command_and_action_declares_who_runs_it():
     for command in cli.COMMANDS:
         parser = argparse.ArgumentParser()
-        command.configure(parser)
+        command.load(parser)
         subparsers = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
         if subparsers:
             assert command.access.keys() == subparsers[0].choices.keys(), command.name

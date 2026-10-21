@@ -13,13 +13,13 @@ import os
 import sqlite3
 import sys
 import time
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
 from steward import events
 from steward.project import ProjectError, resolve
 
-HELP = "manage the machine-local cache of the event logs"
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status)
 SCHEMA_VERSION = 4
@@ -71,7 +71,8 @@ def monitors_dir(root: Path) -> Path:
 
 def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     """The one way into the cache, rows by name: it waits up to WAIT seconds for a lock another holds."""
-    uri = path(root).as_uri() + ("?mode=ro" if readonly else "")
+    # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
+    uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)
     connection.row_factory = sqlite3.Row
     return connection

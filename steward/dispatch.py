@@ -605,14 +605,17 @@ def whole(worktree: Path, gitdir: Path | None) -> bool:
 
 def git_dirs(gitdir: Path) -> list[Path]:
     """The git directories a commit or push in the worktree of `gitdir` writes, and no more: the repo's
-    objects, refs and reflogs, its LFS store (which `git lfs pull` writes, in a lane's setup too), and the
-    worktree's own git directory `gitdir` (which Codex's sandbox otherwise keeps read-only as the target of
-    the cwd's `.git` pointer). The repo's `config` and `hooks` stay read-only to a Codex lane, so it cannot
-    plant anything that later runs outside its sandbox, in the owner's checkout or another lane."""
-    shared = [gitdir.parent.parent / name for name in ("objects", "refs", "logs", "lfs")]
+    objects, refs and reflogs (and its `reftable`, which holds both in a reftable-format repo), its LFS store
+    (which `git lfs pull` writes, in a lane's setup too), and the worktree's own git directory `gitdir` (which
+    Codex's sandbox otherwise keeps read-only as the target of the cwd's `.git` pointer). The repo's `config`
+    and `hooks` stay read-only to a Codex lane, so it cannot plant anything that later runs outside its
+    sandbox, in the owner's checkout or another lane."""
+    common = gitdir.parent.parent
+    shared = [common / name for name in ("objects", "refs", "logs", "lfs")]
     for directory in shared:
         directory.mkdir(exist_ok=True)
-    return [*shared, gitdir]
+    reftable = [common / "reftable"] if (common / "reftable").is_dir() else []
+    return [*shared, *reftable, gitdir]
 
 
 def lane_git(

@@ -724,10 +724,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     relaunch. Authenticated delivery is a later decision.
   - A lane, Claude or Codex, can move any local ref of the repo, `main`, tags and other lanes' branches
     included: a Claude lane has no sandbox, and a Codex lane's sandbox writes the repo's whole `refs` and
-    `logs` (`git_dirs`). The grant is not narrowed to the lane's own branch (#158): fetch writes every
-    remote-tracking ref, `stash` and `notes` need the refs root, `pack-refs`, maintenance or `fetch --prune`
-    would remove narrower directories under a running lane, and a planted symlink would turn them into a
-    path outside the repo, while the default Claude lane would stay unsandboxed anyway.
+    `logs`, and its `reftable` in a reftable-format repo (`git_dirs`). The grant is not narrowed to the lane's
+    own branch (#158): fetch writes every remote-tracking ref, `stash` and `notes` need the refs root,
+    `pack-refs`, maintenance or `fetch --prune` would remove narrower directories under a running lane, and a
+    planted symlink would turn them into a path outside the repo, while the default Claude lane would stay
+    unsandboxed anyway.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

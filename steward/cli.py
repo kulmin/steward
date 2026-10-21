@@ -3,30 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import signal
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import (
-    __version__,
-    blobs,
-    cache,
-    doctor,
-    environment,
-    expect,
-    inbox,
-    init,
-    lanecmd,
-    lanes,
-    log,
-    now,
-    process,
-    view,
-    watch,
-)
+from steward import __version__, environment, lanes, log, process
 from steward.dispatch import Refused
 from steward.project import ProjectError, resolve
 
@@ -35,7 +20,9 @@ READ, WRITE, LANE = "read", "write", "lane"
 
 @dataclass(frozen=True)
 class Command:
-    """One subcommand: `configure` adds its arguments, `run` executes it and returns the exit code.
+    """One subcommand, run by its `module` of steward: the module's function `configure` adds its arguments
+    (none when None), `run` executes it and returns the exit code. Only the module of the command dispatched
+    is imported, so a command never pays for another's imports, such as the viewer's web stack.
 
     `access` says who runs it, one per action for a command with actions: READ anyone, since it writes
     nothing to the project (the cache it refreshes is host-local and derived); WRITE only the project's
@@ -47,39 +34,91 @@ class Command:
 
     name: str
     help: str
-    configure: Callable[[argparse.ArgumentParser], None]
-    run: Callable[[argparse.Namespace], int]
+    module: str
     access: str | Mapping[str, str]
+    configure: str | None = "configure"
+    run: str = "run"
+
+    def load(self, parser: argparse.ArgumentParser) -> None:
+        """Import the command's module, add its arguments to `parser` and set the function that runs it."""
+        module = importlib.import_module(f"steward.{self.module}")
+        if self.configure:
+            getattr(module, self.configure)(parser)
+        parser.set_defaults(run=getattr(module, self.run))
 
 
 # Every subcommand registers here; later slices append theirs.
 COMMANDS: list[Command] = [
-    Command("init", init.HELP, init.configure, init.run, WRITE),  # also outside its root, never in a lane
-    Command("doctor", doctor.HELP, doctor.configure, doctor.run, READ),
-    Command("log", log.HELP, log.configure, log.run, READ),
-    Command("note", log.NOTE_HELP, log.configure_note, log.run_note, LANE),  # by `$STEWARD_LANE` when set
-    Command("cache", cache.HELP, cache.configure, cache.run, {"rebuild": READ}),
-    Command("blob", blobs.HELP, blobs.configure, blobs.run, {"put": WRITE, "cat": READ}),
+    Command(  # also outside its root, never in a lane
+        "init",
+        "create a project root (project.toml, state/, rules/, a local git repository) or register one",
+        "init",
+        WRITE,
+    ),
+    Command(
+        "doctor",
+        "check the project and the environment: Orca, agent, role and dispatch backend",
+        "doctor",
+        READ,
+    ),
+    Command("log", "show the project's events in log order, optionally filtered", "log", READ),
+    Command(  # by `$STEWARD_LANE` when set
+        "note",
+        "log a note: a judgement or an owner statement worth keeping",
+        "log",
+        LANE,
+        configure="configure_note",
+        run="run_note",
+    ),
+    Command("cache", "manage the machine-local cache of the event logs", "cache", {"rebuild": READ}),
+    Command(
+        "blob",
+        "store content in the project's blob store, or print a stored blob",
+        "blobs",
+        {"put": WRITE, "cat": READ},
+    ),
     Command(
         "lane",
-        lanecmd.HELP,
-        lanecmd.configure,
-        lanecmd.run,
+        "start, steer and retire lanes, or report from inside one",
+        "lanecmd",
         {
             **dict.fromkeys(("start", "send", "reply", "retire"), WRITE),
             **dict.fromkeys(("list", "show"), READ),
             **dict.fromkeys(("done", "ask", "heartbeat", "escalate", "check", "supervise"), LANE),
         },
     ),
-    Command("watch", watch.HELP, watch.configure, watch.run, WRITE),
-    Command("inbox", inbox.HELP, inbox.configure, inbox.run, {"drain": WRITE}),
     Command(
-        "expect", expect.HELP, expect.configure, expect.run, {"add": WRITE, "close": WRITE, "list": READ}
+        "watch", "watch the project: print one line per change, for a Monitor to wake on", "watch", WRITE
     ),
-    Command("now", now.HELP, lambda parser: None, now.run, READ),
-    Command("pin", now.PIN_HELP, now.configure_pin, now.run_pin, WRITE),
-    Command("unpin", now.UNPIN_HELP, now.configure_unpin, now.run_unpin, WRITE),
-    Command("view", view.HELP, view.configure, view.run, READ),
+    Command(
+        "inbox",
+        "drain the lane reports delivered to the coordinator, acknowledging those it processed",
+        "inbox",
+        {"drain": WRITE},
+    ),
+    Command(
+        "expect",
+        "record what you expect by when, close an expectation, or list the open ones",
+        "expect",
+        {"add": WRITE, "close": WRITE, "list": READ},
+    ),
+    Command(
+        "now",
+        "show the current state: lanes, questions, expectations, watchers and pins",
+        "now",
+        READ,
+        configure=None,
+    ),
+    Command(
+        "pin",
+        "pin a current priority, shown by `steward now`; prints its id",
+        "now",
+        WRITE,
+        configure="configure_pin",
+        run="run_pin",
+    ),
+    Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
+    Command("view", "serve the Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only", "view", READ),
 ]
 # The hint of every refusal of a lane: a scratch project runs apart from the lane's own.
 SCRATCH = (
@@ -102,6 +141,18 @@ def global_options() -> argparse.ArgumentParser:
     return parser
 
 
+class Dispatched(argparse.ArgumentParser):
+    """A subcommand's parser, which its command loads only once it is dispatched; the parsers of a command's
+    actions, made from it, have no command of their own."""
+
+    command: Command | None = None
+
+    def parse_known_args(self, args=None, namespace=None):
+        if self.command:
+            self.command.load(self)
+        return super().parse_known_args(args, namespace)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="steward",
@@ -109,13 +160,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"steward {__version__}")
     add_global_options(parser)
-    subparsers = parser.add_subparsers(title="commands", dest="command", metavar="<command>", required=True)
+    subparsers = parser.add_subparsers(
+        title="commands", dest="command", metavar="<command>", required=True, parser_class=Dispatched
+    )
     for command in COMMANDS:
         subparser = subparsers.add_parser(
             command.name, help=command.help, description=command.help, parents=[global_options()]
         )
-        command.configure(subparser)
-        subparser.set_defaults(run=command.run, access=command.access)
+        subparser.command = command
+        subparser.set_defaults(access=command.access)
     return parser
 
 

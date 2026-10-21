@@ -28,7 +28,6 @@ from steward.dispatch import Refused
 from steward.lanes import Lane
 from steward.project import resolve
 
-HELP = "watch the project: print one line per change, for a Monitor to wake on"
 ERRORS = (*lanecmd.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
@@ -51,6 +50,8 @@ WATCHERS: dict[str, Watcher] = {}  # `inbox` and `expectations` register theirs;
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
+    from steward import expect, inbox  # noqa: F401 - which register their watchers, and import this module
+
     parser.add_argument(
         "watcher",
         choices=sorted(WATCHERS),

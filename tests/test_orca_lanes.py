@@ -253,7 +253,7 @@ def mailbox(lab, handle):
     [(True, orca.Ended), (False, subprocess.TimeoutExpired), (OSError("cache"), OSError)],
     ids=["until-holds", "deadline", "until-raises"],
 )
-def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(answer, raised):
+def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(monkeypatch, answer, raised):
     # The inbox pull's `check --wait` holds Orca's one waiter on the Run: a CLI left running after the call
     # (an `until` that holds or raises, or a hung Orca past the deadline) keeps it, out of `cancel`'s reach.
     seen, started = [], time.monotonic()
@@ -265,9 +265,10 @@ def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(answer, raise
             raise answer
         return answer
 
+    monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     with pytest.raises(raised):
         orca._run("sleep", ["60"], dict(os.environ), 0.3, until, 0.05)
-    assert (seen[0].wait(timeout=5), process._running) == (-signal.SIGKILL, set())
+    assert (seen[0].returncode, process._running) == (-signal.SIGKILL, set())
 
 
 def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(lab):

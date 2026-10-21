@@ -1889,9 +1889,10 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch):
         return started[0]
 
     monkeypatch.setattr(subprocess, "Popen", interrupted)
+    monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     with pytest.raises(KeyboardInterrupt), process.group(["sleep", "60"]):
         pass
-    assert started[0].wait(timeout=5) == -signal.SIGKILL
+    assert started[0].returncode == -signal.SIGKILL
 
 
 @pytest.mark.parametrize("ended", ["time up", "watcher stop"])

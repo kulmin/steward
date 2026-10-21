@@ -196,7 +196,7 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
         except ERRORS as error:
             failures[str(error)] = None
     for failure in failures:
-        print(f"steward watch {name}: {failure}", file=sys.stderr, flush=True)
+        print(log.shown(f"steward watch {name}: {failure}"), file=sys.stderr, flush=True)
 
 
 def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -> None:
@@ -250,8 +250,9 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
-        except Exception as error:
-            print(log.shown(f"steward watch lanes: {lane}: {error!r}"), file=sys.stderr, flush=True)
+        except Exception as error:  # a refusal as it reads, any other error with its type
+            said = error if isinstance(error, ERRORS) else repr(error)
+            print(log.shown(f"steward watch lanes: {lane}: {said}"), file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:

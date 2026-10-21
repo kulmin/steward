@@ -333,14 +333,14 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     """UNPUSHED once per head: the lane's commits no remote has (`dispatch.unpushed`), the oldest past
-    UNPUSHED."""
+    UNPUSHED. Read from the remote-tracking refs, which a tick can afford: a lane that forges one hides only
+    this alert, never work from a retire, which asks origin."""
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
+    revisions = [*dispatch.unpushed(record), "--not", "--remotes"]
     try:
-        log = dispatch.lane_git(
-            Path(record["gitdir"]), worktree, "log", "--format=%H %ct", *dispatch.unpushed(record)
-        )
+        log = dispatch.lane_git(Path(record["gitdir"]), worktree, "log", "--format=%H %ct", *revisions)
     except Refused:
         return  # a git directory git cannot read, or one with its own config; `lane retire` names it
     commits = [line.split() for line in log.splitlines()]

@@ -35,7 +35,7 @@ from steward import (
 from steward.config import ConfigError, parse_duration
 from steward.dispatch import Refusal, Refused, Written
 from steward.events import EventError
-from steward.project import ProjectError, resolve
+from steward.project import GITHUB_REMOTE, ProjectError, resolve
 from steward.scrub import SecretError
 
 HELP = "start, steer and retire lanes, or report from inside one"
@@ -318,6 +318,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "agent": agent,
         "kind": args.kind,
         "repo": repo.name,
+        "slug": repo.slug,
         "branch": target.branch,
         "checked_out": target.sha,
         "launched": False,
@@ -472,7 +473,7 @@ def _hand_over(
             if kept:
                 raise Refusal(*kept)
             gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-            _no_submodules(lane, launch)
+            _no_submodules(lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
             if any(dispatch.lane_git(gitdir, worktree, *each) for each in CHANGES):
                 raise Refusal(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
@@ -533,13 +534,13 @@ def _recordable(*parts: str) -> str:
     )
 
 
-def _work(launch: dict) -> tuple[str | None, list[tuple[str, ...]]]:
+def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, and its work, each as a refusal's parts: uncommitted changes (`CHANGES`), the commits
-    on HEAD that no remote has (`dispatch.unpushed`), with HEAD, and each of those git cannot check, with what
-    it said. Read through the launch record's git directory, never the tree's own `.git` nor a submodule's
-    git, so it reads the same whether the tree holds submodules, lost its git link or lost its directory,
-    which leaves only what the index stages."""
+    on HEAD that origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and
+    each of those git cannot check, with what it said. Read through the launch record's git directory, never
+    the tree's own `.git` nor a submodule's git, so it reads the same whether the tree holds submodules, lost
+    its git link or lost its directory, which leaves only what the index stages."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     try:
@@ -549,7 +550,26 @@ def _work(launch: dict) -> tuple[str | None, list[tuple[str, ...]]]:
     except Refused as error:
         work.append(("uncommitted changes steward could not check (", *dispatch.parts(error), ")"))
     try:
-        unpushed = int(dispatch.lane_git(gitdir, worktree, "rev-list", "--count", *dispatch.unpushed(launch)))
+        # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
+        # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
+        # it (#122). So steward asks GitHub's `slug` by its own URL, of which origin's in the config file
+        # only picks the transport, https or ssh, and from outside any repository, where no rewrite of it a
+        # lane wrote applies. Nothing else of that URL reaches git or the refusal. Of several URLs, the first,
+        # which git fetches from.
+        common = gitdir.parent.parent
+        urls = dispatch.git("config", "--file", "config", "-z", "--get-all", "remote.origin.url", cwd=common)
+        url = urls.partition("\0")[0]
+        if GITHUB_REMOTE.fullmatch(url) is None:
+            raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
+        ours = f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
+        listed = dispatch.git("ls-remote", ours, cwd=Path("/"), remote=True).split("\n")
+        # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
+        # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
+        # commit only such a tip holds counts as not pushed, so the tree is kept.
+        tips = sorted({line.partition("\t")[0] for line in listed if line})
+        revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
+        counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
+        unpushed = int(dispatch.lane_git(gitdir, worktree, *counted, stdin=revisions))
         head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
     except Refused as error:
         return None, [*work, ("commits steward could not check (", *dispatch.parts(error), ")")]
@@ -798,12 +818,23 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                     # left it (`abandon`) holds only its checkout and what its setup wrote. Any other tree
                     # holds what its removal deletes (`_work`). A tree with submodules is refused first,
                     # either way.
-                    _no_submodules(lane, launch)
+                    # The repo the lane started on, whatever project.toml says now; an older steward's
+                    # record names none, so project.toml's for its repo, while it still has one.
+                    slug = launch.get("slug")
+                    try:
+                        slug = slug or _repo(config.load(root), launch["repo"]).slug
+                    except (UsageError, ConfigError) as error:
+                        raise Refusal(
+                            f"lane {lane}'s record names no GitHub repo, and project.toml has none for "
+                            f"{launch['repo']}: ",
+                            Written(str(error)),
+                        ) from None
+                    _no_submodules(lane, launch, slug)
                     left_as = launch.get("left_as")
                     if left_as and left_as == _as_left(launch):
                         head, work = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD"), []
                     else:
-                        head, work = _work(launch)
+                        head, work = _work(launch, slug)
                     if not linked:
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
@@ -873,7 +904,7 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     return left
 
 
-def _no_submodules(lane: str, launch: dict) -> None:
+def _no_submodules(lane: str, launch: dict, slug: str) -> None:
     """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
     the config and hooks a lane wrote in its git directory, and those go with the tree. Read as the index's
     paths and what the filesystem reports, never as git config or options, nor by comparing names, which no
@@ -894,7 +925,8 @@ def _no_submodules(lane: str, launch: dict) -> None:
     held, named, modules, trouble = set(), set(), gitdir / "modules", None
 
     def by_hand() -> tuple[str, ...]:
-        return "; no step short of the tree's removal clears that; ", *_by_hand(launch, _work(launch)[1])
+        work = _work(launch, slug)[1]
+        return "; no step short of the tree's removal clears that; ", *_by_hand(launch, work)
 
     try:
         if stat.S_ISDIR(os.lstat(modules).st_mode):  # a link there is never followed, only removed

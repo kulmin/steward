@@ -16,7 +16,7 @@ import threading
 import pytest
 from helpers import CHECKOUT
 
-from steward import blobs, cache, events, lanes
+from steward import blobs, cache, events, lanes, watch
 from steward.view import Viewer
 
 T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
@@ -160,6 +160,9 @@ def version(viewer, page):
 
 def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(project, serve):
     viewer = serve()
+    # A watcher that never ran here has no file; the page names it stopped all the same, as doctor does.
+    stopped = [(name, "stopped") for name in ("expectations", "inbox", "lanes")]
+    assert re.findall(r"<tr><td>(\w+)</td><td>(\w+)</td>", fetch(viewer, "/monitors")[2]) == stopped
     pages = ("/", "/monitors", "/log")
     before = {page: version(viewer, page) for page in pages}
     for page in pages:  # what a page compares the next poll with
@@ -177,6 +180,12 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
         versions.append({page: version(viewer, page) for page in pages})
     assert versions[0]["/"] != versions[1]["/"] and versions[0]["/monitors"] != versions[1]["/monitors"]
     assert versions[0]["/log"] == versions[1]["/log"]
+    # So does a watcher's end, after which it beats no more: the pages say it no longer runs (#174).
+    with watch.locked(watcher.with_suffix(".lock")):  # as the watcher holds it while it runs
+        running = {page: version(viewer, page) for page in pages}
+        assert "<td>running</td>" in fetch(viewer, "/monitors")[2]
+    assert running["/"] != versions[1]["/"] and running["/monitors"] != versions[1]["/monitors"]
+    assert running["/log"] == versions[1]["/log"]
 
 
 def test_steward_view_prints_its_url_and_serves_until_interrupted(project):

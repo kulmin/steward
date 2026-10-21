@@ -312,17 +312,9 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
 
 def held(root: Path, lane: str) -> bool:
     """Whether a process holds the lane's lock now; it is released when that process ends, however."""
-    try:
-        descriptor = os.open(_local(root, lane, ".lock"), os.O_RDWR)
-    except FileNotFoundError:
-        return False
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return False
-    except BlockingIOError:
-        return True
-    finally:
-        os.close(descriptor)
+    from steward import watch  # which imports this module
+
+    return watch.held(_local(root, lane, ".lock"))
 
 
 def _local(root: Path, lane: str, suffix: str) -> Path:

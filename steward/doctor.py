@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanes, orca, syncthing
+from steward import dispatch, environment, lanes, orca, syncthing, watch
 from steward.config import ConfigError, load
 from steward.inbox import cannot_pull, kept
 from steward.init import clones, made_by_steward, root_git
@@ -130,6 +130,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         status, detail = _inbox(runs, environ, reachable)
         check("inbox", status, detail)
         inbox = {"chosen": "orca" if runs else "plain", "reason": detail}
+        check("watchers", *_watchers(config.root))
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -186,6 +187,18 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     if problems:
         return "FAIL", f"{pulled}; {'; '.join(problems)}"
     return "OK", f"{pulled}; this terminal coordinates it, so its pulls read it"
+
+
+def _watchers(root: Path) -> tuple[str, str]:
+    """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads."""
+    names = watch.names()
+    try:
+        stopped = [name for name in names if not watch.running(root, name)]
+    except OSError as error:  # a `local/` that loops or that this user cannot read
+        return "WARN", f"cannot tell which run: {error}"
+    if stopped:
+        return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
+    return "OK", f"{', '.join(names)} run"
 
 
 def _root_repo(root: Path) -> tuple[str, str]:

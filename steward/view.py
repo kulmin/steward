@@ -24,7 +24,7 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, lanecmd, lanes, log, now
+from steward import cache, clock, config, lanecmd, lanes, log, now, watch
 from steward.project import resolve
 
 HOST = "127.0.0.1"
@@ -112,13 +112,15 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
     return Html(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
 
 
-def _version(connection: sqlite3.Connection, page: str) -> str:
+def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
     """What changes whenever what `page` shows does: the bytes of log ingested and, if it shows them, this
-    host's watcher files (every watcher tick saves a new beat, so another page would reload on each)."""
+    host's watcher files and whether each watcher runs (every watcher tick saves a new beat, so another page
+    would reload on each; one that ended beats no more)."""
     offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
     if page not in WATCHER_PAGES:
         return str(offsets)
-    watchers = json.dumps([tuple(row) for row in connection.execute("SELECT * FROM monitors ORDER BY name")])
+    rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
+    watchers = json.dumps([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
     return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
 
 
@@ -165,10 +167,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             with contextlib.closing(self.server.connect()) as connection:
                 if url.path == "/api/version":
-                    version = _version(connection, query.get("page", ""))
+                    version = _version(self.server.root, connection, query.get("page", ""))
                     self._send(200, "application/json", json.dumps({"version": version}).encode())
                     return
-                version = _version(connection, url.path)
+                version = _version(self.server.root, connection, url.path)
                 try:
                     title, body = self._page(connection, url.path, query)
                 except NotFound:
@@ -294,18 +296,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _monitors(self, connection: sqlite3.Connection) -> Html:
         local = self.server.local
+        known = {row["name"]: dict(row) for row in connection.execute("SELECT * FROM monitors")}
         watchers = _table(
-            ("Watcher", "Host", "Pid", "Started", "Last beat", "Last event"),
+            ("Watcher", "State", "Host", "Pid", "Started", "Last beat", "Last event"),
             (
                 (
-                    row["name"],
-                    row["host"],
-                    row["pid"],
-                    local(row["started_at"]),
-                    local(row["last_beat"]),
-                    row["last_event"] or "-",
+                    name,
+                    "running" if watch.running(self.server.root, name) else "stopped",
+                    row.get("host") or "-",
+                    row.get("pid") or "-",
+                    local(row.get("started_at")),
+                    local(row.get("last_beat")),
+                    row.get("last_event") or "-",
                 )
-                for row in connection.execute("SELECT * FROM monitors ORDER BY name")
+                # Every one, as doctor names them: one that never ran here has no file (#174).
+                for name in watch.names()
+                for row in [known.get(name, {})]
             ),
         )
         expectations = _table(

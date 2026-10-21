@@ -356,8 +356,8 @@ and broken fixtures.
 - `steward watch inbox`: lane messages on either backend as `DELIVERY` lines, with
   `steward inbox drain [--ack <delivery>]`: the coordinator drains, processes, then ACKs the delivery ids it
   processed, never all, so a delivery that arrives between the drain and the ACK stays unacknowledged. This is the phase 1 exception in DESIGN §2: until the lease lands (phase
-  1b), the watcher runs without it, and refuses when another inbox watcher for the project runs on this
-  host (a lock) or the log shows an unstopped one on another host.
+  1b), the watcher runs without it, and refuses only when another inbox watcher for the project runs on
+  this host (its lock).
 - `steward expect add|close|list` and `steward watch expectations`: `OVERDUE` once when an expectation
   passes its due time, and `MET` when its check command succeeds or its lane reports done.
 - `steward watch lanes`: `STALL` when a running lane has no heartbeat or phase change within the threshold,
@@ -369,7 +369,7 @@ and broken fixtures.
 - `steward now`: live lanes with kind, PR, age and last phase; lanes waiting for a reply; lanes whose agent
   exited before it reported done, with its error; stopped lanes with
   the reason their worktree was kept; open lane questions; overdue expectations;
-  watchers and their last beat; pins. `steward pin|unpin`.
+  watchers, whether each runs (its lock), and their last beat; pins. `steward pin|unpin`.
 
 **Acceptance criteria:**
 - Every watcher's first line is `START …`, and each later line is readable immediately through a pipe.
@@ -459,6 +459,5 @@ Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - DESIGN §6.5 says the personal vault is "not reachable at all", but a lane's unrestricted `Bash` can still call `secret-tool`; qualify the claim when the `secret` group lands in 1b.
 - S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.
-- S6: `steward now` shows a stopped watcher as live; show it stopped when its pid is dead or `monitor.stopped` is its last event.
 - S6: the log does not authenticate `lane.message` and `lane.reply`, so a Codex lane can prompt any lane, including a Claude one (DESIGN Known limits); decide on authenticated delivery.
 - S6: `watch expectations` runs every check on every tick, one after another; throttle each (for example to once a minute) so a slow one does not delay the others.

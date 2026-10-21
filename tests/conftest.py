@@ -13,6 +13,7 @@ from helpers import ORCA_FAKES, steward, write_script
 from lanefixtures import orca_lab, plain_lab
 
 from steward import orca, process
+from steward.project import register
 
 
 @pytest.fixture(autouse=True)
@@ -94,15 +95,30 @@ def fake_bin(tmp_path, monkeypatch):
     assert not calls.exists(), f"bare `orca` ran with: {calls.read_text()}"
 
 
+@pytest.fixture(scope="session")
+def made(tmp_path_factory):
+    """Where a worker keeps what its first row made of a fixture that every row starts from the same, so the
+    next rows copy it instead of making it again."""
+    return tmp_path_factory.mktemp("made")
+
+
 @pytest.fixture
-def project(request, tmp_path):
-    """A freshly initialised project root, `project` or the name a test passes (`indirect`)."""
-    root = tmp_path / getattr(request, "param", "project")
-    assert steward("init", str(root)).returncode == 0
+def project(request, tmp_path, made):
+    """A freshly initialised project root, `project` or the name a test passes (`indirect`): the worker's
+    first `steward init` of that name, copied and registered in the test's HOME."""
+    name = getattr(request, "param", "project")
+    root, template = tmp_path / name, made / "project" / name
+    if template.exists():
+        shutil.copytree(template, root, symlinks=True)
+        register(root, os.environ)
+    else:
+        assert steward("init", str(root)).returncode == 0
+        shutil.copytree(root, template, symlinks=True)
     return root
 
 
 @pytest.fixture(params=["plain", "orca"])
-def either_lab(request, project, tmp_path, fake_bin, monkeypatch):
+def either_lab(request, project, tmp_path, fake_bin, monkeypatch, made):
     """A lane lab on each backend: plain, and Orca through the fake."""
-    yield from (plain_lab if request.param == "plain" else orca_lab)(project, tmp_path, fake_bin, monkeypatch)
+    lab = plain_lab if request.param == "plain" else orca_lab
+    yield from lab(project, tmp_path, fake_bin, monkeypatch, made)

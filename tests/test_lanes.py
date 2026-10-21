@@ -20,8 +20,8 @@ from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, plain, pro
 
 
 @pytest.fixture
-def lab(project, tmp_path, fake_bin, monkeypatch):
-    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch)
+def lab(project, tmp_path, fake_bin, monkeypatch, made):
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
 def use_tmux(monkeypatch, lab, server_env=None):
@@ -1735,12 +1735,13 @@ def test_a_remote_query_that_times_out_never_waits_for_a_process_that_left_its_s
 
 def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
     # More tips than an argv holds, as a repo with tens of thousands of PRs has (a head and a merge each); a
-    # lane with nothing to lose retires all the same. They are blobs never fetched here, one pack's worth to
-    # make, which the count leaves out.
+    # lane with nothing to lose retires all the same. The retire runs with a 512 KiB stack, so an argv of the
+    # programs it starts holds 128 KiB, about 2,600 tips, rather than the 2 MiB of the usual 8 MiB stack.
+    # They are blobs never fetched here, one pack's worth to make, which the count leaves out.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
-    blobs = "".join(f"blob\nmark :{n}\ndata {len(str(n))}\n{n}\n" for n in range(1, 60001))
+    blobs = "".join(f"blob\nmark :{n}\ndata {len(str(n))}\n{n}\n" for n in range(1, 5001))
     marks = lab.tmp / "marks"
     fast_import = ["git", "fast-import", "--quiet", f"--export-marks={marks}"]
     subprocess.run(fast_import, cwd=lab.origin, input=blobs, text=True, check=True)
@@ -1751,7 +1752,10 @@ def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
         f"{sha} refs/pull/{mark[1:]}/merge" for mark, sha in map(str.split, marks.read_text().splitlines())
     ]
     packed.write_text("\n".join([*refs, *tips]) + "\n")  # no header, so git sorts them
-    retired = steward("lane", "retire", lane, cwd=lab.root)
+    small_stack = ["sh", "-c", 'ulimit -s 512 && exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
+    retired = subprocess.run(
+        [*small_stack, "lane", "retire", lane], cwd=lab.root, capture_output=True, text=True
+    )
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 

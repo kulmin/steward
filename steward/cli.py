@@ -122,9 +122,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))
     access = args.access if isinstance(args.access, str) else args.access[action]
-    try:  # a symlink loop, non-UTF-8 git output or a lane id no file may have refuses on one line
+    try:  # a symlink loop, non-UTF-8 git output, a lane id no file may have or an unreadable registry refuses
         refusal = _refusal(args, name, access, os.environ)
-    except (OSError, RuntimeError, ValueError, Refused) as error:
+    except (OSError, RuntimeError, ValueError, Refused, ProjectError) as error:
         refusal = str(error)
     if refusal is not None:
         print(log.shown(f"steward {name}: {refusal}"), file=sys.stderr)  # it may name a lane's own text

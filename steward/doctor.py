@@ -60,7 +60,10 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", str(error))
 
-    role, lane, why = environment.role(environ, cwd, root, launches)
+    try:
+        role, lane, why = environment.role(environ, cwd, root, launches)
+    except ProjectError as error:  # the registry, which places a lane of another root (#136)
+        role, lane, why = "unknown", None, str(error)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = lanes.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
     in_terminal, terminal = orca.in_terminal(environ, at)

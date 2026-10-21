@@ -375,7 +375,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     mcp=dispatch.write_mcp_config(worktree),
                     model=args.model,
                     effort=args.effort,
-                    git_dirs=dispatch.git_dirs(gitdir),
+                    git_dirs=dispatch.git_dirs(gitdir, target.branch),
                 )
             preamble = dispatch.preamble(
                 project,

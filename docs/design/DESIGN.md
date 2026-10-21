@@ -386,8 +386,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
   preamble quotes it exactly, between fences longer than any run of backticks it holds. A Claude lane runs
   it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
-  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects,
-  refs, reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
+  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects and
+  LFS store, so `git lfs pull` works, the lane's own git directory and, on a branch, the directory of the
+  branch's ref, of its `origin` remote-tracking ref and of their reflogs, since git writes a ref's `.lock`
+  beside it; a gate, detached, no ref or reflog at all, #158), and which the
   preamble names to that lane: there a setup that writes the repo's shared `config` (`git submodule update
   --init`, whose submodules `lane retire` refuses anyway) or under HOME (a package manager's store or
   cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it
@@ -708,6 +710,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
     relaunch. Authenticated delivery is a later decision.
+  - A Codex lane may move every ref in its branch's directory, since git writes a ref's `.lock` beside it
+    (#158): a `steward/<lane>` lane reaches every other `steward/` branch and its remote-tracking ref (as a
+    Claude lane reaches every ref), never `main`, a tag or another remote. A PR branch outside a prefix
+    (`fix`) reaches all of `refs/heads` and `refs/remotes/origin`, `main` and `origin/main` included; one
+    under another prefix, every branch under that prefix.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

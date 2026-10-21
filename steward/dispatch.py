@@ -610,15 +610,24 @@ def whole(worktree: Path, gitdir: Path | None) -> bool:
     return gitdir is not None and gitdir.is_dir() and (worktree / ".git").exists()
 
 
-def git_dirs(gitdir: Path) -> list[Path]:
+def git_dirs(gitdir: Path, branch: str | None) -> list[Path]:
     """The git directories a commit or push in the worktree of `gitdir` writes, and no more: the repo's
-    objects, refs and reflogs, its LFS store (which `git lfs pull` writes, in a lane's setup too), and the
-    worktree's own git directory `gitdir` (which Codex's sandbox otherwise keeps read-only as the target of
-    the cwd's `.git` pointer). The repo's `config` and `hooks` stay read-only to a Codex lane, so it cannot
-    plant anything that later runs outside its sandbox, in the owner's checkout or another lane."""
-    shared = [gitdir.parent.parent / name for name in ("objects", "refs", "logs", "lfs")]
-    for directory in shared:
-        directory.mkdir(exist_ok=True)
+    objects, its LFS store (which `git lfs pull` writes, in a lane's setup too), the worktree's own git
+    directory `gitdir` (which Codex's sandbox otherwise keeps read-only as the target of the cwd's `.git`
+    pointer) and, on `branch`, the directory of its ref, of its remote-tracking ref and of their reflogs, as
+    git writes a ref's `.lock` beside it. So a gate, detached, moves no ref, and a lane none outside its
+    branch's directory: `main` and tags stay out of a `steward/<lane>` lane's reach, the other `steward/`
+    branches do not (DESIGN's known limits). The repo's `config` and `hooks` stay read-only to a Codex
+    lane, so it cannot plant anything that later runs outside its sandbox, in the owner's checkout or
+    another lane."""
+    common = gitdir.parent.parent
+    shared = [common / "objects", common / "lfs"]
+    if branch is not None:
+        folder = branch.rpartition("/")[0]
+        refs = ("refs/heads", "logs/refs/heads", "refs/remotes/origin", "logs/refs/remotes/origin")
+        shared += [common / ref / folder for ref in refs]
+    for directory in shared:  # git would make a missing one in its parent, which the lane cannot write
+        directory.mkdir(parents=True, exist_ok=True)
     return [*shared, gitdir]
 
 
@@ -719,9 +728,9 @@ def preamble(
         if sandboxed:
             lines.append(
                 "  Your sandbox lets it write the worktree and, of the repository's git directory, its "
-                "objects, refs, reflogs, LFS store and your own git directory, never the repository's config "
-                "nor anything under HOME: a store or cache it needs goes to a path in the worktree the repo "
-                "ignores"
+                "objects, LFS store, your branch's refs and reflogs and your own git directory, never the "
+                "repository's config nor anything under HOME: a store or cache it needs goes to a path in "
+                "the worktree the repo ignores"
             )
         lines += [fence, repo.setup, fence]
     return "\n".join(lines)

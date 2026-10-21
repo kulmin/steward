@@ -192,7 +192,10 @@ def _watchers(root: Path) -> tuple[str, str]:
     from steward import expect  # noqa: F401 - which registers its watcher; the inbox's is imported above
 
     names = sorted(watch.WATCHERS)
-    stopped = [name for name in names if not watch.running(root, name)]
+    try:
+        stopped = [name for name in names if not watch.running(root, name)]
+    except OSError as error:  # a `local/` that loops or that this user cannot read
+        return "WARN", f"cannot tell which run: {error}"
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"

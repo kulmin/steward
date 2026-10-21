@@ -67,7 +67,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(f"steward expect {args.action}: {error}", file=sys.stderr)
+        print(log.shown(f"steward expect {args.action}: {error}"), file=sys.stderr)
         return 1
 
 

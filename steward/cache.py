@@ -321,15 +321,17 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    from steward.log import shown  # which imports this module
+
     started = time.perf_counter()
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         connection = refresh(root, rebuild=True)
     except (ProjectError, OSError, sqlite3.Error) as error:
-        print(f"steward cache {args.action}: {error}", file=sys.stderr)
+        print(shown(f"steward cache {args.action}: {error}"), file=sys.stderr)
         return 1
     count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
     files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
     elapsed = time.perf_counter() - started
-    print(f"rebuilt {path(root)}: {count} events from {files} files in {elapsed:.2f}s")
+    print(shown(f"rebuilt {path(root)}: {count} events from {files} files in {elapsed:.2f}s"))
     return 0

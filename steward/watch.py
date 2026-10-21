@@ -84,7 +84,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return _watch(root, args.watcher, args.interval, environ)
     except ERRORS as error:
-        print(f"steward watch {args.watcher}: {error}", file=sys.stderr)
+        print(log.shown(f"steward watch {args.watcher}: {error}"), file=sys.stderr)
         return 1
 
 

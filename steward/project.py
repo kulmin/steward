@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tomllib
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,19 +34,25 @@ class Resolution:
 
 
 def utf8(root: Path) -> Path:
-    """`root`, refused when its path is not UTF-8: projects.toml and every lane's brief hold it as UTF-8 text,
-    so such a root is refused before anything is written, rather than carried by its bytes through each. The
-    refusal is inert on one line wherever it is printed: each byte that is not UTF-8 and each control
-    character (Unicode Cc and Cf, a line break and ESC among them) shows as its backslash escape."""
+    """`root`, refused when its path is not UTF-8, or is but the locale reads it as other text (Latin-1, or
+    ASCII in the C locale without Python's UTF-8 mode): projects.toml and every lane's brief hold it as UTF-8
+    text, so such a root is refused before anything is written, rather than carried by its bytes, or as
+    another root, through each. The refusal is inert on one line wherever it is printed: each byte that is
+    not UTF-8 and each control character (`log.inert`) shows as its backslash escape."""
+    from steward.log import inert  # which imports this module
+
     name = os.fsencode(root)  # its bytes, under any locale
     try:
-        name.decode()
+        text = name.decode()
     except UnicodeDecodeError:
-        shown = "".join(
-            repr(char)[1:-1] if unicodedata.category(char) in ("Cc", "Cf") else char
-            for char in name.decode(errors="backslashreplace")
+        raise ProjectError(
+            f"{inert(name.decode(errors='backslashreplace'))} is not UTF-8, as a project root must be"
+        ) from None
+    if text != str(root):
+        raise ProjectError(
+            f"{inert(text)} is UTF-8, which this locale reads as {sys.getfilesystemencoding()}; "
+            "run steward under a UTF-8 locale, such as C.UTF-8"
         )
-        raise ProjectError(f"{shown} is not UTF-8, as a project root must be") from None
     return root
 
 

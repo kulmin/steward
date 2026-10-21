@@ -104,6 +104,35 @@ def test_a_refusal_shows_the_lane_it_names_inert(project):
     assert "\x1b" not in result.stderr and r"\x1b[2J" in result.stderr, result.stderr
 
 
+ONE_PER_COMMAND = [
+    ["init"],
+    ["doctor"],
+    ["log"],
+    ["note", "x"],
+    ["cache", "rebuild"],
+    ["blob", "cat", "x"],
+    ["lane", "list"],
+    ["watch", "lanes"],
+    ["inbox", "drain"],
+    ["expect", "list"],
+    ["now"],
+    ["pin", "x"],
+    ["unpin", "x"],
+    ["view"],
+]
+
+
+@pytest.mark.parametrize("argv", ONE_PER_COMMAND, ids=[argv[0] for argv in ONE_PER_COMMAND])
+def test_every_command_shows_the_project_path_it_names_inert(tmp_path, argv):
+    # A path names no project (init makes it one), so the refusal, or each line init prints, names it: never
+    # a forged line or an escape a terminal acts on.
+    assert {argv[0] for argv in ONE_PER_COMMAND} == {command.name for command in cli.COMMANDS}
+    result = steward(*argv, "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e"))
+    out = result.stdout + result.stderr
+    assert "\x1b" not in out and "\u202e" not in out and "\nFORGED" not in out, out
+    assert "no \\x1b[31mFORGED\\u202e" in out, out
+
+
 def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, monkeypatch, capsys):
     def unresolvable(*args):
         raise RuntimeError()

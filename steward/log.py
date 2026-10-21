@@ -46,7 +46,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"steward log: {error}", file=sys.stderr)
         return 2
     except (ProjectError, ConfigError, ValueError, OSError, sqlite3.Error) as error:
-        print(f"steward log: {error}", file=sys.stderr)
+        print(shown(f"steward log: {error}"), file=sys.stderr)
         return 1
     rows = cache.query(
         connection, kind=args.kind, subject=args.subject, host=args.host, actor=args.actor, since=since
@@ -129,7 +129,7 @@ def run_note(args: argparse.Namespace) -> int:
             environ=os.environ,
         )
     except (ProjectError, EventError, SecretError, ValueError, OSError) as error:
-        print(f"steward note: {error}", file=sys.stderr)
+        print(shown(f"steward note: {error}"), file=sys.stderr)
         return 1
     print(event["id"])
     return 0

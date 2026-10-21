@@ -137,6 +137,19 @@ def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
     assert registered(os.environ) == []
 
 
+def test_a_utf8_root_under_a_locale_that_reads_it_otherwise_is_refused_in_one_line(tmp_path):
+    # The C locale with UTF-8 mode off, where Python reads a path as ASCII, as a Latin-1 locale reads it as
+    # Latin-1: either would store and show another root than café.
+    root = tmp_path / "café"
+    result = steward("init", str(root), env={"LC_ALL": "C", "PYTHONUTF8": "0"})
+    assert (result.returncode, result.stdout) == (1, ""), result.stderr
+    assert result.stderr == (
+        f"steward init: {tmp_path}/caf\\xe9 is UTF-8, which this locale reads as ascii; run steward under a "
+        "UTF-8 locale, such as C.UTF-8\n"
+    )
+    assert not root.exists() and registered(os.environ) == []
+
+
 def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     (tmp_path / ".stfolder").mkdir()
     root = tmp_path / "project"

@@ -93,7 +93,7 @@ def run(args: argparse.Namespace) -> int:
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(f"steward inbox {args.action}: {error}", file=sys.stderr)
+        print(log.shown(f"steward inbox {args.action}: {error}"), file=sys.stderr)
         return 1
     for data, entries in pending:
         if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen

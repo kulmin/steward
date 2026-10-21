@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanes, orca, syncthing, watch
+from steward import dispatch, environment, lanes, log, orca, syncthing, watch
 from steward.config import ConfigError, load
 from steward.inbox import cannot_pull, kept
 from steward.init import clones, made_by_steward, root_git
@@ -32,7 +32,7 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2))
     else:
         for check in report["checks"]:
-            print(f"{check['status']:<4}  {check['name']:<16}  {check['detail']}")
+            print(log.shown(f"{check['status']:<4}  {check['name']:<16}  {check['detail']}"))
     return 0 if report["ok"] else 1
 
 

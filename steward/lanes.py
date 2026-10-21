@@ -33,7 +33,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
-# Seconds a command waits for a lane's lock (`locked`) before it refuses: past any hold but a start's setup,
+# Seconds a command waits for a lane's lock (`locked`) before it refuses: past any hold but a start's launch,
 # and within a coordinator's tool call (two minutes by default), which then reads a refusal, not a kill.
 LOCK_WAIT = 60.0
 
@@ -281,10 +281,10 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     worktree: a plain lane's own commands never take it; an Orca lane's take it around each Orca send and
     its event, so the coordinator's inbox never writes that event a second time.
 
-    `lane start` holds it through its setup, which nothing bounds, so a command that has to wait refuses
-    after LOCK_WAIT, in one line naming the lane: the coordinator never hangs on a lane's setup. It says it
-    waits only on a terminal, where a human may wonder: a watcher's Monitor, a coordinator's tool call or a
-    log reads a wait that gets the lock as nothing at all (#100).
+    `lane start` holds it through its checkout and its agent's launch, which Orca may take long over, so a
+    command that has to wait refuses after LOCK_WAIT, in one line naming the lane: the coordinator never hangs
+    on a lane's start. It says it waits only on a terminal, where a human may wonder: a watcher's Monitor, a
+    coordinator's tool call or a log reads a wait that gets the lock as nothing at all (#100).
 
     Only a watcher (`watch lanes`, the inbox watcher's pull) says how long it waits (`wait`) and gets whether
     it holds the lock, never a refusal: `lane retire` holds it while Orca removes the tree, up to

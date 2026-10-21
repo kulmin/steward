@@ -82,7 +82,8 @@ def sections(
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {text(root, data.get('question'))}")
-    # A start killed before its lane.started (in setup, say) logged nothing; only its launch record names it.
+    # A start killed before its lane.started (in its checkout, say) logged nothing; only its launch record
+    # names it.
     started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
     unfinished = [
         f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"

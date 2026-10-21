@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import io
 import os
 import signal
 import sys
@@ -177,10 +176,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     # However steward is ended (a Ctrl-C, a `kill`, its terminal closed), no process group it started
     # outlives it; a signal the caller ignores, as nohup ignores SIGHUP, stays ignored.
     process.catch(process.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    # A character the locale cannot encode (é under ASCII) prints escaped, as on stderr, never as a traceback;
-    # a closed fd 1 (None) or a stdout the caller replaced is left as it is
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(errors="backslashreplace")
     args = build_parser().parse_args(argv)
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))

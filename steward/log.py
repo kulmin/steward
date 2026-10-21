@@ -75,14 +75,15 @@ def shown(text: str) -> str:
 
 
 def inert(line: str) -> str:
-    """A line with every control character (Unicode Cc and Cf) as the escape a reader sees: ESC, so every CSI
-    and OSC 8 sequence, a C1, and a bidi or zero-width mark, which would make a text read as other than it is.
-    All but a tab, which only moves to a tab stop: only an ESC sets one. A lone surrogate (Cs), which no
-    stream encodes as the text it stands for, shows as the byte it escapes in a path that is not UTF-8
-    (`\\xff`, as `project.utf8` names it), or else as its own escape."""
+    """A line kept one line, with every control character (Unicode Cc and Cf) and line or paragraph separator
+    (Zl and Zp, which `str.splitlines` and some readers break a line at, as at NEL, VT and FF) as the escape a
+    reader sees: ESC, so every CSI and OSC 8 sequence, a C1, and a bidi or zero-width mark, which would make a
+    text read as other than it is. All but a tab, which only moves to a tab stop: only an ESC sets one. A lone
+    surrogate (Cs), which no stream encodes as the text it stands for, shows as the byte it escapes in a path
+    that is not UTF-8 (`\\xff`, as `project.utf8` names it), or else as its own escape."""
     return "".join(
         (f"\\x{ord(char) - 0xDC00:02x}" if "\udc80" <= char <= "\udcff" else repr(char)[1:-1])
-        if char != "\t" and unicodedata.category(char) in ("Cc", "Cf", "Cs")
+        if char != "\t" and unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
         else char
         for char in line
     )

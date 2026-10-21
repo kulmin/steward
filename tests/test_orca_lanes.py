@@ -211,6 +211,33 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
     assert (acked.returncode, acked.stdout) == (0, "")
 
 
+def test_messages_reach_orca_and_the_lane_as_written_under_an_ascii_locale(lab):
+    # The C locale with UTF-8 mode off, where Python reads stdin and encodes argv as ASCII: a body on stdin
+    # reaches Orca's argv as written, and the lane's check prints and logs it, and one sent with Orca
+    # directly, as written too (#180).
+    go, checked, ascii = lab.tmp / "go", lab.tmp / "checked", {"LC_ALL": "C", "PYTHONUTF8": "0"}
+    lab.set_behaviour(
+        f"""
+        while [ ! -e {go} ]; do sleep 0.05; done
+        LC_ALL=C PYTHONUTF8=0 steward lane check > {checked}.tmp && mv {checked}.tmp {checked}
+        exec sleep 60
+        """
+    )
+    lane = lab.started("--kind", "investigate")
+    sent = steward("lane", "send", lane, "--body", "-", cwd=lab.root, stdin="Résumé ✓", env=ascii)
+    assert sent.returncode == 0, sent.stderr
+    to = f"dispatch:{data_of(lab, lane, 'lane.dispatched')['dispatch']}"
+    raw("orchestration", "send", "--to", to, "--type", "status", "--subject", "s", "--body", "naïve ✓")
+    bodies = [flag(call["argv"], "--body") for call in orca_calls(lab) if call["argv"][1:2] == ["send"]]
+    assert bodies == ["Résumé ✓", "naïve ✓"]
+    go.touch()
+    lab.wait(checked.exists, what="the lane's check")
+    assert checked.read_text().splitlines() == [f"message {sent.stdout.strip()}: Résumé ✓", ANY]
+    assert checked.read_text().endswith(": naïve ✓\n")
+    texts = [event["data"]["text"] for event in lab.events(lane) if event["kind"] == "lane.message"]
+    assert texts == ["Résumé ✓", "naïve ✓"]
+
+
 def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
     # The start has not recorded its dispatch yet, however long ago it began (Orca's rescan and the agent's
     # readiness have no bound steward sets): the lane's launch record and lane.started are written, its

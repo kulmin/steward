@@ -1,5 +1,6 @@
 import argparse
 import dataclasses
+import os
 import subprocess
 import sys
 import types
@@ -21,11 +22,24 @@ def test_help():
     assert result.stdout.startswith("usage: steward")
 
 
-def test_help_with_stdout_closed_exits_0():
-    # Python then has no sys.stdout, so argparse writes the help to stderr.
-    closed = ["sh", "-c", '"$0" --help >&-', CHECKOUT / "bin" / "steward"]
-    result = subprocess.run(closed, capture_output=True, text=True)
-    assert result.returncode == 0 and result.stderr.startswith("usage: steward"), result.stderr
+# The launcher, run with a hook that says each exec on stderr.
+EXECS = (
+    "import runpy, sys; "
+    'sys.addaudithook(lambda event, args: event == "os.exec" and print("exec", file=sys.stderr)); '
+    'sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")'
+)
+
+
+@pytest.mark.parametrize(
+    ("env", "execs"),
+    [({"LC_ALL": "C", "PYTHONUTF8": "0"}, 1), ({"LC_ALL": "C.UTF-8"}, 0), ({"LC_ALL": "en_US.UTF-8"}, 0)],
+    ids=["ascii", "C.UTF-8", "en_US.UTF-8"],
+)
+def test_steward_runs_in_utf8_mode_and_execs_for_it_only_under_a_locale_that_is_not_utf8(env, execs):
+    command = [sys.executable, "-c", EXECS, CHECKOUT / "bin" / "steward", "--version"]
+    result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, **env})
+    assert (result.returncode, result.stdout) == (0, f"steward {__version__}\n"), result.stderr
+    assert result.stderr == "exec\n" * execs
 
 
 @pytest.mark.parametrize("args", [["no-such-command"], []], ids=["unknown", "missing"])
@@ -134,11 +148,12 @@ def test_every_command_shows_the_project_path_it_names_inert(tmp_path, argv):
     # A path names no project (init makes it one), so the refusal, or each line init prints, names it: never
     # a forged line or an escape a terminal acts on, and never another path (its trailing space kept).
     assert {argv[0] for argv in ONE_PER_COMMAND} == {command.name for command in cli.COMMANDS}
-    result = steward(*argv, "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e "))
+    result = steward(*argv, "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e\u2028\u2029 "))
     out = result.stdout + result.stderr
-    assert "\x1b" not in out and "\u202e" not in out and "\nFORGED" not in out, out
-    assert f"{tmp_path}/no\\n\\x1b[31mFORGED\\u202e " in out, out
-    assert argv != ["init"] or f"registered: {tmp_path}/no\\n\\x1b[31mFORGED\\u202e \n" in out, out
+    assert not {"\x1b", "\u202e", "\u2028", "\u2029"} & set(out) and "\nFORGED" not in out, out
+    shown = f"{tmp_path}/no\\n\\x1b[31mFORGED\\u202e\\u2028\\u2029 "
+    assert shown in out, out
+    assert argv != ["init"] or f"registered: {shown}\n" in out, out
 
 
 def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, monkeypatch, capsys):

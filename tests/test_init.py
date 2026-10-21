@@ -137,26 +137,15 @@ def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
     assert registered(os.environ) == []
 
 
-def test_a_utf8_root_under_a_locale_that_reads_it_otherwise_is_refused_in_one_line(tmp_path):
-    # The C locale with UTF-8 mode off, where Python reads a path as ASCII, as a Latin-1 locale reads it as
-    # Latin-1: either would store and show another root than café.
-    root = tmp_path / "café"
-    result = steward("init", str(root), env={"LC_ALL": "C", "PYTHONUTF8": "0"})
-    assert (result.returncode, result.stdout) == (1, ""), result.stderr
-    assert result.stderr == (
-        f"steward init: {tmp_path}/caf\\xe9 is UTF-8, which this locale reads as ascii; run steward under a "
-        "UTF-8 locale, such as C.UTF-8\n"
-    )
-    assert not root.exists() and registered(os.environ) == []
-
-
-def test_init_under_an_ascii_locale_writes_utf8_and_keeps_a_utf8_root_registered(tmp_path):
-    # The C locale with UTF-8 mode off, where Python reads and writes text as ASCII: project.toml (which holds
-    # a §) and the registry are UTF-8 all the same, and a root registered as UTF-8 text stays the root (#180).
+def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_text(tmp_path):
+    # The C locale with UTF-8 mode off, where Python reads a path and writes text as ASCII, as a Latin-1
+    # locale reads them as Latin-1: project.toml (which holds a §) and the registry are UTF-8, and the root
+    # printed and registered is naïve, beside a root already registered as UTF-8 text (#180).
     project.register(tmp_path / "café", os.environ)
-    root = tmp_path / "plain"
+    root = tmp_path / "naïve"
     result = steward("init", str(root), env={"LC_ALL": "C", "PYTHONUTF8": "0"})
     assert result.returncode == 0, result.stderr
+    assert f"registered: {root}\n" in result.stdout, result.stdout
     assert registered(os.environ) == [tmp_path / "café", root]
 
 

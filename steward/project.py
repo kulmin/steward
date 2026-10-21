@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -30,31 +29,23 @@ class Resolution:
     source: str  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
 
     def __post_init__(self) -> None:
-        # whatever the source: a registered root as it is spelled, and the path it links to
-        utf8(self.root)
-        utf8(self.root.resolve())
+        utf8(self.root.resolve())  # whatever the source, a registered root that links to such a path too
 
 
 def utf8(root: Path) -> Path:
-    """`root`, refused when its path is not UTF-8, or is but the locale reads it as other text (Latin-1, or
-    ASCII in the C locale without Python's UTF-8 mode): projects.toml and every lane's brief hold it as UTF-8
-    text, so such a root is refused before anything is written, rather than carried by its bytes, or as
-    another root, through each. The refusal is inert on one line wherever it is printed: each byte that is
-    not UTF-8 and each control character (`log.inert`) shows as its backslash escape."""
+    """`root`, refused when its path is not UTF-8: projects.toml and every lane's brief hold it as UTF-8 text,
+    so such a root is refused before anything is written, rather than carried by its bytes through each. The
+    refusal is inert on one line wherever it is printed: each byte that is not UTF-8 and each control
+    character (`log.inert`) shows as its backslash escape."""
     from steward.log import inert  # which imports this module
 
     name = os.fsencode(root)  # its bytes, under any locale
     try:
-        text = name.decode()
+        name.decode()
     except UnicodeDecodeError:
         raise ProjectError(
             f"{inert(name.decode(errors='backslashreplace'))} is not UTF-8, as a project root must be"
         ) from None
-    if text != str(root):
-        raise ProjectError(
-            f"{inert(text)} is UTF-8, which this locale reads as {sys.getfilesystemencoding()}; "
-            "run steward under a UTF-8 locale, such as C.UTF-8"
-        )
     return root
 
 
@@ -64,9 +55,7 @@ def registry_path(environ: Mapping[str, str]) -> Path:
 
 
 def registered(environ: Mapping[str, str]) -> list[Path]:
-    """The project roots `steward init` registered on this machine, each the path its UTF-8 text names, so a
-    locale that reads UTF-8 as other text meets the refusal of `utf8` for a registered root as for any other,
-    rather than an encoding error or another path."""
+    """The project roots `steward init` registered on this machine."""
     path = registry_path(environ)
     try:
         with path.open("rb") as file:
@@ -76,7 +65,7 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
     try:
-        roots = [Path(os.fsdecode(str.encode(entry["root"]))) for entry in data.get("projects", [])]
+        roots = [Path(entry["root"]) for entry in data.get("projects", [])]
     except (KeyError, TypeError):
         roots = None
     # a NUL, which TOML can escape, makes every path call raise ValueError
@@ -94,7 +83,7 @@ def register(root: Path, environ: Mapping[str, str]) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
     for project_root in sorted({*projects, root}):
-        lines.append(f"\n[[projects]]\nroot = {_string(os.fsencode(project_root).decode())}\n")
+        lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
     staging = path.with_name(f"{path.name}.{os.getpid()}")
     staging.write_text("".join(lines), encoding="utf-8")
     os.replace(staging, path)

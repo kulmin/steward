@@ -174,6 +174,9 @@ A root whose path is not UTF-8 is refused in one line, by `steward init` and by 
 anything is written: `projects.toml` and each lane's brief hold the root as UTF-8 text. Every source returns
 its root through one check, made on the path a registered root's link leads to too, and the refusal shows each
 byte that is not UTF-8 and each control character as an escape, so it stays one inert line wherever it prints.
+So is a UTF-8 root under a locale that reads it as other text (Latin-1, or ASCII in the C locale without
+Python's UTF-8 mode), a registered root included. Otherwise steward does not depend on the locale: every file
+it reads or writes is UTF-8, and a character the locale cannot print shows as its escape.
 
 **Configuration.** `project.toml` holds the static project config:
 - repos: GitHub slug, role, remote, default branch, setup command;

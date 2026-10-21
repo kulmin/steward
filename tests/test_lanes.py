@@ -126,9 +126,11 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
 
 
 def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(lab):
-    # On stdin in the C locale, which Python reads with surrogate escapes, as no event can hold.
+    # On stdin, which steward reads as UTF-8 with surrogate escapes under any locale (here one whose stdin
+    # Python reads strictly), as no event can hold.
     start = ["lane", "start", "--kind", "author", "--spec", "-"]
-    result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env={"LC_ALL": "C"})
+    env = {"LC_ALL": "en_US.UTF-8"}
+    result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env=env)
     assert result.returncode == 1 and b"surrogates not allowed" in result.stderr
     assert lab.events() == []
     assert not dispatch.worktrees_dir(lab.root).exists()

@@ -32,7 +32,7 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2))
     else:
         for check in report["checks"]:
-            print(log.shown(f"{check['status']:<4}  {check['name']:<16}  {check['detail']}"))
+            print(log.inert(f"{check['status']:<4}  {check['name']:<16}  {check['detail']}"))
     return 0 if report["ok"] else 1
 
 

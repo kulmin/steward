@@ -67,7 +67,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.shown(f"steward expect {args.action}: {error}"), file=sys.stderr)
+        print(log.inert(f"steward expect {args.action}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -88,7 +88,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         path = _check_path(root, ident)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w") as file:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(args.check)
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
     data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
@@ -207,7 +207,7 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
     if check is None:
         return False
     try:
-        command = check.read_text()
+        command = check.read_text(encoding="utf-8")
     except FileNotFoundError:
         return False
     with process.group(  # its own group, which a timeout ends whole; once cancelled, it raises Cancelled

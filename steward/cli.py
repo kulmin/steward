@@ -176,6 +176,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # However steward is ended (a Ctrl-C, a `kill`, its terminal closed), no process group it started
     # outlives it; a signal the caller ignores, as nohup ignores SIGHUP, stays ignored.
     process.catch(process.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    # A character the locale cannot encode (é under ASCII) prints escaped, as on stderr, never as a traceback
+    sys.stdout.reconfigure(errors="backslashreplace")
     args = build_parser().parse_args(argv)
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))
@@ -185,7 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, RuntimeError, ValueError, Refused) as error:
         refusal = str(error)
     if refusal is not None:
-        print(log.shown(f"steward {name}: {refusal}"), file=sys.stderr)  # it may name a lane's own text
+        print(log.inert(f"steward {name}: {refusal}"), file=sys.stderr)  # it may name a lane's own text
         return 1
     return args.run(args)
 

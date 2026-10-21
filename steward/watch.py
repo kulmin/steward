@@ -84,7 +84,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return _watch(root, args.watcher, args.interval, environ)
     except ERRORS as error:
-        print(log.shown(f"steward watch {args.watcher}: {error}"), file=sys.stderr)
+        print(log.inert(f"steward watch {args.watcher}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -145,7 +145,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
         try:
-            earlier = json.loads(file.read_text())
+            earlier = json.loads(file.read_text(encoding="utf-8"))
         except FileNotFoundError:
             earlier = {}
         beat = clock.iso(clock.now(environ))
@@ -239,7 +239,7 @@ def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -
 
 def _save(file: Path, monitor: dict) -> None:
     staging = file.with_name(f".{file.name}.{os.getpid()}")
-    staging.write_text(json.dumps(monitor))
+    staging.write_text(json.dumps(monitor), encoding="utf-8")
     os.replace(staging, file)
 
 

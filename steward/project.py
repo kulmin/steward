@@ -62,7 +62,9 @@ def registry_path(environ: Mapping[str, str]) -> Path:
 
 
 def registered(environ: Mapping[str, str]) -> list[Path]:
-    """The project roots `steward init` registered on this machine."""
+    """The project roots `steward init` registered on this machine, each the path its UTF-8 text names, so a
+    locale that reads UTF-8 as other text meets the refusal of `utf8` for a registered root as for any other,
+    rather than an encoding error or another path."""
     path = registry_path(environ)
     try:
         with path.open("rb") as file:
@@ -72,7 +74,7 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
     try:
-        roots = [Path(entry["root"]) for entry in data.get("projects", [])]
+        roots = [Path(os.fsdecode(str.encode(entry["root"]))) for entry in data.get("projects", [])]
     except (KeyError, TypeError):
         roots = None
     # a NUL, which TOML can escape, makes every path call raise ValueError
@@ -90,9 +92,9 @@ def register(root: Path, environ: Mapping[str, str]) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
     for project_root in sorted({*projects, root}):
-        lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
+        lines.append(f"\n[[projects]]\nroot = {_string(os.fsencode(project_root).decode())}\n")
     staging = path.with_name(f"{path.name}.{os.getpid()}")
-    staging.write_text("".join(lines))
+    staging.write_text("".join(lines), encoding="utf-8")
     os.replace(staging, path)
     return True
 

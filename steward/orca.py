@@ -147,7 +147,7 @@ def _run(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=dict(environ),
-        text=True,
+        encoding="utf-8",  # Orca's JSON, under any locale
     ) as child:
         deadline = time.monotonic() + timeout
         while True:

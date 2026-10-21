@@ -79,6 +79,24 @@ def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
     )
 
 
+@pytest.mark.parametrize("argv", [["blob", "cat", "x"], ["doctor"]])
+def test_a_registered_root_a_locale_reads_otherwise_is_refused_in_one_line(tmp_path, argv):
+    """A root projects.toml holds as UTF-8 text, found by a clone's remote in the C locale with UTF-8 mode
+    off, which reads a path as ASCII: refused as from every other source (test_init), on stderr or stdout."""
+    make_project(tmp_path / "café", slug="o/app")
+    worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    result = steward(*argv, cwd=worktree, env={"LC_ALL": "C", "PYTHONUTF8": "0"})
+    refusal = (
+        f"{tmp_path}/caf\\xe9 is UTF-8, which this locale reads as ascii; run steward under a UTF-8 locale, "
+        "such as C.UTF-8\n"
+    )
+    assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+    if argv[0] == "blob":
+        assert result.stderr == f"steward blob cat: {refusal}"
+    else:
+        assert f"FAIL  project           {refusal}" in result.stdout, result.stdout
+
+
 def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_path):
     root = make_project(tmp_path / "project")
     with pytest.raises(ProjectError, match="STEWARD_PROJECT names"):

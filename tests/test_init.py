@@ -150,6 +150,16 @@ def test_a_utf8_root_under_a_locale_that_reads_it_otherwise_is_refused_in_one_li
     assert not root.exists() and registered(os.environ) == []
 
 
+def test_init_under_an_ascii_locale_writes_utf8_and_keeps_a_utf8_root_registered(tmp_path):
+    # The C locale with UTF-8 mode off, where Python reads and writes text as ASCII: project.toml (which holds
+    # a §) and the registry are UTF-8 all the same, and a root registered as UTF-8 text stays the root (#180).
+    project.register(tmp_path / "café", os.environ)
+    root = tmp_path / "plain"
+    result = steward("init", str(root), env={"LC_ALL": "C", "PYTHONUTF8": "0"})
+    assert result.returncode == 0, result.stderr
+    assert registered(os.environ) == [tmp_path / "café", root]
+
+
 def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     (tmp_path / ".stfolder").mkdir()
     root = tmp_path / "project"

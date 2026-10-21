@@ -46,7 +46,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"steward log: {error}", file=sys.stderr)
         return 2
     except (ProjectError, ConfigError, ValueError, OSError, sqlite3.Error) as error:
-        print(shown(f"steward log: {error}"), file=sys.stderr)
+        print(inert(f"steward log: {error}"), file=sys.stderr)
         return 1
     rows = cache.query(
         connection, kind=args.kind, subject=args.subject, host=args.host, actor=args.actor, since=since
@@ -77,9 +77,13 @@ def shown(text: str) -> str:
 def inert(line: str) -> str:
     """A line with every control character (Unicode Cc and Cf) as the escape a reader sees: ESC, so every CSI
     and OSC 8 sequence, a C1, and a bidi or zero-width mark, which would make a text read as other than it is.
-    All but a tab, which only moves to a tab stop: only an ESC sets one."""
+    All but a tab, which only moves to a tab stop: only an ESC sets one. A lone surrogate (Cs), which no
+    stream encodes as the text it stands for, shows as the byte it escapes in a path that is not UTF-8
+    (`\\xff`, as `project.utf8` names it), or else as its own escape."""
     return "".join(
-        repr(char)[1:-1] if char != "\t" and unicodedata.category(char) in ("Cc", "Cf") else char
+        (f"\\x{ord(char) - 0xDC00:02x}" if "\udc80" <= char <= "\udcff" else repr(char)[1:-1])
+        if char != "\t" and unicodedata.category(char) in ("Cc", "Cf", "Cs")
+        else char
         for char in line
     )
 
@@ -129,7 +133,7 @@ def run_note(args: argparse.Namespace) -> int:
             environ=os.environ,
         )
     except (ProjectError, EventError, SecretError, ValueError, OSError) as error:
-        print(shown(f"steward note: {error}"), file=sys.stderr)
+        print(inert(f"steward note: {error}"), file=sys.stderr)
         return 1
     print(event["id"])
     return 0

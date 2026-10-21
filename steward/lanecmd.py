@@ -209,7 +209,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"steward lane {args.action}: {error}", file=sys.stderr)
         return 2
     except (*ERRORS, ValueError) as error:  # a refusal may name a launch record's branch
-        print(log.shown(f"steward lane {args.action}: {error}"), file=sys.stderr)
+        print(log.inert(f"steward lane {args.action}: {error}"), file=sys.stderr)
         return 1
 
 
@@ -263,7 +263,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
     backend = BACKENDS[chosen](root, environ)
-    spec = sys.stdin.read() if args.spec == "-" else Path(args.spec).read_text()
+    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
+    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
+        errors="surrogateescape"
+    )
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
     rules = dispatch.snippets(project, args.kind)

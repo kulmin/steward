@@ -125,12 +125,13 @@ ONE_PER_COMMAND = [
 @pytest.mark.parametrize("argv", ONE_PER_COMMAND, ids=[argv[0] for argv in ONE_PER_COMMAND])
 def test_every_command_shows_the_project_path_it_names_inert(tmp_path, argv):
     # A path names no project (init makes it one), so the refusal, or each line init prints, names it: never
-    # a forged line or an escape a terminal acts on.
+    # a forged line or an escape a terminal acts on, and never another path (its trailing space kept).
     assert {argv[0] for argv in ONE_PER_COMMAND} == {command.name for command in cli.COMMANDS}
-    result = steward(*argv, "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e"))
+    result = steward(*argv, "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e "))
     out = result.stdout + result.stderr
     assert "\x1b" not in out and "\u202e" not in out and "\nFORGED" not in out, out
-    assert "no \\x1b[31mFORGED\\u202e" in out, out
+    assert f"{tmp_path}/no\\n\\x1b[31mFORGED\\u202e " in out, out
+    assert argv != ["init"] or f"registered: {tmp_path}/no\\n\\x1b[31mFORGED\\u202e \n" in out, out
 
 
 def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, monkeypatch, capsys):
@@ -140,7 +141,7 @@ def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, mo
     monkeypatch.setattr(cli, "COMMANDS", [dataclasses.replace(cli.COMMANDS[0], access=cli.WRITE)])
     monkeypatch.setattr(cli, "resolve", unresolvable)
     assert cli.main(["frobnicate"]) == 1
-    assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate:\n"
+    assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate: \n"
 
 
 def test_every_command_and_action_declares_who_runs_it():

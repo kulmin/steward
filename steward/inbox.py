@@ -105,7 +105,10 @@ def run(args: argparse.Namespace) -> int:
             described = [_describe(root, row) for row in entries]
         except (blobs.BlobError, OSError) as error:
             held = f"{data['id']} held back until its blob syncs (drain again)"
-            print(log.shown(f"steward inbox {args.action}: {held}: {error}"), file=sys.stderr)
+            print(
+                log.shown(f"steward inbox {args.action}: {held}: {lanecmd.recordable(*parts(error))}"),
+                file=sys.stderr,
+            )
             continue
         print(log.shown(f"DELIVERY {data['id']} {data.get('text', '')}"))
         for text in described:

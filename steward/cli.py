@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import __version__, environment, lanes, log, process
-from steward.dispatch import Refused
+from steward.dispatch import Refused, Written, parts
 from steward.project import ProjectError, resolve
 
 READ, WRITE, LANE = "read", "write", "lane"
@@ -183,22 +183,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:  # a symlink loop, non-UTF-8 git output or a lane id no file may have refuses on one line
         refusal = _refusal(args, name, access, os.environ)
     except (OSError, RuntimeError, ValueError, Refused) as error:
-        refusal = str(error)
-    if refusal is not None:
-        print(log.inert(f"steward {name}: {refusal}"), file=sys.stderr)  # it may name a lane's own text
+        refusal = parts(error)
+    if refusal is not None:  # it may name a lane's own text, as its environment says it
+        from steward.lanecmd import recordable  # only to refuse: it imports every backend
+
+        print(log.inert(f"steward {name}: {recordable(*refusal)}"), file=sys.stderr)
         return 1
     return args.run(args)
 
 
-def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[str, str]) -> str | None:
-    """Why the command refuses here, or None. A WRITE runs only where `doctor`'s role is coordinator, so a
-    lane, whose environment still names the project it belongs to, never writes to it; a LANE command writes
-    only as a lane of the project, so a scratch demo's fake lane that inherits STEWARD_PROJECT never does, and
-    never without a lane under the root's `local/`, where only a lane is."""
+def _refusal(
+    args: argparse.Namespace, name: str, access: str, environ: Mapping[str, str]
+) -> tuple[str, ...] | None:
+    """Why the command refuses here, as a refusal's parts, or None. A WRITE runs only where `doctor`'s role is
+    coordinator, so a lane, whose environment still names the project it belongs to, never writes to it; a
+    LANE command writes only as a lane of the project, so a scratch demo's fake lane that inherits
+    STEWARD_PROJECT never does, and never without a lane under the root's `local/`, where only a lane is."""
     try:
         cwd = Path.cwd()
     except FileNotFoundError:
-        return "the cwd no longer exists"
+        return ("the cwd no longer exists",)
     if access == READ:
         return None
     flag = (args.dir or args.project or ".") if args.command == "init" else args.project  # init's own root
@@ -215,24 +219,29 @@ def _refusal(args: argparse.Namespace, name: str, access: str, environ: Mapping[
             if role != "coordinator" and lane != args.lane:
                 return (
                     f"refused: a lane supervises only itself, and only the coordinator of {root} another "
-                    f"lane; the role here is {role} ({why}). {SCRATCH}"
+                    f"lane; the role here is {role} (",
+                    Written(why),
+                    f"). {SCRATCH}",
                 )
             lane = args.lane
         if not lane and environment.in_local(cwd, root):  # only a lane is there, so `note` is never root's
             return (
-                f"refused: the role here is {role} ({why}); a lane runs steward from its worktree. {SCRATCH}"
+                f"refused: the role here is {role} (",
+                Written(why),
+                f"); a lane runs steward from its worktree. {SCRATCH}",
             )
         refused = lanes.write_gate(root, lane)[1] if lane else None
-        return f"refused: {refused}. {SCRATCH}" if refused else None
+        return ("refused: ", Written(refused), f". {SCRATCH}") if refused else None
     if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None
-    refusal = (
+    writes = (
         f"refused: this command writes to {root}, so only its coordinator runs it, at or below its root but "
-        f"outside its local/, and the role here is {role} ({why})."
+        f"outside its local/, and the role here is {role} ("
     )
+    refusal = (writes, Written(why), ").")
     if role == "unknown":  # an Orca lane under local/ or outside the root too, so name a lane's place as well
         refusal += (
             f" A coordinator runs it from {root} or below, outside {root / 'local'}. "
-            "A lane runs steward from its worktree."
+            "A lane runs steward from its worktree.",
         )
-    return f"{refusal} {SCRATCH}"
+    return (*refusal, f" {SCRATCH}")

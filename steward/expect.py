@@ -25,7 +25,7 @@ from pathlib import Path
 
 from steward import cache, clock, config, events, lanecmd, lanes, log, process, watch
 from steward.config import parse_duration
-from steward.dispatch import Refused
+from steward.dispatch import Refused, parts
 from steward.lanes import as_text
 from steward.project import resolve
 
@@ -67,7 +67,9 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.inert(f"steward expect {args.action}: {error}"), file=sys.stderr)
+        print(
+            log.inert(f"steward expect {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr
+        )
         return 1
 
 

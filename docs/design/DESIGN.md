@@ -1329,8 +1329,13 @@ its CLI is installed on this host today. The current Secret Service provider is 
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
-  withhold. `doctor`'s remedy for the root repository's remote (`git config --remove-section`) still names
-  the remote as it reads it; #169 brings doctor's details under the rule.
+  withhold. `doctor`'s remedy for the root repository's remote (`git config --remove-section`) names the
+  remote as git said it, so the scrub withholds it there with the rest of what git said, and it is words
+  only when git would reach the config through a link or a `.git` file, which a lane may have made (#169).
+- **Every refusal and detail steward prints goes through the same rule** (`lanecmd.recordable`), in every
+  command: what git, Orca, tmux, a lane's environment or `project.toml` said is withheld when it holds a
+  secret-shaped string, and shown inert, and a byte that is not UTF-8 in what a command said is decoded with
+  a replacement, so it never escapes a refusal (#169, #186).
 
 ### 6.6 `steward handoff` and `steward resume`
 

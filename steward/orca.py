@@ -149,6 +149,7 @@ def _run(
         stderr=subprocess.PIPE,
         env=dict(environ),
         encoding="utf-8",  # Orca's JSON, under any locale
+        errors="replace",  # and any byte that is not UTF-8 a replacement, so the answer never raises
     ) as child:
         deadline = time.monotonic() + timeout
         while True:

@@ -8,16 +8,20 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 FIXTURES = CHECKOUT / "tests" / "fixtures"
-# The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, or hang; or
-# be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the real CLI (Node) does, reads and writes
-# UTF-8 under any locale.
+# The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, answer it in a
+# byte that is not UTF-8, or hang; or be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the
+# real CLI (Node) does, reads and writes UTF-8 under any locale.
 ORCA_FAKES = {
     "answers": f'case "$*" in *run-current*) cat "{FIXTURES}/orca/run-current.json";; '
     f'*check*) cat "{FIXTURES}/orca/check-all.json";; *) cat "{FIXTURES}/orca/worker-list.json";; esac',
     "fails": "exit 1",
+    "garbles": "printf '\\377'",
     "hangs": "exec sleep 60",
     "stateful": f'exec "{sys.executable}" -X utf8 "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"',
 }
+# A secret-shaped string, and how `lanecmd.recordable` opens a reason it withholds from what it did not write.
+GITHUB_TOKEN = "ghp_" + "A1b2" * 9
+WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
 
 
 def skill(name):

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import FIXTURES, ORCA_FAKES, steward, write_script
+from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, WITHHELD, steward, write_script
 from lanefixtures import GIT_ENV, git
 
 from steward import doctor, environment, inbox, lanes
@@ -84,8 +84,14 @@ def test_doctor_fails_on_a_git_older_than_steward_needs(project, fake_bin, versi
 
 @pytest.mark.parametrize(
     ("fake", "cli_command", "reachable"),
-    [("answers", None, True), ("fails", None, False), ("hangs", None, False), ("answers", "my-orca", True)],
-    ids=["answers", "fails", "hangs", "ORCA_CLI_COMMAND"],
+    [
+        ("answers", None, True),
+        ("fails", None, False),
+        ("garbles", None, False),
+        ("hangs", None, False),
+        ("answers", "my-orca", True),
+    ],
+    ids=["answers", "fails", "garbles", "hangs", "ORCA_CLI_COMMAND"],
 )
 def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, reachable):
     write_script(fake_bin / (cli_command or "orca-ide"), ORCA_FAKES[fake])
@@ -403,6 +409,42 @@ def test_doctors_hint_to_remove_a_remote_runs_as_pasted(tmp_path):
     subprocess.run(check["detail"].split("`")[1], shell=True, cwd=tmp_path, check=True)
     assert not (tmp_path / "PWNED").exists()
     assert git("remote", cwd=root) == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        pytest.param(GITHUB_TOKEN, None, id="secret"),
+        pytest.param("o\x1b[2J\u202e", "o\\x1b[2J\\u202e", id="control"),
+    ],
+)
+def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_words(project, name, shown):
+    # The name is git's text, which a lane may have written (#169): a secret-shaped one is withheld in the
+    # detail and its remedy alike, and a control character shows as its escape.
+    git("config", f"remote.{name}.url", "git@github.com:o/r", cwd=project)
+    result = steward("doctor", cwd=project)
+    (line,) = [line for line in result.stdout.splitlines() if line.startswith("WARN  root.repo")]
+    if shown is None:
+        remove = f"run `git -C '{project}' config --remove-section withheld`"
+        assert (
+            line.endswith(f"{WITHHELD}remote withheld, but it stays local; {remove}")
+            and GITHUB_TOKEN not in result.stdout
+        )
+    else:
+        assert f"remote {shown}, but it stays local; run `git" in line
+        assert not {"\x1b", "\u202e"} & set(result.stdout), result.stdout
+
+
+@pytest.mark.parametrize("linked", [".git/config", ".git"])
+def test_doctor_names_no_command_that_writes_a_config_through_a_link(project, tmp_path, linked):
+    # git writes a config through a link, which a lane may have made (DESIGN §6.5), so the remedy is words.
+    git("remote", "add", "origin", "git@github.com:o/r", cwd=project)
+    (project / linked).rename(tmp_path / "elsewhere")
+    (project / linked).symlink_to(tmp_path / "elsewhere")
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    (check,) = [check for check in report["checks"] if check["name"] == "root.repo"]
+    assert check["status"] == "WARN" and "remove the remote by hand" in check["detail"]
+    assert "--remove-section" not in check["detail"], check["detail"]
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

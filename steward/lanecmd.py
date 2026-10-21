@@ -744,7 +744,7 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = lanes.resolve(root, args.lane)
-    print(_owner_backend(root, lane, environ).send(lane, _body(args.body)))
+    print(log.inert(_owner_backend(root, lane, environ).send(lane, _body(args.body))))  # Orca's message id
     return 0
 
 
@@ -756,7 +756,7 @@ def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:
         raise Refused(f"lane {args.lane} has no ask {ask}")
-    print(_owner_backend(root, lane, environ).reply(lane, ask, _body(args.body)))
+    print(log.inert(_owner_backend(root, lane, environ).reply(lane, ask, _body(args.body))))
     return 0
 
 
@@ -1024,23 +1024,21 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    print(
-        _backend(root, lane, environ).report(
-            lane, "lane.done", {"outcome": args.outcome, "body": _body(args.body)}
-        )
-    )
+    data = {"outcome": args.outcome, "body": _body(args.body)}
+    print(log.inert(_backend(root, lane, environ).report(lane, "lane.done", data)))  # Orca's message id
     return 0
 
 
 def heartbeat(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    print(_backend(root, lane, environ).report(lane, "lane.heartbeat", {"phase": args.phase}))
+    print(log.inert(_backend(root, lane, environ).report(lane, "lane.heartbeat", {"phase": args.phase})))
     return 0
 
 
 def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
-    print(_backend(root, lane, environ).report(lane, "lane.escalation", {"body": _body(args.body)}))
+    data = {"body": _body(args.body)}
+    print(log.inert(_backend(root, lane, environ).report(lane, "lane.escalation", data)))
     return 0
 
 
@@ -1055,13 +1053,13 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     else:
         options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
         ask_id = backend.ask(lane, args.question, options)
-        print(ask_id, flush=True)  # before any wait: a kill during the wait never loses the id
+        print(log.inert(ask_id), flush=True)  # before any wait: a kill during the wait never loses the id
     wait = args.wait if args.wait is not None else config.load(root).ask_wait[state.started["agent"]]
     deadline = time.monotonic() + wait
     while True:
         reply = backend.answer(lane, ask_id, max(0.0, deadline - time.monotonic()))
         if reply is not None:
-            print(reply["text"], flush=True)
+            print("\n".join(map(log.inert, reply["text"].splitlines())), flush=True)  # each line inert
             backend.mark_read(lane, [reply["id"]], "ask")  # only once printed: a kill before keeps it unread
             return 0
         remaining = deadline - time.monotonic()
@@ -1079,11 +1077,12 @@ def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
     backend = _backend(root, lane, environ)
     unread = backend.check(lane)
-    for message in unread:
+    for message in unread:  # what Orca or another lane wrote, each line inert
         if message["kind"] == "lane.reply":
-            print(f"reply to {message['data'].get('ask')}: {message['text']}")
+            said = f"reply to {message['data'].get('ask')}: {message['text']}"
         else:
-            print(f"message {message['id']}: {message['text']}")
+            said = f"message {message['id']}: {message['text']}"
+        print("\n".join(map(log.inert, said.splitlines())))
     sys.stdout.flush()
     backend.mark_read(lane, [message["id"] for message in unread], "check")  # only once printed
     return 0

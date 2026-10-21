@@ -6,7 +6,7 @@ import sys
 import types
 
 import pytest
-from helpers import CHECKOUT, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
 
 from steward import __version__, cli
 
@@ -118,11 +118,15 @@ def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, scri
 HOSTILE = "lane_1\x1b[2J\nFORGED"
 
 
-def test_a_refusal_shows_the_lane_it_names_inert(project):
-    # A lane sets its own environment, so the lane id a refusal names never clears the screen or adds a line.
-    result = steward("pin", "x", cwd=project, env={"STEWARD_LANE": HOSTILE})
+@pytest.mark.parametrize(
+    ("lane", "shown"), [(HOSTILE, r"\x1b[2J\nFORGED"), (GITHUB_TOKEN, WITHHELD + "refused")]
+)
+def test_a_refusal_shows_the_lane_it_names_inert_or_withheld(project, lane, shown):
+    # A lane sets its own environment, so the lane id a refusal names never clears the screen or adds a line,
+    # and a secret-shaped one is withheld, with steward's words kept.
+    result = steward("pin", "x", cwd=project, env={"STEWARD_LANE": lane})
     assert result.returncode == 1 and result.stderr.count("\n") == 1, result.stderr
-    assert "\x1b" not in result.stderr and r"\x1b[2J" in result.stderr, result.stderr
+    assert lane not in result.stderr and shown in result.stderr, result.stderr
 
 
 ONE_PER_COMMAND = [

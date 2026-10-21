@@ -257,14 +257,17 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         deadline = time.monotonic() + SESSION_RETRY
         while True:
             try:
-                result = subprocess.run(argv, capture_output=True, text=True, env=dict(environ))
+                result = subprocess.run(argv, capture_output=True, env=dict(environ))
             except OSError as error:  # nothing started: a refusal, so the lane is never left starting
                 raise Refused(f"tmux new-session failed: {error}") from None
             if result.returncode == 0 or time.monotonic() > deadline:
                 break
             time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
         if result.returncode != 0:
-            raise Refusal("tmux new-session failed: ", Written(result.stderr.strip()))
+            # Decoded with replacements, as git's refusals are: tmux's stderr may be any bytes.
+            raise Refusal(
+                "tmux new-session failed: ", Written(result.stderr.strip().decode(errors="replace"))
+            )
         pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
     else:
         try:

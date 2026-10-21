@@ -25,6 +25,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from steward import cache, clock, config, lanecmd, lanes, log, now, watch
+from steward.dispatch import parts
 from steward.project import resolve
 
 HOST = "127.0.0.1"
@@ -378,7 +379,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         viewer = Viewer(root, environ, args.port)
     except (*lanecmd.ERRORS, ValueError, OverflowError) as error:  # OverflowError: a port beyond 0-65535
-        print(log.inert(f"steward view: {error}"), file=sys.stderr)
+        print(log.inert(f"steward view: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     print(f"http://{HOST}:{viewer.server_address[1]}/", flush=True)
     with viewer, contextlib.suppress(KeyboardInterrupt):

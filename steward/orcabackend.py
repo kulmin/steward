@@ -269,9 +269,9 @@ class OrcaBackend(DispatchBackend):
         not written yet holds its batch for a later pull, so it is never logged without its lane, and so
         does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
         drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` on each
-        batch Orca hands it, before it logs any of it, and `keep(False)` once it logged every message in that
-        batch, before its ack, so the Run is kept (`inbox.kept`) exactly while a batch it read is not all
-        logged: while a pull holds it, or after a pull cut off in between, until a pull logs it.
+        batch Orca hands it, before it logs any of it, and `keep(False)` only once Orca answers it with no
+        batch, which means every message there is logged: so the Run stays kept (`inbox.kept`) while a batch
+        it read may not be all logged, or more may wait behind it, until a pull finds the mailbox empty.
 
         Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
         unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
@@ -287,16 +287,19 @@ class OrcaBackend(DispatchBackend):
         while True:
             wait = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
-            delivery, messages = orca.check(
-                self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
-            )
-            if delivery is None:
+            try:
+                delivery, messages = orca.check(
+                    self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
+                )
+            except orca.Ended:  # cut off from an answer, which may hand a batch: the mark stays
+                return None
+            if delivery is None:  # Orca replays a batch until it is acknowledged: no message is unlogged
+                keep(False)
                 return None
             keep(True)
             for message in messages:
                 if held := self._log(message, interval):
                     return held
-            keep(False)  # before the ack, so no step after it can leave a mark for messages logged
             due = due or (bool(interval) and undelivered())
             if due and any(message.type != "heartbeat" for message in messages):
                 return None

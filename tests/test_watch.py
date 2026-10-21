@@ -1207,6 +1207,25 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
     assert [event["subject"] for event in logged(project, "inbox.nopull")] == ["run:run_a"]
 
 
+def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(project, monkeypatch):
+    # Orca's refusal of a kept Run's pull holds a token and a surrogate: NOPULL withholds only what Orca said,
+    # keeps steward's reason and the owner's remedy, and is recorded once, not refused on every tick.
+    lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a", "retired": True})
+    inbox.keep(project, "run_a", True)
+
+    def check(*args, **kwargs):
+        raise inbox.orca.OrcaError("orchestration check: ghp_" + "A1b2" * 9 + " \ud800")
+
+    monkeypatch.setattr(inbox.orca, "check", check)
+    monkeypatch.setattr(inbox, "_SAID", {})
+    for _ in range(2):
+        inbox._tick(project, dict(os.environ), 0.0)
+    (text,) = [event["data"]["text"] for event in logged(project, "inbox.nopull")]
+    said = "it is kept with no live lane, and this process cannot pull it: withheld; it may hold a message"
+    assert said in text and "`steward inbox drain --drop run_a` stops pulling it" in text, text
+    assert "ghp_" not in text
+
+
 @pytest.mark.parametrize("surface", ["tick", "inbox pull"])
 def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, surface):
     # A Monitor takes each line for one of steward's: what git or Orca said over several lines is one (#151).

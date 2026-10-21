@@ -501,15 +501,25 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and printed as it is, its bytes that are not UTF-8 as backslash escapes. Steward's own text in it is only
   what steward wrote: its literals and the launch record's paths. Everything else is marked as not steward's
   where it comes in, whatever the refusal: what git prints or answers on error (which can echo a value a lane
-  set in its git config), what Orca answers, and the names read from the tree or its git directory; an error
+  set in its git config), what Orca and tmux answer, the names given as `--base`, `--branch` or read from
+  origin or the repository's refs and config, also where they stand in the command git ran (whose step,
+  flags, SHAs and `refs/heads/` prefixes stay steward's), and the names read from the tree or its git
+  directory, each as its own part, so a withheld part leaves the rest of the sentence in place; an error
   nothing marks counts as not steward's, whole. When the text holds a secret-shaped string, steward withholds
   every part it did not write, whole, and says so, naming the pattern; steward's own text stays, so the owner
   still reads every step and launch-record path, `modules` and its command among them, the removal of the tree
   and its git directory, and `--agent-stopped` where Orca kept the agent's terminal. Only a secret in steward's
-  own text, which holds no byte a lane wrote, gets a fixed reason that holds none of it, and says to remove the
-  tree and its git directory. The scrub reads the bytes before they are escaped, as an escape's last digit
+  own text, which holds no byte a lane wrote, gets a fixed reason that holds none of it and names no remedy,
+  since no remedy fits every caller. The scrub reads the bytes before they are escaped, as an escape's last digit
   would hide a secret right after it, and the text as a terminal prints it, its lines joined, which can
-  complete a key header. The backend sets `launched` on the launch record, under the lane's lock, just before
+  complete a key header. The same rule holds every refusal `lane start` records, before its launch record
+  and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
+  or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
+  untrusted parts withheld. A remedy is a command that runs as printed, or words: none holds a part that may
+  be withheld. A case twin's refusal has no remedy at all (known limits, below): it names the ref steward
+  needs, the twin it opens, and the path the start reads only where that path is steward's own text, and
+  says that steward starts no lane that needs such a ref until a person resolves the twin. The
+  backend sets `launched` on the launch record, under the lane's lock, just before
   anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and clears it
   only on its own refusal that confirms nothing started. While it is set, a refused start keeps the worktree
   and names it, for `lane retire` and its checks; with
@@ -696,7 +706,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
   per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
   cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
-  holds a secret-shaped string is logged with the refusal in its place, so it can never stall the inbox. The sender holds the lane lock from its
+  holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
+  that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
   two coordinators never both answer one ask; `lane reply` also refuses when Orca answers `duplicate` (the
   ask was answered with `orca-ide` directly or from another machine), since the lane gets that answer. A worker can run its first lane command before
@@ -738,6 +749,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     cherry-pick, with or without conflicts, leaves `CHERRY_PICK_HEAD`, and `branch -m` fails. #167 tracks
     making these work. A reftable-format repo has no such limit, because every ref write stays under
     `reftable`.
+  - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
+    ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
+    and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes
+    the one through the other, while its packed lookup and its listings go by the bytes. A start refuses before it
+    makes anything when a ref it reads or writes, or its reflog, opens another's (`dispatch.unfolded`), and
+    steward starts no lane that needs such a ref until a person resolves the twin; a start that needs no such
+    ref goes ahead. Steward gives no automatic fix, neither a command nor words to follow: every git command
+    that repairs a twin (`pack-refs`, a ref deletion) or removes what no pack holds (a reflog, a symbolic
+    ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
+    directory under them, before the refusal or after it, so a repair would change another repository or a
+    file outside this one (#176 tracks the same class in retire's removal of a tree).
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.
@@ -1301,6 +1323,10 @@ its CLI is installed on this host today. The current Secret Service provider is 
   (the one §2's role rule names) and time. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
+- **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
+  (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
+  withhold. `doctor`'s remedy for the root repository's remote (`git config --remove-section`) still names
+  the remote as it reads it; #169 brings doctor's details under the rule.
 
 ### 6.6 `steward handoff` and `steward resume`
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import abc
 import contextlib
+import itertools
 import os
 import re
 import shlex
@@ -77,12 +78,13 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 
 
 class Refused(Exception):
-    """`lane start` (or another lane command) refuses; the message says why."""
+    """`lane start` (or another lane command) refuses; the message says why, a name in it as its bytes
+    (surrogate escapes), which `lanecmd.recordable` scrubs before it escapes them to print or record."""
 
 
 class Written(str):
     """Text in a refusal that steward did not write: what git, Orca or any other command said, and what was
-    read from a lane's tree or git directory. The one part of a refusal `lanecmd._recordable` withholds."""
+    read from a lane's tree or git directory. The one part of a refusal `lanecmd.recordable` withholds."""
 
 
 class Refusal(Refused):
@@ -182,7 +184,7 @@ def worktrees_dir(root: Path) -> Path:
 
 
 def git(
-    *args: str,
+    *args: str | tuple[str, ...],
     cwd: Path,
     check: bool = True,
     env: Mapping[str, str] | None = None,
@@ -234,10 +236,14 @@ def git(
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
-    # refusal's text always has replacements, so it can be printed and recorded whatever git said.
+    # refusal's text always has replacements, so it can be printed and recorded whatever git said. Its command
+    # is steward's text, but for a name the owner, a lane or origin chose (a branch, a config key), which its
+    # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name).
+    words = [(arg,) if isinstance(arg, str) else arg for arg in args]
+    command = [part for word in words for part in (" ", *word)][1:]
     try:  # its group too: the ssh or credential helper it started, which would outlive it
         with process.group(
-            ["git", *(word for setting in settings for word in ("-c", setting)), *args],
+            ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -247,12 +253,12 @@ def git(
             try:
                 stdout, stderr = child.communicate(stdin.encode(), timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal(f"git {' '.join(args)} in {cwd} gave no answer in {wait} s") from None
+                raise Refusal("git ", *command, f" in {cwd} gave no answer in {wait} s") from None
     except OSError as error:
-        raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
+        raise Refusal("git ", *command, f" could not run in {cwd}: {error.strerror}") from None
     if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
-        raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
+        raise Refusal("git ", *command, " failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return stdout.decode(errors=errors).removesuffix("\n")
 
@@ -290,7 +296,8 @@ def own_common(source: Path) -> Path:
         config = str(partial / "config")
         for key, valued, value in (entry.partition("\n") for entry in found.split("\0") if entry):
             if key != "extensions.worktreeconfig":
-                git("config", "--file", config, key, value if valued else "true", cwd=Path("/"))
+                value = Written(value) if valued else "true"
+                git("config", "--file", config, Written(key), value, cwd=Path("/"))
         (partial / "info").mkdir()
         (common / "logs").mkdir(exist_ok=True)  # which git makes only once it needs it, never through a link
         for name in LINKED.split():
@@ -309,7 +316,11 @@ def own_common(source: Path) -> Path:
 
 
 def source_git(
-    source: Path, *args: str, check: bool = True, errors: str = "replace", remote: str | None = None
+    source: Path,
+    *args: str | tuple[str, ...],
+    check: bool = True,
+    errors: str = "replace",
+    remote: str | None = None,
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`)."""
     own = {"GIT_COMMON_DIR": str(own_common(source))}
@@ -361,36 +372,47 @@ def resolve_target(
     in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
-        _fetch(source, url, f"refs/pull/{pr}/head", ref)
+        _fetch(source, url, f"refs/pull/{pr}/head:{ref}")
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
-            raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
+            raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return Target(sha, None, None, "detached")
     if pr is not None:
-        _fetch(source, url, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
-        remote = source_git(source, "rev-parse", f"refs/remotes/origin/{branch}")
+        name = Written(branch)
+        _fetch(source, url, "refs/heads/", name, ":refs/remotes/origin/", name)
+        remote = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         if adopt is None:
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
-            raise Refused(f"PR #{pr}'s branch is {branch}, not {stopped}, the branch of the lane it resumes")
+            raise Refusal(
+                f"PR #{pr}'s branch is ",
+                Written(branch),
+                ", not ",
+                Written(stopped),
+                ", the branch of the lane it resumes",
+            )
         if not _contains(source, tip, remote):
-            raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
+            raise Refusal(
+                "origin/", Written(branch), " has commits that the resumed lane's ", Written(tip), " lacks"
+            )
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
-    _fetch(source, url, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
-    sha = source_git(source, "rev-parse", f"refs/remotes/origin/{base}")
+    name = Written(base)
+    _fetch(source, url, "refs/heads/", name, ":refs/remotes/origin/", name)
+    sha = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
-def _fetch(source: Path, url: str, ref: str, into: str) -> None:
-    """`ref` of origin, at `url`, into `into`, the one ref this writes: no tag it would follow, no FETCH_HEAD
-    and no submodule's ref, so a fetch never moves a ref steward does not name and walk (`unfolded`). As every
-    git of steward's in the source, against steward's own common directory (`source_git`), so it reads none of
-    the source repository's config, which a lane may write (#128, #132), and with the source's objects, refs
-    and shallow file: origin sends only what is new, and a shallow source gets what its boundary needs."""
+def _fetch(source: Path, url: str, *refspec: str) -> None:
+    """The `refspec` of origin, at `url`, given as its parts, forced: the one ref this writes, no tag it would
+    follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and walk
+    (`unfolded`). As every git of steward's in the source, against steward's own common directory
+    (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
+    and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
+    gets what its boundary needs."""
     fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-    source_git(source, *fetch, url, f"+{ref}:{into}", remote=url)
+    source_git(source, *fetch, url, ("+", *refspec), remote=url)
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:
@@ -412,8 +434,10 @@ def pr_branch(source: Path, url: str, pr: int) -> str:
         if tip == sha and ref.startswith("refs/heads/")
     ]
     if len(heads) != 1:
-        where = f"the tips of {', '.join(map(escaped, heads))}" if heads else "the tip of no branch"
-        raise Refused(f"PR #{pr}'s head {sha} is {where} on origin, so its branch is unknown")
+        where = ("the tips of ", Written(", ".join(heads))) if heads else ("the tip of no branch",)
+        raise Refusal(
+            f"PR #{pr}'s head ", Written(sha), " is ", *where, " on origin, so its branch is unknown"
+        )
     (name,) = heads
     return name
 
@@ -430,15 +454,22 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     path = None
     for line in source_git(source, "worktree", "list", "--porcelain", errors="surrogateescape").split("\n"):
         if line.startswith("worktree "):
-            path = escaped(line.removeprefix("worktree ")) if path is not None else escaped(str(source))
+            path = line.removeprefix("worktree ") if path is not None else str(source)
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
-            raise Refused(f"branch {name} is checked out in the worktree {path}")
-    local = source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False) or None
+            raise Refusal("branch ", Written(name), " is checked out in the worktree ", Written(path))
+    ref = ("refs/heads/", Written(name))
+    local = source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False) or None
     if local is None:
         return None
-    if not _contains(source, f"refs/remotes/origin/{remote}", local):
-        raise Refused(f"the local branch {name} has commits that origin/{remote} lacks; it is left as is")
+    if not _contains(source, ("refs/remotes/origin/", Written(remote)), local):
+        raise Refusal(
+            "the local branch ",
+            Written(name),
+            " has commits that origin/",
+            Written(remote),
+            " lacks; it is left as is",
+        )
     return local
 
 
@@ -468,38 +499,49 @@ def quoted(word: str | Path) -> str:
     return "".join(words)
 
 
-def unfolded(source: Path, refs: Iterable[str]) -> None:
-    """Refuse unless the filesystem opens each of `refs`, and the reflog git writes beside it, by the loose
-    path of its bytes, as a case-sensitive store does. Where it folds case and normalization, a loose file or
-    directory of another case (a refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to
-    every git that reads or writes it, while git's packed lookup and its listings go by the bytes. Asked of
-    the filesystem itself, so a store that folds nothing never refuses. The refusal's remedy packs every ref,
-    then removes what is left at each twin: a reflog, a symbolic ref or a directory, which no pack holds."""
+def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
+    """Refuse unless the filesystem opens each of `refs`, each as its parts (`Written` for a name steward did
+    not write), and the reflog git writes beside it, by the loose path of its bytes, as a case-sensitive store
+    does. Where it folds case and normalization, a loose file or directory of another case (a
+    refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to every git that reads or writes
+    it, while git's packed lookup and its listings go by the bytes. Asked of the filesystem itself, so a store
+    that folds nothing never refuses. The refusal says what it found and leaves it to a person, with no
+    remedy: every git command that repairs a twin follows a link a lane can plant (DESIGN §2, known limits).
+    It names the path the start reads, which opens the twin there, only where that path is steward's own
+    text."""
     common = common_dir(source)
-    opened = {}  # each path that opens another's file or directory: that file or directory
-    for path in (each for ref in sorted(refs) for each in (ref, f"logs/{ref}")):
+    opened = {}  # each path, as its parts, that opens another's file or directory: what it reads, and that
+    for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
         at = common
-        for part in path.split("/"):
+        for part in "".join(path).split("/"):
             if not os.path.lexists(at / part):  # nor anything below it: git reads a packed ref by its bytes
                 break
             if part not in (entries := os.listdir(at)):
                 found = os.lstat(at / part)
-                opened[path] = at / next(
-                    each for each in entries if os.path.samestat(os.lstat(at / each), found)
-                )
+                twin = next(each for each in entries if os.path.samestat(os.lstat(at / each), found))
+                opened[path] = (at / part, at / twin)
                 break
             at /= part
     if not opened:
         return
-    said = ", ".join(f"{path} opens {twin.relative_to(common)}" for path, twin in opened.items())
-    twins = " ".join(map(quoted, sorted(set(opened.values()))))
-    remedy = f"git -C {quoted(source)} pack-refs --all && rm -rf {twins}"
-    said += f", another ref's, on this filesystem, which folds case; `{remedy}` packs each ref by its bytes"
-    said += " and removes what no pack holds"
-    raise Refused(escaped(said))
+    said, read = [], set()
+    for path, (at, twin) in opened.items():
+        said += [*path, " opens ", Written(twin.relative_to(common)), ", "]
+        own = "".join(itertools.takewhile(lambda part: not isinstance(part, Written), path))
+        if len(str(at.relative_to(common))) <= len(own):
+            read.add(str(at))
+    where = [", read at ", ", ".join(sorted(read))] if read else []
+    raise Refusal(
+        *said,
+        "each another ref's or reflog's, which differs only in case or normalization from the one steward "
+        "needs, on this filesystem, which folds case",
+        *where,
+        "; steward starts no lane that needs such a ref until a person resolves the twin (DESIGN §2, known "
+        "limits: case twins)",
+    )
 
 
-def _contains(source: Path, tip: str, commit: str) -> bool:
+def _contains(source: Path, tip: str | tuple[str, ...], commit: str) -> bool:
     return source_git(source, "rev-list", "--count", commit, "--not", tip) == "0"
 
 
@@ -510,12 +552,13 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
     makes the start refuse instead of being reset away."""
     if target.branch is None:
         return ["--detach"], target.sha
+    branch = Written(target.branch)
     if target.local is None:
-        return ["-b", target.branch], target.sha
-    source_git(source, "update-ref", f"refs/heads/{target.branch}", target.sha, target.local)
+        return ["-b", branch], target.sha
+    source_git(source, "update-ref", ("refs/heads/", branch), target.sha, target.local)
     # A branch name, which checkout and worktree add read as refs/heads/<branch> before a tag or any ref of
     # that short name; refs/heads/<branch> itself would detach.
-    return [], target.branch
+    return [], branch
 
 
 def add_worktree(source: Path, path: Path, target: Target) -> None:
@@ -546,13 +589,13 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
         # the repository's own config, which the lane's git reads.
-        config = str(common_dir(source) / "config")
+        config, branch = str(common_dir(source) / "config"), Written(target.branch)
         for key, value in (
             ("remote", "origin"),
             ("pushRemote", "origin"),
-            ("merge", f"refs/heads/{target.branch}"),
+            ("merge", ("refs/heads/", branch)),
         ):
-            git("config", "--file", config, f"branch.{target.branch}.{key}", value, cwd=Path("/"))
+            git("config", "--file", config, ("branch.", branch, f".{key}"), value, cwd=Path("/"))
 
 
 def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple[str, ...]]:

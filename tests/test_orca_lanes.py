@@ -1100,6 +1100,24 @@ def test_a_report_sent_just_before_its_lanes_retire_is_logged_once(lab, monkeypa
     assert lab.kinds(lane).count("lane.done") == 1 and lab.status(lane) == "retired"
 
 
+def test_an_expectation_of_a_lane_whose_retire_pulls_its_run_is_closed_before_that_pull(lab, monkeypatch):
+    # The retire's own pull may wait on Orca, past the due time of an expectation of the lane it retired:
+    # that expectation is closed before the pull, so `watch expectations` never says OVERDUE (#143).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    steward("expect", "add", "--lane", lane, "--what", "worker_done by due", "--due", "1h", cwd=lab.root)
+    deliver, open_then = inbox.deliver, []
+
+    def slow(root, environ, **options):
+        open_then.append(steward("expect", "list", cwd=lab.root).stdout)
+        return deliver(root, environ, **options)
+
+    monkeypatch.setattr(inbox, "deliver", slow)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "retire", lane]) == 0
+    assert open_then == [""]
+
+
 def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropped_on_the_owners_word(
     lab, monkeypatch
 ):

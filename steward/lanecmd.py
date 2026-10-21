@@ -856,11 +856,12 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
             return 1
         run = _retired(root, lane, environ)
-    from steward import inbox, watch  # which import this module
+    from steward import expect, inbox, watch  # which import this module
 
     # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
     # consumer while it runs, pulls the Run next.
     if run and not watch.running(root, "inbox"):
+        expect.close_lane(root, environ, lane)  # first, as the pull may wait on Orca while one falls due
         try:
             why = inbox.deliver(root, environ, actor="root")[0].get(run)
         except ERRORS as error:  # a message of a locked lane, say: the lane is retired all the same

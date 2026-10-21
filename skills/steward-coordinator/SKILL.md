@@ -84,16 +84,14 @@ a Run's mailbox only to the terminal that coordinates that Run. A `NOPULL <run>`
 terminal coordinates another Run your lanes report to, you moved terminals after those lanes started, and
 your terminal cannot pull their Run: their `lane done`, `ask` and `escalate` still reach you as entries,
 and their heartbeats as the events `steward now` reads; only the messages they sent Orca directly stay unread
-in that Run. Retire such a lane once it settled, as any other. Its last retire keeps that Run, as it may
-still hold such a message, and names it (once in a `NOPULL` line, on a retire's or drain's stderr while no
-inbox watcher runs, and on doctor's `inbox` line) until a pull of it finds it empty or you drop it. While the
-old terminal is open, stop `watch inbox`, run `steward inbox drain` there, then start the watcher again: the
-drain logs what the Run holds and, once it is empty, stops pulling and naming it. Once that terminal is
-closed, run `steward inbox drain --drop <run>` once for that Run, and it is no longer pulled or named. The
-drop discards what the Run still holds, and it refuses only in the terminal that coordinates that Run and
-while Orca cannot say which Run this terminal coordinates: a drop elsewhere while the old terminal is open
-loses a message a drain there would log. For any other reason, this process is not your terminal: run
-`steward watch inbox` and `steward inbox drain` from your terminal (a tmux started there will do).
+in that Run. Retire such a lane once it settled, as any other. Its last retire keeps that Run, which may still
+hold such a message, and it stays named (once by `NOPULL`, by a retire or drain only while no inbox watcher
+runs, and by doctor's `inbox` line) until a pull finds it empty or you drop it. While the old terminal is
+open, stop `watch inbox`, drain there and arm it again: that logs what the Run holds and ends it. Only once
+that terminal is closed, run `steward inbox drain --drop <run>` from your terminal: the drop discards what the
+Run holds, and steward refuses it only in the terminal that coordinates that Run, never knowing whether that
+one is still open. For any other reason, this process is not your terminal: run `steward watch inbox` and
+`steward inbox drain` from your terminal (a tmux started there will do).
 
 ## Talking to the owner
 

@@ -205,12 +205,9 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
-    except UsageError as error:
-        print(f"steward lane {args.action}: {error}", file=sys.stderr)
-        return 2
-    except (*ERRORS, ValueError) as error:  # a refusal may name a launch record's branch
-        print(log.shown(f"steward lane {args.action}: {error}"), file=sys.stderr)
-        return 1
+    except (*ERRORS, ValueError) as error:  # it may name what a lane, git, Orca or the owner wrote
+        print(log.shown(f"steward lane {args.action}: {recordable(*dispatch.parts(error))}"), file=sys.stderr)
+        return 2 if isinstance(error, UsageError) else 1
 
 
 def _body(text: str) -> str:
@@ -282,7 +279,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         try:
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
-            raise Refused(f"Orca: {error}") from None
+            raise Refusal("Orca: ", *dispatch.parts(error)) from None
     resumed = lanes.resolve(root, args.resume) if args.resume else None
     adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
@@ -291,7 +288,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     branch = args.branch or pr or f"steward/{lane.lower()}"
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
 
-    def refuse(reason: str, **data) -> Refused:
+    def refuse(*parts: str, **data) -> Refused:
+        """Record the refusal its `parts` make, as `recordable` shows it, and return it to raise."""
+        reason = recordable(*parts)
         lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
         return Refused(f"{lane}: {reason}")
 
@@ -308,7 +307,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             adopt=adopt,
         )
     except Refused as error:
-        raise refuse(str(error)) from None
+        raise refuse(*dispatch.parts(error)) from None
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -326,7 +325,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     try:
         lanes.write_record(root, lane, launch)
     except OSError as error:
-        raise refuse(f"the launch record could not be written: {error}") from None
+        raise refuse("the launch record could not be written: ", *dispatch.parts(error)) from None
 
     def abandon(error: Exception) -> Refused:
         """The one end of a start refused once its record exists: remove the worktree it made unless an agent
@@ -335,13 +334,13 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         record, data = lanes.owned(root, lane), {}
         if record["launched"]:  # `lane retire` stops what is on record first, or refuses while none is
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
-            left = [f"the worktree {record['worktree']}, where its agent may still write"]
+            left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
         else:
-            left = ["".join(each) for each in _remove(root, lane, environ, record["checked_out"])]
+            left = _remove(root, lane, environ, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
-            reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
-            return refuse(reason, left=left, **data)
-        refusal = refuse(str(error), **data)
+            reason = (*dispatch.parts(error), f"; left for `steward lane retire {lane}`: ", *_joined(left))
+            return refuse(*reason, left=[recordable(*each) for each in left], **data)
+        refusal = refuse(*dispatch.parts(error), **data)
         _retired(root, lane, environ)
         return refusal
 
@@ -478,9 +477,8 @@ def _hand_over(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
                 )
             head = Written(dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD"))
-            tip = Written(
-                dispatch.source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
-            )
+            ref = ("refs/heads/", Written(branch))
+            tip = Written(dispatch.source_git(source, "rev-parse", "--verify", "--quiet", ref))
             if head != tip:
                 raise Refusal(
                     f"lane {lane}'s worktree is at ", head, f", not at the tip of its branch {branch}"
@@ -489,11 +487,11 @@ def _hand_over(
         except Refused as error:
             refused = dispatch.parts(error)
             reason += (", which refused: ", *refused)
-            raise Refused(_recordable(*refused)) from None
+            raise Refused(recordable(*refused)) from None
         else:
             reason += (": its worktree is detached at ", tip, f", and its branch {branch} handed over")
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
-            data = {"reason": _recordable(*reason), "worktree": str(worktree)}
+            data = {"reason": recordable(*reason), "worktree": str(worktree)}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
@@ -505,30 +503,35 @@ def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> list[str]:
     return [part for reason in reasons for part in (by, *reason)][1:]
 
 
-def _recordable(*parts: str) -> str:
-    """The reason `parts` make, which may name a lane's paths and what git said of its files, as the record
-    lands and shows no secret. A path's bytes that are not UTF-8 (surrogate escapes) show as backslash
-    escapes. When it holds a secret-shaped string, every part steward did not write (`Written`) is withheld,
-    whole: what is left of a text once a secret is cut out can complete another. Steward's own parts stay, so
-    the owner still reads every step and path steward chose. Only when those hold one too, a fixed reason
-    that holds nothing of it. The scrub reads the bytes, since an escape's last digit, right before a secret,
-    would hide it from the patterns' left guard, and the text as a terminal prints it (`log.shown`), since
-    joining its lines can complete a key header."""
+def recordable(*parts: str) -> str:
+    """The reason `parts` make, which may name a lane's paths and what git, Orca or the owner wrote, as the
+    record lands and shows no secret: the one form of every refusal a lane command prints (`run`), `lane
+    start`, `lane retire` and `lane start --resume` record, and of each text of a message read from Orca
+    (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash
+    escapes. When it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may
+    hold one), which no record can, every part steward did not write (`Written`) is withheld, whole: what is
+    left of a text once a secret is cut out can complete another. Steward's own parts stay in place, so the
+    owner still reads the reason and the remedy the caller wrote. Only when those hold one too, a fixed reason
+    that holds nothing of it, and so no caller's remedy. The scrub reads the bytes, since an escape's last
+    digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
+    prints it (`log.shown`), since joining its lines can complete a key header."""
 
-    def secret(reason: str) -> str | None:
-        return scrub.found(os.fsencode(reason)) or scrub.found(log.shown(dispatch.escaped(reason)))
+    def unrecordable(reason: str) -> str | None:
+        try:
+            raw = os.fsencode(reason)
+        except UnicodeEncodeError:
+            return "a surrogate that stands for no byte"
+        name = scrub.found(raw) or scrub.found(log.shown(dispatch.escaped(reason)))
+        return name and f"a secret-shaped string ({name})"
 
     reason = "".join(parts)
-    if not (name := secret(reason)):
+    if not (what := unrecordable(reason)):
         return dispatch.escaped(reason)
     kept = "".join("withheld" if isinstance(part, Written) else part for part in parts)
-    kept = f"steward withheld what the lane wrote, which holds a secret-shaped string ({name}): {kept}"
-    if not secret(kept):
+    kept = f"steward withheld what it did not write, which holds {what}: {kept}"
+    if not unrecordable(kept):
         return dispatch.escaped(kept)
-    return (
-        f"steward withheld the reason, which holds a secret-shaped string ({name}); inspect the worktree, "
-        "keep what you need, remove the worktree and its git directory yourself, then retire the lane"
-    )
+    return f"steward withheld the reason, which holds {what}"
 
 
 def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
@@ -599,27 +602,38 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     does a ref of another case or normalization: each ref the start reads or writes is the one of its bytes,
     as on a case-sensitive store."""
     if args.branch is not None and not LANE_BRANCH.fullmatch(args.branch):
-        raise Refused(f"--branch {args.branch} is not a new lane branch: {LANE_BRANCH_IS}")
+        raise Refusal("--branch ", Written(args.branch), f" is not a new lane branch: {LANE_BRANCH_IS}")
     what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
     base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
     # The base, and a PR's branch: git expands a shorthand like @{-1} only later, into a name this check never
     # saw, and refuses a name like -x or an empty one, which is never read as absent. One that is not UTF-8
     # git takes, but steward's records and briefs hold only UTF-8.
     for option, name in [base, (what, branch)] if branch is not None else [base]:
-        if dispatch.escaped(name) != name:
-            raise Refused(f"{option} {dispatch.escaped(name)} is not UTF-8")
-        read = dispatch.source_git(source, "check-ref-format", "--branch", name, errors="surrogateescape")
+        if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`run`)
+            raise Refusal(f"{option} ", Written(name), " is not UTF-8")
+        read = dispatch.source_git(
+            source, "check-ref-format", "--branch", Written(name), errors="surrogateescape"
+        )
         if read != name:
-            raise Refused(f"{option} {name} is not taken as given; git reads it as {dispatch.escaped(read)}")
+            raise Refusal(
+                f"{option} ", Written(name), " is not taken as given; git reads it as ", Written(read)
+            )
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
     # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
     # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
     # Checked last, after the checks of its names below, which find a twin whatever the filesystem.
+    # Each as its parts, so the refusal names the path the start reads only where that is steward's own.
     if args.kind == "gate":
-        refs = {f"refs/remotes/origin/pr/{args.pr}"}
+        refs = {(f"refs/remotes/origin/pr/{args.pr}",)}
     else:
-        own = branch or "steward"
-        refs = {f"refs/heads/{own}", f"refs/remotes/origin/{own}", f"refs/remotes/origin/{pr or base[1]}"}
+        own = (Written(pr),) if pr else ("steward",)
+        if args.branch is not None:  # steward/ is steward's: every lane branch starts with it (`LANE_BRANCH`)
+            own = ("steward/", Written(args.branch.removeprefix("steward/")))
+        refs = {
+            ("refs/heads/", *own),
+            ("refs/remotes/origin/", *own),
+            ("refs/remotes/origin/", Written(pr or base[1])),
+        }
     if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
         dispatch.unfolded(source, refs)
         return
@@ -631,7 +645,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
     if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
-        raise Refused(f"{what} {branch} is a base branch; a lane never works on one")
+        raise Refusal(f"{what} ", Written(branch), " is a base branch; a lane never works on one")
     # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
     # names come NUL-ended, as data, since one may hold any other whitespace, and as their bytes, so one that
     # is not UTF-8, never the branch's twin, is never taken for one. Only the one of the same bytes is the
@@ -642,10 +656,13 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for ref in (each.lstrip("\n") for each in heads.split("\0")):
         name = ref.removeprefix("refs/heads/")
         if dispatch.folded(name) == dispatch.folded(branch) and name != branch:
-            raise Refused(
-                f"{what} {branch} differs only in case or normalization from the local branch {name}"
+            raise Refusal(
+                f"{what} ",
+                Written(branch),
+                " differs only in case or normalization from the local branch ",
+                Written(name),
             )
-    dispatch.unfolded(source, {*refs, "refs/remotes/origin/HEAD"})
+    dispatch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:
@@ -833,7 +850,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         if not reasons:
             reasons = [("could not remove ", *what) for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
-            reason = _recordable(*_joined(reasons))
+            reason = recordable(*_joined(reasons))
             data = {"reason": reason, "worktree": launch.get("worktree")}
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
@@ -848,9 +865,9 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         try:
             why = inbox.deliver(root, environ, actor="root")[0].get(run)
         except ERRORS as error:  # a message of a locked lane, say: the lane is retired all the same
-            why = f"its pull failed, so it stays kept for the next one: {error}"
+            why = ("its pull failed, so it stays kept for the next one: ", *dispatch.parts(error))
         if why:
-            print(log.shown(f"steward lane retire: Orca's Run {run}: {why}"), file=sys.stderr)
+            print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
     print(f"retired {lane}")
     return 0
 
@@ -918,7 +935,7 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     is never followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds
     nothing. Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the
     bytes they are, UTF-8 or not (surrogate escapes), and so does the refusal, at most ten of a kind, which
-    `_recordable` shows readably, withholding only what steward did not write (`Written`): the names, and what
+    `recordable` shows readably, withholding only what steward did not write (`Written`): the names, and what
     git said. A held gitlink path, or a tree git cannot list, goes to the owner, who removes the tree and its
     git directory (`_by_hand`) once the refusal named the work that removal deletes (`_work`); only `modules`
     gets a step of its own, its command naming only the launch record's path, never a lane's, and the lane's

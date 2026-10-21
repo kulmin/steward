@@ -31,8 +31,10 @@ from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
     DispatchBackend,
+    Refusal,
     Refused,
     Target,
+    Written,
     add_worktree,
     lane_env,
     remove_worktree,
@@ -262,7 +264,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
                 break
             time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
         if result.returncode != 0:
-            raise Refused(f"tmux new-session failed: {result.stderr.strip()}")
+            raise Refusal("tmux new-session failed: ", Written(result.stderr.strip()))
         pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
     else:
         try:

@@ -83,8 +83,11 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         return _watch(root, args.watcher, args.interval, environ)
-    except ERRORS as error:
-        print(f"steward watch {args.watcher}: {error}", file=sys.stderr)
+    except ERRORS as error:  # a refusal may name what a lane or Orca wrote
+        print(
+            log.shown(f"steward watch {args.watcher}: {lanecmd.recordable(*dispatch.parts(error))}"),
+            file=sys.stderr,
+        )
         return 1
 
 
@@ -213,7 +216,7 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
         except process.Cancelled:  # the watcher stops
             break
         except ERRORS as error:
-            failures[str(error)] = None
+            failures[lanecmd.recordable(*dispatch.parts(error))] = None
     for failure in failures:
         print(log.shown(f"steward watch {name}: {failure}"), file=sys.stderr, flush=True)
 
@@ -270,8 +273,15 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:  # a refusal as it reads, any other error with its type
-            said = error if isinstance(error, ERRORS) else repr(error)
-            print(log.shown(f"steward watch lanes: {lane}: {said}"), file=sys.stderr, flush=True)
+            if isinstance(error, ERRORS):
+                said = dispatch.parts(error)
+            else:  # its type is steward's to name; only its arguments are what the error said
+                said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
+            print(
+                log.shown(f"steward watch lanes: {lane}: {lanecmd.recordable(*said)}"),
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:

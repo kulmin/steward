@@ -16,7 +16,20 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, git, orca_lab
 
-from steward import blobs, cache, cli, dispatch, doctor, inbox, lanes, orca, process, scrub, watch
+from steward import (
+    blobs,
+    cache,
+    cli,
+    dispatch,
+    doctor,
+    inbox,
+    lanes,
+    orca,
+    orcabackend,
+    process,
+    scrub,
+    watch,
+)
 from steward.orcabackend import OrcaBackend
 from steward.project import registry_path
 
@@ -238,6 +251,32 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     ]
     assert secret not in "".join(path.read_text() for path in (lab.root / "state" / "log").rglob("*.jsonl"))
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_text_from_orca_no_event_can_hold_is_logged_withheld_and_its_batch_acknowledged(lab):
+    # Orca's JSON may hold a lone surrogate: one that stands for a byte is logged escaped, one that stands for
+    # none withheld, so the pull acknowledges the batch rather than refuse it on every pull (#110).
+    raw("orchestration", "run-create", "--objective", "steward")
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    launch = {"backend": "orca", "run": "run_test"}
+    (lanes.state_dir(lab.root) / "lane_x.launch.json").write_text(json.dumps(launch))
+    sent = ["--to", "run:run_test", "--type", "status", "--subject", "s"]
+    for body in ("r\udce9sum", "unpaired"):
+        raw("orchestration", "send", *sent, "--body", body)
+    state = lab.orca / "state.json"
+    state.write_text(state.read_text().replace("unpaired", "\\ud800"))
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    logged = [event["data"]["body"] for event in lab.events() if event["kind"] == "inbox.message"]
+    assert logged[0] == "r\\xe9sum" and "withheld" in logged[1] and "surrogate" in logged[1], logged
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
+    # An ask's options: one escaped or withheld item leaves the others as they are, one option each.
+    token = "ghp_" + "A1b2" * 9
+    (yes, escaped, withheld) = orcabackend._scrubbed({"options": ["yes", "n\udce9", token]})["options"]
+    assert (yes, escaped) == ("yes", "n\\xe9") and "withheld" in withheld and token not in withheld
 
 
 def mailbox(lab, handle):
@@ -1330,17 +1369,26 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
 ):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS" if start == "failed" else "FAKE_ORCA_START_MALFORMED", "1")
-    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")
-    assert "Orca kept its agent terminal" in lab.start("--kind", "investigate").stderr
+    key = "AIza" + "b" * 35
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", key if "key" in start else "retained")
+    started = lab.start("--kind", "investigate").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
+    if "key" in start:  # Orca's text withheld, steward's reason and remedy kept
+        worktree = data_of(lab, lane, "lane.started")["worktree"]
+        assert started == (
+            f"steward lane start: {lane}: steward withheld what it did not write, which holds a "
+            "secret-shaped string (Google API key): Orca: withheld, and Orca kept its agent terminal "
+            "(worker-release: withheld), so the worktree stays: stop the worker first; left for "
+            f"`steward lane retire {lane}`: the worktree {worktree}, where its agent may still write\n"
+        )
+    else:
+        assert "Orca kept its agent terminal (worker-release: retained)" in started
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
     (terminal,) = [entry["terminal"] for entry in dispatches.values()]
     # An answer without `effects` names no terminal to check, so the owner closes it and says so.
     advice, flags = (
         (f"terminal {terminal} ", []) if start == "failed" else ("--agent-stopped", ["--agent-stopped"])
     )
-    if "key" in start:  # withheld, and the remedy still named
-        monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "AIza" + "b" * 35)
     refused = steward("lane", "retire", lane, cwd=lab.root)
     assert refused.returncode == 1 and advice in refused.stderr and "None" not in refused.stderr
     stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]

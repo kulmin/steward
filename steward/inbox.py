@@ -348,8 +348,9 @@ def _tick(root: Path, environ: dict[str, str], interval: float) -> None:
 
 watch.WATCHERS["inbox"] = watch.Watcher(
     "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run it cannot pull, one "
-    "of live Orca lanes or one that holds a message a pull read and did not log; read them with "
-    "`steward inbox drain`",
+    "of live Orca lanes or one that may hold a message no pull logged (from each batch a pull is handed, and "
+    "from its last lane's retire, until a pull finds it empty or `steward inbox drain --drop <run>`); read "
+    "them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
     _refuse,

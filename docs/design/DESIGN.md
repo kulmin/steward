@@ -326,7 +326,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
   those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,
-  named, until the lane retires. Orca gives a Run's mailbox only to that Run's coordinator terminal
+  named; their last retire keeps that Run, which stays named until `--drop` (above). Orca gives a Run's mailbox only to that Run's coordinator terminal
   (`check --run`), and refuses any other caller before it reads or acknowledges anything, so a pull never reads
   another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
   coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,

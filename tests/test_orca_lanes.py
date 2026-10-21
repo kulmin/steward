@@ -1106,7 +1106,8 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
     # A lane reported, and its retire, while the watcher ran, kept its Run for the watcher's next pull; the
     # coordinator then moved to another terminal, with a Run of its own, so no pull there can read the old
     # one. Its drain and doctor name that Run with what the owner can do. A drop refuses in the terminal
-    # that coordinates the Run, which can still pull it, and in the new one stops pulling it (#143).
+    # that coordinates the Run, which can still pull it, and where Orca cannot say which Run a terminal
+    # coordinates; in the new one it stops pulling it (#143).
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     dispatched = data_of(lab, lane, "lane.dispatched")
@@ -1128,6 +1129,9 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
         1,
         "steward inbox drain: this terminal coordinates Run run_test, so a drain here pulls it\n",
     )
+    assert inbox.kept(lab.root) == {"run_test"}
+    blind = steward("inbox", "drain", "--drop", "run_test", cwd=lab.root, env={"ORCA_WORKTREE_ID": ""})
+    assert blind.returncode == 1 and "cannot tell whether this terminal can pull Run run_test" in blind.stderr
     assert inbox.kept(lab.root) == {"run_test"}
     dropped = steward("inbox", "drain", "--drop", "run_test", cwd=lab.root, env=OTHER)
     assert (dropped.returncode, dropped.stderr) == (0, "") and not inbox.kept(lab.root)

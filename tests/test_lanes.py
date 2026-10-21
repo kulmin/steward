@@ -1857,7 +1857,9 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
             time.sleep(0.05)
         group = os.getpgid(int(started.read_text()))
         ended.send_signal(number)
-        ended.wait(timeout=30)
+        # it dies by the signal, as a parent's exit-status check expects; a watcher's stop ends it cleanly
+        stopped = child == "expectation check" and number != signal.SIGHUP
+        assert ended.wait(timeout=30) == (0 if stopped else -number)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
@@ -1883,7 +1885,7 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     # A Ctrl-C, a `kill` or a hangup may land after the fork, before Popen returns: the leader is not yet
     # steward's to end, so the signal waits until it is. No `finally` runs after a `kill`'s default action,
     # so the group must be ended before steward re-sends it: the stub records the leader's state then.
-    popen, started, sent = subprocess.Popen, [], []
+    popen, started, restored, sent = subprocess.Popen, [], [], []
 
     def interrupted(*args, **kwargs):
         started.append(popen(*args, **kwargs))
@@ -1892,14 +1894,15 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
 
     monkeypatch.setattr(subprocess, "Popen", interrupted)
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
-    monkeypatch.setattr(signal, "signal", lambda *_: None)
-    monkeypatch.setattr(os, "kill", lambda *_: sent.append(started[0].returncode))
+    monkeypatch.setattr(signal, "signal", lambda *call: restored.append(call))
+    monkeypatch.setattr(os, "kill", lambda *call: sent.append((*call, started[0].returncode)))
     interrupt = number == signal.SIGINT
     outcome = pytest.raises(KeyboardInterrupt) if interrupt else contextlib.nullcontext()
     with outcome, process.group(["sleep", "60"]):
         pass
     assert started[0].returncode == -signal.SIGKILL
-    assert sent == ([] if interrupt else [-signal.SIGKILL])
+    assert restored == ([] if interrupt else [(number, signal.SIG_DFL)])
+    assert sent == ([] if interrupt else [(os.getpid(), number, -signal.SIGKILL)])
 
 
 @pytest.mark.parametrize("ended", ["time up", "watcher stop"])

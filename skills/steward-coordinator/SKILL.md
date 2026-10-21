@@ -84,9 +84,15 @@ a Run's mailbox only to the terminal that coordinates that Run. A `NOPULL <run>`
 terminal coordinates another Run your lanes report to, you moved terminals after those lanes started, and
 your terminal cannot pull their Run: their `lane done`, `ask` and `escalate` still reach you as entries,
 and their heartbeats as the events `steward now` reads; only the messages they sent Orca directly stay unread
-in that Run, named until the lane retires. Do nothing, or retire such a lane once it settled. Otherwise
-this process is not your terminal: run `steward watch inbox` and `steward inbox drain` from your terminal (a
-tmux started there will do).
+in that Run. Retire such a lane once it settled, as any other. Its last retire keeps that Run, which may still
+hold such a message, and it stays named (once by `NOPULL`, by a retire or drain only while no inbox watcher
+runs, and by doctor's `inbox` line) until a pull finds it empty or you drop it. While the old terminal is
+open, stop `watch inbox`, drain there and arm it again: that logs what the Run holds and ends it. Only once
+that terminal is closed, run `steward inbox drain --drop <run>` from your terminal: the drop discards what the
+Run holds, and steward refuses it only in the terminal that coordinates that Run or when Orca cannot say which
+Run this terminal coordinates, never knowing whether that one is still open. For any other reason, this
+process is not your terminal: run `steward watch inbox` and `steward inbox drain` from your terminal (a tmux
+started there will do).
 
 ## Talking to the owner
 

@@ -203,13 +203,13 @@ def git(
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
     `remote.origin.url`; it allows https, ssh and file, and runs in the source against steward's own common
     directory (`source_git`). The owner's global and system config applies, each `includeIf` of theirs
-    matching as in the repository, save `"hasconfig:remote.*.url:"`, which matches the remote URLs that
-    config sets and, on a call that may reach origin, the URL steward asks origin by (`origin_url`), never one
-    the repository's config sets. No config a lane wrote picks its URL or transport. It waits on no one: it
-    runs in a session of its own, so no terminal for ssh to ask on, with git's prompt and every askpass off,
-    and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh, or to a local repository, whatever
-    transport the owner's config names; nor does it outlive its call, however it is left (its time up, a
-    Ctrl-C its session no longer gets)."""
+    matching as in the repository, save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and
+    git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
+    URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
+    picks its URL or transport. It waits on no one: it runs in a session of its own, so no terminal for ssh to
+    ask on, with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by
+    https or ssh, or to a local repository, whatever transport the owner's config names; nor does it outlive
+    its call, however it is left (its time up, a Ctrl-C its session no longer gets)."""
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
@@ -275,9 +275,10 @@ def own_common(source: Path) -> Path:
     to the shared one (`LINKED`). So a git run against it reads no other config a lane may write, no file
     such config includes (`includeIf` too) and no `info/attributes`, while the owner's LFS filter,
     credential helper and ssh still apply (#132). The owner's global and system config applies, each
-    `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which matches the
-    remote URLs that config sets and, on a call that may reach origin, the URL steward asks origin by
-    (`origin_url`), never one the repository's config sets."""
+    `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which git before
+    2.36 never matches, and git 2.36 or newer matches on the remote URLs that config sets and, on a call that
+    may reach origin, the URL steward asks origin by (`origin_url`), never one the repository's config
+    sets."""
     own = source.parent.parent / "local" / "git" / source.name
     if own.is_dir():
         return own

@@ -2176,11 +2176,6 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
         "git config 'includeIf.onbranch:feature.path' {planted}.config",
         "git remote set-url origin git@github.com:kulmin/app.git && "
         "git config --global url.{origin}.insteadOf git@github.com:kulmin/app",
-        "git remote set-url origin git@github.com:kulmin/app.git && "
-        "git config --global url.{planted}-nowhere/.insteadOf git@github.com: && "
-        "printf '[url \"{origin}\"]\\n\\tinsteadOf = git@github.com:kulmin/app\\n' > {planted}.config && "
-        "git config --global 'includeIf.hasconfig:remote.*.url:git@github.com:kulmin/app.git.path' "
-        "{planted}.config",
         "",
     ],
     ids=[
@@ -2193,7 +2188,6 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
         "a filter driver in a file its config includes for a worktree's git directory",
         "a filter driver in a file its config includes for a lane's branch",
         "origin by ssh, which the owner's config sends to origin",
-        "origin by ssh, which the owner's config sends to origin on a condition of origin's URL",
         "a rewrite to an ext:: URL in the environment",
     ],
 )
@@ -2202,8 +2196,8 @@ def test_a_start_runs_nothing_and_fetches_nothing_a_lane_wrote_in_the_shared_rep
     # later start, a fix round's that asks origin for the PR's branch, runs its git as the owner, in the
     # coordinator's environment, yet runs no command they name, nor fetches anything but origin's own:
     # GitHub's repo of the slug, by https or, as origin's URL picks, by ssh, both as the owner's own config
-    # sends them, an `includeIf "hasconfig:remote.*.url:"` of theirs on that URL too (#128, #132). Nor does a
-    # `GIT_*` variable of the environment it runs in, which a lane's may set, reach its git.
+    # sends them (#128, #132). Nor does a `GIT_*` variable of the environment it runs in, which a lane's may
+    # set, reach its git.
     marker, planted = lab.tmp / "planted-ran", lab.tmp / "planted.sh"
     planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
     planted.chmod(0o755)
@@ -2306,21 +2300,37 @@ def test_a_start_asks_no_host_a_committed_lfsconfig_names_and_leaves_pointers(la
         assert Path(worktree_of(lab, lane), "big.bin").read_bytes().startswith(b"version https://git-lfs")
 
 
-@pytest.mark.parametrize("included", [False, True], ids=["in its config", "in its includeIf gitdir:"])
-def test_origin_is_asked_where_the_owners_config_sends_the_source_and_by_no_url_in_argv(lab, included):
+@pytest.mark.parametrize(
+    "condition",
+    [
+        None,
+        "gitdir:{source}/",
+        pytest.param(
+            "hasconfig:remote.*.url:https://github.com/kulmin/app.git",
+            marks=pytest.mark.skipif(
+                tuple(map(int, git("--version", cwd="/").split()[2].split(".")[:2])) < (2, 36),
+                reason="git before 2.36 never matches hasconfig:",
+            ),
+        ),
+    ],
+    ids=["in its config", "in its includeIf gitdir:", "in its includeIf hasconfig: on origin's URL"],
+)
+def test_origin_is_asked_where_the_owners_config_sends_the_source_and_by_no_url_in_argv(lab, condition):
     # The owner's config may send origin elsewhere for this repository alone (an `includeIf "gitdir:"`, as
-    # for a second GitHub identity), to a URL that holds a credential: a fix round's query of origin, its
-    # fetch and a retire's query go there, and no git steward runs has that URL in its argv (#132). Origin
-    # by any other URL is a repository that does not exist.
+    # for a second GitHub identity, or `"hasconfig:remote.*.url:"` on origin's URL), to a URL that holds a
+    # credential: a fix round's query of origin, its fetch and a retire's query go there, and no git steward
+    # runs has that URL in its argv (#128, #132). Origin by any other URL is a repository that does not
+    # exist.
     real, secret = shutil.which("git"), "owner:hunter2"
     git("config", "--global", "--unset", f"url.{lab.origin.with_suffix('')}.insteadOf", cwd=lab.tmp)
     git("config", "--global", f"url.{lab.tmp}/nowhere/.insteadOf", "https://github.com/", cwd=lab.tmp)
     owner = lab.tmp / "owner.gitconfig"
     rewrite = f"url.file://{secret}@localhost{lab.origin.with_suffix('')}.insteadOf"
-    where = ("--file", str(owner)) if included else ("--global",)
+    where = ("--file", str(owner)) if condition else ("--global",)
     git("config", *where, rewrite, "https://github.com/kulmin/app", cwd=lab.tmp)
-    if included:
-        git("config", "--global", f"includeIf.gitdir:{lab.source}/.path", str(owner), cwd=lab.tmp)
+    if condition:
+        included = f"includeIf.{condition.format(source=lab.source)}.path"
+        git("config", "--global", included, str(owner), cwd=lab.tmp)
     argv = lab.tmp / "argv"
     write_script(lab.bin / "git", f'printf "%s\\n" "$*" >> {argv}\nexec {real} "$@"')
     lab.set_behaviour("steward lane done --outcome succeeded --body done")

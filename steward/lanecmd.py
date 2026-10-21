@@ -562,9 +562,9 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
         # it (#122). So steward asks GitHub's `slug` by its own URL (`origin_url`), through its own common
         # directory (`dispatch.source_git`), where no lane's rewrite of it applies (`dispatch.git`). The
         # owner's global and system config applies, each `includeIf` of theirs matching as in the repository,
-        # save `"hasconfig:remote.*.url:"`, which matches the remote URLs that config sets and, on a call that
-        # may reach origin, the URL steward asks origin by (`origin_url`), never one the repository's config
-        # sets.
+        # save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches
+        # on the remote URLs that config sets and, on a call that may reach origin, the URL steward asks
+        # origin by (`origin_url`), never one the repository's config sets.
         url = dispatch.origin_url(gitdir.parent.parent, slug)
         listed = dispatch.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out

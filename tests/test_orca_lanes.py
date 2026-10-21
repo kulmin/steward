@@ -16,7 +16,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, git, orca_lab
 
-from steward import blobs, cli, dispatch, lanes, orca, scrub, watch
+from steward import blobs, cli, dispatch, doctor, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
 from steward.project import registry_path
 
@@ -412,8 +412,27 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
         refused = f"{' '.join(args[:2])}: refused: this is no coordinator's Orca terminal at its root"
         assert str(refusal.value) == f"{refused} ({why})"
     assert orca_calls(lab) == []
-    assert orca.current_run(session) is None  # the pull's read, as #81 left it
+    assert orca.current_run(session, pull=True) is None  # the pull's read, as #81 left it
     assert commands(lab) == ["orchestration run-current"]
+
+    # With a Run bound, `lane start` there refuses before it names a lane and doctor says why; only the
+    # coordinator's reads of its Run (the pull, `watch lanes`' worker list) still run.
+    lab.configure(backend="orca")
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.heartbeat")
+    dispatched = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    orca.call(os.environ, "orchestration", "worker-stop", "--dispatch", dispatched)
+    started = lab.start("--kind", "investigate", env=session)
+    said = f"run-current: refused: this is no coordinator's Orca terminal at its root ({why})"
+    assert started.returncode == 1 and said in started.stderr
+    assert list(lanes.records(lab.root)) == [lane]  # no lane id, so no event, for the refused start
+    assert {event["subject"] for event in lab.events()} == {lanes.subject(lane)}
+    report = doctor.diagnose(str(lab.root), session, lab.root)
+    status = {check["name"]: check["status"] for check in report["checks"]}
+    assert (status["orca.run"], status["inbox"]) == ("FAIL", "OK")
+    watch._tick_lanes(lab.root, session)
+    assert "lane.dead" in lab.kinds(lane)
 
 
 def init(target, cwd, env):

@@ -235,9 +235,11 @@ belongs to a host, not a project. Everything that changes over time is an event 
   root's repository, whose `.git` is a file, counts. The Orca-terminal test above holds there, its
   multiplexer clause included: a new tmux, screen or zellij session gets its server's environment, not its
   client's, so a lane's session on a server the coordinator's terminal started carries no lane variable and
-  the coordinator's `ORCA_*`, and no variable tells it from the coordinator. Only the coordinator's pull of
-  its own Run's mailbox (`watch inbox`, `inbox drain`), which changes nothing in Orca but that Run's read
-  state, skips that clause, so a tmux started in the coordinator's terminal still pulls (#81). And the role
+  the coordinator's `ORCA_*`, and no variable tells it from the coordinator. Only the coordinator's pull, a
+  read of its own Run that changes nothing in Orca but that Run's read state, skips that clause: its mailbox
+  and its id (`watch inbox`, `inbox drain`, doctor's `inbox`) and its workers (`watch lanes`), so a tmux
+  started in the coordinator's terminal still pulls and watches its lanes (#81). Binding a Run is no pull, so
+  `lane start` and doctor's `orca.run` refuse there, `lane start` before it names a lane. And the role
   rule says coordinator, so no variable names a lane and the physical cwd is at or below that root, outside
   its `local/`. Without it, the command refuses before the CLI runs and names why. The absence of a lane
   signal is never the evidence, so a lane that clears its variables (`env -u`), empties its environment

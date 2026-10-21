@@ -109,8 +109,9 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     is at or below the root, outside its `local/`. A new session on a multiplexer server that the
     coordinator's terminal started gets the server's environment, not its client's, so a lane's session
     there carries no lane variable and the coordinator's ORCA_*: nothing tells it from the coordinator's.
-    Only a `pull`, the coordinator's read of its own Run's mailbox, which changes nothing in Orca but that
-    Run's read state, drops the multiplexer clause, so a tmux started in its terminal still pulls (#81)."""
+    Only a `pull`, the coordinator's read of its own Run (its mailbox, its id, its workers), which changes
+    nothing in Orca but that Run's read state, drops the multiplexer clause, so a tmux started in its
+    terminal still pulls and watches its lanes (#81)."""
     path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
     if not path:
         return None, "ORCA_WORKTREE_ID is not set"
@@ -408,9 +409,10 @@ def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).
 
 
-def current_run(environ: Mapping[str, str]) -> str | None:
-    """The id of the Run bound to the caller's coordinator terminal (`run-current`), or None when none is."""
-    result = call(environ, "orchestration", "run-current", pull=True)  # the pull's, which reads only
+def current_run(environ: Mapping[str, str], pull: bool = False) -> str | None:
+    """The id of the Run bound to the caller's coordinator terminal (`run-current`), or None when none is.
+    Only a `pull` (see `call`) reads it from a multiplexer session: `lane start` binds a Run from it."""
+    result = call(environ, "orchestration", "run-current", pull=pull)
     if "run" not in result:  # read as unbound, it would make ensure_run create a Run at every start
         raise ContractError("run-current: result.run is missing")
     run = _get(result, "run", dict, "run-current", optional=True)
@@ -505,7 +507,7 @@ def workers(environ: Mapping[str, str], run: str) -> list[Worker]:
     found, cursor = [], None
     while True:
         args = ["orchestration", "worker-list", "--run", run, "--limit", "100"]
-        result = call(environ, *args, *(["--cursor", cursor] if cursor else []))
+        result = call(environ, *args, *(["--cursor", cursor] if cursor else []), pull=True)  # a read only
         found += read_workers(result)
         cursor = _get(result, "page.nextCursor", str, "worker-list", optional=True)
         if not cursor:

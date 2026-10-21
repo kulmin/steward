@@ -89,7 +89,7 @@ class Lab:
     def configure(self, setup="", author=("touch-it-move-it",), backend="auto", agent="claude", extra=""):
         """Rewrite project.toml from `steward init`'s skeleton with one repo, `app`."""
         repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n\n'
-        text = re.sub(r"(?m)^\[dispatch\]$", repo + "[dispatch]", self.skeleton, count=1)
+        text = re.sub(r"(?m)^\[dispatch\]$", lambda _: repo + "[dispatch]", self.skeleton, count=1)
         text = re.sub(r"(?m)^author = \[\]$", f"author = {json.dumps(list(author))}", text, count=1)
         text = text.replace('backend = "auto"', f'backend = "{backend}"').replace(
             'agent = "claude"', f'agent = "{agent}"'

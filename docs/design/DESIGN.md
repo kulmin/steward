@@ -375,9 +375,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   branch. Both backends check out with `git worktree add` under `<root>/local/worktrees/<lane>` (#61). Then
   the agent starts there. Steward runs no `setup`: the preamble tells the lane to run the repo's `setup`
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
-  (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). A
-  setup that fails is the lane's `lane done --outcome failed`, and a gate whose setup changed a tracked file
-  or moved `HEAD` reports it so (`steward-gate` step 1), since its tree would no longer be `<sha>`. Under Orca
+  (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
+  preamble quotes it exactly, between fences longer than any run of backticks it holds. A Claude lane runs
+  it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
+  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects,
+  refs, reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
+  preamble names to that lane: there a setup that writes the repo's shared `config` (`git submodule update
+  --init`, whose submodules `lane retire` refuses anyway) or under HOME (a package manager's store or
+  cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it
+  ignores, as steward's own setup's `.venv` is. A setup that fails is the lane's `lane done --outcome
+  failed`, and a gate whose setup changed a tracked file or moved `HEAD` reports it so (`steward-gate` step 1), since its tree would no longer be `<sha>`. Under Orca
   the agent is dispatched into the worktree afterwards (`worker-start --worktree path:<p>`), so Orca never
   starts an agent on an unchecked tree; there is no `worktree create`, whose worktree Orca places in its own
   workspace directory, outside the root. The order under Orca: the fetch and every checkout refusal first (so
@@ -510,7 +517,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
   Codex's writable roots are the worktree, `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`,
-  `.git/refs` and `.git/logs` (what a commit and a push write), and the worktree's own git directory
+  `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
+  the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
@@ -535,9 +543,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   only as the index's paths and directory listings, never parsing a byte a lane wrote into a git option,
   config or environment variable, so `lane retire` and `lane start --resume` refuse a tree that holds any; and
   fsmonitor and hooks are off. No git steward runs waits on anything for long, a file a lane made neither (a
-  FIFO that a lane-written `include.path`, its index or a `.gitattributes` names, which git blocks on
-  reading): each runs in a session of its own and refuses in one line once 60 s pass, as do the two that
-  resolve a project from a checkout outside every project (#141).
+  FIFO that a lane-written `include.path`, its index, a `.gitattributes` or a tree's registration names,
+  which git blocks on reading): each runs in a session of its own and refuses in one line once its bound
+  passes, 60 s (`GIT_WAIT`), save the checkout of a lane's tree, which writes all of it and so gets an hour
+  (`CHECKOUT_WAIT`), apart from the `worktree add --no-checkout` that reads every registration. The two
+  gits that resolve a project from a checkout outside every project refuse once 60 s pass too; they start
+  no child, so they need no session of their own (#141). A bound that fires leaves nothing half-done on
+  record: a removal git did not finish, steward finishes, as one git refused, so a retire still retires or
+  records `lane.stopped`, and a refused start still records `lane.refused`; a checkout cut off leaves no
+  registration holding the branch, since the start deletes the one it made.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
@@ -778,8 +792,8 @@ and never repeats an unchanged state:
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
   reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
   again there, so a heartbeat that lands meanwhile counts as the sign of life it is; a lane whose lock another
-  holds (a start's setup, a retire waiting for Orca's removal) it leaves to a later tick, never waiting for
-  it. `DEAD`, `UNPUSHED` and
+  holds (a start making its checkout, a retire waiting for Orca's removal) it leaves to a later tick, never
+  waiting for it. `DEAD`, `UNPUSHED` and
   the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
@@ -1043,8 +1057,10 @@ change is ON HOLD):
 - **Multi-repo projects.** Each repo has a `repos` entry in `project.toml`. The GitHub watcher polls every
   `watch=true` repo in one GraphQL batch, and PR keys are `(repo, number)`. Receipts may span repos: an
   auth fix ships in a platform release through the submodule bump. Each repo's `setup` command (for
-  example `git submodule update --init && pnpm install`) is the lane's first step, on lane start and on
-  resume.
+  example `pnpm install --store-dir .pnpm-store`, the store a path the repo ignores) is the lane's first
+  step, on lane start and on resume. A lane initialises no submodule: `lane retire` refuses a tree that
+  holds one, and a Codex lane cannot write the shared `config` that `git submodule update --init` writes
+  (§2).
 - **Customer data stays machine-local.** The legacy production dump's MANIFEST says the data must never
   leave the machine, so it goes under `local/`, which is never synced (decision 13).
 - **Migration plan for FreightClaims, for when the owner says go:**

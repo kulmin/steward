@@ -378,7 +378,15 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     git_dirs=dispatch.git_dirs(gitdir),
                 )
             preamble = dispatch.preamble(
-                project, lane, args.kind, repo, worktree, target, issue=args.issue, pr=args.pr
+                project,
+                lane,
+                args.kind,
+                repo,
+                worktree,
+                target,
+                issue=args.issue,
+                pr=args.pr,
+                sandboxed=chosen == "plain" and agent == "codex",
             )
             parts = (preamble, dispatch.contract(args.kind), spec, *(text for _, text in rules))
             brief = blobs.put(root, dispatch.compose(*parts).encode())

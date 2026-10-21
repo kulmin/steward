@@ -643,6 +643,36 @@ def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
         assert git("rev-parse", "changed", cwd=source) == work
 
 
+@pytest.mark.parametrize("ref_format", ["files", "reftable"])
+def test_a_commit_and_push_in_a_lane_worktree_write_only_what_its_sandbox_grants(
+    tmp_path, monkeypatch, ref_format
+):
+    # A Codex lane's sandbox writes only `git_dirs`, so everything git changes in the repo's git directory
+    # for a commit and a push from the lane's worktree lies under one of them, whatever the ref format.
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    source = tmp_path / "source"
+    init = ["git", "init", "--quiet", f"--ref-format={ref_format}", source]
+    if subprocess.run(init, capture_output=True).returncode:
+        pytest.skip(f"this git has no {ref_format} ref format")
+    git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=source)
+    git("init", "--quiet", "--bare", str(tmp_path / "origin.git"), cwd=tmp_path)
+    git("remote", "add", "origin", str(tmp_path / "origin.git"), cwd=source)
+    git("worktree", "add", "--quiet", "-b", "lane", str(tmp_path / "lane"), cwd=source)
+    tree = tmp_path / "lane"
+    granted = dispatch.git_dirs(Path(git("rev-parse", "--absolute-git-dir", cwd=tree)))
+    common = source / ".git"
+    before = {path: path.read_bytes() for path in common.rglob("*") if path.is_file()}
+
+    git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=tree)
+    git("push", "--quiet", "origin", "lane", cwd=tree)
+    after = {path: path.read_bytes() for path in common.rglob("*") if path.is_file()}
+
+    written = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    assert git("rev-parse", "refs/remotes/origin/lane", cwd=source) == git("rev-parse", "HEAD", cwd=tree)
+    assert [path for path in written if not any(path.is_relative_to(each) for each in granted)] == []
+
+
 def tmux_gone(lab, monkeypatch):
     """tmux cannot run, so a plain start is refused after lane.started."""
     tmux = lab.bin / "tmux-gone"

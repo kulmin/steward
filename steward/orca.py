@@ -620,19 +620,22 @@ def check(
 ) -> tuple[str | None, list[Message]]:
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
     acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
-    batch is waited on for up to that many seconds, after which there is no batch, or until `until`, asked
-    every `every` seconds, holds: then it raises Ended, as Orca did not answer. With `run`, the mailbox is
-    that Run's, which Orca refuses (`consumer_fenced`) before it acknowledges or reads anything unless the
-    caller's terminal is that Run's coordinator (orca-ide 1.4.223)."""
+    batch is waited on for up to that many seconds, or until `until`, asked every `every` seconds, holds:
+    then, as when the wait runs out, there is no batch. With `run`, the mailbox is that Run's, which Orca
+    refuses (`consumer_fenced`) before it acknowledges or reads anything unless the caller's terminal is that
+    Run's coordinator (orca-ide 1.4.223)."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += ["--run", run] if run else []
     args += [
         *(["--ack", ack] if ack else []),
         *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
     ]
-    result = call(
-        environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every, own=run is None, pull=True
-    )
+    try:
+        result = call(
+            environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every, own=run is None, pull=True
+        )
+    except Ended:
+        return None, []
     return read_delivery(result), read_messages(result)
 
 

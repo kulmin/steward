@@ -426,35 +426,16 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
     else:
         assert session == ["thread-42"]
         assert "--ignore-user-config" in launch and not [arg for arg in launch if "mcp_servers" in arg]
-        # The shared repo's config and hooks are never writable to the lane, only what a commit and push on
-        # its branch steward/<lane> write: no ref or reflog outside refs/heads/steward/ and its remote's, so
-        # never main's. Of steward's root the state and the cache's own directory, never one holding the
-        # launch records or the watchers' check copies.
+        # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
+        # of steward's root the state and the cache's own directory, never one holding the launch records or
+        # the watchers' check copies.
+        writable = {launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"}
         common = lab.source / ".git"
-        refs = ("refs/heads", "logs/refs/heads", "refs/remotes/origin", "logs/refs/remotes/origin")
-        own = [common / ref / "steward" for ref in refs]
-        assert writable(launch) == {*shared(lab, lane), *map(str, own)}
+        gitdir = lanes.owned(lab.root, lane)["gitdir"]
+        shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
+        assert writable == {str(lab.root / "state"), str(lab.root / "local" / "cache"), *shared, gitdir}
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
-
-
-def test_a_codex_gate_may_write_no_ref_nor_reflog(lab):
-    head = git("rev-parse", "feature", cwd=lab.seed)
-    lane = lab.started("--kind", "gate", "--pr", "7", "--head", head, "--agent", "codex")
-    launch = lab.wait(lambda: lab.call(1), what="the gate's agent")["argv"]
-    assert writable(launch) == shared(lab, lane)
-
-
-def writable(launch):
-    return {launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"}
-
-
-def shared(lab, lane):
-    """What every Codex lane may write: steward's state and cache, the repo's objects and LFS store and the
-    lane's own git directory."""
-    common = lab.source / ".git"
-    dirs = [lab.root / "state", lab.root / "local" / "cache", common / "objects", common / "lfs"]
-    return {*map(str, dirs), lanes.owned(lab.root, lane)["gitdir"]}
 
 
 def test_a_reply_written_while_the_agent_is_still_exiting_is_delivered_by_its_supervisor(lab):

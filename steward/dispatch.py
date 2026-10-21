@@ -505,13 +505,10 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
     does. Where it folds case and normalization, a loose file or directory of another case (a
     refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to every git that reads or writes
     it, while git's packed lookup and its listings go by the bytes. Asked of the filesystem itself, so a store
-    that folds nothing never refuses. The refusal's remedy is words, never a command: a link a lane plants on
-    a path under the common directory, before the refusal or after it, would redirect a printed deletion, and
-    git's pack-refs follows one too. They say to check that no directory under refs/ or logs/ is a link, to
-    pack every ref, then to delete what is left at each twin: a reflog, a symbolic ref or a directory, which
-    no pack holds. They name a twin by the path the start reads, which opens the twin there, where that path
-    is steward's own text; a twin that only a name steward did not write opens, a name a refusal may
-    withhold, they describe."""
+    that folds nothing never refuses. The refusal says what it found and leaves it to a person, with no
+    remedy: every git command that repairs a twin follows a link a lane can plant (DESIGN §2, known limits).
+    It names the path the start reads, which opens the twin there, only where that path is steward's own
+    text."""
     common = common_dir(source)
     opened = {}  # each path, as its parts, that opens another's file or directory: what it reads, and that
     for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
@@ -527,26 +524,19 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
             at /= part
     if not opened:
         return
-    said, removed, named = [], set(), False
-    for path, (read, twin) in opened.items():
+    said, read = [], []
+    for path, (at, twin) in opened.items():
         said += [*path, " opens ", Written(twin.relative_to(common)), ", "]
         own = "".join(itertools.takewhile(lambda part: not isinstance(part, Written), path))
-        if len(str(read.relative_to(common))) <= len(own):
-            removed.add(read)
-        else:
-            named = True
-    left = [", ".join(map(quoted, sorted(removed)))] if removed else []
-    if named:
-        left.append(
-            f"in {quoted(common)}, each twin the pack leaves: the path under refs/ or logs/ that differs "
-            "only in case or normalization from the start of a ref's path the start reads, or of its reflog's"
-        )
+        if len(str(at.relative_to(common))) <= len(own):
+            read.append(str(at))
+    where = [", read at ", ", ".join(sorted(read))] if read else []
     raise Refusal(
         *said,
-        "another ref's, on this filesystem, which folds case; check that no directory under ",
-        f"{quoted(common / 'refs')} or {quoted(common / 'logs')} is a link, then pack every ref of ",
-        f"{quoted(source)} by its bytes (git pack-refs --all) and delete what is left that no pack holds: ",
-        ", and ".join(left),
+        "each another ref's or reflog's, which differs only in case or normalization from the one steward "
+        "needs, on this filesystem, which folds case",
+        *where,
+        "; steward starts no lane until a person resolves it (DESIGN §2, known limits: case twins)",
     )
 
 

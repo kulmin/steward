@@ -622,7 +622,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
     # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
     # Checked last, after the checks of its names below, which find a twin whatever the filesystem.
-    # Each as its parts, so the remedy names a twin by the path the start reads where that is steward's own.
+    # Each as its parts, so the refusal names the path the start reads only where that is steward's own.
     if args.kind == "gate":
         refs = {(f"refs/remotes/origin/pr/{args.pr}",)}
     else:

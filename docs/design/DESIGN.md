@@ -513,12 +513,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
   or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
   untrusted parts withheld. A remedy is a command that runs as printed, or words: none holds a part that may
-  be withheld. A case twin's remedy prints no command, since a link a lane plants on a twin's path in the
-  common directory, before the refusal or after it, would redirect a printed deletion outside the repository,
-  and git's `pack-refs` follows such a link too (#176 tracks the same class in retire's removal of a tree).
-  Its words say to check that no directory under the common directory's `refs/` or `logs/` is a link, to pack
-  every ref, then to delete the twin by the path the start reads, which opens it there, where that path is
-  steward's own text, or, where only a name steward did not write opens it, as the words describe it. The
+  be withheld. A case twin's refusal has no remedy at all (known limits, below): it names the ref steward
+  needs, the twin it opens, and the path the start reads only where that path is steward's own text, and
+  says that steward starts no lane until a person resolves it. The
   backend sets `launched` on the launch record, under the lane's lock, just before
   anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and clears it
   only on its own refusal that confirms nothing started. While it is set, a refused start keeps the worktree
@@ -749,6 +746,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     cherry-pick, with or without conflicts, leaves `CHERRY_PICK_HEAD`, and `branch -m` fails. #167 tracks
     making these work. A reftable-format repo has no such limit, because every ref write stays under
     `reftable`.
+  - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
+    ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
+    and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes
+    the one through the other, while its packed lookup and its listings go by the bytes. A start refuses before it
+    makes anything when a ref it reads or writes, or its reflog, opens another's (`dispatch.unfolded`), and
+    steward starts no lane in that repository until a person resolves the twin. Steward gives no automatic
+    fix, neither a command nor words to follow: every git command that repairs a twin (`pack-refs`, a ref
+    deletion) or removes what no pack holds (a reflog, a symbolic ref, a directory) follows links, and a lane
+    can plant one at `refs/`, `logs/`, `packed-refs` or any directory under them, before the refusal or
+    after it, so a repair would change another repository or a file outside this one (#176 tracks the same
+    class in retire's removal of a tree).
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.
@@ -1309,8 +1317,10 @@ its CLI is installed on this host today. The current Secret Service provider is 
   (the one §2's role rule names) and time. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
-- **No remedy holds a name steward did not write**, in any case (§2), so withholding one never breaks a
-  remedy, and no secret-shaped name reaches a remedy the scrub cannot withhold.
+- **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
+  (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
+  withhold. `doctor`'s remedy for the root repository's remote (`git config --remove-section`) still names
+  the remote as it reads it; #169 brings doctor's details under the rule.
 
 ### 6.6 `steward handoff` and `steward resume`
 

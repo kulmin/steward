@@ -1346,46 +1346,25 @@ def folding(tmp_path):
         pytest.skip("needs a --basetemp on a filesystem that folds case")
 
 
-def followed(source, refusal, named, twins=(), outside=()):
-    """Follows the case-twin remedy in `refusal` as its words say: refused if a directory under the common
-    directory's refs/ or logs/ is a link, else every ref packed, then `named`, the paths the words name, and
-    `twins`, those they only describe, deleted where they are left, a directory with all it holds. The
-    remedy holds none of `outside`, names steward did not write, in any case."""
-    common, quoted = source / ".git", dispatch.quoted
-    remedy = refusal.partition("which folds case; ")[2]
-    assert [name for name in outside if dispatch.folded(name) in dispatch.folded(remedy)] == []
-    told = [", ".join(map(quoted, named))] if named else []
-    told += [f"in {quoted(common)}, each twin the pack leaves:"] if twins else []
-    under = f"{quoted(common / 'refs')} or {quoted(common / 'logs')}"
-    assert remedy.startswith(
-        f"check that no directory under {under} is a link, then pack every ref of {quoted(source)} by its "
-        f"bytes (git pack-refs --all) and delete what is left that no pack holds: {', and '.join(told)}"
-    )
-    for top in ("refs", "logs"):
-        for at, directories, _ in os.walk(common / top):
-            links = [each for each in directories if os.path.islink(os.path.join(at, each))]
-            assert links == [], f"{os.path.join(at, links[0])} is a link"
-    git("pack-refs", "--all", cwd=source)
-    for path in (*named, *twins):
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        elif os.path.lexists(path):
-            path.unlink()
+def left_to_a_person(refusal, read):
+    """Asserts that a case twin's `refusal`, after what it found, names only `read`, the paths the start reads
+    that open a twin, and leaves the twin to a person, with no remedy."""
+    where = f", read at {', '.join(map(str, read))}" if read else ""
+    unresolved = "; steward starts no lane until a person resolves it (DESIGN §2, known limits: case twins)"
+    assert refusal.rstrip("\n").partition("which folds case")[2] == where + unresolved
 
 
 @pytest.mark.parametrize(
-    ("start", "twin", "meant", "opened", "outside"),
+    ("start", "twin", "meant", "opened"),
     [
         # The default steward/<lane> beside a kept, loose branch in Steward/: written into Steward/, it is
         # unborn once the refs are packed, as a packed ref keeps the name it was listed by. Its reflog stays
-        # where it is, so the lane's would be written into Steward/'s too. The remedy names Steward/ by
-        # steward/, which opens it, and never the kept branch's name, shell syntax.
+        # where it is, so the lane's would be written into Steward/'s too.
         pytest.param(
             ["investigate"],
-            "Steward/$(touch${IFS}PWNED)",
+            "Steward/kept",
             "refs/heads/steward",
             "refs/heads/Steward",
-            ["Steward/$(touch${IFS}PWNED)"],
             id="lane-branch-directory",
         ),
         pytest.param(
@@ -1393,22 +1372,17 @@ def followed(source, refusal, named, twins=(), outside=()):
             "Steward/fix(1)",
             "refs/heads/steward/fix",
             "refs/heads/Steward",
-            ["steward/fix", "Steward/fix(1)"],
             id="branch",
         ),
         # Packed, a branch Steward keeps its reflog file, which no lane's reflog directory can be made beside.
         pytest.param(
-            ["investigate"], "packed", "logs/refs/heads/steward", "logs/refs/heads/Steward", [], id="reflog"
+            ["investigate"], "packed", "logs/refs/heads/steward", "logs/refs/heads/Steward", id="reflog"
         ),
-        # A symbolic ref, which no pack moves, as a file and as the symlink core.preferSymlinkRefs makes.
-        pytest.param(
-            ["investigate"], "symbolic", "refs/heads/steward", "refs/heads/Steward", [], id="symbolic"
-        ),
-        pytest.param(
-            ["investigate"], "symlink", "refs/heads/steward", "refs/heads/Steward", [], id="symlink"
-        ),
+        # A symbolic ref, as a file and as the symlink core.preferSymlinkRefs makes.
+        pytest.param(["investigate"], "symbolic", "refs/heads/steward", "refs/heads/Steward", id="symbolic"),
+        pytest.param(["investigate"], "symlink", "refs/heads/steward", "refs/heads/Steward", id="symlink"),
         # An empty directory, which a crash leaves.
-        pytest.param(["investigate"], "empty", "refs/heads/steward", "refs/heads/Steward", [], id="empty"),
+        pytest.param(["investigate"], "empty", "refs/heads/steward", "refs/heads/Steward", id="empty"),
         # origin/steward/<lane>, which the lane's push writes under the upstream the start sets, beside an
         # owner's fetched, loose origin/Steward/wip.
         pytest.param(
@@ -1416,7 +1390,6 @@ def followed(source, refusal, named, twins=(), outside=()):
             "upstream",
             "refs/remotes/origin/steward",
             "refs/remotes/origin/Steward",
-            ["Steward/wip"],
             id="upstream",
         ),
         pytest.param(
@@ -1424,30 +1397,25 @@ def followed(source, refusal, named, twins=(), outside=()):
             "upstream",
             "refs/remotes/origin/steward/fix",
             "refs/remotes/origin/Steward",
-            ["steward/fix", "Steward/wip"],
             id="upstream-branch",
         ),
         # origin, case-sensitive as GitHub is, holds feature (PR #7's head) and Feature, which an owner's
         # fetch wrote loose beside the packed origin/feature: read through Feature's file, the fix round would
-        # check out Feature's commit. Origin's names, which the remedy never holds: its words describe what to
-        # delete.
+        # check out Feature's commit. The path the start reads holds origin's name, so the refusal names none.
         pytest.param(
             ["author", "--pr", "7"],
             "remote",
             "refs/remotes/origin/feature",
             "refs/remotes/origin/Feature",
-            ["feature"],
             id="remote-twin",
         ),
     ],
 )
 def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
-    lab, folding, start, twin, meant, opened, outside
+    lab, folding, start, twin, meant, opened
 ):
-    # Refused before it makes anything, naming the files and a remedy that holds no name steward did not
-    # write, nor the twin's own; once the owner followed its words, every ref but a symbolic one keeps its
-    # tip, and the same start starts on the ref it meant, and the lane's push lands on its upstream, both
-    # still found after the next pack.
+    # Refused before it makes anything, naming the files, and the path the start reads where it is steward's
+    # own text, and leaving the twin to a person.
     common = lab.source / ".git"
     if twin == "remote":
         sensitive = lab.tmp / "sensitive"
@@ -1475,57 +1443,35 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
         git("branch", "Steward" if twin == "packed" else twin, "main", cwd=lab.source)
         if twin == "packed":
             git("pack-refs", "--all", cwd=lab.source)
-    tip = git("rev-parse", "refs/heads/feature" if "--pr" in start else "main", cwd=lab.origin)
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", *start)
     left = [opened] if twin in ("packed", "empty") else [f"logs/{opened}", opened]  # and its reflog's twin
     assert result.returncode == 1 and f"{meant} opens {opened}," in result.stderr
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
-    assert opened not in result.stderr.partition("which folds case; ")[2]
-    if twin == "remote":  # origin's name, which the words only describe
-        followed(lab.source, result.stderr, [], [common / each for each in left], outside)
-    else:  # by the path the start reads, which opens the twin
-        named = [common / each.replace(opened, meant[: len(opened)]) for each in left]
-        followed(lab.source, result.stderr, named, (), outside)
-    symbolic = twin in ("symbolic", "symlink")
-    kept = [line for line in refs[0].splitlines() if not (symbolic and line.endswith("\trefs/heads/Steward"))]
-    assert git("for-each-ref", cwd=lab.source).splitlines() == kept
-    worktree = worktree_of(lab, lab.started("--kind", *start))
-    git("commit", "--quiet", "--allow-empty", "-m", "the lane's own", cwd=worktree)
-    git("push", "--quiet", cwd=worktree)
-    git("pack-refs", "--all", cwd=lab.source)
-    assert git("rev-parse", "HEAD^", cwd=worktree) == tip
-    assert git("rev-parse", "@{upstream}", cwd=worktree) == git("rev-parse", "HEAD", cwd=worktree)
+    read = [] if twin == "remote" else [common / each.replace(opened, meant[: len(opened)]) for each in left]
+    left_to_a_person(result.stderr, read)
 
 
-def test_a_withheld_twin_leaves_a_remedy_that_can_be_followed(lab, folding):
+def test_a_withheld_twin_is_refused_without_its_name(lab, folding):
     # steward/<akia…> beside a kept Steward/, which steward's own steward/ opens, and origin's fetched
     # steward/<AKIA…>/x, a secret-shaped twin only the branch's own name opens. The twins are withheld, and
-    # the remedy holds none of their names, in any case: its words name Steward/'s by steward/, and describe
-    # the other. Once the owner followed them, the same start starts.
+    # the refusal holds none of their names, in any case: it names Steward/'s by steward/, not the other.
     git("branch", "Steward/kept", "main", cwd=lab.source)
     git("branch", f"steward/{AWS}/x", "main", cwd=lab.origin)
     git("pack-refs", "--all", cwd=lab.origin)
     git("fetch", "--quiet", "origin", cwd=lab.source)
-    start = ("--kind", "author", "--branch", f"steward/{AWS.lower()}")
-    result = lab.start(*start)
+    result = lab.start("--kind", "author", "--branch", f"steward/{AWS.lower()}")
     withheld = WITHHELD.replace("GitHub token", "AWS access key id")
     assert result.returncode == 1 and result.stderr.startswith(f"steward lane start: {withheld}")
     assert dispatch.folded(AWS) not in dispatch.folded(result.stderr)
     common = lab.source / ".git"
-    named = [common / "logs/refs/heads/steward", common / "refs/heads/steward"]
-    twins = [common / f"logs/refs/remotes/origin/steward/{AWS}"]
-    followed(lab.source, result.stderr, named, twins, [AWS, "Steward/kept"])
-    assert git("branch", "--show-current", cwd=worktree_of(lab, lab.started(*start))) == start[-1]
-    assert git("rev-parse", "Steward/kept", cwd=lab.source) == git("rev-parse", "main", cwd=lab.source)
+    left_to_a_person(result.stderr, [common / "logs/refs/heads/steward", common / "refs/heads/steward"])
 
 
-def test_a_repository_path_of_any_bytes_is_walked_by_them_and_its_remedy_followed(
-    tmp_path, folding, monkeypatch
-):
-    # Under a path with bytes that are not UTF-8, the remedy names that path as its bytes, and following it
-    # clears the walk.
+def test_a_repository_path_of_any_bytes_is_walked_by_them(tmp_path, folding, monkeypatch):
+    # Under a path with bytes that are not UTF-8, the walk finds the twin, and the refusal names that path as
+    # its bytes.
     for each, value in GIT_ENV.items():
         monkeypatch.setenv(each, value)
     source = tmp_path / os.fsdecode(b"\xff") / "app"
@@ -1534,36 +1480,8 @@ def test_a_repository_path_of_any_bytes_is_walked_by_them_and_its_remedy_followe
     git("branch", "Steward/wip", cwd=source)
     with pytest.raises(dispatch.Refused, match="refs/heads/steward opens refs/heads/Steward,") as refused:
         dispatch.unfolded(source, [("refs/heads/steward",)])
-    named = [source / ".git/logs/refs/heads/steward", source / ".git/refs/heads/steward"]
-    followed(source, str(refused.value), named, (), ["Steward/wip"])
-    dispatch.unfolded(source, [("refs/heads/steward",)])
-    assert git("rev-parse", "Steward/wip", cwd=source) == git("rev-parse", "HEAD", cwd=source)
-
-
-def test_a_link_planted_on_a_twins_path_leaves_everything_outside_the_repository_as_it_is(
-    tmp_path, folding, monkeypatch
-):
-    # A lane made origin/ a link to a directory outside the repository that holds a loose ref PR/keep, which
-    # refs/remotes/origin/pr/7 opens. Following the remedy stops at its check: no pack takes PR/keep and no
-    # deletion reaches it.
-    for each, value in GIT_ENV.items():
-        monkeypatch.setenv(each, value)
-    source = tmp_path / "app"
-    git("init", "--quiet", str(source), cwd=tmp_path)
-    git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
-    outside = tmp_path / "outside"
-    (outside / "PR").mkdir(parents=True)
-    (outside / "PR/keep").write_text(git("rev-parse", "HEAD", cwd=source) + "\n")
-    (source / ".git/refs/remotes").mkdir()
-    (source / ".git/refs/remotes/origin").symlink_to(outside)
-    with pytest.raises(
-        dispatch.Refused, match="refs/remotes/origin/pr/7 opens refs/remotes/origin/PR,"
-    ) as refused:
-        dispatch.unfolded(source, [("refs/remotes/origin/pr/7",)])
-    named = [source / ".git/refs/remotes/origin/pr"]
-    with pytest.raises(AssertionError, match="origin is a link"):
-        followed(source, str(refused.value), named)
-    assert (outside / "PR/keep").read_text() == git("rev-parse", "HEAD", cwd=source) + "\n"
+    read = [source / ".git/logs/refs/heads/steward", source / ".git/refs/heads/steward"]
+    left_to_a_person(str(refused.value), read)
 
 
 FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows

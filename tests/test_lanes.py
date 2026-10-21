@@ -1436,6 +1436,9 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     worktree = worktree_of(lab, lane)
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
+    # Pushed is what origin holds, asked of it (#122): a branch there never fetched here refuses nothing.
+    elsewhere = git("commit-tree", "-m", "elsewhere", "HEAD^{tree}", cwd=lab.origin)
+    git("update-ref", "refs/heads/elsewhere", elsewhere, cwd=lab.origin)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
         "rev-parse", "steward/fix-it", cwd=lab.origin
@@ -1504,6 +1507,267 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
         subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
+
+
+SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
+
+
+@pytest.mark.parametrize(
+    ("work", "refused"),
+    [
+        (
+            "echo staged > staged && git add staged && git replace HEAD^{tree} $(git write-tree)",
+            "(uncommitted changes)",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && git update-ref refs/remotes/origin/forged HEAD",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            f"git commit --quiet --allow-empty -m mine && git config remote.origin.url {SHARED}",
+            "is no https or ssh URL of GitHub's)",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && "
+            "git config remote.origin.url 'https://127.0.0.1:1?@github.com/kulmin/app'",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && git config remote.origin.url "
+            "\"$(printf 'https://steward:hunter2@example.invalid/\\n\\033[31mkulmin/app')\"",
+            "is no https or ssh URL of GitHub's)",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && "
+            f'git config url.{SHARED}.insteadOf "$(git config remote.origin.url)"',
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            'git commit --quiet --allow-empty -m mine && mkdir -p "$(git rev-parse --git-common-dir)/info" '
+            '&& echo "$(git rev-parse origin/main) $(git rev-parse HEAD)" '
+            '> "$(git rev-parse --git-common-dir)/info/grafts"',
+            "(1 commits not pushed, at HEAD ",
+        ),
+        (
+            "printf 'tree %s\\nparent %s\\nauthor a <a@a> 0 +0000\\ncommitter a <a@a> 0 +0000\\n\\nlost\\n' "
+            f'"$(git rev-parse HEAD^{{tree}})" {"1" * 40} > lost && '
+            'git update-ref HEAD "$(git hash-object -t commit -w lost)" && rm lost',
+            "rev-list --count --ignore-missing ",
+        ),
+        (
+            "git commit --quiet --allow-empty -m mine && git config core.repositoryformatversion 1 && "
+            "git config extensions.partialClone lazy && git config remote.lazy.promisor true && git config "
+            f"protocol.ext.allow always && git config remote.lazy.url 'ext::sh -c touch% '{SHARED}/ran",
+            "(1 commits not pushed, at HEAD ",
+        ),
+    ],
+    ids=[
+        "a staged change a replace ref hides",
+        "a commit only a forged remote-tracking ref holds",
+        "a commit only a remote it points origin at holds",
+        "a commit only another host a GitHub-shaped URL reaches holds",
+        "a commit only a URL with a password and control bytes names",
+        "a commit only a remote it rewrites origin's URL to holds",
+        "a commit a graft makes origin's main hold",
+        "a commit whose parent is missing",
+        "a commit beside a promisor whose fetch runs a command",
+    ],
+)
+def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, refused):
+    # A lane may write any ref or config of the shared repository: a replace ref, which shows its HEAD's tree
+    # as its index; a remote-tracking ref, which no remote need hold; origin's URL, or a rewrite of it, at the
+    # shared repository itself, whose branches hold the lane's own; or a graft, which makes origin's tip the
+    # child of the lane's HEAD. A retire reads none of them, so it refuses as it would without them, and
+    # keeps the tree (#122). It asks GitHub's own URL, by origin's transport, so another host behind a URL of
+    # GitHub's shape is never asked; and it says so in one line, with nothing of that URL nor git's advice.
+    # Origin holds a commit never fetched here, as GitHub's refs/pull/* do, which no promisor the lane
+    # configured is asked for, so no command it names runs.
+    lab = either_lab
+    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    unfetched = git("commit-tree", "-m", "a PR's merge", "HEAD^{tree}", cwd=lab.origin)
+    git("update-ref", "refs/pull/8/merge", unfetched, cwd=lab.origin)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert not (lab.source / ".git" / "ran").exists()
+    assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+    assert kept.stderr.count("\n") == 1, kept.stderr
+    assert not any(leak in kept.stderr for leak in ("hunter2", "\x1b", "hint:")), kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+@pytest.mark.parametrize(
+    "pr", [9, 7], ids=["a fork PR, which no branch of origin's holds", "a branch deleted"]
+)
+def test_retire_counts_a_gates_head_pushed_while_origin_holds_it_only_as_the_prs(lab, pr):
+    # Origin holds a PR's head at refs/pull/<n>/head, whatever holds it as a branch: a fork's PR has none
+    # there, and a merged PR's branch may be deleted while its gate runs. A gate that committed nothing has
+    # nothing to lose, so its retire removes the tree.
+    head = git("commit-tree", "-m", "fork work", "HEAD^{tree}", cwd=lab.origin)
+    if pr == 9:
+        git("update-ref", "refs/pull/9/head", head, cwd=lab.origin)
+    else:
+        head = git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "gate", "--pr", str(pr), "--head", head)
+    lab.wait_kind(lane, "lane.done")
+    if pr == 7:
+        git("update-ref", "-d", "refs/heads/feature", cwd=lab.origin)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert not os.path.exists(worktree_of(lab, lane))
+
+
+def test_retire_checks_a_lane_against_the_repo_it_started_on_whatever_project_toml_says_now(lab):
+    # The owner may drop or rename a repo in project.toml while a lane of it runs; its retire still asks the
+    # repo the lane started on what it holds, and removes a tree with nothing to lose.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    (lab.root / "project.toml").write_text(lab.skeleton)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+@pytest.mark.parametrize("toml", ["skeleton", "[unclosed\n"], ids=["without the repo", "that does not parse"])
+def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_repo(lab, toml):
+    # An older steward's record names no slug, so its retire asks project.toml for the lane's repo. With no
+    # answer there, it refuses in one line, and stops the lane, as every refusal after its agent's stop does.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    path = lanes.record_path(lab.root, lane)
+    record = json.loads(path.read_text())
+    del record["slug"]
+    path.write_text(json.dumps(record))
+    (lab.root / "project.toml").write_text(lab.skeleton if toml == "skeleton" else toml)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and "'s record names no GitHub repo" in kept.stderr, kept.stderr
+    assert kept.stderr.count("\n") == 1, kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+def test_retire_asks_by_the_transport_of_origins_first_url(lab):
+    # Origin with several URLs fetches from the first, here GitHub's HTTPS; an SSH one after it, which this
+    # host cannot reach, picks no transport, so a lane with nothing to lose retires.
+    git("config", "--global", f"url.{lab.tmp / 'no-ssh'}.insteadOf", "git@github.com:", cwd=lab.tmp)
+    lab.set_behaviour(
+        "git config --add remote.origin.url git@github.com:kulmin/app.git\n"
+        "steward lane done --outcome succeeded --body done"
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    lab.origin.rename(lab.origin.with_name("gone.git"))
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    asked = "(commits steward could not check (git ls-remote https://github.com/kulmin/app.git failed: "
+    assert kept.returncode == 1 and asked in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
+
+
+def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
+    # A Ctrl-C reaches steward alone, since its remote query runs in a session of its own; the query's git
+    # and the ssh it started end with it all the same, never left running.
+    started, ssh = tmp_path / "ssh-pid", tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\necho $$ > {started}.new && mv {started}.new {started}\nexec sleep 60\n")
+    ssh.chmod(0o755)
+    query = (
+        "import signal; from pathlib import Path; from steward import dispatch\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
+        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote=True)'
+    )
+    env = {**os.environ, "PYTHONPATH": str(CHECKOUT), "GIT_SSH_COMMAND": str(ssh)}
+    process = subprocess.Popen([sys.executable, "-c", query], env=env, stderr=subprocess.DEVNULL)
+    group = None
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        group = os.getpgid(int(started.read_text()))
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=30) != 0
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"the query's git or ssh still runs, in process group {group}")
+    finally:
+        process.kill()
+        process.wait()
+        if group is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
+
+
+def test_a_remote_query_that_times_out_never_waits_for_a_process_that_left_its_session(monkeypatch, tmp_path):
+    # A transport may `setsid` a child that keeps the query's stderr open (the owner's GIT_SSH_COMMAND, say).
+    # The query's session killed, it refuses on time, never waiting for that child to let go.
+    escaped = tmp_path / "escaped"
+    ssh = write_script(tmp_path / "ssh", f"setsid sleep 30 &\necho $! > {escaped}\nexec sleep 30")
+    monkeypatch.setattr(dispatch, "REMOTE_WAIT", 1)
+    env = {**os.environ, "GIT_SSH_COMMAND": str(ssh)}
+    began = time.monotonic()
+    try:
+        with pytest.raises(dispatch.Refusal, match="gave no answer in 1 s"):
+            dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote=True)
+        assert time.monotonic() - began < 10
+    finally:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            os.kill(int(escaped.read_text()), signal.SIGKILL)
+
+
+def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
+    # More tips than an argv holds, as a repo with tens of thousands of PRs has (a head and a merge each); a
+    # lane with nothing to lose retires all the same. They are blobs never fetched here, one pack's worth to
+    # make, which the count leaves out.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    blobs = "".join(f"blob\nmark :{n}\ndata {len(str(n))}\n{n}\n" for n in range(1, 60001))
+    marks = lab.tmp / "marks"
+    fast_import = ["git", "fast-import", "--quiet", f"--export-marks={marks}"]
+    subprocess.run(fast_import, cwd=lab.origin, input=blobs, text=True, check=True)
+    git("pack-refs", "--all", cwd=lab.origin)
+    packed = lab.origin / "packed-refs"
+    refs = [line for line in packed.read_text().splitlines() if not line.startswith("#")]
+    tips = [
+        f"{sha} refs/pull/{mark[1:]}/merge" for mark, sha in map(str.split, marks.read_text().splitlines())
+    ]
+    packed.write_text("\n".join([*refs, *tips]) + "\n")  # no header, so git sorts them
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_directory_is_gone(lab):
+    # Where the tree was, a file; its git directory gone too. Git cannot run there, and the retire says so in
+    # one line, never a traceback (#122); the refusal's step clears it.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    shutil.rmtree(worktree)
+    shutil.rmtree(gitdir)
+    worktree.write_text("a file\n")
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    refused = f"steward lane retire: stopped {lane}, not retired: "
+    assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
+    assert kept.stderr.count("\n") == 1 and worktree.is_file()
+    command = kept.stderr.partition("`")[2].partition("`")[0]
+    subprocess.run(["sh", "-ec", command], cwd=lab.root, check=True)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'
@@ -1742,7 +2006,7 @@ for path; do git -C t update-index --add --cacheinfo "160000,$(git -C r rev-pars
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
 tree = {"gitdir": Path("r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
-lanecmd._no_submodules("lane_X", tree)'"""
+lanecmd._no_submodules("lane_X", tree, "o/r")'"""
     if casefold:
         if not shutil.which("unshare"):
             pytest.skip("no unshare here, to mount a casefold tmpfs")
@@ -1778,7 +2042,9 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     status = time.monotonic() - start
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
-        lanecmd._no_submodules("lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree})
+        lanecmd._no_submodules(
+            "lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree}, "o/r"
+        )
     assert time.monotonic() - start < 5 * status + 1, status
 
 

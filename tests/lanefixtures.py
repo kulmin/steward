@@ -150,6 +150,10 @@ def build(root, tmp_path, fake_bin, monkeypatch):
     lab = Lab(root, tmp_path, fake_bin)
     seed = tmp_path / "seed"
     git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.origin), cwd=tmp_path)
+    # The clone's origin is GitHub's kulmin/app, as a retire requires; the test HOME's git config sends it
+    # here, by a prefix shorter than that URL, so a rewrite of the whole URL, as a lane may write, would win.
+    rewrite = f"url.{lab.origin.with_suffix('')}.insteadOf"
+    git("config", "--global", rewrite, "https://github.com/kulmin/app", cwd=tmp_path)
     git("clone", "--quiet", str(lab.origin), str(seed), cwd=tmp_path)
     (seed / "README").write_text("app\n")
     (seed / ".steward").mkdir()  # a repo may track this name; a lane's generated config never touches it
@@ -162,7 +166,7 @@ def build(root, tmp_path, fake_bin, monkeypatch):
     git("push", "--quiet", "origin", "feature", cwd=seed)
     git("update-ref", "refs/pull/7/head", git("rev-parse", "HEAD", cwd=seed), cwd=lab.origin)
     lab.seed = seed
-    git("clone", "--quiet", str(lab.origin), str(lab.source), cwd=tmp_path)
+    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(lab.source), cwd=tmp_path)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background

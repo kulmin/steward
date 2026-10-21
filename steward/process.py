@@ -4,6 +4,10 @@ A PID is reused once its process ends, so steward records the start time beside 
 every liveness check and every signal; a reused PID is treated as gone and never signalled. Before a signal it
 also checks the command line, so even a PID and start time that match are signalled only while they still run
 what steward started.
+
+Each child steward waits on that may block (a git on a repository, an Orca CLI call, an expectation's
+check) runs in a process group of its own (`group`), which ends with the call however steward leaves it: an
+exception, a signal (`leave`), a watcher's stop (`cancel`).
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 
 
 def start_time(pid: int) -> str | None:
@@ -92,3 +97,92 @@ def _group_exists(pgid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
+
+
+class Cancelled(BaseException):
+    """What a group did after `cancel` is no result, so nothing records it: a BaseException, as
+    KeyboardInterrupt is, so no handler of a failed call takes it for one."""
+
+
+@contextlib.contextmanager
+def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
+    """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
+    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), a leader the
+    block has not reaped, as its call never finished, is killed with its whole group and then reaped within
+    REAP_WAIT seconds, never by draining its pipes, which a process that left the group (a transport's
+    `setsid` child) may hold open as long as it lives. What is left of the group of a leader the block reaped
+    has closed the call's output, so it is a daemon the leader meant to leave (git's credential cache), never
+    signalled. After `cancel`, whatever the block raised or returned, it raises Cancelled."""
+    global _held
+    child, _held = None, []
+    try:
+        try:
+            child = subprocess.Popen(argv, start_new_session=True, **options)
+            _running.add(child)
+        finally:  # a signal that landed while the leader started acts now that `leave` can end it
+            held, _held = _held, None
+            if held:
+                leave(held[0], None)
+        if cancelled:
+            raise Cancelled
+        yield child
+    finally:
+        if child is not None:
+            _end(child)
+            for pipe in (child.stdin, child.stdout, child.stderr):
+                if pipe:
+                    pipe.close()
+            _running.discard(child)
+        if cancelled:  # a call `cancel` cut short may still time out or fail: no result either way
+            raise Cancelled
+
+
+def _end(child: subprocess.Popen) -> None:
+    """SIGKILL the group `child` leads unless it is reaped (Popen records each reap it makes), then reap it
+    within REAP_WAIT seconds: until then the leader, a zombie too, holds its group's number for it, so the
+    kill never reaches another group, and reaches every member however the leader ended."""
+    if child.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
+            os.killpg(child.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(REAP_WAIT)
+
+
+def leave(number: int, frame: object) -> None:
+    """`cli.main`'s handler for SIGINT, SIGTERM and SIGHUP: end every group in flight, then go on as without
+    it, a Ctrl-C's KeyboardInterrupt or the signal's default action. One that lands while `group` starts a
+    leader is held until the leader is in its hands."""
+    if _held is not None:
+        _held.append(number)
+        return
+    for child in list(_running):
+        _end(child)
+    if number == signal.SIGINT:
+        raise KeyboardInterrupt
+    signal.signal(number, signal.SIG_DFL)
+    os.kill(os.getpid(), number)
+
+
+def cancel() -> None:
+    """End every group in flight and make every block of `group` raise Cancelled, for a watcher that stops.
+    Safe in a signal handler, which is where a watcher calls it."""
+    global cancelled
+    cancelled = True
+    for child in list(_running):
+        _end(child)
+
+
+def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
+    """Install `handler` for each signal of `numbers` the caller does not ignore: one ignored (nohup's
+    SIGHUP, a background job's SIGINT) stays ignored."""
+    for number in numbers:
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, handler)
+
+
+_running: set[subprocess.Popen] = set()  # the groups in flight, which `leave` and `cancel` end
+_held: list[int] | None = None  # while `group` starts a leader, the signals `leave` holds until it can act
+cancelled = False

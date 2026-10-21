@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import cache, clock, dispatch, events, lanecmd, lanes, log, orca, plain, process
+from steward import cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
 from steward.dispatch import Refused
 from steward.lanes import Lane
 from steward.project import resolve
@@ -145,15 +145,15 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         )
         # A stop sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
         # write or a cache transaction, or be taken for a failed tick and swallowed. It also cancels the
-        # tick's Orca call, which may wait for minutes (the inbox's pull), so the tick ends at once.
+        # tick's process group, an Orca call that may wait for minutes (the inbox's pull) or a check, so the
+        # tick ends at once and records nothing of it.
         stops: list[int] = []
 
         def stop(signum: int, frame: object) -> None:
             stops.append(signum)
-            orca.cancel()
+            process.cancel()
 
-        for number in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(number, stop)
+        process.catch(stop, signal.SIGTERM, signal.SIGINT)
         try:
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not stops:
@@ -193,6 +193,8 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
             raise
         except cache.Busy as error:  # the next tick does all this one could not
             failures[f"skipped a tick: {error}"] = None
+            break
+        except process.Cancelled:  # the watcher stops
             break
         except ERRORS as error:
             failures[str(error)] = None

@@ -1339,11 +1339,11 @@ def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(
 
 @pytest.fixture
 def folding(tmp_path):
-    """Skips unless `tmp_path` folds case: run with a `--basetemp` there, such as a tmpfs mounted with
-    `-o casefold` in `unshare --map-root-user --mount`, with `chattr +F` on its root."""
+    """Skips unless `tmp_path` folds case: run the rows marked folding with a `--basetemp` there, as CI does
+    on a casefold ext4 (or a tmpfs mounted with `-o casefold`), with `chattr +F` on its root."""
     (tmp_path / "Abc").touch()
     if not (tmp_path / "abc").exists():
-        pytest.skip("needs a --basetemp on a filesystem that folds case")
+        pytest.skip("the basetemp does not fold case: run `pytest -m folding --basetemp=<casefold dir>`")
 
 
 def left_to_a_person(refusal, read):
@@ -1354,6 +1354,7 @@ def left_to_a_person(refusal, read):
     assert refusal.rstrip("\n").partition("which folds case")[2] == where + unresolved
 
 
+@pytest.mark.folding
 @pytest.mark.parametrize(
     ("start", "twin", "meant", "opened"),
     [
@@ -1453,6 +1454,7 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     left_to_a_person(result.stderr, read)
 
 
+@pytest.mark.folding
 def test_a_withheld_twin_is_refused_without_its_name(lab, folding):
     # steward/<akia…> beside a kept Steward/, which steward's own steward/ opens, and origin's fetched
     # steward/<AKIA…>/x, a secret-shaped twin only the branch's own name opens. The twins are withheld, and
@@ -1469,6 +1471,7 @@ def test_a_withheld_twin_is_refused_without_its_name(lab, folding):
     left_to_a_person(result.stderr, [common / "logs/refs/heads/steward", common / "refs/heads/steward"])
 
 
+@pytest.mark.folding
 def test_a_repository_path_of_any_bytes_is_walked_by_them(tmp_path, folding, monkeypatch):
     # Under a path with bytes that are not UTF-8, the walk finds the twin, and the refusal names that path as
     # its bytes.
@@ -2283,20 +2286,24 @@ def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
 
 
 @pytest.mark.parametrize(
-    ("gitlinks", "casefold", "held"),
+    ("gitlinks", "held"),
     [
-        (["ü.git", "deps/第三方.git"], False, None),
-        (["A", "a/b"], True, "(A)"),
-        (["\u00e9", "e\u0301/b"], True, "(\u00e9)"),
+        pytest.param(["ü.git", "deps/第三方.git"], None, id="names no rule compares"),
+        pytest.param(["A", "a/b"], "(A)", id="under another in another case", marks=pytest.mark.folding),
+        pytest.param(
+            ["\u00e9", "e\u0301/b"],
+            "(\u00e9)",
+            id="under another in another normalization",
+            marks=pytest.mark.folding,
+        ),
     ],
-    ids=["names no rule compares", "under another in another case", "under another in another normalization"],
 )
-def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(
-    tmp_path, monkeypatch, gitlinks, casefold, held
-):
+def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(tmp_path, monkeypatch, request, gitlinks, held):
     # Uninitialised gitlinks, each an empty directory once the tree is made, its paths in index order. Only
     # the tree's filesystem says what a name reaches: one that folds case or Unicode normalization (macOS's,
-    # or a casefold tmpfs, mounted here in a user and mount namespace) puts a/b in A, which then holds it.
+    # or Linux casefold's) puts a/b in A, which then holds it.
+    if held:
+        request.getfixturevalue("folding")
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     tree = """git init -q src/r && git -C src/r commit -q --allow-empty -m base
@@ -2306,16 +2313,10 @@ for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
 tree = {"gitdir": Path("src/r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
 lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
-    if casefold:
-        if not shutil.which("unshare"):
-            pytest.skip("no unshare here, to mount a casefold tmpfs")
-        mount = 'mount -t tmpfs -o casefold tmpfs . && cd "$PWD" && mkdir f && chattr +F f && cd f || exit 77'
-        tree = f"{mount}\n{tree}"
     env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
-    command = (["unshare", "-rm"] if casefold else []) + ["sh", "-ec", tree, "sh", *gitlinks]
-    checked = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, env=env)
-    if casefold and (checked.returncode == 77 or checked.stderr.startswith("unshare:")):
-        pytest.skip(f"no casefold tmpfs in a user namespace here: {checked.stderr}")
+    checked = subprocess.run(
+        ["sh", "-ec", tree, "sh", *gitlinks], cwd=tmp_path, capture_output=True, text=True, env=env
+    )
     if held is None:
         assert checked.returncode == 0, checked.stderr
     else:

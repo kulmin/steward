@@ -28,3 +28,13 @@ jobs:
       - run: ruff check
       - run: ruff format --check
       - run: pytest --durations=40
+      # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
+      # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
+      - name: pytest -m folding, on a casefold ext4
+        run: |
+          truncate -s 256M "$RUNNER_TEMP/casefold.img"
+          mkfs.ext4 -q -O casefold -E root_owner="$(id -u):$(id -g)" "$RUNNER_TEMP/casefold.img"
+          mkdir "$RUNNER_TEMP/casefold"
+          sudo mount -o loop "$RUNNER_TEMP/casefold.img" "$RUNNER_TEMP/casefold"
+          mkdir "$RUNNER_TEMP/casefold/f" && chattr +F "$RUNNER_TEMP/casefold/f"
+          pytest -m folding -rs --basetemp="$RUNNER_TEMP/casefold/f/t"

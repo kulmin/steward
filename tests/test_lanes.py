@@ -2125,9 +2125,9 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     # A lane may make a directory on the way from the root to its tree or its git directory, or either of
     # those, a link into another repository, which every removal of its tree would follow, git's, Orca's,
     # steward's and a person's (#176). Steward looks for one from the root down before it reads through one,
-    # so the retire refuses, naming the link, though git keeps the tree locked there, until the owner clears
-    # it; and a person who follows the refusal's words deletes nothing there, a link at the tree or its git
-    # directory deleted alone. What the link leads to is untouched, byte for byte.
+    # so the retire refuses, naming the link, though the tree holds work and git keeps it locked there, until
+    # the owner clears it; and a person who follows the by-hand words deletes nothing there, a link at the
+    # tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
@@ -2141,23 +2141,15 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     shutil.rmtree(at)
     at.symlink_to(other / at.relative_to(copied))
     (gitdir / "locked").write_text("")
-
-    def held() -> dict[Path, bytes]:  # what the links lead to of the tree and the repository
-        led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, lab.source / ".git")]
-        files = (path for base in led for path in base.rglob("*") if path.is_file())
-        return {path: path.read_bytes() for path in files if path.is_relative_to(other)}
-
-    before = held()
+    (worktree / "notes.txt").write_text("edit\n")
+    led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, lab.source / ".git")]
+    files = (path for base in led for path in base.rglob("*") if path.is_file())
+    held = {path: path.read_bytes() for path in files if path.is_relative_to(other)}
     kept = steward("lane", "retire", lane, cwd=lab.root)
     link = f"{at} is a link, which its removal would follow"
     assert kept.returncode == 1 and link in kept.stderr, kept.stderr
-    assert held() == before
-    (worktree / "notes.txt").write_text("edit\n")
-    before = held()
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and "holds work" in kept.stderr, kept.stderr
-    assert removed_as_told(kept.stderr) == (place in ("tree", "gitdir"))
-    assert {path: path.read_bytes() for path in before} == before
+    assert removed_as_told("".join(lanecmd._by_hand(lab.root, launch, []))) == (place in ("tree", "gitdir"))
+    assert {path: path.read_bytes() for path in held} == held
     assert lab.status(lane) == "stopped"
 
 

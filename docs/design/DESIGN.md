@@ -461,7 +461,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   tree or its git directory itself), which git's, Orca's and steward's removal would each follow out of the
   repository and the tree, into another repository too, stays, all of it, and the refusal names the link
   (#176). Steward looks for one a component at a time from the root down, before it reads anything through
-  one, a lock git keeps there too.
+  one: retire checks neither work there (git's status may write that index) nor a lock git keeps there.
   Each refusal names every tree
   left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or
   gone (or never recorded: the owner makes what is left deletable, then retires the lane).

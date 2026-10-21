@@ -597,6 +597,14 @@ def _removal(root: Path, paths: list[Path]) -> str:
     )
 
 
+def _followed(root: Path, launch: dict) -> Path | None:
+    """The first link a lane made on the way to its tree or its git directory, or at either, which git's,
+    Orca's and steward's removal would follow out of the repository and the tree (#176): looked for from the
+    root down, one component at a time, so none is read through."""
+    paths = [Path(launch["worktree"]), *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
+    return next((path for path in [*_on_the_way(root, paths), *paths] if path.is_symlink()), None)
+
+
 def _on_the_way(root: Path, paths: list[Path]) -> list[Path]:
     """The directories from the project root down to each of `paths`, neither the root nor the path, in that
     order: where a lane may make a link that a removal of a path would follow out of the repository and the
@@ -810,11 +818,14 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         head = None
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-        present = worktree is not None and worktree.exists()
+        # A tree a lane made a link on the way to is never read, git's status writing its index there too:
+        # its removal refuses, naming the link (`_remove`).
+        followed = worktree is not None and _followed(root, launch) is not None
+        present = not followed and worktree is not None and worktree.exists()
         # A tree whose directory is gone took its files with it, but while git lists it, its git directory
         # (recorded only once the tree is) holds its HEAD, its index and its submodules' git directories,
         # which the removal would delete.
-        listed = gitdir is not None and gitdir.is_dir()
+        listed = not followed and gitdir is not None and gitdir.is_dir()
         if not reasons and (present or listed):
             linked = not present or dispatch.whole(worktree, gitdir)
             # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git
@@ -932,11 +943,7 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    # A link a lane made on the way to the tree or its git directory, or at either, which git's, Orca's and
-    # steward's removal would follow out of the repository and the tree: looked for from the root down, one
-    # component at a time, before anything here reads through one.
-    paths = [Path(worktree), *([gitdir] if gitdir else [])]
-    if link := next((path for path in [*_on_the_way(root, paths), *paths] if path.is_symlink()), None):
+    if link := _followed(root, launch):  # before anything here reads through one
         return [dispatch.left(Path(worktree), gitdir, f"{link} is a link, which its removal would follow")]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]

@@ -513,7 +513,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
   or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
   untrusted parts withheld. A remedy is a command that runs as printed, or words: none holds a part that may
-  be withheld, so where the names to remove may be (a case twin's), it says in words what to delete. The
+  be withheld, so a case twin's command removes it by the path the start reads, which opens it there, and
+  only a twin that a name steward did not write opens is named in words. The
   backend sets `launched` on the launch record, under the lane's lock, just before
   anything can start the agent (`tmux new-session` or the supervisor's `Popen`; `worker-start`), and clears it
   only on its own refusal that confirms nothing started. While it is set, a refused start keeps the worktree

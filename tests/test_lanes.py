@@ -1345,19 +1345,13 @@ def folding(tmp_path):
         pytest.skip("needs a --basetemp on a filesystem that folds case")
 
 
-UNFOLD = (
-    ' packs each ref by its bytes, and then deleting each path named after "opens", in that checkout\'s git '
-    "directory, removes what no pack holds"
-)
-
-
 @pytest.mark.parametrize(
     ("start", "twin", "meant", "opened"),
     [
         # The default steward/<lane> beside a kept, loose branch in Steward/: written into Steward/, it is
         # unborn once the refs are packed, as a packed ref keeps the name it was listed by. Its reflog stays
         # where it is, so the lane's would be written into Steward/'s too. The kept branch's name is shell
-        # syntax, which the remedy never runs.
+        # syntax, which the remedy never runs: it removes Steward/ by steward/, which opens it.
         pytest.param(
             ["investigate"],
             "Steward/$(touch${IFS}PWNED)",
@@ -1399,7 +1393,8 @@ UNFOLD = (
         ),
         # origin, case-sensitive as GitHub is, holds feature (PR #7's head) and Feature, which an owner's
         # fetch wrote loose beside the packed origin/feature: read through Feature's file, the fix round would
-        # check out Feature's commit.
+        # check out Feature's commit. Origin's names, which the remedy's command never holds: its words name
+        # what to delete.
         pytest.param(
             ["author", "--pr", "7"],
             "remote",
@@ -1413,7 +1408,7 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     lab, folding, start, twin, meant, opened
 ):
     # Refused before it makes anything, naming the files and a remedy; once the owner ran it, its command as
-    # pasted into a shell and the deletions its words name, every ref but a symbolic one keeps its tip, and
+    # pasted into a shell and any deletion its words name, every ref but a symbolic one keeps its tip, and
     # the same start starts on the ref it meant, and the lane's push lands on its upstream, both still found
     # after the next pack.
     common = lab.source / ".git"
@@ -1447,14 +1442,13 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", *start)
     left = [opened] if twin in ("packed", "empty") else [f"logs/{opened}", opened]  # and its reflog's twin
-    remedy = f"git -C {shlex.quote(str(lab.source))} pack-refs --all"
     assert result.returncode == 1 and f"{meant} opens {opened}," in result.stderr
-    said = f", another ref's, on this filesystem, which folds case; `{remedy}`{UNFOLD}\n"
-    assert result.stderr.endswith(said)
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
-    subprocess.run(remedy, shell=True, cwd=lab.tmp, check=True)
-    subprocess.run(["rm", "-rf", *(str(common / each) for each in left)], check=True)  # as the words say
+    subprocess.run(result.stderr.split("`")[1], shell=True, cwd=lab.tmp, check=True)
+    if twin == "remote":  # as the words say
+        assert f"; then delete, in {shlex.quote(str(common))}, each twin it leaves:" in result.stderr
+        subprocess.run(["rm", "-rf", *(str(common / each) for each in left)], check=True)
     assert not (lab.tmp / "PWNED").exists()
     symbolic = twin in ("symbolic", "symlink")
     kept = [line for line in refs[0].splitlines() if not (symbolic and line.endswith("\trefs/heads/Steward"))]
@@ -1468,13 +1462,25 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
 
 
 def test_a_withheld_twin_leaves_a_remedy_that_runs_as_printed(lab, folding):
-    # The files a secret-shaped branch name opens are withheld, and the remedy still names none of them: no
-    # command with a placeholder, which would remove ./withheld and leave the twins.
+    # steward/<akia…> beside a kept Steward/, which steward's own steward/ opens, and origin's fetched
+    # steward/<AKIA…>/x, a secret-shaped twin only the branch's own name opens. The twins are withheld, and
+    # the remedy names none of them: its command removes Steward/'s by steward/, and its words say what is
+    # left. Once the owner ran the command and the deletion the words name, the same start starts.
     git("branch", "Steward/kept", "main", cwd=lab.source)
-    result = lab.start("--kind", "author", "--branch", "steward/" + GITHUB_TOKEN.lower())
-    remedy = f"`git -C {shlex.quote(str(lab.source))} pack-refs --all`{UNFOLD}"
-    said = f"withheld, another ref's, on this filesystem, which folds case; {remedy}"
-    assert result.returncode == 1 and result.stderr == f"steward lane start: {WITHHELD}{said}\n"
+    git("branch", f"steward/{AWS}/x", "main", cwd=lab.origin)
+    git("pack-refs", "--all", cwd=lab.origin)
+    git("fetch", "--quiet", "origin", cwd=lab.source)
+    start = ("--kind", "author", "--branch", f"steward/{AWS.lower()}")
+    result = lab.start(*start)
+    withheld = WITHHELD.replace("GitHub token", "AWS access key id")
+    assert result.returncode == 1 and result.stderr.startswith(f"steward lane start: {withheld}")
+    assert AWS not in result.stderr
+    common = lab.source / ".git"
+    subprocess.run(result.stderr.split("`")[1], shell=True, cwd=lab.tmp, check=True)
+    assert f"; then delete, in {shlex.quote(str(common))}, each twin it leaves:" in result.stderr
+    subprocess.run(["rm", "-rf", str(common / f"logs/refs/remotes/origin/steward/{AWS}")], check=True)
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lab.started(*start))) == start[-1]
+    assert git("rev-parse", "Steward/kept", cwd=lab.source) == git("rev-parse", "main", cwd=lab.source)
 
 
 @pytest.mark.parametrize(
@@ -1492,11 +1498,11 @@ def test_a_repository_path_of_any_bytes_is_walked_by_them_and_its_remedy_runs(
     git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
     git("branch", "Steward/wip", cwd=source)
     with pytest.raises(dispatch.Refused, match="refs/heads/steward opens refs/heads/Steward,") as refused:
-        dispatch.unfolded(source, ["refs/heads/steward"])
+        dispatch.unfolded(source, [("refs/heads/steward",)])
     remedy = str(refused.value).split("`")[1]
     subprocess.run(remedy, shell=True, cwd=tmp_path, check=True)
     assert not (tmp_path / "PWNED").exists()
-    dispatch.unfolded(source, ["refs/heads/steward"])
+    dispatch.unfolded(source, [("refs/heads/steward",)])
     assert git("rev-parse", "Steward/wip", cwd=source) == git("rev-parse", "HEAD", cwd=source)
 
 

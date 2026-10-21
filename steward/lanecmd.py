@@ -622,11 +622,18 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
     # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
     # Checked last, after the checks of its names below, which find a twin whatever the filesystem.
+    # Each as its parts, so the remedy names a twin by the path the start reads where that is steward's own.
     if args.kind == "gate":
-        refs = {f"refs/remotes/origin/pr/{args.pr}"}
+        refs = {(f"refs/remotes/origin/pr/{args.pr}",)}
     else:
-        own = branch or "steward"
-        refs = {f"refs/heads/{own}", f"refs/remotes/origin/{own}", f"refs/remotes/origin/{pr or base[1]}"}
+        own = (Written(pr),) if pr else ("steward",)
+        if args.branch is not None:  # steward/ is steward's: every lane branch starts with it (`LANE_BRANCH`)
+            own = ("steward/", Written(args.branch.removeprefix("steward/")))
+        refs = {
+            ("refs/heads/", *own),
+            ("refs/remotes/origin/", *own),
+            ("refs/remotes/origin/", Written(pr or base[1])),
+        }
     if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
         dispatch.unfolded(source, refs)
         return
@@ -655,7 +662,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
                 " differs only in case or normalization from the local branch ",
                 Written(name),
             )
-    dispatch.unfolded(source, {*refs, "refs/remotes/origin/HEAD"})
+    dispatch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})
 
 
 def _repo(project: config.Config, name: str | None) -> config.Repo:

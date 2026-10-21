@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import abc
 import contextlib
+import itertools
 import os
 import re
 import shlex
@@ -505,36 +506,52 @@ def quoted(word: str | Path) -> str:
     return "".join(words)
 
 
-def unfolded(source: Path, refs: Iterable[str]) -> None:
-    """Refuse unless the filesystem opens each of `refs`, and the reflog git writes beside it, by the loose
-    path of its bytes, as a case-sensitive store does. Where it folds case and normalization, a loose file or
-    directory of another case (a refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to
-    every git that reads or writes it, while git's packed lookup and its listings go by the bytes. Asked of
-    the filesystem itself, so a store that folds nothing never refuses. The refusal's remedy packs every ref,
-    then says to delete what is left at each twin: a reflog, a symbolic ref or a directory, which no pack
-    holds. In words, since a twin is a name a refusal may withhold, and a command runs only as printed."""
+def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
+    """Refuse unless the filesystem opens each of `refs`, each as its parts (`Written` for a name steward did
+    not write), and the reflog git writes beside it, by the loose path of its bytes, as a case-sensitive store
+    does. Where it folds case and normalization, a loose file or directory of another case (a
+    refs/heads/Steward/ that refs/heads/steward/x opens) stands in for it to every git that reads or writes
+    it, while git's packed lookup and its listings go by the bytes. Asked of the filesystem itself, so a store
+    that folds nothing never refuses. The refusal's remedy packs every ref, then removes what is left at each
+    twin: a reflog, a symbolic ref or a directory, which no pack holds. It removes a twin by the path the
+    start reads, which opens the twin there, where that path is steward's own text; a twin that only a name
+    steward did not write opens, a name a refusal may withhold, it names in words, since a command runs only
+    as printed."""
     common = common_dir(source)
-    opened = {}  # each path that opens another's file or directory: that file or directory
-    for path in (each for ref in sorted(refs) for each in (ref, f"logs/{ref}")):
+    opened = {}  # each path, as its parts, that opens another's file or directory: what it reads, and that
+    for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
         at = common
-        for part in path.split("/"):
+        for part in "".join(path).split("/"):
             if not os.path.lexists(at / part):  # nor anything below it: git reads a packed ref by its bytes
                 break
             if part not in (entries := os.listdir(at)):
                 found = os.lstat(at / part)
-                opened[path] = at / next(
-                    each for each in entries if os.path.samestat(os.lstat(at / each), found)
-                )
+                twin = next(each for each in entries if os.path.samestat(os.lstat(at / each), found))
+                opened[path] = (at / part, at / twin)
                 break
             at /= part
     if not opened:
         return
-    said = Written(", ".join(f"{path} opens {twin.relative_to(common)}" for path, twin in opened.items()))
+    said, removed, named = [], set(), False
+    for path, (read, twin) in opened.items():
+        said += [*path, " opens ", Written(twin.relative_to(common)), ", "]
+        own = "".join(itertools.takewhile(lambda part: not isinstance(part, Written), path))
+        if len(str(read.relative_to(common))) <= len(own):
+            removed.add(read)
+        else:
+            named = True
+    command = f"git -C {quoted(source)} pack-refs --all"
+    if removed:
+        command += " && rm -rf " + " ".join(map(quoted, sorted(removed)))
     raise Refusal(
-        said,
-        ", another ref's, on this filesystem, which folds case; "
-        f"`git -C {quoted(source)} pack-refs --all` packs each ref by its bytes, and then deleting each path "
-        'named after "opens", in that checkout\'s git directory, removes what no pack holds',
+        *said,
+        f"another ref's, on this filesystem, which folds case; `{command}` packs each ref by its bytes",
+        " and removes what no pack holds" if removed else "",
+        f"; then delete, in {quoted(common)}, each twin it leaves: the path under refs/ or logs/ that "
+        "differs only in case or normalization from the start of a ref's path the start reads, or of its "
+        "reflog's"
+        if named
+        else "",
     )
 
 
@@ -659,12 +676,7 @@ def git_dirs(gitdir: Path) -> list[Path]:
 
 
 def lane_git(
-    source: Path,
-    gitdir: Path,
-    worktree: Path,
-    *args: str | tuple[str, ...],
-    errors: str = "replace",
-    stdin: str = "",
+    source: Path, gitdir: Path, worktree: Path, *args: str, errors: str = "replace", stdin: str = ""
 ) -> str:
     """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
     sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the

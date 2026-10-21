@@ -201,12 +201,13 @@ def git(
     git-lfs asks no host (`add_worktree`). A `cwd` that is gone, or no directory, refuses as git's failure
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
     kind that may reach a host, allows https, ssh and file, and runs in the source against steward's own
-    common directory (`source_git`): the owner's config applies as it does to that repository, an
-    `includeIf "gitdir:"` too, and no config a lane wrote picks its URL or transport. It waits on no one: it
-    runs in a session of its own, so no terminal for ssh to ask on, with git's prompt and every askpass off,
-    and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh, or to a local repository, whatever
-    transport the owner's config names; nor does it outlive its call, however it is left (its time up, a
-    Ctrl-C its session no longer gets)."""
+    common directory (`source_git`): the owner's global and system config applies, an `includeIf "gitdir:"`
+    or `"onbranch:"` of theirs as in that repository, but not one on a `"hasconfig:remote.*.url:"`, which
+    reads repository config and finds no remote in steward's own; and no config a lane wrote picks its URL or
+    transport. It waits on no one: it runs in a session of its own, so no terminal for ssh to ask on, with
+    git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh,
+    or to a local repository, whatever transport the owner's config names; nor does it outlive its call,
+    however it is left (its time up, a Ctrl-C its session no longer gets)."""
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),

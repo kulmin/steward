@@ -2191,22 +2191,23 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
 )
 def test_a_start_runs_nothing_and_fetches_nothing_a_lane_wrote_in_the_shared_repository_names(lab, plant):
     # Every lane's tree shares the source repository's config, hooks and attributes, which a lane may write.
-    # A later start runs its git as the owner, in the coordinator's environment, yet runs no command they
-    # name, nor fetches anything but origin's own: GitHub's repo of the slug, by https or, as origin's URL
-    # picks, by ssh, both as the owner's own config sends them (#128, #132). Nor does a `GIT_*` variable of
-    # the environment it runs in, which a lane's may set, reach its git.
+    # A later start, a fix round's that asks origin for the PR's branch, runs its git as the owner, in the
+    # coordinator's environment, yet runs no command they name, nor fetches anything but origin's own:
+    # GitHub's repo of the slug, by https or, as origin's URL picks, by ssh, both as the owner's own config
+    # sends them (#128, #132). Nor does a `GIT_*` variable of the environment it runs in, which a lane's may
+    # set, reach its git.
     marker, planted = lab.tmp / "planted-ran", lab.tmp / "planted.sh"
     planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
     planted.chmod(0o755)
     shell = plant.format(planted=planted, marker=marker, origin=lab.origin.with_suffix(""))
     subprocess.run(shell, shell=True, cwd=lab.source, check=True)
     git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
     rewrite = f"'url.ext::sh -c touch% {marker}.insteadOf'='https://github.com/kulmin/app.git'"
     given = {"GIT_CONFIG_PARAMETERS": f"'protocol.ext.allow'='always' {rewrite}"}
-    lane = lab.started("--kind", "author", env=None if plant else given)
+    lane = lab.started("--kind", "author", "--pr", "7", env=None if plant else given)
     assert not marker.exists()
-    assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "main", cwd=lab.origin)
+    assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
 
 
 @pytest.mark.parametrize("clone", ["--separate-git-dir={tmp}/app-git", "--depth=1"], ids=["apart", "shallow"])

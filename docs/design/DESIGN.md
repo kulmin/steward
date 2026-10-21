@@ -513,10 +513,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest links to the
   repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no other repo config,
   `config.worktree`, included file or `info/attributes` a lane may write, only the owner's global and system
-  config (#132), which apply as they do to the repo, an `includeIf "gitdir:"` of theirs too, so a query of
-  origin goes where the owner's git sends it. Its checkout leaves each LFS file as its pointer, so git-lfs
-  asks no host, whatever a committed `.lfsconfig` names: a lane that needs the content fetches it itself, with
-  the lane's own git (`git lfs pull` in the repo's `setup`). It never checks a submodule's content, whose git
+  config (#132), an `includeIf "gitdir:"` or `"onbranch:"` of theirs matching as in the repo, so a query of
+  origin goes where the owner's git sends it; but not one on a `"hasconfig:remote.*.url:"`, which reads repo
+  config and finds no remote in steward's directory, so a rewrite of origin it holds does not apply. Its
+  checkout leaves each LFS file as its pointer, so git-lfs asks no host, whatever a committed `.lfsconfig`
+  names: a lane that needs the content fetches it itself, with the lane's own git (`git lfs pull` in the
+  repo's `setup`). It never checks a submodule's content, whose git
   reads the config and hooks a lane wrote in the submodule's git directory, and finds submodules
   only as the index's paths and directory listings, never parsing a byte a lane wrote into a git option,
   config or environment variable, so `lane retire` and `lane start --resume` refuse a tree that holds any; and

@@ -125,13 +125,29 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
 
 
 def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(lab):
-    # On stdin in the C locale, which Python reads with surrogate escapes, as no event can hold.
+    # On stdin, which steward reads as UTF-8 with surrogate escapes under any locale (here one whose stdin
+    # Python reads strictly), as no event can hold.
     start = ["lane", "start", "--kind", "author", "--spec", "-"]
-    result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env={"LC_ALL": "C"})
+    env = {"LC_ALL": "en_US.UTF-8"}
+    result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env=env)
     assert result.returncode == 1 and b"surrogates not allowed" in result.stderr
     assert lab.events() == []
     assert not dispatch.worktrees_dir(lab.root).exists()
     assert lab.call(1) is None
+
+
+def test_a_body_on_stdin_is_read_as_utf8_under_any_locale(lab):
+    # The C locale with UTF-8 mode off, where Python reads stdin as ASCII, as the brief is (above).
+    go = lab.tmp / "go"
+    lab.set_behaviour(f"while [ ! -e {go} ]; do sleep 0.05; done\n")
+    lane = lab.started("--kind", "author")
+    send, env = ["lane", "send", lane, "--body", "-"], {"LC_ALL": "C", "PYTHONUTF8": "0"}
+    sent = steward(*send, cwd=lab.root, stdin="Résumé ✓\n".encode(), text=False, env=env)
+    assert sent.returncode == 0, sent.stderr
+    messages = [event["data"]["text"] for event in lab.events(lane) if event["kind"] == "lane.message"]
+    assert messages == ["Résumé ✓\n"]
+    go.touch()
+    lab.wait_kind(lane, "lane.exited")
 
 
 def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_writes(lab, tmp_path):
@@ -2287,6 +2303,12 @@ def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
     # Withholding what steward did not write leaves the secret there: a fixed reason, which holds none of it.
     reason = lanecmd.recordable("in " + TOKEN + " for ", lanecmd.Written("lib"))
     assert reason == "steward withheld the reason, which holds a secret-shaped string (Google API key)"
+
+
+def test_a_reason_that_holds_a_secret_only_as_a_refusal_prints_it_is_withheld():
+    # A line break `lane` prints as `\n` (log.inert), which completes the npm token after it.
+    reason = lanecmd.recordable("refused: ", lanecmd.Written("\npm_" + "A1b2" * 9))
+    assert reason == WITHHELD.replace("GitHub", "npm") + "refused: withheld"
 
 
 @pytest.mark.parametrize(

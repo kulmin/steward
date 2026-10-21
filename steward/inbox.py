@@ -94,7 +94,7 @@ def run(args: argparse.Namespace) -> int:
         finally:
             connection.close()
     except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.shown(f"steward inbox {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward inbox {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     for data, entries in pending:
         if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
@@ -199,7 +199,7 @@ def kept(root: Path) -> set[str]:
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""
     try:
-        runs = json.loads((cache.monitors_dir(root) / KEPT).read_text())
+        runs = json.loads((cache.monitors_dir(root) / KEPT).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):  # none yet, cut off before its rename, or unreachable
         return set()
     return {run for run in runs if isinstance(run, str)} if isinstance(runs, list) else set()
@@ -213,7 +213,7 @@ def keep(root: Path, run: str, mark: bool) -> None:
         if (run in runs) != mark:
             runs = runs | {run} if mark else runs - {run}
             staging = path.with_name(f".{path.name}.{os.getpid()}")
-            staging.write_text(json.dumps(sorted(runs)))
+            staging.write_text(json.dumps(sorted(runs)), encoding="utf-8")
             os.replace(staging, path)
 
 

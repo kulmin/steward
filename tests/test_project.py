@@ -79,6 +79,16 @@ def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
     )
 
 
+def test_a_registered_utf8_root_is_found_under_an_ascii_locale(tmp_path):
+    """A root projects.toml holds as UTF-8 text, found by a clone's remote in the C locale with UTF-8 mode
+    off, which reads a path as ASCII: the command runs on that root, as under a UTF-8 locale."""
+    make_project(tmp_path / "café", slug="o/app")
+    worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    result = steward("log", "--json", cwd=worktree, env={"LC_ALL": "C", "PYTHONUTF8": "0"})
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert (tmp_path / "café" / "local" / "cache").exists()
+
+
 def test_a_source_that_names_no_project_fails_instead_of_falling_through(tmp_path):
     root = make_project(tmp_path / "project")
     with pytest.raises(ProjectError, match="STEWARD_PROJECT names"):

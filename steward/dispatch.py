@@ -694,7 +694,7 @@ def write_mcp_config(worktree: Path) -> Path:
     """The lane's generated per-role MCP config, empty for every role in phase 1 (§7 fills it in 1b). It lives
     next to the worktree, never in it, so it can neither change a tracked file nor be committed."""
     config = worktree.with_name(f"{worktree.name}.mcp.json")
-    config.write_text('{"mcpServers": {}}\n')
+    config.write_text('{"mcpServers": {}}\n', encoding="utf-8")
     return config
 
 
@@ -704,7 +704,7 @@ def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
     for name in config.rules[kind]:
         path = config.root / "rules" / f"{name}.md"
         try:
-            found.append((name, path.read_text()))
+            found.append((name, path.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as error:
             raise Refused(f"the {kind} rule snippet {name} cannot be read: {path}: {error}") from None
     return found
@@ -713,7 +713,9 @@ def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
 def contract(kind: str) -> str:
     """The lane contract (DESIGN §1): the steward-lane skill, and for a gate the steward-gate skill too."""
     names = ("steward-lane", "steward-gate") if kind == "gate" else ("steward-lane",)
-    return "\n\n".join((CHECKOUT / "skills" / name / "SKILL.md").read_text() for name in names)
+    return "\n\n".join(
+        (CHECKOUT / "skills" / name / "SKILL.md").read_text(encoding="utf-8") for name in names
+    )
 
 
 def preamble(

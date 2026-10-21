@@ -343,7 +343,7 @@ def write_record(root: Path, lane: str, record: dict) -> None:
     path = record_path(root, lane)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as file:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
         json.dump(record, file)
 
 
@@ -356,7 +356,7 @@ def update_record(root: Path, lane: str, **changes) -> dict:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         updated = {**owned(root, lane), **changes}
         staging = path.with_name(f".{path.name}.{os.getpid()}")
-        staging.write_text(json.dumps(updated))
+        staging.write_text(json.dumps(updated), encoding="utf-8")
         os.chmod(staging, 0o600)
         os.replace(staging, path)
     finally:
@@ -368,7 +368,7 @@ def record(root: Path, lane: str) -> dict | None:
     """The lane's launch record on this host, or None when it has none (or only an older steward's, which
     named the agent, argv and worktree alone)."""
     try:
-        found = json.loads(record_path(root, lane).read_text())
+        found = json.loads(record_path(root, lane).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return found if isinstance(found, dict) and found.get("backend") in ("plain", "orca") else None

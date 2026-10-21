@@ -426,16 +426,14 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
     else:
         assert session == ["thread-42"]
         assert "--ignore-user-config" in launch and not [arg for arg in launch if "mcp_servers" in arg]
-        # The shared repo's config and hooks are never writable to the lane, only what a commit writes.
-        writable = [launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"]
-        common = str(lab.source / ".git")
-        assert common not in writable and f"{common}/objects" in writable and f"{common}/refs" in writable
-        assert f"{common}/lfs" in writable
-        # The cache's own directory, never one holding the launch records or the watchers' check copies.
-        local = lab.root / "local"
-        assert str(local / "cache") in writable and not [
-            path for path in writable if local.is_relative_to(path)
-        ]
+        # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
+        # of steward's root the state and the cache's own directory, never one holding the launch records or
+        # the watchers' check copies.
+        writable = {launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"}
+        common = lab.source / ".git"
+        gitdir = lanes.owned(lab.root, lane)["gitdir"]
+        shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
+        assert writable == {str(lab.root / "state"), str(lab.root / "local" / "cache"), *shared, gitdir}
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
 

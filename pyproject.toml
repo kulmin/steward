@@ -24,4 +24,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = ["-n", "auto", "--strict-markers", "--strict-config", "-m", "not slow"]
-markers = ["slow: a benchmark CI skips; run it with `pytest -m slow -s`"]
+markers = [
+    "slow: a benchmark CI skips; run it with `pytest -m slow -s`",
+    "folding: needs a filesystem that folds case, which CI's casefold step gives it as --basetemp",
+]

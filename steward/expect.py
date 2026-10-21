@@ -16,6 +16,7 @@ import argparse
 import datetime
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -23,7 +24,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, process, watch
+from steward import cache, clock, config, events, lanecmd, lanes, log, watch
 from steward.config import parse_duration
 from steward.dispatch import Refused
 from steward.lanes import as_text
@@ -185,8 +186,6 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             met = "its lane reported done"
         elif row["check_cmd"] and _passes(root, _check_path(root, row["id"]), environ):
             met = "its check passed"
-        if process.cancelled:  # a stop killed its check, or kills the next: the next watcher judges them all
-            return
         # Decided on the state as it is now, under the lock `expect close` takes: a check may run a minute.
         with watch.locked(_lock_path(root)):
             state = _state(root, row["id"])
@@ -213,17 +212,20 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
         command = check.read_text()
     except FileNotFoundError:
         return False
-    with process.group(
+    check = subprocess.Popen(
         ["sh", "-c", command],
         cwd=root,
         env=dict(environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
-    ) as check:
-        try:
-            return check.wait(timeout=CHECK_TIMEOUT) == 0
-        except subprocess.TimeoutExpired:  # its group, killed whole, as however else the wait is left
-            return False
+        start_new_session=True,  # its own group, which a timeout ends whole
+    )
+    try:
+        return check.wait(timeout=CHECK_TIMEOUT) == 0
+    except subprocess.TimeoutExpired:
+        os.killpg(check.pid, signal.SIGKILL)
+        check.wait()
+        return False
 
 
 def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: str) -> None:

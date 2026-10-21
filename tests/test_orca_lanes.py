@@ -16,7 +16,7 @@ import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
 from lanefixtures import RULE, git, orca_lab
 
-from steward import blobs, cli, dispatch, lanes, orca, process, scrub, watch
+from steward import blobs, cli, dispatch, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
 
 
@@ -253,14 +253,14 @@ def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(answer, raise
 
     def until():
         assert time.monotonic() - started < 1, "asked long past the deadline"
-        seen.extend(process._running)
+        seen.extend(orca._running)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
     with pytest.raises(raised):
         orca._run("sleep", ["3"], dict(os.environ), 0.3, until, 0.05)
-    assert (seen[0].returncode, process._running) == (-signal.SIGKILL, set())
+    assert (seen[0].returncode, orca._running) == (-signal.SIGKILL, set())
 
 
 def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(lab):

@@ -27,7 +27,6 @@ from pathlib import Path
 from steward import cache, clock, config, lanecmd, lanes, log, now
 from steward.project import resolve
 
-HELP = "serve the Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only"
 HOST = "127.0.0.1"
 PORT = 8765
 LOG_ROWS = 1000  # the Log page shows at most this many of the matching events, the latest

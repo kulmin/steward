@@ -30,7 +30,6 @@ from steward.dispatch import Refused
 from steward.lanes import as_text
 from steward.project import resolve
 
-HELP = "record what you expect by when, close an expectation, or list the open ones"
 CHECK_TIMEOUT = 60  # seconds a check command may run
 IDENT = re.compile(f"exp_[{events.CROCKFORD}]{{26}}")  # as `expect add` makes them: never a path
 

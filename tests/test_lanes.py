@@ -1350,7 +1350,10 @@ def left_to_a_person(refusal, read):
     """Asserts that a case twin's `refusal`, after what it found, names only `read`, the paths the start reads
     that open a twin, and leaves the twin to a person, with no remedy."""
     where = f", read at {', '.join(map(str, read))}" if read else ""
-    unresolved = "; steward starts no lane until a person resolves it (DESIGN §2, known limits: case twins)"
+    unresolved = (
+        "; steward starts no lane that needs such a ref until a person resolves the twin (DESIGN §2, known "
+        "limits: case twins)"
+    )
     assert refusal.rstrip("\n").partition("which folds case")[2] == where + unresolved
 
 
@@ -1474,15 +1477,16 @@ def test_a_withheld_twin_is_refused_without_its_name(lab, folding):
 @pytest.mark.folding
 def test_a_repository_path_of_any_bytes_is_walked_by_them(tmp_path, folding, monkeypatch):
     # Under a path with bytes that are not UTF-8, the walk finds the twin, and the refusal names that path as
-    # its bytes.
+    # its bytes, once for the two refs it opens. A start that needs no such ref goes ahead.
     for each, value in GIT_ENV.items():
         monkeypatch.setenv(each, value)
     source = tmp_path / os.fsdecode(b"\xff") / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
     git("branch", "Steward/wip", cwd=source)
+    dispatch.unfolded(source, [("refs/heads/fix",)])
     with pytest.raises(dispatch.Refused, match="refs/heads/steward opens refs/heads/Steward,") as refused:
-        dispatch.unfolded(source, [("refs/heads/steward",)])
+        dispatch.unfolded(source, [("refs/heads/steward",), ("refs/heads/steward/wip",)])
     read = [source / ".git/logs/refs/heads/steward", source / ".git/refs/heads/steward"]
     left_to_a_person(str(refused.value), read)
 

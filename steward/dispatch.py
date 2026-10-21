@@ -524,19 +524,20 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
             at /= part
     if not opened:
         return
-    said, read = [], []
+    said, read = [], set()
     for path, (at, twin) in opened.items():
         said += [*path, " opens ", Written(twin.relative_to(common)), ", "]
         own = "".join(itertools.takewhile(lambda part: not isinstance(part, Written), path))
         if len(str(at.relative_to(common))) <= len(own):
-            read.append(str(at))
+            read.add(str(at))
     where = [", read at ", ", ".join(sorted(read))] if read else []
     raise Refusal(
         *said,
         "each another ref's or reflog's, which differs only in case or normalization from the one steward "
         "needs, on this filesystem, which folds case",
         *where,
-        "; steward starts no lane until a person resolves it (DESIGN §2, known limits: case twins)",
+        "; steward starts no lane that needs such a ref until a person resolves the twin (DESIGN §2, known "
+        "limits: case twins)",
     )
 
 

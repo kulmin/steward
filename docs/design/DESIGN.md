@@ -310,35 +310,43 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
   takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
   It also reads a Run whose lanes all retired while it is *kept* (`local/monitors/inbox.kept`): a Run is kept
-  exactly while it holds a message a pull read and did not log. A pull marks it on each batch Orca hands it,
-  before it logs any of it, and clears it once it logged every message in that batch, before its
-  acknowledgement: Orca replays a batch until it is acknowledged, so a batch left unlogged comes back to the
-  next pull. Nothing else (an Orca error, a refusal, a wait `until` ended before Orca answered) changes the
-  mark. So a message read while the retire of the Run's last live lane holds that lane's lock, or by a pull
-  cut off before it logged its batch, is logged once the retire ends; a pull cut off after it logged its batch
-  (in its acknowledgement, or in the wait after it) leaves the Run unkept; a Run whose pulls read nothing is
-  never kept, and only a terminal Orca gave the Run to can keep it. A settled lane's late report is logged as
-  its event; the lane keeps its status and its first outcome, and the late report's outcome and summary are
-  its outcome when it settled without one (#140).
+  while it may hold a message no pull logged. A pull marks it on each batch Orca hands it, before it logs any
+  of it, and the retire that ends the Run's last live lane marks it once that lane's agent is stopped; only a
+  pull Orca answers with no batch clears it, as Orca replays a batch until it is acknowledged, and steward
+  acknowledges one only once it logged all of it. Nothing else (an Orca error, a refusal, a wait `until`
+  ended before Orca answered) changes the mark. That retire then pulls the Run itself, once the lane's lock
+  is free, unless the inbox watcher runs, which pulls it next. So every message a lane sent before its
+  retire is logged: one a pull read while that retire held the lane's lock, one a pull was cut off from, and
+  one no pull read at all (#143). A settled lane's late report is logged as its event; the lane keeps its
+  status and its first outcome, and the late report's outcome and summary are its outcome when it settled
+  without one (#140). A kept Run this terminal cannot pull (another terminal coordinates it) is named with
+  what the owner can do (`inbox.remedy`): drain in the terminal that coordinates it, while no inbox watcher
+  runs on this host, which logs what it holds and clears the mark once Orca answers with no batch; or, once
+  that terminal is closed, `steward inbox drain --drop <run>`, which clears the mark and loses what the Run
+  may hold. The drop refuses only while this terminal coordinates that Run or Orca does not say which one it
+  coordinates: nothing tells steward whether the terminal that coordinates it is still open, so a drop
+  elsewhere while it is open loses a message a drain there would log, and the owner drops only once it is
+  closed.
   When lanes recorded several (the coordinator moved terminals and got a new Run), it reads the one the
   caller's terminal coordinates (`run-current`) and names each other one, which that terminal cannot pull:
   those lanes' steward reports are events already, and only the messages they sent Orca directly wait there,
-  named, until the lane retires. Orca gives a Run's mailbox only to that Run's coordinator terminal
-  (`check --run`), and refuses any other caller before it reads or acknowledges anything, so a pull never reads
-  another Run's or terminal's mailbox, whatever `ORCA_*` it inherited; from a tmux started in the
-  coordinator's terminal it still pulls. A process that cannot pull says why once (a watcher's `NOPULL` line,
-  a drain's stderr), and so does `doctor`'s `inbox` line, which reads the caller's Run (`run-current`);
-  `doctor` treats Orca as needed while such a lane is live (#55). `doctor` checks what the caller's own
-  commands use. That line is the coordinator's alone (the role above), so a lane, a process under `local/`
-  and one outside the root have none, even in the coordinator's terminal. A lane's `backend` line names the
-  backend its launch record holds, never `dispatch.backend`, so its doctor needs Orca exactly when the lane
-  started on it, and it has no `orca.run` line, as only `lane start` binds that Run (#86). Nor has a caller of
-  unknown role, which starts no lane and pulls nothing, so it never needs Orca. A lane's doctor checks only
-  that lane: Orca registrations and other lanes' worktrees are the coordinator's, and a lane retired or with
-  no launch record here fails its `role` line with the write gate's refusal and needs no Orca (#89).
-  Reachability never changes the choice: when the chosen backend does not answer, `lane start` refuses with
-  the reason instead of falling back, so one slow probe cannot put a headless lane into an Orca run. A lane
-  keeps the backend recorded on its `lane.started` event for its whole life.
+  named; their last retire keeps that Run, which stays named until a pull of it finds it empty or `--drop`
+  (above). Orca gives a Run's mailbox only to that Run's coordinator terminal (`check --run`), and refuses any
+  other caller before it reads or acknowledges anything, so a pull never reads another Run's or terminal's
+  mailbox, whatever `ORCA_*` it inherited; from a tmux started in the coordinator's terminal it still pulls. A
+  process that cannot pull says why (a watcher once, in its `NOPULL` line; a retire's or drain's stderr, as
+  only while no inbox watcher runs do they pull), and so does `doctor`'s `inbox` line, which reads the
+  caller's Run (`run-current`); `doctor` treats Orca as needed while such a lane is live (#55). `doctor`
+  checks what the caller's own commands use. That line is the coordinator's alone (the role above), so a lane,
+  a process under `local/` and one outside the root have none, even in the coordinator's terminal. A lane's
+  `backend` line names the backend its launch record holds, never `dispatch.backend`, so its doctor needs Orca
+  exactly when the lane started on it, and it has no `orca.run` line, as only `lane start` binds that Run
+  (#86). Nor has a caller of unknown role, which starts no lane and pulls nothing, so it never needs Orca. A
+  lane's doctor checks only that lane: Orca registrations and other lanes' worktrees are the coordinator's,
+  and a lane retired or with no launch record here fails its `role` line with the write gate's refusal and
+  needs no Orca (#89). Reachability never changes the choice: when the chosen backend does not answer, `lane
+  start` refuses with the reason instead of falling back, so one slow probe cannot put a headless lane into an
+  Orca run. A lane keeps the backend recorded on its `lane.started` event for its whole life.
 - **Checkout before the agent, on both backends; setup is the lane's.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;

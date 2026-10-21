@@ -839,18 +839,40 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             print(log.shown(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
             return 1
-        _retired(root, lane, environ)
+        run = _retired(root, lane, environ)
+    from steward import expect, inbox, watch  # which import this module
+
+    # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
+    # consumer while it runs, pulls the Run next.
+    if run and not watch.running(root, "inbox"):
+        expect.close_lane(root, environ, lane)  # first, as the pull may wait on Orca while one falls due
+        try:
+            why = inbox.deliver(root, environ, actor="root")[0].get(run)
+        except ERRORS as error:  # a message of a locked lane, say: the lane is retired all the same
+            why = f"its pull failed, so it stays kept for the next one: {error}"
+        if why:
+            print(log.shown(f"steward lane retire: Orca's Run {run}: {why}"), file=sys.stderr)
     print(f"retired {lane}")
     return 0
 
 
-def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> None:
+def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
     """Retire the lane on this host's record, then in the log. The receipt is the record's: the worktree, and
     the head its removal took (`removing`, see `_remove`), so a later retire can append it when this append
-    failed. The caller holds the lane's lock."""
+    failed. The caller holds the lane's lock. Once no live lane records the lane's Orca Run, that Run is
+    kept, so a pull reads what the lane sent before its agent stopped (#143): after the record, so of two
+    retires ending a Run's last two lanes at once, at least one keeps it. Returns that Run."""
+    from steward import inbox  # which imports this module
+
     record = lanes.update_record(root, lane, retired=True)
+    run = record.get("run") if record["backend"] == "orca" else None
+    if run and run not in lanes.orca_runs(lanes.records(root)):
+        inbox.keep(root, run, True)
+    else:
+        run = None
     receipt = {"worktree": record.get("worktree"), "head": record.get("removing"), "branch": record["branch"]}
     lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
+    return run
 
 
 def _stop(

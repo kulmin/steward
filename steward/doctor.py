@@ -13,7 +13,7 @@ from pathlib import Path
 
 from steward import dispatch, environment, lanes, orca, syncthing
 from steward.config import ConfigError, load
-from steward.inbox import kept
+from steward.inbox import kept, remedy
 from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
 
@@ -128,7 +128,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} ({reason}); {then}")
     inbox = None
     if coordinator:  # the coordinator's pull
-        status, detail = _inbox(runs, environ, reachable)
+        status, detail = _inbox(runs, lanes.orca_runs(launches), environ, reachable)
         check("inbox", status, detail)
         inbox = {"chosen": "orca" if runs else "plain", "reason": detail}
 
@@ -161,10 +161,12 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
     return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
-def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, str]:
-    """What the inbox pull reads: of the Runs live Orca lanes recorded and those it keeps
+def _inbox(
+    runs: dict[str, list[str]], live: dict[str, list[str]], environ: dict[str, str], reachable: bool
+) -> tuple[str, str]:
+    """What the inbox pull reads: of the Runs live Orca lanes recorded (`live`) and those it keeps
     (`lanes.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to its
-    coordinator's terminal."""
+    coordinator's terminal; for a kept Run it cannot read, what the owner can do (`remedy`)."""
     if not runs:
         return "OK", "plain (no live Orca lane, and a plain lane's reports are events already)"
     if not reachable:
@@ -177,6 +179,7 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     pulled = f"orca (Run {current}, of {', '.join(runs[current])})" if current in runs else "orca"
     problems = [
         f"{', '.join(names)} report to Run {run}, and this process cannot pull it: {why}"
+        + ("" if run in live else remedy(run))
         for run, names in runs.items()
         if run != current
     ]

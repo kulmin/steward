@@ -1205,7 +1205,6 @@ def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, sur
 def test_an_error_a_lane_tick_meets_that_is_no_refusal_keeps_its_type(project, capsys):
     # A refusal reads as its text (#151); any other error is a bug, and only its type says which.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "nosuch"})
-    capsys.readouterr()
     watch._tick_lanes(project, dict(os.environ))
     assert capsys.readouterr().err == "steward watch lanes: lane_1: KeyError('nosuch')\n"
 

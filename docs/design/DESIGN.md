@@ -150,8 +150,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    (This host's home folder excludes `/Projects` that way, so `~/Projects/steward` is not synced.) Inside
    a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
    machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
-   `init` also makes the root its local git repository when it has no `.git` yet (§5), and when Orca
-   answers it registers the root as an Orca repo (`repo add`) unless Orca has it already.
+   `init` also makes the root its local git repository when it has no `.git` yet (§5), and in an Orca
+   terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
+   it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
 7. Runs `steward doctor --project ~/Projects/steward`.
 
@@ -201,28 +202,56 @@ belongs to a host, not a project. Everything that changes over time is an event 
   at. `dispatch.backend = auto` selects Orca by the same predicate, and its reason carries that why.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
-- **Role:** a lane when `$STEWARD_LANE` is set, or when the cwd is at or below the worktree that this host's
-  launch record of a lane not yet retired names; the coordinator when the cwd is at or below the project root
-  (for example `src/<repo>`) but not under its `local/`, and the process is not a lane; otherwise unknown.
+- **Role:** a lane when `$STEWARD_LANE` is set, or `ORCA_WORKTREE_ID`'s path is a lane worktree
+  (`<root>/local/worktrees/<lane>`), wherever the cwd is, or when the cwd is at or below the worktree that
+  this host's launch record of a lane not yet retired names; the coordinator when the cwd is at or below the
+  project root (for example `src/<repo>`) but not under its `local/`, and the process is not a lane;
+  otherwise unknown.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
   may cd up out of its worktree. The cwd is physical, and `local/` and each worktree compare as real paths,
-  so a symlinked `local/` never moves a cwd out of its lane or out of `local/`. The lookup reads the launch
+  so a symlinked `local/` never moves a cwd out of its lane or out of `local/`, nor a lane out of the
+  worktree `ORCA_WORKTREE_ID` names: git records a worktree, and Orca names it, by its real path. The lookup reads the launch
   records alone: a lane may write the log and the cache, so an event or cache row of its own never makes the
-  root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Inherited
-  `ORCA_*` variables alone never make a process a lane (a 2026-10-14 test found that Codex workers inherit
-  them). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a lane's own
-  command acts for and the actor `note` records all take it from here, so a lane in its own worktree never
-  writes an event as `root`, whatever its environment. Every command declares where it registers who runs it.
+  root a lane's or a lane's worktree the coordinator's, and an unreadable cache never changes a role. Of the
+  inherited `ORCA_*` variables (a 2026-10-14 test found that Codex workers inherit them), only
+  `ORCA_WORKTREE_ID` naming a lane worktree makes a process a lane: Orca sets it in each terminal, at the
+  lane's worktree for a lane and at the root for the coordinator, and steward can set no other variable for
+  an Orca lane (#76). This rule is the one source of who the caller is: the write gate, `doctor`, the lane a
+  lane's own command acts for and the actor `note` records all take it from here, so a lane in its own
+  worktree never writes an event as `root`, whatever its environment. Every command declares where it
+  registers who runs it.
   A command that writes to the project is a coordinator command: it refuses, before it touches the project,
   unless this rule, worktree lookup included, says coordinator, and its refusal names a clean environment for
   a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane under
   `local/` or outside the root both are, the refusal also says that a coordinator runs it at or below the
   root but outside its `local/`, and a lane from its worktree, never only the root, which would make that lane
-  the coordinator. `init`, which names its own root, refuses only a lane, and only a root that is a project
-  already. A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise`
-  a launch runs in the lane's environment) write only as a lane of the project that is not retired: the lane
-  this rule names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
+  the coordinator. `init`, which names its own root, runs outside it too, but never in a lane.
+  **Orca changes need positive evidence of the coordinator (#124).** A lane reaches the owner's Orca, whose
+  CLI cannot undo a `repo add`, so `orca.call` runs an Orca command, other than a lane's own messages and
+  mailbox reads, only with that evidence: the coordinator's Orca terminal at its root, as steward defines it
+  elsewhere. `ORCA_WORKTREE_ID`, which Orca sets in each terminal, names a project root: it holds a
+  `project.toml` in a repository of its own, so neither a lane worktree nor a worktree Orca made of the
+  root's repository, whose `.git` is a file, counts. The Orca-terminal test above holds there, its
+  multiplexer clause included: a new tmux, screen or zellij session gets its server's environment, not its
+  client's, so a lane's session on a server the coordinator's terminal started carries no lane variable and
+  the coordinator's `ORCA_*`, and no variable tells it from the coordinator. Only the coordinator's pull, a
+  read of its own Run that changes nothing in Orca but that Run's read state, skips that clause: its mailbox
+  and its id (`watch inbox`, `inbox drain`, doctor's `inbox`) and its workers (`watch lanes`), so a tmux
+  started in the coordinator's terminal still pulls and watches its lanes (#81). Binding a Run is no pull, so
+  `lane start` and doctor's `orca.run` refuse there, `lane start` before it names a lane. And the role
+  rule says coordinator, so no variable names a lane and the physical cwd is at or below that root, outside
+  its `local/`. Without it, the command refuses before the CLI runs and names why. The absence of a lane
+  signal is never the evidence, so a lane that clears its variables (`env -u`), empties its environment
+  (`env -i`) or runs from a scratch cwd changes nothing in Orca. `init` reads the same evidence before it calls Orca at
+  all: it registers only the root the terminal is at, and for any other root it sets up the root and says in
+  one line to run `steward init` in an Orca terminal there. A lane that sets `ORCA_WORKTREE_ID` to the root's
+  and cds there would forge the evidence, but such a lane could as well run `orca-ide` itself, which no
+  steward check can prevent: the guard stops accidents, and the rule that a lane never changes the owner's
+  Orca covers the rest.
+  A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch
+  runs in the lane's environment) write only as a lane of the project that is not retired: the lane this rule
+  names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
   never a lane only the log or the cache holds, so a scratch demo whose fake lane inherits `STEWARD_PROJECT`
   never writes to it. Without a lane, `note` records `root`, but never under `local/`: only a lane is there,
   so it refuses rather than credit that lane's note to the coordinator.
@@ -237,7 +266,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no
   Syncthing folder may sync. A lane's `doctor` skips it, as it is the coordinator's and its fix, `steward
   init`, a lane may not run. When Orca answers, the coordinator's `doctor` checks whether Orca has the root
-  as a repo (`orca.project`) and registers a missing one, as `init` does.
+  as a repo (`orca.project`) and, in its Orca terminal at the root (§2), registers a missing one, as `init`
+  does.
 - **Orca repos:** when Orca answers, the coordinator's `doctor` checks whether it has each `src/<repo>` clone
   as an Orca repo; a missing one is registered (`orca-ide repo add --path`), as `steward init` and `lane
   start` do, and one Orca refuses warns.
@@ -920,8 +950,8 @@ demand"*. So:
   what they make or decide there. The coordinator still never works in it as code: it reads and writes the
   project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and the coordinator's `steward doctor` when it finds it
-  missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and
-  never touch another Orca repo or project.
+  missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers and
+  they run in the coordinator's Orca terminal at the root (§2), and never touch another Orca repo or project.
 - Each code repo under `src/<repo>` is registered as **its own Orca repo**, under which its lane worktrees
   show: steward makes each with `git worktree add` under `<root>/local/worktrees/`, and `worker-start
   --worktree path:<p>` dispatches the agent into it (§2). Steward registers the clone (`orca-ide repo add
@@ -1164,8 +1194,7 @@ its CLI is installed on this host today. The current Secret Service provider is 
   (`secrets.agent_prefix = "agents/freightclaims/"`) is checked on every call, and the personal vault is
   not reachable at all.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (from `$STEWARD_LANE`, or under Orca, where no per-launch environment exists, the lane whose recorded
-  worktree contains the cwd) and time. The viewer has a Secrets-access page.
+  (the one §2's role rule names) and time. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import lanes
+from steward.dispatch import worktrees_dir
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 
@@ -25,14 +26,22 @@ def role(
 ) -> tuple[str, str | None, str]:
     """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
     write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
-    lane is `$STEWARD_LANE`, else the one whose worktree in `launches` (the root's `lanes.records`) holds the
-    cwd (`lanes.at`); every lane's worktree is under the root's `local/`, so that lookup comes first, and the
-    rest of `local/` is never the coordinator's: an Orca lane, which has no `$STEWARD_LANE`, may cd up out of
-    its worktree. Inherited `ORCA_*` variables alone never make a lane. The cwd is physical (getcwd), and
-    `local/` and the worktrees compare as real paths, so a symlinked `local/` never moves a cwd out of its
-    lane or `local/`."""
+    lane is `$STEWARD_LANE`, with which steward starts a plain lane, else the lane worktree
+    (`<root>/local/worktrees/<lane>`) that `$ORCA_WORKTREE_ID` names, as Orca sets it (`<repo id>::<path>`) in
+    an Orca lane's terminal, whose environment steward cannot set (#76); both hold wherever the lane cds. Else
+    it is the one whose worktree in `launches` (the root's `lanes.records`) holds the cwd (`lanes.at`); every
+    lane's worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is
+    never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`
+    and the worktrees compare as real paths, so a symlinked `local/` never moves a cwd out of its lane or
+    `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names by the real path git records."""
     if environ.get("STEWARD_LANE"):
         return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
+    path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
+    if lanes.NAME.fullmatch(path.name) and (
+        path.parent.parts[-2:] == ("local", "worktrees")
+        or (root is not None and os.path.realpath(path.parent) == os.path.realpath(worktrees_dir(root)))
+    ):
+        return "lane", path.name, f"ORCA_WORKTREE_ID names the lane worktree {path}"
     lane = lanes.at(launches, cwd)
     if lane:
         return "lane", lane, f"the cwd is the worktree of {lane}"

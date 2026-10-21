@@ -143,7 +143,7 @@ def _pull(root: Path, environ: Mapping[str, str], interval: float) -> tuple[dict
     answered = True
     try:
         # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits (#30)
-        mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ)
+        mine = next(iter(runs)) if len(runs) == 1 else orca.current_run(environ, pull=True)
         unpulled = {run: f"this terminal coordinates {mine or 'no Run'}" for run in runs if run != mine}
         if mine in runs:
             OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)))

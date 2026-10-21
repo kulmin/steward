@@ -168,7 +168,7 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     if not reachable:
         return "FAIL", f"orca (Runs {', '.join(runs)}); Orca does not answer, so every pull fails"
     try:
-        current = orca.current_run(environ)
+        current = orca.current_run(environ, pull=True)
         why = f"this terminal coordinates {current or 'no Run'}"
     except orca.OrcaError as error:
         current, why = None, str(error)

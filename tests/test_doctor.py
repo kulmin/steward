@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from helpers import FIXTURES, ORCA_FAKES, steward, write_script
@@ -15,10 +16,12 @@ FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
 
 
 @pytest.fixture
-def project(tmp_path):
-    """A freshly initialised project root whose path needs quoting, so each hint naming it shows it quoted."""
+def project(tmp_path, monkeypatch):
+    """A freshly initialised project root whose path needs quoting, so each hint naming it shows it quoted,
+    and the cwd, as the coordinator's."""
     root = tmp_path / "my project"
     assert steward("init", str(root)).returncode == 0
+    monkeypatch.chdir(root)
     return root
 
 
@@ -130,7 +133,8 @@ def test_agent(project, environ, agent):
 @pytest.mark.parametrize("terminal", [True, False], ids=["in-orca", "outside-orca"])
 @pytest.mark.parametrize("fake", ["answers", "fails"])
 def test_doctor_explains_the_backend_choice(project, fake_bin, configured, terminal, fake):
-    # `auto` reads the terminal, never reachability; an unreachable chosen Orca fails, and only then.
+    # `auto` reads the terminal, never reachability; an unreachable chosen Orca fails, and so does a chosen
+    # Orca outside the coordinator's terminal, which refuses it the Run `lane start` binds (#124).
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
@@ -139,7 +143,8 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     checks = {check["name"]: check for check in report["checks"]}
     assert report["backend"]["chosen"] == chosen
     refuses = chosen == "orca" and fake == "fails"
-    assert (checks["backend"]["status"], report["ok"]) == (("FAIL", False) if refuses else ("OK", True))
+    assert checks["backend"]["status"] == ("FAIL" if refuses else "OK")
+    assert report["ok"] is not (refuses or (chosen == "orca" and not terminal))
     assert ("`lane start` refuses" in checks["backend"]["detail"]) is refuses
     assert report["backend"]["reason"] in checks["backend"]["detail"]
 
@@ -190,7 +195,7 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     toml.write_text(toml.read_text().replace('backend = "auto"', 'backend = "plain"'))
     for lane, run in zip(["lane_01O", "lane_01P"], runs, strict=False):
         lanes.write_record(project, lane, {"backend": "orca", "kind": "author", "run": run})
-    report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA}, project)
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     checks = {check["name"]: check for check in report["checks"]}
     assert report["ok"] is (status == "OK")
     assert report["backend"]["chosen"] == "plain"
@@ -438,7 +443,7 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
 
     def orca_project(state):
         monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / state))
-        report = doctor.diagnose(str(project), dict(os.environ), project)
+        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
         (check,) = [check for check in report["checks"] if check["name"] == "orca.project"]
         return check["status"], check["detail"]
 
@@ -453,7 +458,7 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
     project, fake_bin, tmp_path, monkeypatch
 ):
     repos = "".join(f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n\n' for name in ("app", "lib", "broken"))
-    (project / "project.toml").write_text(repos)
+    (project / "project.toml").write_text(f'{repos}[dispatch]\nbackend = "plain"\n')  # Orca may be down
     app, lib, broken = (project / "src" / name for name in ("app", "lib", "broken"))
     for clone in (app, lib):
         git("init", "--quiet", str(clone), cwd=project)
@@ -461,7 +466,7 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
     (broken / ".git").write_text("not a gitdir\n")  # a clone git cannot read, which Orca refuses
 
     def orca_repos():
-        report = doctor.diagnose(str(project), dict(os.environ), project)
+        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
         assert report["ok"]
         checks = report["checks"]
         return [(check["status"], check["detail"]) for check in checks if check["name"] == "orca.repo"]
@@ -509,7 +514,8 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
         lanes.write_record(project, lane, record)
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
-    report = doctor.diagnose(str(project), {**os.environ, **environ}, (project / where).resolve())
+    monkeypatch.chdir(project / where)  # in the coordinator's terminal
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project), **environ}, Path.cwd())
     calls = [
         json.loads(line)["argv"] for line in (tmp_path / "orca" / "calls.jsonl").read_text().splitlines()
     ]

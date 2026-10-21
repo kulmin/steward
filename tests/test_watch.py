@@ -1129,14 +1129,15 @@ def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once(orc
 
 @pytest.mark.parametrize(
     ("terminal", "reader"),
-    [({}, 0), (OTHER, 1), (THIRD, None)],
-    ids=["the-older-lanes", "the-newer-lanes", "a-run-of-no-lane"],
+    [({}, 0), (TMUX, 0), (OTHER, 1), (THIRD, None)],
+    ids=["the-older-lanes", "the-older-lanes-from-its-tmux", "the-newer-lanes", "a-run-of-no-lane"],
 )
 def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(orca, terminal, reader):
     # Gate r1 on PR #84: a coordinator that moved terminals got a new Run, so its live lanes report to two,
     # each of which Orca gives only to its own terminal. A pull reads the Run its terminal coordinates,
-    # whichever lane is newer, and names the other with its lane, so neither goes silent. A Run no
-    # live lane recorded is never read, so its message stays unacknowledged.
+    # whichever lane is newer, and names the other with its lane, so neither goes silent; from a tmux started
+    # in its Orca terminal too (#81), as asking which Run that is pulls it. A Run no live lane recorded is
+    # never read, so its message stays unacknowledged.
     lab = orca
     lab.set_behaviour("exec sleep 60")
     started = [lab.started("--kind", "investigate"), lab.started("--kind", "investigate", env=OTHER)]

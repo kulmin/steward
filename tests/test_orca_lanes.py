@@ -14,10 +14,11 @@ from unittest.mock import ANY
 
 import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
-from lanefixtures import RULE, git, orca_lab
+from lanefixtures import HAS_TMUX, RULE, git, orca_lab
 
-from steward import blobs, cli, dispatch, lanes, orca, scrub, watch
+from steward import blobs, cli, dispatch, doctor, lanes, orca, scrub, watch
 from steward.orcabackend import OrcaBackend
+from steward.project import registry_path
 
 
 @pytest.fixture
@@ -293,6 +294,151 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
 def raw(*argv):
     result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
+    # A lane reaches the owner's Orca, whose CLI cannot undo a `repo add` (#124), so steward changes nothing
+    # there without positive evidence of the coordinator: its Orca terminal is at the project root, and the
+    # role there is coordinator. A lane its variables name refuses `init` before it writes anything; one
+    # that clears them or empties its environment, in its worktree or a scratch cwd, inits the root and says
+    # why Orca is left alone, as the coordinator does for a root its terminal is not at; at its root, it
+    # registers.
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
+    worktree.mkdir(parents=True)
+    in_lane = {**os.environ, "ORCA_TERMINAL_HANDLE": "term_lane", "ORCA_PANE_KEY": "pane_lane"}
+    in_lane["ORCA_WORKTREE_ID"] = f"repo_app::{worktree}"
+    scratch, registry = lab.tmp / "scratch", registry_path(os.environ).read_text()
+    for env, cwd, target, why in [
+        (in_lane, lab.tmp, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+        (in_lane, worktree, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+        ({**os.environ, **lab.lane_env("lane_01X")}, lab.tmp, scratch, "STEWARD_LANE=lane_01X"),
+        (in_lane, lab.root, lab.root, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
+    ]:
+        refused = init(target, cwd, env)
+        assert refused.returncode == 1 and refused.stdout == "", refused.stdout
+        assert f"refused: this command writes to {target}" in refused.stderr
+        assert f"the role here is lane ({why})" in refused.stderr
+    assert (orca_calls(lab), scratch.exists(), registry_path(os.environ).read_text()) == ([], False, registry)
+
+    cleared = {name: value for name, value in in_lane.items() if name != "ORCA_WORKTREE_ID"}  # `env -u`
+    emptied = {name: os.environ[name] for name in ("PATH", "HOME", "XDG_CONFIG_HOME", "FAKE_ORCA_STATE")}
+    elsewhere = "the role here is unknown (not a lane, and the cwd is outside the project root)"
+    for env, cwd, target, why in [
+        (cleared, worktree, scratch / "cleared", "ORCA_WORKTREE_ID is not set"),
+        (emptied, worktree, scratch / "emptied", "ORCA_WORKTREE_ID is not set"),
+        (emptied, scratch / "here", ".", "ORCA_WORKTREE_ID is not set"),  # `cd <scratch> && env -i …`
+        (os.environ, lab.tmp, scratch / "coordinator", elsewhere),
+        (os.environ, lab.root, scratch / "other", f"this is the Orca terminal of {lab.root}"),
+    ]:
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+        made = init(target, cwd, env)
+        root = (Path(cwd) / target).resolve()
+        assert made.returncode == 0 and (root / "project.toml").is_file(), made.stderr
+        assert f"not registered in Orca: {root} ({why}); run `steward init`" in made.stdout
+    assert orca_calls(lab) == []
+
+    # Nor is any process steward's own rules say is not the coordinator's Orca terminal at a root: one at a
+    # lane worktree that holds a project.toml (a source repo may track one), at a worktree Orca made of the
+    # root's repository, which tracks project.toml, or at a repository that is no project; one without the
+    # terminal's handle; a lane by STEWARD_LANE at the root.
+    (worktree / "project.toml").write_text("")
+    copy = lab.tmp / "orca-worktree"
+    git("worktree", "add", "--quiet", "--detach", str(copy), cwd=lab.root)
+    rows = [
+        *[
+            (
+                {"ORCA_WORKTREE_ID": f"repo::{path}"},
+                path,
+                f"ORCA_WORKTREE_ID names {path}, which is no project root",
+            )
+            for path in (worktree, copy, lab.source)
+        ],
+        ({"ORCA_PANE_KEY": ""}, lab.root, "ORCA_TERMINAL_HANDLE and ORCA_PANE_KEY are not set"),
+        ({"STEWARD_LANE": "lane_01X"}, lab.root, "the role here is lane (STEWARD_LANE=lane_01X)"),
+    ]
+    for variables, cwd, why in rows:
+        monkeypatch.chdir(cwd)
+        with pytest.raises(orca.OrcaError) as refusal:
+            orca.call({**os.environ, **variables}, "repo", "add", "--path", str(scratch))
+        assert (
+            str(refusal.value)
+            == f"repo add: refused: this is no coordinator's Orca terminal at its root ({why})"
+        )
+    monkeypatch.chdir(lab.root)
+    assert orca_calls(lab) == []
+
+    made = init(lab.root, lab.root, os.environ)  # the coordinator, in its terminal at the root
+    assert made.returncode == 0, made.stderr
+    assert f"registered in Orca: {lab.root}\nregistered in Orca: {lab.source}\n" in made.stdout
+
+
+def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, monkeypatch):
+    # A new tmux session gets its server's environment, not its client's (gate r4 on PR #131): a lane's
+    # session on the server the coordinator's Orca terminal started (#81's setup) carries no lane variable
+    # and the coordinator's ORCA_*, as the coordinator's own session does. So nothing that changes the owner's
+    # Orca runs there (#124); only the pull of the coordinator's Run, which changes nothing else, still does.
+    if not HAS_TMUX:
+        pytest.skip("tmux is not on PATH")
+    tmux = ["tmux", "-S", str(lab.tmux_socket)]
+    lab.tmux_socket.parent.mkdir(mode=0o700)
+    subprocess.run([*tmux, "new-session", "-d", "-s", "coordinator"], check=True)  # from its terminal
+    worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
+    worktree.mkdir(parents=True)
+    lane = {**os.environ, **lab.lane_env("lane_01X"), "ORCA_TERMINAL_HANDLE": "term_lane"}
+    lane |= {"ORCA_PANE_KEY": "pane_lane", "ORCA_WORKTREE_ID": f"repo_app::{worktree}"}
+    dump = lab.tmp / "session.env"
+    shell = f"env -0 > {dump}.part && mv {dump}.part {dump}"
+    subprocess.run([*tmux, "new-session", "-d", "-c", str(lab.root), shell], env=lane, check=True)
+    deadline = time.monotonic() + 10
+    while not dump.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    session = dict(row.split("=", 1) for row in dump.read_text().split("\0") if row)
+    assert "STEWARD_LANE" not in session and session["ORCA_WORKTREE_ID"] == os.environ["ORCA_WORKTREE_ID"]
+
+    handle = os.environ["ORCA_TERMINAL_HANDLE"]
+    why = f"ORCA_* inherited through tmux ($TMUX is set); they name {handle} at {lab.root}"
+    made = init(lab.root, lab.root, session)
+    assert made.returncode == 0, made.stderr
+    assert f"not registered in Orca: {lab.root} ({why}); run `steward init`" in made.stdout
+    monkeypatch.chdir(lab.root)
+    for args in [
+        ("repo", "add", "--path", str(lab.tmp / "elsewhere")),
+        ("worktree", "rm", "--worktree", f"path:{worktree}", "--force"),
+        ("orchestration", "run-create", "--objective", "theirs"),
+        ("orchestration", "worker-stop", "--dispatch", "ctx_x"),
+    ]:
+        with pytest.raises(orca.OrcaError) as refusal:
+            orca.call(session, *args)
+        refused = f"{' '.join(args[:2])}: refused: this is no coordinator's Orca terminal at its root"
+        assert str(refusal.value) == f"{refused} ({why})"
+    assert orca_calls(lab) == []
+    assert orca.current_run(session, pull=True) is None  # the pull's read, as #81 left it
+    assert commands(lab) == ["orchestration run-current"]
+
+    # With a Run bound, `lane start` there refuses before it names a lane and doctor says why; only the
+    # coordinator's reads of its Run (the pull, `watch lanes`' worker list) still run.
+    lab.configure(backend="orca")
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.heartbeat")
+    dispatched = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    orca.call(os.environ, "orchestration", "worker-stop", "--dispatch", dispatched)
+    started = lab.start("--kind", "investigate", env=session)
+    said = f"run-current: refused: this is no coordinator's Orca terminal at its root ({why})"
+    assert started.returncode == 1 and said in started.stderr
+    assert list(lanes.records(lab.root)) == [lane]  # no lane id, so no event, for the refused start
+    assert {event["subject"] for event in lab.events()} == {lanes.subject(lane)}
+    report = doctor.diagnose(str(lab.root), session, lab.root)
+    status = {check["name"]: check["status"] for check in report["checks"]}
+    assert (status["orca.run"], status["inbox"]) == ("FAIL", "OK")
+    watch._tick_lanes(lab.root, session)
+    assert "lane.dead" in lab.kinds(lane)
+
+
+def init(target, cwd, env):
+    """`steward init` with exactly `env`, as `env -i` or `env -u` leave it."""
+    launcher = dispatch.CHECKOUT / "bin" / "steward"
+    return subprocess.run([launcher, "init", str(target)], capture_output=True, text=True, cwd=cwd, env=env)
 
 
 def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_dispatch(lab):

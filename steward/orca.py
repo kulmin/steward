@@ -21,6 +21,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from steward import environment, lanes
+
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
 # Milliseconds Orca may take to make a worker ready, below CALL_TIMEOUT: past it Orca still answers, with the
@@ -95,6 +97,39 @@ def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, str]
     if not path or Path(path).resolve() != at.resolve():
         return False, f"ORCA_* are not for {at}; {names}"
     return True, f"{handle} at {path}"
+
+
+def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | None, str]:
+    """The project root this process is the coordinator of, and why, or None and why not: the positive
+    evidence steward needs before it registers, creates, changes or removes anything in the owner's Orca,
+    which a lane reaches too (#124). It is the coordinator's Orca terminal at its root as steward defines it
+    elsewhere: `ORCA_WORKTREE_ID` names a project root, a project.toml in a repository of its own (the `.git`
+    of a worktree, a lane's or one Orca made of the root's repository, is a file), `in_terminal` holds there,
+    and the role rule (`environment.role`) says coordinator: no variable names a lane, and the physical cwd
+    is at or below the root, outside its `local/`. A new session on a multiplexer server that the
+    coordinator's terminal started gets the server's environment, not its client's, so a lane's session
+    there carries no lane variable and the coordinator's ORCA_*: nothing tells it from the coordinator's.
+    Only a `pull`, the coordinator's read of its own Run (its mailbox, its id, its workers), which changes
+    nothing in Orca but that Run's read state, drops the multiplexer clause, so a tmux started in its
+    terminal still pulls and watches its lanes (#81)."""
+    path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
+    if not path:
+        return None, "ORCA_WORKTREE_ID is not set"
+    root = Path(os.path.realpath(path))  # never raises on a symlink loop
+    if not ((root / "project.toml").is_file() and (root / ".git").is_dir()):
+        return None, f"ORCA_WORKTREE_ID names {root}, which is no project root"
+    served = {name: value for name, value in environ.items() if not (pull and name in MULTIPLEXERS)}
+    terminal, why = in_terminal(served, root)
+    if not terminal:
+        return None, why
+    try:
+        cwd = Path.cwd()
+    except FileNotFoundError:
+        return None, "the cwd no longer exists"
+    role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
+    if role != "coordinator":
+        return None, f"the role here is {role} ({reason})"
+    return root, why
 
 
 def cancel() -> None:
@@ -177,11 +212,20 @@ def call(
     timeout: float = CALL_TIMEOUT,
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
+    own: bool = False,
+    pull: bool = False,
 ) -> dict:
     """Run one Orca command with `--json` and return its `result`; OrcaError when it failed, Ended when
-    `until` (see `_run`) ended it."""
+    `until` (see `_run`) ended it. A command that is not `own`, a lane's own message or mailbox read, is the
+    coordinator's and may register, create, change or remove something in the owner's Orca, which a lane
+    reaches too: it runs only with the evidence that this is the coordinator (`coordinator`, which a `pull`
+    of the coordinator's own Run reads without its multiplexer clause), and never without it (#124)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
+    if not own:
+        root, why = coordinator(environ, pull)
+        if root is None:
+            raise OrcaError(f"{verb}: refused: this is no coordinator's Orca terminal at its root ({why})")
     if command is None:
         raise OrcaError(f"the Orca CLI {_name(environ)} is not on PATH")
     try:
@@ -365,9 +409,10 @@ def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).
 
 
-def current_run(environ: Mapping[str, str]) -> str | None:
-    """The id of the Run bound to the caller's coordinator terminal (`run-current`), or None when none is."""
-    result = call(environ, "orchestration", "run-current")
+def current_run(environ: Mapping[str, str], pull: bool = False) -> str | None:
+    """The id of the Run bound to the caller's coordinator terminal (`run-current`), or None when none is.
+    Only a `pull` (see `call`) reads it from a multiplexer session: `lane start` binds a Run from it."""
+    result = call(environ, "orchestration", "run-current", pull=pull)
     if "run" not in result:  # read as unbound, it would make ensure_run create a Run at every start
         raise ContractError("run-current: result.run is missing")
     run = _get(result, "run", dict, "run-current", optional=True)
@@ -462,7 +507,7 @@ def workers(environ: Mapping[str, str], run: str) -> list[Worker]:
     found, cursor = [], None
     while True:
         args = ["orchestration", "worker-list", "--run", run, "--limit", "100"]
-        result = call(environ, *args, *(["--cursor", cursor] if cursor else []))
+        result = call(environ, *args, *(["--cursor", cursor] if cursor else []), pull=True)  # a read only
         found += read_workers(result)
         cursor = _get(result, "page.nextCursor", str, "worker-list", optional=True)
         if not cursor:
@@ -514,7 +559,7 @@ def send(
     args = ["orchestration", "send", "--type", kind, "--subject", subject, "--body", body]
     args += ["--task-id", task, "--dispatch-id", dispatch, *(["--from", sender] if sender else [])]
     args += [*(["--outcome", outcome] if outcome else []), *(["--phase", phase] if phase else [])]
-    return _get(call(environ, *args), "message.id", str, "send")
+    return _get(call(environ, *args, own=True), "message.id", str, "send")
 
 
 def message(environ: Mapping[str, str], *, run: str, dispatch: str, subject: str, body: str) -> str:
@@ -536,14 +581,14 @@ def ask(
     """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id."""
     args = ["orchestration", "ask", "--question", question, "--timeout-ms", str(timeout_ms)]
     args += [*(["--options", ",".join(options)] if options else []), *(["--from", sender] if sender else [])]
-    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN), "ask")
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")
 
 
 def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
     """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again."""
     args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
     args += ["--from", sender] if sender else []
-    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN), "ask")
+    return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")
 
 
 def _asked(result: dict, verb: str) -> Asked:
@@ -586,7 +631,9 @@ def check(
         *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
     ]
     try:
-        result = call(environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every)
+        result = call(
+            environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every, own=run is None, pull=True
+        )
     except Ended:
         return None, []
     return read_delivery(result), read_messages(result)
@@ -594,4 +641,4 @@ def check(
 
 def messages(environ: Mapping[str, str]) -> list[Message]:
     """Every message of the caller's mailbox, without marking any read."""
-    return read_messages(call(environ, "orchestration", "check", "--all"), "check --all")
+    return read_messages(call(environ, "orchestration", "check", "--all", own=True), "check --all")

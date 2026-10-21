@@ -10,7 +10,7 @@ from pathlib import Path
 
 from steward import config, dispatch, orca, syncthing, watch
 from steward.config import ConfigError
-from steward.project import ProjectError, register, registry_path, utf8
+from steward.project import ProjectError, register, registered, registry_path, utf8
 
 HELP = "create a project root (project.toml, state/, rules/, a local git repository) or register one"
 LAYOUT = ("state/log", "state/blobs", "rules")
@@ -43,6 +43,7 @@ def init(root: Path, environ: dict[str, str]) -> int:
 
 
 def _init(root: Path, environ: dict[str, str]) -> int:
+    registered(environ)  # a registry it cannot read refuses the init before anything is written
     # A project root holds no code (decision 22): its code lives in src/<repo> checkouts, and its own
     # repository is the local one below, never a code checkout around it or in it.
     for directory in root.parents:

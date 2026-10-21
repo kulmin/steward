@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import environment, lanes
-from steward.project import ProjectError
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -127,10 +126,7 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
         cwd = Path.cwd()
     except FileNotFoundError:
         return None, "the cwd no longer exists"
-    try:  # a registry it cannot read could hide a lane of another root (#136)
-        role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
-    except ProjectError as error:
-        return None, str(error)
+    role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
     if role != "coordinator":
         return None, f"the role here is {role} ({reason})"
     return root, why

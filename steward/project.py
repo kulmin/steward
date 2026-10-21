@@ -65,9 +65,13 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
     try:
-        return [Path(entry["root"]) for entry in data.get("projects", [])]
+        roots = [Path(entry["root"]) for entry in data.get("projects", [])]
     except (KeyError, TypeError):
-        raise ProjectError(f"{path}: not a list of [[projects]] tables, each with a root string") from None
+        roots = None
+    # a NUL, which TOML can escape, makes every path call raise ValueError
+    if roots is None or any("\0" in str(root) for root in roots):
+        raise ProjectError(f"{path}: not a list of [[projects]] tables, each with a root path")
+    return roots
 
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:
@@ -111,8 +115,8 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
         )
     roots = [root for root in registered(environ) if slug.lower() in _slugs(root)]
     if len(roots) > 1:  # one GitHub repo in several projects: the one whose clone this checkout belongs to
-        common = _common_dir(cwd)
-        owners = [root for root in roots if common and common in map(_common_dir, (root / "src").glob("*"))]
+        common = common_dir(cwd)
+        owners = [root for root in roots if common and common in map(common_dir, (root / "src").glob("*"))]
         roots = owners if len(owners) == 1 else roots
     if len(roots) != 1:
         where = f"is a repo of {', '.join(map(str, roots))}" if roots else "is in no registered project"
@@ -136,7 +140,7 @@ def _slugs(root: Path) -> set[str]:
     }
 
 
-def _common_dir(path: Path) -> Path | None:
+def common_dir(path: Path) -> Path | None:
     """The git directory shared by every worktree of the clone at `path`, or None outside a git checkout."""
     try:
         result = subprocess.run(

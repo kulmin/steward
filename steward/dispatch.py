@@ -36,44 +36,32 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
 # GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
-# Every git steward runs reads config a lane may write: the shared repository's, any file it includes, and the
-# attributes in `info/attributes` and the lane's tree. None of it makes that git run a command or reach a host
-# (#132), by this allowlist, which `git`, the one way steward runs git, applies to every call. From
-# git-config(1) and githooks(5), 2.32 to current: no transport at all (`GIT_ALLOW_PROTOCOL`, which outranks
-# every `protocol.*.allow`), so nothing a transport runs or reaches, an ssh command, an askpass or a
-# credential helper, an http proxy, an upload-pack, a remote helper, a URL rewrite, an `ext::` URL, a
-# promisor's lazy fetch nor a submodule's; and no editor, which the environment names over config. A `remote`
-# call allows https, ssh and file, and runs where no repository's config is read (`git`).
-NO_COMMANDS = {"GIT_ALLOW_PROTOCOL": "", "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"}
-# And as `-c`, which outranks every config file: no detached `git maintenance run --auto` (after a commit,
-# fetch or merge), which could still be writing into a .git that steward renames or removes; no fsmonitor
-# (empty is off both to the hook path of git 2.35 and before and to the bool since); no hook in any hooks
-# directory; no external diff, alternate refs command or gpg program; no signature check that `log` runs
-# unasked; and no submodule's git, which reads that submodule's config.
+# githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).
+HOOKS = (
+    "applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg "
+    "post-commit pre-rebase post-checkout post-merge pre-push pre-receive update proc-receive post-receive "
+    "post-update reference-transaction push-to-checkout pre-auto-gc post-rewrite sendemail-validate "
+    "fsmonitor-watchman p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit "
+    "post-index-change"
+)
+# What every git steward runs leaves off, as `-c`, which outranks every config file, the owner's too: no
+# detached `git maintenance run --auto` (after a commit, fetch or merge), which could still be writing into
+# a .git that steward renames or removes, nor an fsmonitor daemon, which outlives the call too (empty is off
+# both to the hook path of git 2.35 and before and to the bool since); no hook, in a hooks directory or, from
+# git 2.54, in config; no signature check that `log` runs unasked; and no checkout that recurses into a
+# submodule, whose git reads that submodule's config, which a lane may write.
 OFF = (
     "maintenance.auto=false",
-    "advice.graftFileDeprecated=false",
     "core.fsmonitor=",
     "core.hooksPath=/dev/null",
-    "diff.external=",
-    "core.alternateRefsCommand=",
-    "gpg.program=",
-    "gpg.openpgp.program=",
-    "gpg.x509.program=",
-    "gpg.ssh.program=",
-    "gpg.ssh.defaultKeyCommand=",
+    *(f"hook.{event}.enabled=false" for event in HOOKS.split()),
     "log.showSignature=false",
     "submodule.recurse=false",
 )
-# The commands config names under a name of its own choosing, which no fixed `-c` reaches: a filter, diff or
-# merge driver an attribute picks, and a hook config defines (git 2.54), which `core.hooksPath` leaves on.
-# Each such key config holds, from any scope or include, is emptied for the call: no driver runs (nor is one
-# required) and no such hook has an event. A lane that writes one in the instant between that listing and the
-# call can still win; git offers no switch for the whole mechanism (`attr.tree` leaves info/attributes).
-NAMED = (
-    r"^(filter\..+\.(clean|smudge|process|required)|diff\..+\.(textconv|command)|merge\..+\.driver"
-    r"|hook\..+\.event)$"
-)
+# What steward's own git common directory for a repository (`own_common`) links to in the shared one: all a
+# git reads there but its config and `info`, of which only `info/exclude` is linked, so ignored files stay
+# ignored. Never its hooks nor `info/attributes`.
+LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
 REMOTE_WAIT = 60  # seconds a query of a remote may take (`git`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 
@@ -194,25 +182,24 @@ def git(
 ) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory that
     is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the project
-    root's repository or any other around it. Whatever config it reads, it runs no command and reaches no host
-    that config chose (`NO_COMMANDS`, `OFF`, `NAMED`): a `-c` outranks every config file, and like the
-    environment reaches every git it runs. Nor does any `GIT_*` variable of the environment steward runs in,
-    which a lane's may set (a `GIT_DIR`, a `GIT_CONFIG_*`), reach it: only `env`, steward's own for the call.
-    No replace ref nor graft, which any lane may write in the shared repository, stands in for an object or a
-    commit's parents that it or any git it runs reads (#122): both are off in its environment, and so is the
-    advice git gives on every graft file. A `cwd` that is gone, or no directory, refuses as git's failure
-    does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
-    kind that may reach a host, runs from `/`, outside every repository, or in a git directory of steward's
-    own (`GIT_DIR` in `env`), so no config a lane wrote picks its URL or transport. It waits on no one: it
-    runs in a session of its own, so no terminal for ssh to ask on, with git's prompt and every askpass off,
-    and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh, or to a local repository, whatever
-    transport the owner's config names; nor does it outlive its call, however it is left (its time up, a
-    Ctrl-C its session no longer gets)."""
+    root's repository or any other around it. On a lane's repository it runs only against steward's own git
+    common directory (`source_git`, `lane_git`), so it reads no config a lane may write. It runs no hook nor
+    anything else `OFF` names, and no transport at all (`GIT_ALLOW_PROTOCOL`, which outranks every
+    `protocol.*.allow`), so neither a promisor's lazy fetch nor a submodule's. Nor does any `GIT_*` variable
+    of the environment steward runs in, which a lane's may set (a `GIT_DIR`, a `GIT_CONFIG_*`), reach it: only
+    `env`, steward's own for the call. No replace ref, which any lane may write in the shared repository,
+    stands in for an object that it or any git it runs reads (#122). A `cwd` that is gone, or no directory,
+    refuses as git's failure does. Its input is `stdin`, which holds any count of revisions an argv cannot. A
+    `remote` call, the one kind that may reach a host, allows https, ssh and file, and runs from `/`, outside
+    every repository, or against steward's own common directory, so no config a lane wrote picks its URL or
+    transport. It waits on no one: it runs in a session of its own, so no terminal for ssh to ask on, with
+    git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh,
+    or to a local repository, whatever transport the owner's config names; nor does it outlive its call,
+    however it is left (its time up, a Ctrl-C its session no longer gets)."""
     fixed = {
-        **NO_COMMANDS,
+        "GIT_ALLOW_PROTOCOL": "",
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
         "GIT_NO_REPLACE_OBJECTS": "1",
-        "GIT_GRAFT_FILE": os.devnull,
     }
     if remote:
         fixed |= {
@@ -222,39 +209,18 @@ def git(
             "SSH_ASKPASS_REQUIRE": "never",
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
         }
-    command = ["git", *(word for setting in OFF for word in ("-c", setting))]
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    environment |= {**(env or {}), **fixed}
-    # Each `NAMED` key, as config is now, emptied: as a quoted 'key'='' of GIT_CONFIG_PARAMETERS, since a name
-    # may hold a `=` that `-c` would split at.
-    try:
-        named = subprocess.run(
-            [*command, "config", "-z", "--name-only", "--get-regexp", NAMED],
-            cwd=cwd,
-            capture_output=True,
-            env=environment,
-        )
-    except OSError as error:
-        raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
-    if named.returncode not in (0, 1):  # 1: no such key
-        said = named.stderr.strip().decode(errors="replace")
-        raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
-    emptied = [
-        "'" + key.replace("'", "'\\''") + "'=''" for key in os.fsdecode(named.stdout).split("\0") if key
-    ]
-    if emptied:
-        environment["GIT_CONFIG_PARAMETERS"] = " ".join(emptied)
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     try:
         with subprocess.Popen(
-            [*command, *args],
+            ["git", *(word for setting in OFF for word in ("-c", setting)), *args],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=environment,
+            env={**environment, **(env or {}), **fixed},
             start_new_session=remote,
         ) as process:
             try:
@@ -276,6 +242,61 @@ def git(
     return stdout.decode(errors=errors).removesuffix("\n")
 
 
+def common_dir(source: Path) -> Path:
+    """The git common directory of the checkout `source`: its `.git`, or the directory a `.git` file names
+    (`--separate-git-dir`). Read by a git that runs nothing (`git`) and reads the repository's config, as no
+    other git of steward's on a lane's repository does (`own_common`)."""
+    return Path(
+        git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source, errors="surrogateescape")
+    )
+
+
+def own_common(source: Path) -> Path:
+    """Steward's own git common directory for the repository of the checkout `source` (`<root>/src/<name>`):
+    `<root>/local/git/<name>`, outside every lane's sandbox, made once. Its config is steward's, the
+    repository's format version and extensions copied by value (not `worktreeConfig`, which reads a
+    `config.worktree` a lane may write); all else git reads there links to the shared one (`LINKED`). So a
+    git run against it reads no config a lane may write, no file such config includes (`includeIf` too) and
+    no `info/attributes`: only the owner's global and system config, whose LFS filter, credential helper and
+    ssh still apply (#132)."""
+    own = source.parent.parent / "local" / "git" / source.name
+    if own.is_dir():
+        return own
+    common = common_dir(source)
+    expression = r"^(core\.repositoryformatversion|extensions\..+)$"
+    found = git("config", "--file", str(common / "config"), "-z", "--get-regexp", expression, cwd=Path("/"))
+    partial = None
+    try:
+        own.parent.mkdir(parents=True, exist_ok=True)
+        partial = Path(tempfile.mkdtemp(prefix=f".{source.name}.", dir=own.parent))  # whole, or never `own`
+        for key, _, value in (entry.partition("\n") for entry in found.split("\0") if entry):
+            if key != "extensions.worktreeconfig":
+                git("config", "--file", str(partial / "config"), key, value, cwd=Path("/"))
+        (partial / "info").mkdir()
+        (common / "logs").mkdir(exist_ok=True)  # which git makes only once it needs it, never through a link
+        for name in LINKED.split():
+            (partial / name).symlink_to(common / name)
+        try:
+            partial.rename(own)
+        except OSError:
+            if not own.is_dir():  # else another steward made it first
+                raise
+    except OSError as error:
+        raise Refusal(f"steward's git directory {own} could not be made: {error}") from None
+    finally:
+        if partial is not None:
+            shutil.rmtree(partial, ignore_errors=True)
+    return own
+
+
+def source_git(
+    source: Path, *args: str, check: bool = True, errors: str = "replace", remote: bool = False
+) -> str:
+    """git in the source checkout `source`, against steward's own common directory for it (`own_common`)."""
+    own = {"GIT_COMMON_DIR": str(own_common(source))}
+    return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote)
+
+
 @dataclass(frozen=True)
 class Target:
     """What a lane's worktree checks out: `sha`, on `branch` unless detached (a gate)."""
@@ -284,6 +305,7 @@ class Target:
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
     mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
+    url: str  # origin's (`origin_url`), from which the owner's LFS filter fetches the checkout's content
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
 
@@ -292,7 +314,9 @@ def origin_url(common: Path, slug: str) -> str:
     whose git directory is `common`, https or ssh: the one thing of that config, which a lane may write
     (#122, #128), that picks what steward asks. Nothing else of it reaches git or a refusal. Of several URLs,
     the first, which git fetches from."""
-    urls = git("config", "--file", "config", "-z", "--get-all", "remote.origin.url", cwd=common)
+    urls = git(
+        "config", "--file", str(common / "config"), "-z", "--get-all", "remote.origin.url", cwd=Path("/")
+    )
     url = urls.partition("\0")[0]
     if GITHUB_REMOTE.fullmatch(url) is None:
         raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
@@ -320,45 +344,35 @@ def resolve_target(
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
         _fetch(source, url, f"refs/pull/{pr}/head", ref)
-        sha = git("rev-parse", f"{ref}^{{commit}}", cwd=source)
+        sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
             raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
-        return Target(sha, None, None, "detached")
+        return Target(sha, None, None, "detached", url)
     if pr is not None:
         _fetch(source, url, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
-        remote = git("rev-parse", f"refs/remotes/origin/{branch}", cwd=source)
+        remote = source_git(source, "rev-parse", f"refs/remotes/origin/{branch}")
         if adopt is None:
-            return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
+            return Target(remote, branch, None, "pr-branch", url, _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
             raise Refused(f"PR #{pr}'s branch is {branch}, not {stopped}, the branch of the lane it resumes")
         if not _contains(source, tip, remote):
             raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
-        return Target(tip, branch, None, "pr-branch", tip)
+        return Target(tip, branch, None, "pr-branch", url, tip)
     base = base or repo.default_branch
     _fetch(source, url, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
-    sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
-    return Target(sha, branch, base, "new-branch", _local(source, branch, base))
+    sha = source_git(source, "rev-parse", f"refs/remotes/origin/{base}")
+    return Target(sha, branch, base, "new-branch", url, _local(source, branch, base))
 
 
 def _fetch(source: Path, url: str, ref: str, into: str) -> None:
     """`ref` of origin, at `url`, into `into`, the one ref this writes: no tag it would follow, no FETCH_HEAD
-    and no submodule's ref, so a fetch never moves a ref steward does not name and walk (`unfolded`). It runs
-    in a git directory of steward's own, so it reads none of the source repository's config, which a lane may
-    write (#128, #132), with the source's objects, where what it fetches lands, and as its refs the source's
-    tips, so origin sends only what is new and git checks only that."""
-    objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects", cwd=source)
-    tips = sorted(set(git("for-each-ref", "--format=%(objectname)", cwd=source).split()))
-    form = git("rev-parse", "--show-object-format", cwd=source)
-    with tempfile.TemporaryDirectory() as scratch:
-        git("init", "--quiet", "--bare", "--template=", f"--object-format={form}", scratch, cwd=Path("/"))
-        own = {"GIT_DIR": scratch, "GIT_OBJECT_DIRECTORY": objects}
-        created = "".join(f"create refs/tips/{number} {tip}\n" for number, tip in enumerate(tips))
-        git("update-ref", "--stdin", cwd=Path("/"), env=own, stdin=created)
-        fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-        git(*fetch, url, f"+{ref}:refs/fetched", cwd=Path("/"), env=own, remote=True)
-        fetched = git("rev-parse", "refs/fetched", cwd=Path("/"), env=own)
-    git("update-ref", into, fetched, cwd=source)
+    and no submodule's ref, so a fetch never moves a ref steward does not name and walk (`unfolded`). As every
+    git of steward's in the source, against steward's own common directory (`source_git`), so it reads none of
+    the source repository's config, which a lane may write (#128, #132), and with the source's objects, refs
+    and shallow file: origin sends only what is new, and a shallow source gets what its boundary needs."""
+    fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+    source_git(source, *fetch, url, f"+{ref}:{into}", remote=True)
 
 
 def pr_branch(url: str, pr: int) -> str:
@@ -394,14 +408,15 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     # resolves.
     # Lines split on \n alone, which no branch name holds: -z needs git 2.36. A path that holds a \n reads as
     # more lines, never fewer, so at worst a name made of its tail is refused as held.
+    # The first tree is the source, which git names by the common directory it runs with.
     path = None
-    for line in git("worktree", "list", "--porcelain", cwd=source, errors="surrogateescape").split("\n"):
+    for line in source_git(source, "worktree", "list", "--porcelain", errors="surrogateescape").split("\n"):
         if line.startswith("worktree "):
-            path = escaped(line.removeprefix("worktree "))
+            path = escaped(line.removeprefix("worktree ")) if path is not None else escaped(str(source))
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
             raise Refused(f"branch {name} is checked out in the worktree {path}")
-    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=source, check=False) or None
+    local = source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False) or None
     if local is None:
         return None
     if not _contains(source, f"refs/remotes/origin/{remote}", local):
@@ -442,9 +457,7 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
     every git that reads or writes it, while git's packed lookup and its listings go by the bytes. Asked of
     the filesystem itself, so a store that folds nothing never refuses. The refusal's remedy packs every ref,
     then removes what is left at each twin: a reflog, a symbolic ref or a directory, which no pack holds."""
-    common = Path(
-        git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source, errors="surrogateescape")
-    )
+    common = common_dir(source)
     opened = {}  # each path that opens another's file or directory: that file or directory
     for path in (each for ref in sorted(refs) for each in (ref, f"logs/{ref}")):
         at = common
@@ -469,7 +482,7 @@ def unfolded(source: Path, refs: Iterable[str]) -> None:
 
 
 def _contains(source: Path, tip: str, commit: str) -> bool:
-    return git("rev-list", "--count", commit, "--not", tip, cwd=source) == "0"
+    return source_git(source, "rev-list", "--count", commit, "--not", tip) == "0"
 
 
 def _at(source: Path, target: Target) -> tuple[list[str], str]:
@@ -481,25 +494,31 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
         return ["--detach"], target.sha
     if target.local is None:
         return ["-b", target.branch], target.sha
-    git("update-ref", f"refs/heads/{target.branch}", target.sha, target.local, cwd=source)
+    source_git(source, "update-ref", f"refs/heads/{target.branch}", target.sha, target.local)
     # A branch name, which checkout and worktree add read as refs/heads/<branch> before a tag or any ref of
     # that short name; refs/heads/<branch> itself would detach.
     return [], target.branch
 
 
 def add_worktree(source: Path, path: Path, target: Target) -> None:
-    """The lane's checkout: `git worktree add` at `path`."""
+    """The lane's checkout: `git worktree add` at `path`, and its checkout, against steward's own common
+    directory (`source_git`), so the only filter that runs is one the owner's config defines, as git-lfs,
+    which then fetches what it needs from origin's URL (`Target.url`)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
-    git("worktree", "add", "--quiet", *options, str(path), start, cwd=source)
+    (own_common(source) / "worktrees").readlink().mkdir(exist_ok=True)  # git deletes it once no tree is left
+    origin = ("-c", f"remote.origin.url={target.url}")
+    source_git(source, *origin, "worktree", "add", "--quiet", *options, str(path), start)
     if target.branch:
-        # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says.
+        # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
+        # the repository's own config, which the lane's git reads.
+        config = str(common_dir(source) / "config")
         for key, value in (
             ("remote", "origin"),
             ("pushRemote", "origin"),
             ("merge", f"refs/heads/{target.branch}"),
         ):
-            git("config", f"branch.{target.branch}.{key}", value, cwd=source)
+            git("config", "--file", config, f"branch.{target.branch}.{key}", value, cwd=Path("/"))
 
 
 def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
@@ -511,7 +530,7 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     prune deletes one, that alone, unless git records it at a tree that is there, never by a path git reads
     from a file the lane may write; a locked tree, which git keeps, never comes here (`lanecmd._remove`).
     Returns what is still there: a file it cannot delete, or that tree."""
-    git("worktree", "remove", "--force", str(path), cwd=source, check=False)
+    source_git(source, "worktree", "remove", "--force", str(path), check=False)
     shutil.rmtree(path, ignore_errors=True)
     if path.exists():
         return [left(path, gitdir, "git could not delete all of it")]
@@ -557,26 +576,20 @@ def git_dirs(gitdir: Path) -> list[Path]:
     return [*shared, gitdir]
 
 
-def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace", stdin: str = "") -> str:
+def lane_git(
+    source: Path, gitdir: Path, worktree: Path, *args: str, errors: str = "replace", stdin: str = ""
+) -> str:
     """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
     sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the
-    launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
-    directory's `commondir` name (a live lane may flip either at any time). A repo whose worktrees read their
-    own config (which the lane's git directory holds) is refused. As every git of steward's, it runs no
-    command and reaches no host that config chose (`git`), so an object git lacks is never fetched lazily from
-    a promisor remote the lane configured, nor by a command it names. Once the worktree's directory is gone,
-    git runs in `gitdir` as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is
-    left of the worktree's path."""
-    common = gitdir.parent.parent  # git keeps a worktree's git directory at <common>/worktrees/<id>
-    worktree_config = git(
-        "config", "--file", "config", "--type=bool", "extensions.worktreeConfig", cwd=common, check=False
-    )
-    if worktree_config == "true":
-        raise Refusal(
-            f"the worktrees of {common} read their own config, which a lane may write; inspect it by hand"
-        )
+    launch record's, and the common one is steward's own for the source checkout `source` (`own_common`),
+    never what the worktree's `.git` pointer or the git directory's `commondir` name (a live lane may flip
+    either at any time), so it reads no config the lane wrote, its own `config.worktree` neither. As every git
+    of steward's, it runs no command and reaches no host that config chose (`git`), so an object git lacks is
+    never fetched lazily from a promisor remote the lane configured, nor by a command it names. Once the
+    worktree's directory is gone, git runs in `gitdir` as its work tree too, for what needs none (`update-ref`
+    on its HEAD), whatever is left of the worktree's path."""
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
-    pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(common), "GIT_WORK_TREE": str(tree)}
+    pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
     return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
 
 

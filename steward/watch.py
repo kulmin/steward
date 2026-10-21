@@ -340,9 +340,12 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
         return
     revisions = [*dispatch.unpushed(record), "--not", "--remotes"]
     try:
-        log = dispatch.lane_git(Path(record["gitdir"]), worktree, "log", "--format=%H %ct", *revisions)
+        source = root / "src" / record["repo"]
+        log = dispatch.lane_git(
+            source, Path(record["gitdir"]), worktree, "log", "--format=%H %ct", *revisions
+        )
     except Refused:
-        return  # a git directory git cannot read, or one with its own config; `lane retire` names it
+        return  # a git directory git cannot read; `lane retire` names it
     commits = [line.split() for line in log.splitlines()]
     if not commits:
         return

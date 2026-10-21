@@ -384,7 +384,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
   Orca's `worktree rm` deletes the branch checked out in the worktree once it can tell it is merged
   (orca-ide 1.4.223), the worktree's HEAD is detached first; a worktree git cannot detach (a stale
-  `index.lock`, a repo whose worktrees read their own config) is never removed through Orca, but kept and
+  `index.lock`) is never removed through Orca, but kept and
   named, as a dirty one is. A failed `worker-start`
   also marks its task failed (`task-update --status failed --result cancelled`), after stopping the dispatch a
   not-ready (or unreadable ready) answer names (`worker-stop`) and closing its agent terminal
@@ -493,13 +493,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
   checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
-  and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and the
-  repo's own, never what the worktree's `.git` pointer or its `commondir` name, which a lane may flip at any
-  moment. It refuses a repo whose worktrees read their own config (`extensions.worktreeConfig`), which the
-  lane's git directory holds; it never checks a submodule's content, whose git reads the config and hooks a
-  lane wrote in the submodule's git directory, and finds submodules only as the index's paths and directory
-  listings, never parsing a byte a lane wrote into a git option, config or environment variable, so `lane
-  retire` and `lane start --resume` refuse a tree that holds any; and fsmonitor and hooks are off.
+  and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and, as every
+  git steward runs on a lane's repository, a git common directory of steward's own
+  (`<project>/local/git/<repo>`, `dispatch.own_common`), never what the worktree's `.git` pointer or its
+  `commondir` name, which a lane may flip at any moment. That directory's config is steward's (the repo's
+  format and extensions, copied by value) and the rest links to the repo's refs, objects, reflogs, shallow
+  file and worktrees, so that git reads no repo config, `config.worktree`, included file or `info/attributes`
+  a lane may write, only the owner's global and system config (#132); it never checks a submodule's content,
+  whose git reads the config and hooks a lane wrote in the submodule's git directory, and finds submodules
+  only as the index's paths and directory listings, never parsing a byte a lane wrote into a git option,
+  config or environment variable, so `lane retire` and `lane start --resume` refuse a tree that holds any; and
+  fsmonitor and hooks are off.
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

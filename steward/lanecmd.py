@@ -276,7 +276,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
     # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
-    url = dispatch.origin_url(source / ".git", repo.slug)
+    url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
     # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
     # nothing. A gate checks out the PR's head detached.
     pr = dispatch.pr_branch(url, args.pr) if args.kind != "gate" and args.pr is not None else None
@@ -340,7 +340,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
             left = [f"the worktree {record['worktree']}, where its agent may still write"]
         elif left := ["".join(each) for each in _remove(root, lane, environ, record["checked_out"])]:
-            lanes.update_record(root, lane, left_as=_as_left(record))
+            lanes.update_record(root, lane, left_as=_as_left(source, record))
         if left:  # not retired: `lane retire` retires it once what is left is gone
             reason = f"{error}; left for `steward lane retire {lane}`: {'; '.join(left)}"
             return refuse(kind, reason, left=left, **data)
@@ -360,17 +360,23 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, before setup runs there, so every removal names the
             # tree's repo.
+            own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
             gitdir = Path(
-                dispatch.git("rev-parse", "--absolute-git-dir", cwd=worktree, errors="surrogateescape")
+                dispatch.git(
+                    "rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape"
+                )
             )
             lanes.update_record(root, lane, gitdir=str(gitdir))
             code, output = dispatch.run_setup(repo, worktree, environ)
             if code != 0:
                 kind, data = "lane.setup_failed", {"code": code, "output": dispatch.output_ref(root, output)}
                 raise Refused(f"setup exited {code}")
+            # Without a submodule's git, which reads what a lane wrote: a submodule counts as changed only
+            # once its commit is.
+            status = ("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty")
             if args.kind == "gate" and (
-                dispatch.git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
-                or dispatch.git("rev-parse", "HEAD", cwd=worktree) != target.sha
+                dispatch.lane_git(source, gitdir, worktree, *status)
+                or dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD") != target.sha
             ):
                 raise Refused(f"setup changed the checkout, so the tree is no longer {target.sha}")
 
@@ -475,23 +481,21 @@ def _hand_over(
         try:
             if kept:
                 raise Refusal(*kept)
-            gitdir, branch = Path(launch["gitdir"]), launch["branch"]
-            _no_submodules(lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
-            if any(dispatch.lane_git(gitdir, worktree, *each) for each in CHANGES):
+            gitdir, branch, source = Path(launch["gitdir"]), launch["branch"], root / "src" / repo.name
+            _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
+            if any(dispatch.lane_git(source, gitdir, worktree, *each) for each in CHANGES):
                 raise Refusal(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
                 )
-            head = Written(dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD"))
+            head = Written(dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD"))
             tip = Written(
-                dispatch.git(
-                    "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=root / "src" / repo.name
-                )
+                dispatch.source_git(source, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
             )
             if head != tip:
                 raise Refusal(
                     f"lane {lane}'s worktree is at ", head, f", not at the tip of its branch {branch}"
                 )
-            dispatch.lane_git(gitdir, worktree, "checkout", "--quiet", "--detach")
+            dispatch.lane_git(source, gitdir, worktree, "checkout", "--quiet", "--detach")
         except Refused as error:
             refused = dispatch.parts(error)
             reason += (", which refused: ", *refused)
@@ -537,7 +541,7 @@ def _recordable(*parts: str) -> str:
     )
 
 
-def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
+def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, and its work, each as a refusal's parts: uncommitted changes (`CHANGES`), the commits
     on HEAD that origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and
@@ -548,7 +552,7 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     work: list[tuple[str, ...]] = []
     try:
         checks = CHANGES if worktree.is_dir() else CHANGES[:1]
-        if any(dispatch.lane_git(gitdir, worktree, *each) for each in checks):
+        if any(dispatch.lane_git(source, gitdir, worktree, *each) for each in checks):
             work.append(("uncommitted changes",))
     except Refused as error:
         work.append(("uncommitted changes steward could not check (", *dispatch.parts(error), ")"))
@@ -565,8 +569,8 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
         tips = sorted({line.partition("\t")[0] for line in listed if line})
         revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
-        unpushed = int(dispatch.lane_git(gitdir, worktree, *counted, stdin=revisions))
-        head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
+        unpushed = int(dispatch.lane_git(source, gitdir, worktree, *counted, stdin=revisions))
+        head = dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD")
     except Refused as error:
         return None, [*work, ("commits steward could not check (", *dispatch.parts(error), ")")]
     return head, [*work, (f"{unpushed} commits not pushed, at HEAD ", Written(head))] if unpushed else work
@@ -610,7 +614,7 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:
             raise Refused(f"{option} {dispatch.escaped(name)} is not UTF-8")
-        read = dispatch.git("check-ref-format", "--branch", name, cwd=source, errors="surrogateescape")
+        read = dispatch.source_git(source, "check-ref-format", "--branch", name, errors="surrogateescape")
         if read != name:
             raise Refused(f"{option} {name} is not taken as given; git reads it as {dispatch.escaped(read)}")
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
@@ -627,13 +631,8 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
         return
     # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
-    head = dispatch.git(
-        "symbolic-ref",
-        "--quiet",
-        "refs/remotes/origin/HEAD",
-        cwd=source,
-        check=False,
-        errors="surrogateescape",
+    head = dispatch.source_git(
+        source, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False, errors="surrogateescape"
     )
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
@@ -643,8 +642,8 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # names come NUL-ended, as data, since one may hold any other whitespace, and as their bytes, so one that
     # is not UTF-8, never the branch's twin, is never taken for one. Only the one of the same bytes is the
     # lane's own.
-    heads = dispatch.git(
-        "for-each-ref", "--format=%(refname)%00", "refs/heads/", cwd=source, errors="surrogateescape"
+    heads = dispatch.source_git(
+        source, "for-each-ref", "--format=%(refname)%00", "refs/heads/", errors="surrogateescape"
     )
     for ref in (each.lstrip("\n") for each in heads.split("\0")):
         name = ref.removeprefix("refs/heads/")
@@ -825,12 +824,13 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                             f"{launch['repo']}: ",
                             Written(str(error)),
                         ) from None
-                    _no_submodules(lane, launch, slug)
+                    source = root / "src" / launch["repo"]
+                    _no_submodules(source, lane, launch, slug)
                     left_as = launch.get("left_as")
-                    if left_as and left_as == _as_left(launch):
-                        head, work = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD"), []
+                    if left_as and left_as == _as_left(source, launch):
+                        head, work = dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD"), []
                     else:
-                        head, work = _work(launch, slug)
+                        head, work = _work(source, launch, slug)
                     if not linked:
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
@@ -900,7 +900,7 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     return left
 
 
-def _no_submodules(lane: str, launch: dict, slug: str) -> None:
+def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
     the config and hooks a lane wrote in its git directory, and those go with the tree. Read as the index's
     paths and what the filesystem reports, never as git config or options, nor by comparing names, which no
@@ -921,7 +921,7 @@ def _no_submodules(lane: str, launch: dict, slug: str) -> None:
     held, named, modules, trouble = set(), set(), gitdir / "modules", None
 
     def by_hand() -> tuple[str, ...]:
-        work = _work(launch, slug)[1]
+        work = _work(source, launch, slug)[1]
         return "; no step short of the tree's removal clears that; ", *_by_hand(launch, work)
 
     try:
@@ -941,8 +941,10 @@ def _no_submodules(lane: str, launch: dict, slug: str) -> None:
     found = [(f"submodules' git directories in {modules} (", shown(named), ")")] if named else []
     found += [(f"{modules}, {trouble}",)] if trouble else []
     try:
-        listed = dispatch.lane_git(gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape")
-    except Refused as error:  # whatever refused: git, or a repo whose worktrees read their own config
+        listed = dispatch.lane_git(
+            source, gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape"
+        )
+    except Refused as error:
         holds = ("; it holds ", *_joined(found)) if found else ()
         raise Refusal(
             f"steward cannot list lane {lane}'s worktree {worktree}: ",
@@ -988,7 +990,7 @@ def _no_submodules(lane: str, launch: dict, slug: str) -> None:
     )
 
 
-def _as_left(launch: dict) -> str | None:
+def _as_left(source: Path, launch: dict) -> str | None:
     """The lane's tree as it is, for `lane retire` to tell it from what a refused start's removal left
     (`left_as`): its HEAD, its index and submodules' commits as `git status` shows them, and every entry's
     path, mode and content, ignored or not, so any change since tells, whatever the clock. None for a tree
@@ -1012,8 +1014,9 @@ def _as_left(launch: dict) -> str | None:
                 else:
                     content = os.readlink(path) if stat.S_ISLNK(entry.st_mode) else ""
                 found.append(repr((str(path.relative_to(worktree)), entry.st_mode, content)))
-        head = dispatch.lane_git(gitdir, worktree, "rev-parse", "HEAD")
+        head = dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD")
         status = dispatch.lane_git(
+            source,
             gitdir,
             worktree,
             "status",

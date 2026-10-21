@@ -12,14 +12,13 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import blobs
+from steward import blobs, process
 from steward.config import Config, Repo
 from steward.scrub import SecretError
 
@@ -164,7 +163,7 @@ def git(
     A `remote` query waits on no one: it runs in a session of its own, so no terminal for ssh to ask on,
     with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or
     ssh, or to a local repository, whatever transport config names; nor does it outlive its call, however it
-    is left (its time up, a Ctrl-C its session no longer gets)."""
+    is left (`process.group`): its time up, a Ctrl-C its session no longer gets, a SIGTERM or SIGHUP."""
     fixed = {
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
         "GIT_NO_REPLACE_OBJECTS": "1",
@@ -181,27 +180,23 @@ def git(
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
+    command = ["git", "-c", "maintenance.auto=false", "-c", "advice.graftFileDeprecated=false", *args]
+    options = {"cwd": cwd, "env": {**(os.environ if env is None else env), **fixed}}
+    options |= {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     try:
-        with subprocess.Popen(
-            ["git", "-c", "maintenance.auto=false", "-c", "advice.graftFileDeprecated=false", *args],
-            cwd=cwd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env={**(os.environ if env is None else env), **fixed},
-            start_new_session=remote,
-        ) as process:
-            try:
-                stdout, stderr = process.communicate(stdin.encode(), timeout=REMOTE_WAIT if remote else None)
-            except subprocess.TimeoutExpired:
-                raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
-            finally:  # its session too: the ssh or credential helper it started, which would outlive it
-                if remote and process.returncode is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
+        if not remote:  # `run` kills it, should the call be left early
+            done = subprocess.run(command, input=stdin.encode(), **options)
+            code, stdout, stderr = done.returncode, done.stdout, done.stderr
+        else:  # its session, the ssh or credential helper it starts too, ends however the call is left
+            with process.group(command, stdin=subprocess.PIPE, **options) as query:
+                try:
+                    stdout, stderr = query.communicate(stdin.encode(), timeout=REMOTE_WAIT)
+                except subprocess.TimeoutExpired:
+                    raise Refusal(f"git {' '.join(args)} gave no answer in {REMOTE_WAIT} s") from None
+            code = query.returncode
     except OSError as error:
         raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
-    if check and process.returncode != 0:
+    if check and code != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
         raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.

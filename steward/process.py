@@ -4,6 +4,8 @@ A PID is reused once its process ends, so steward records the start time beside 
 every liveness check and every signal; a reused PID is treated as gone and never signalled. Before a signal it
 also checks the command line, so even a PID and start time that match are signalled only while they still run
 what steward started.
+
+A process group steward starts for a call of its own (`group`) never outlives that call.
 """
 
 from __future__ import annotations
@@ -14,6 +16,9 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+
+REAP_WAIT = 2.0  # seconds a killed group's leader may take to be reaped
 
 
 def start_time(pid: int) -> str | None:
@@ -92,3 +97,42 @@ def _group_exists(pgid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+@contextlib.contextmanager
+def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
+    """Run `argv` (with Popen's `options`) as the leader of a process group of its own for the block. However
+    the block is left (an exception, a SIGTERM or SIGHUP that `cli.main` makes one, `cancel`), a leader that
+    still runs is killed with its whole group, and reaped within `REAP_WAIT` seconds: never by draining its
+    pipes, which a process that left the group (a transport's `setsid` child) may hold open for as long as it
+    lives. Once the leader has ended by itself, what is left of its group is a daemon it meant to leave (git's
+    credential cache), which is never signalled."""
+    child = subprocess.Popen(argv, start_new_session=True, **options)
+    _running.add(child)
+    try:
+        if cancelled:  # cancelled before this process was in `_running`
+            os.killpg(child.pid, signal.SIGKILL)
+        yield child
+    finally:
+        if child.returncode is None:  # not reaped, so the group is still its own
+            os.killpg(child.pid, signal.SIGKILL)
+        for pipe in (child.stdin, child.stdout, child.stderr):
+            if pipe:
+                pipe.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(REAP_WAIT)
+        _running.discard(child)
+
+
+def cancel() -> None:
+    """End every group in flight and fail every later one at once, for a process that stops. Safe in a signal
+    handler, which is where a watcher calls it: its own session keeps each group from Ctrl-C."""
+    global cancelled
+    cancelled = True
+    for child in list(_running):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+
+
+_running: set[subprocess.Popen] = set()  # the groups in flight, which `cancel` ends
+cancelled = False

@@ -15,7 +15,7 @@ import pytest
 from helpers import CHECKOUT, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, plain, process, scrub, watch
+from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
 
 
 @pytest.fixture
@@ -1681,27 +1681,54 @@ def test_retire_refuses_in_one_line_while_origin_cannot_be_reached(lab):
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
 
 
-def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
-    # A Ctrl-C reaches steward alone, since its remote query runs in a session of its own; the query's git
-    # and the ssh it started end with it all the same, never left running.
-    started, ssh = tmp_path / "ssh-pid", tmp_path / "ssh"
-    ssh.write_text(f"#!/bin/sh\necho $$ > {started}.new && mv {started}.new {started}\nexec sleep 60\n")
-    ssh.chmod(0o755)
-    query = (
-        "import signal; from pathlib import Path; from steward import dispatch\n"
-        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
-        'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote=True)'
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=["INT", "TERM", "HUP"])
+@pytest.mark.parametrize("child", ["remote query", "Orca call", "expectation check"])
+def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
+    request, project, fake_bin, tmp_path, child, number
+):
+    # Each runs in a session of its own, which a Ctrl-C at the terminal never reaches: a retire's ls-remote
+    # and the ssh it starts, an Orca CLI call (doctor's probe), a watcher's check. However steward is ended
+    # (a Ctrl-C, a `kill`, its terminal closed), the group ends with it.
+    started = tmp_path / "started"
+    record = f"echo $$ > {started}.new && mv {started}.new {started}"
+    holder = write_script(tmp_path / "ssh", f"{record}\nexec sleep 60")  # so git runs no `-G` probe first
+    cwd, env = project, {}
+    if child == "remote query":
+        lab = request.getfixturevalue("lab")
+        lab.set_behaviour("steward lane done --outcome succeeded --body done")
+        lane = lab.started("--kind", "author")
+        lab.wait_kind(lane, "lane.done")
+        git("config", "remote.origin.url", "git@github.com:kulmin/app.git", cwd=lab.source)
+        argv, cwd, env = ["lane", "retire", lane], lab.root, {"GIT_SSH_COMMAND": str(holder)}
+    elif child == "Orca call":
+        write_script(fake_bin / "orca-ide", f"exec {holder}")
+        argv, env = ["doctor"], {"STEWARD_ORCA_TIMEOUT": "60"}
+    else:
+        added = steward("expect", "add", "--what", "x", "--due", "1d", "--check", str(holder), cwd=project)
+        assert added.returncode == 0, added.stderr
+        argv = ["watch", "expectations", "--interval", "0.1"]
+
+    def defaults():  # a background run's shell ignores both, which steward would keep
+        for ignored in (signal.SIGINT, signal.SIGHUP):
+            signal.signal(ignored, signal.SIG_DFL)
+
+    ended = subprocess.Popen(
+        [CHECKOUT / "bin" / "steward", *argv],
+        cwd=cwd,
+        env={**os.environ, **env},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        preexec_fn=defaults,
     )
-    env = {**os.environ, "PYTHONPATH": str(CHECKOUT), "GIT_SSH_COMMAND": str(ssh)}
-    process = subprocess.Popen([sys.executable, "-c", query], env=env, stderr=subprocess.DEVNULL)
     group = None
     try:
         deadline = time.monotonic() + 30
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         group = os.getpgid(int(started.read_text()))
-        process.send_signal(signal.SIGINT)
-        assert process.wait(timeout=30) != 0
+        assert group != os.getpgid(ended.pid)
+        ended.send_signal(number)
+        ended.wait(timeout=30)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
@@ -1710,13 +1737,35 @@ def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
                 break
             time.sleep(0.05)
         else:
-            raise AssertionError(f"the query's git or ssh still runs, in process group {group}")
+            raise AssertionError(f"the {child} still runs, in process group {group}")
     finally:
-        process.kill()
-        process.wait()
+        ended.kill()
+        ended.wait()
         if group is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(group, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("call", ["remote query", "Orca call"])
+def test_a_call_left_early_never_waits_for_a_process_that_left_its_group(monkeypatch, tmp_path, call):
+    # A transport may `setsid` a child that keeps the call's stderr open (the owner's GIT_SSH_COMMAND, say).
+    # Its group killed, the call reaps the leader and returns, never waiting for that child to let go.
+    escaped = tmp_path / "escaped"
+    holder = write_script(tmp_path / "ssh", f"setsid sleep 30 &\necho $! > {escaped}\nexec sleep 30")
+    began = time.monotonic()
+    try:
+        if call == "remote query":
+            monkeypatch.setattr(dispatch, "REMOTE_WAIT", 1)
+            env = {**os.environ, "GIT_SSH_COMMAND": str(holder)}
+            with pytest.raises(dispatch.Refusal, match="gave no answer in 1 s"):
+                dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), env=env, remote=True)
+        else:
+            with pytest.raises(subprocess.TimeoutExpired):
+                orca._run(str(holder), [], dict(os.environ), 1)
+        assert time.monotonic() - began < 1 + process.REAP_WAIT + 3
+    finally:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            os.kill(int(escaped.read_text()), signal.SIGKILL)
 
 
 def test_retire_counts_against_every_tip_origin_holds_however_many(lab):

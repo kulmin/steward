@@ -831,15 +831,15 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
         git("config", "--file", str(config), key, value, cwd=lab.tmp)
     if plant == "worktree config":
         git("config", "extensions.worktreeConfig", "true", cwd=lab.source)
-    popen = subprocess.Popen
+    run = subprocess.run
 
     def flipping(argv, *args, **kwargs):
         if plant == "pointer" and "log" in argv:
             (worktree / ".git").write_text(f"gitdir: {fake}\n")
             (gitdir / "commondir").write_text(f"{fake}\n")
-        return popen(argv, *args, **kwargs)
+        return run(argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", flipping)
+    monkeypatch.setattr(subprocess, "run", flipping)
     written = []
     watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data))
     assert not marker.exists()

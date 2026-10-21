@@ -290,7 +290,7 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
     with log.open("ab") as output:
         try:
             return _supervise(root, lane, environ, relaunch, output)
-        except BaseException:
+        except (Exception, KeyboardInterrupt):  # a stop's SIGTERM or SIGHUP (SystemExit) is no crash
             output.write(traceback.format_exc().encode())
             raise
 

@@ -456,6 +456,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   took before any agent ran there (`removing` on the launch record, which a removal that leaves the link whole
   clears); one a removal left whole is checked again, launched or not, so work its owner added since is kept,
   and one whose link went any other way, or was never on record, is refused, as git cannot check it.
+  A tree a lane made a link on the way to (the tree, its git directory, or the `worktrees` directory that
+  holds that), which git's, Orca's and steward's removal would each follow out of the repository and the
+  tree, into another repository too, stays, all of it, and the refusal names the link (#176).
   Each refusal names every tree
   left, whether its git link is whole (the owner clears what Orca or git names, then retires the lane) or
   gone (or never recorded: the owner makes what is left deletable, then retires the lane).
@@ -479,18 +482,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   read counts as held. Nothing forces past those checks: the only way to remove a tree that holds work is the
   owner's own, to commit and push that work or keep what they need and discard it, then retire the lane, as the
   refusal says; for one with submodules, to inspect them and keep what they need. To discard it, every refusal
-  of a tree prints one command, run from anywhere, that removes the tree's directory and its git directory,
-  whichever of them is still there when the owner runs it: a `find … chmod u+rwx` of each that is there and an
-  `rm -rf` of both, naming only the launch record's paths, so the next retire finds no tree to check. Removing
-  the directory alone would leave the git directory, which that retire checks. Before that command, the
+  of a tree says, in words and no command, how to remove the tree's directory and its git directory, whichever
+  of them is still there: check that neither directory that holds them (`local/worktrees`, and the
+  `worktrees` directory of the repository's git directory) is a link, then make each one's directories
+  writable and delete it with all it holds, a link there alone, never what it points to, naming only the
+  launch record's paths, so the next retire finds no tree to check. A command would follow a link a lane
+  made on its way, as `rm -rf` does at any directory above the path it is given (#176). Removing
+  the directory alone would leave the git directory, which that retire checks. Before those words, the
   refusal names what it deletes that a retire refuses to, as the launch record's git directory reads it
   whatever else refused (a held submodule, an index steward cannot list, a lost git link): uncommitted
   changes, read as the index stages them and, with the directory there, as they differ from the index or are
   new, never through a submodule's git, and the commits no remote has, with HEAD; what git cannot read, it
-  says it could not check, with what git said. Where only `<gitdir>/modules` holds submodules, the refusal's step is the same command
-  for it alone, then a retire or resume of the lane, whose own checks and backend remove the tree; a held
+  says it could not check, with what git said. Where only `<gitdir>/modules` holds submodules, the refusal's
+  step is the same words for it alone, the git directory and the `worktrees` directory above it the ones to
+  check, then a retire or resume of the lane, whose own checks and backend remove the tree; a held
   gitlink path, and an index steward cannot list, whatever refused, no step short of the tree's removal clears:
-  the refusal names the cause, says so and prints that removal. Whatever refuses, the refusal names what
+  the refusal names the cause, says so and gives that removal. Whatever refuses, the refusal names what
   `modules` holds, which that retire removes with the git directory. Steward goes by what the filesystem
   reports, opening each component in the one before, never by comparing names, which no rule makes agree with
   every filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
@@ -513,7 +520,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
   or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
   untrusted parts withheld. A remedy is a command that runs as printed, or words: none holds a part that may
-  be withheld. A case twin's refusal has no remedy at all (known limits, below): it names the ref steward
+  be withheld, and none is a command that deletes or rewrites what a lane can redirect with a link (`rm`,
+  `git pack-refs`, a `chmod -R`): such a step is words that name each path in steward's own text and what to
+  check first (#176). A case twin's refusal has no remedy at all (known limits, below): it names the ref steward
   needs, the twin it opens, and the path the start reads only where that path is steward's own text, and
   says that steward starts no lane that needs such a ref until a person resolves the twin. The
   backend sets `launched` on the launch record, under the lane's lock, just before
@@ -756,7 +765,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     that repairs a twin (`pack-refs`, a ref deletion) or removes what no pack holds (a reflog, a symbolic
     ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
     directory under them, before the refusal or after it, so a repair would change another repository or a
-    file outside this one (#176 tracks the same class in retire's removal of a tree).
+    file outside this one, as a removal of a tree would through a link on its way (#176).
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

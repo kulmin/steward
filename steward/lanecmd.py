@@ -581,16 +581,21 @@ def _by_hand(launch: dict, work: list[tuple[str, ...]]) -> tuple[str, ...]:
     that retire checks."""
     named = ("its removal deletes the work there (", *_joined(work, ", "), "); ") if work else ()
     paths = [Path(launch["worktree"]), *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
-    return (*named, f"keep what you need, then run {_removal(*paths)} and retire the lane")
+    holders = [path.parent for path in paths]  # `local/worktrees`, and the repository's git `worktrees`
+    return (*named, f"keep what you need; {_removal(paths, holders)}; then retire the lane")
 
 
-def _removal(*paths: Path) -> str:
-    """The command that removes `paths` and all they hold, from any directory and whichever of them is still
-    there: its own directories made writable first, which `rm -rf` alone cannot always remove, no link
-    followed. The paths are the launch record's, never a lane's, each quoted as the bytes it is."""
-    words = " ".join(map(dispatch.quoted, paths))
-    each = 'if [ -e "$p" ]; then find "$p" -type d -exec chmod u+rwx {} \';\'; fi'
-    return f"`for p in {words}; do {each}; done; rm -rf -- {words}`"
+def _removal(paths: list[Path], holders: list[Path]) -> str:
+    """The words, never a command, that remove `paths` and all they hold, whichever of them is still there:
+    once none of `holders`, the directories on their way a lane may make a link, is one, their own
+    directories made writable, which a deletion alone cannot always remove, and a link among them deleted
+    alone. No command: every one that deletes follows a link on the path it is given. The paths are the
+    launch record's, never a lane's."""
+    return (
+        f"check that none of {', '.join(map(str, holders))} is a link, then make the directories in "
+        f"{', '.join(map(str, paths))} writable and delete each with all it holds, a link alone, never what "
+        "it points to"
+    )
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -909,9 +914,10 @@ def _stop(
 def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None) -> list[tuple[str, ...]]:
     """Remove the lane's worktree, as this host's launch record names it, never its branch. Returns what is
     still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
-    of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it.
-    The record holds the tree's `head` as `removing` while the removal runs, and after it only once the
-    removal took the tree's git link, so a retire trusts a lost link only when a removal took it."""
+    of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
+    and so does one a lane made a link on the way to, which every removal would follow. The record holds the
+    tree's `head` as `removing` while the removal runs, and after it only once the removal took the tree's git
+    link, so a retire trusts a lost link only when a removal took it."""
     launch = lanes.owned(root, lane)
     backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
     if not worktree:
@@ -919,6 +925,11 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
+    # A link a lane made at the tree, its git directory or the `worktrees` directory that holds that, which
+    # git's, Orca's and steward's removal would follow out of the repository and the tree.
+    followed = [Path(worktree), *([gitdir.parent, gitdir] if gitdir else [])]
+    if link := next((path for path in followed if path.is_symlink()), None):
+        return [dispatch.left(Path(worktree), gitdir, f"{link} is a link, which its removal would follow")]
     lanes.update_record(root, lane, removing=head)
     left = backend.remove(root / "src" / launch["repo"], Path(worktree), gitdir)
     if left and dispatch.whole(Path(worktree), gitdir):
@@ -938,7 +949,7 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     `recordable` shows readably, withholding only what steward did not write (`Written`): the names, and what
     git said. A held gitlink path, or a tree git cannot list, goes to the owner, who removes the tree and its
     git directory (`_by_hand`) once the refusal named the work that removal deletes (`_work`); only `modules`
-    gets a step of its own, its command naming only the launch record's path, never a lane's, and the lane's
+    gets a step of its own, its words naming only the launch record's paths, never a lane's, and the lane's
     own retire or resume then checks and removes the rest, through its backend. Whatever else refuses, the
     refusal names what `modules` holds, which that retire removes with the git directory. Each component costs
     one call, so nothing a lane writes costs more than time and memory linear in it. Once the tree's directory
@@ -1011,8 +1022,8 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         raise Refusal(*holds, *by_hand())
     raise Refusal(
         *holds,
-        ", and steward does not check submodules; inspect them and keep what you need, then run "
-        f"{_removal(modules)}, and retire or resume the lane again",
+        ", and steward does not check submodules; inspect them and keep what you need; "
+        f"{_removal([modules], [gitdir.parent, gitdir])}; then retire or resume the lane again",
     )
 
 

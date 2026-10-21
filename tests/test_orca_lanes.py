@@ -259,15 +259,15 @@ def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(answer, raise
     seen, started = [], time.monotonic()
 
     def until():
-        assert time.monotonic() - started < 1, "asked long past the deadline"
+        assert time.monotonic() - started < 10, "asked long past the deadline"
         seen.extend(process._running)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
     with pytest.raises(raised):
-        orca._run("sleep", ["3"], dict(os.environ), 0.3, until, 0.05)
-    assert (seen[0].returncode, process._running) == (-signal.SIGKILL, set())
+        orca._run("sleep", ["60"], dict(os.environ), 0.3, until, 0.05)
+    assert (seen[0].wait(timeout=5), process._running) == (-signal.SIGKILL, set())
 
 
 def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(lab):

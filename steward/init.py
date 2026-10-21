@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from steward import config, dispatch, orca, syncthing, watch
+from steward import config, dispatch, environment, orca, syncthing, watch
 from steward.config import ConfigError
 from steward.project import ProjectError, register, registry_path, utf8
 
@@ -68,8 +68,14 @@ def _init(root: Path, environ: dict[str, str]) -> int:
         print(f"registered: {root}")
     else:
         print(f"ok: {root} is registered")
-    # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo.
-    if orca.probe(environ) is not None:
+    # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
+    # which only the coordinator registers, from its Orca terminal at the root (#124).
+    at, why = environment.coordinator(environ)
+    if at != root:
+        if orca.cli(environ):  # Orca may run here
+            why = why if at is None else f"this is the Orca terminal of {at}"
+            print(f"not registered in Orca: {root} ({why}); run `steward init` in an Orca terminal there")
+    elif orca.probe(environ) is not None:
         for path in (root, *clones(project)):
             outcome = orca.ensure_repo(environ, root, path, show=True)
             print(

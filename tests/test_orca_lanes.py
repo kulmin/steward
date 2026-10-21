@@ -296,40 +296,63 @@ def raw(*argv):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_lane_changes_nothing_in_the_owners_orca_and_its_coordinator_does(lab):
-    # A lane reaches the owner's Orca, whose CLI cannot undo a `repo add` (#124). An Orca lane is known by
-    # the ORCA_WORKTREE_ID Orca gives its terminal, wherever it cds; a plain one by STEWARD_LANE. Its `init`
-    # of a scratch root, or of its own project, refuses before Orca hears of it or anything is written, and
-    # every Orca call but its own messages refuses too; the coordinator, in its own terminal, inits the root.
+def test_only_the_coordinator_changes_the_owners_orca(lab):
+    # A lane reaches the owner's Orca, whose CLI cannot undo a `repo add` (#124), so steward changes nothing
+    # there without positive evidence of the coordinator: its terminal's ORCA_WORKTREE_ID names the project
+    # root, and the cwd is there. A lane its variables name refuses `init` before it writes anything; one
+    # that clears them or empties its environment, in its worktree or a scratch cwd, inits the root and says
+    # why Orca is left alone, as the coordinator does for a root its terminal is not at; at its root, it
+    # registers.
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
     worktree.mkdir(parents=True)
-    in_lane = {"ORCA_TERMINAL_HANDLE": "term_lane", "ORCA_PANE_KEY": "pane_lane"}
+    in_lane = {**os.environ, "ORCA_TERMINAL_HANDLE": "term_lane", "ORCA_PANE_KEY": "pane_lane"}
     in_lane["ORCA_WORKTREE_ID"] = f"repo_app::{worktree}"
     scratch, registry = lab.tmp / "scratch", registry_path(os.environ).read_text()
     for env, cwd, target, why in [
         (in_lane, lab.tmp, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
         (in_lane, worktree, scratch, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
-        (lab.lane_env("lane_01X"), lab.tmp, scratch, "STEWARD_LANE=lane_01X"),
+        ({**os.environ, **lab.lane_env("lane_01X")}, lab.tmp, scratch, "STEWARD_LANE=lane_01X"),
         (in_lane, lab.root, lab.root, f"ORCA_WORKTREE_ID names the lane worktree {worktree}"),
     ]:
-        refused = steward("init", str(target), cwd=cwd, env=env)
+        refused = init(target, cwd, env)
         assert refused.returncode == 1 and refused.stdout == "", refused.stdout
         assert f"refused: this command writes to {target}" in refused.stderr
         assert f"the role here is lane ({why})" in refused.stderr
     assert (orca_calls(lab), scratch.exists(), registry_path(os.environ).read_text()) == ([], False, registry)
 
-    environ = {**os.environ, **in_lane}
+    cleared = {name: value for name, value in in_lane.items() if name != "ORCA_WORKTREE_ID"}  # `env -u`
+    emptied = {name: os.environ[name] for name in ("PATH", "HOME", "XDG_CONFIG_HOME", "FAKE_ORCA_STATE")}
+    elsewhere = f"the cwd {lab.tmp} is not at or below {lab.root} outside its local/"
+    for env, cwd, target, why in [
+        (cleared, worktree, scratch / "cleared", "ORCA_WORKTREE_ID is not set"),
+        (emptied, worktree, scratch / "emptied", "ORCA_WORKTREE_ID is not set"),
+        (emptied, scratch / "here", ".", "ORCA_WORKTREE_ID is not set"),  # `cd <scratch> && env -i …`
+        (os.environ, lab.tmp, scratch / "coordinator", elsewhere),
+    ]:
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+        made = init(target, cwd, env)
+        root = (Path(cwd) / target).resolve()
+        assert made.returncode == 0 and (root / "project.toml").is_file(), made.stderr
+        assert f"not registered in Orca: {root} ({why}); run `steward init`" in made.stdout
+    assert orca_calls(lab) == []
+
+    environ = {**os.environ, "ORCA_WORKTREE_ID": f"repo_app::{worktree}"}
     with pytest.raises(orca.OrcaError) as refusal:
         orca.call(environ, "repo", "add", "--path", str(scratch))
     assert str(refusal.value) == (
-        f"repo add: refused: a lane changes nothing in the owner's Orca (ORCA_WORKTREE_ID names the lane "
-        f"worktree {worktree})"
+        "repo add: refused: this is no coordinator's Orca terminal at its root "
+        f"(ORCA_WORKTREE_ID names {worktree}, which is no project root)"
     )
-    assert orca.check(environ) == (None, [])  # its own mailbox
-    assert [call["argv"][:2] for call in orca_calls(lab)] == [["orchestration", "check"]]
 
-    made = steward("init", str(scratch), cwd=lab.tmp)  # the coordinator's terminal, at its root
-    assert made.returncode == 0 and f"registered in Orca: {scratch}" in made.stdout, made.stderr
+    made = init(lab.root, lab.root, os.environ)  # the coordinator, in its terminal at the root
+    assert made.returncode == 0, made.stderr
+    assert f"registered in Orca: {lab.root}\nregistered in Orca: {lab.source}\n" in made.stdout
+
+
+def init(target, cwd, env):
+    """`steward init` with exactly `env`, as `env -i` or `env -u` leave it."""
+    launcher = dispatch.CHECKOUT / "bin" / "steward"
+    return subprocess.run([launcher, "init", str(target)], capture_output=True, text=True, cwd=cwd, env=env)
 
 
 def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_dispatch(lab):

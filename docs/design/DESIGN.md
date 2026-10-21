@@ -150,8 +150,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    (This host's home folder excludes `/Projects` that way, so `~/Projects/steward` is not synced.) Inside
    a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
    machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
-   `init` also makes the root its local git repository when it has no `.git` yet (§5), and when Orca
-   answers it registers the root as an Orca repo (`repo add`) unless Orca has it already.
+   `init` also makes the root its local git repository when it has no `.git` yet (§5), and in an Orca
+   terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
+   it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
 7. Runs `steward doctor --project ~/Projects/steward`.
 
@@ -224,9 +225,19 @@ belongs to a host, not a project. Everything that changes over time is an event 
   a scratch project. When the rule says unknown, which a coordinator outside the root and an Orca lane under
   `local/` or outside the root both are, the refusal also says that a coordinator runs it at or below the
   root but outside its `local/`, and a lane from its worktree, never only the root, which would make that lane
-  the coordinator. `init`, which names its own root, runs outside it too, but never in a lane: a lane
-  reaches the owner's Orca, and must never change it (#124). So in a lane `orca.call` also refuses, before the
-  CLI runs, every Orca command but the lane's own messages and mailbox reads, whichever command makes it.
+  the coordinator. `init`, which names its own root, runs outside it too, but never in a lane.
+  **Orca changes need positive evidence of the coordinator (#124).** A lane reaches the owner's Orca, whose
+  CLI cannot undo a `repo add`, so `orca.call` runs an Orca command, other than a lane's own messages and
+  mailbox reads, only with that evidence: `ORCA_WORKTREE_ID`, which Orca sets in each terminal, names a
+  project root (it holds a `project.toml`), and the physical cwd is at or below that root, outside its
+  `local/`. Without it, the command refuses before the CLI runs and names why. The absence of a lane signal
+  is never the evidence, so a lane that clears its variables (`env -u`), empties its environment (`env -i`)
+  or runs from a scratch cwd changes nothing in Orca. `init` reads the same evidence before it calls Orca at
+  all: it registers only the root the terminal is at, and for any other root it sets up the root and says in
+  one line to run `steward init` in an Orca terminal there. A lane that sets `ORCA_WORKTREE_ID` to the root's
+  and cds there would forge the evidence, but such a lane could as well run `orca-ide` itself, which no
+  steward check can prevent: the guard stops accidents, and the rule that a lane never changes the owner's
+  Orca covers the rest.
   A lane's own commands (`lane done|ask|heartbeat|escalate|check`, `note`, and the `lane supervise` a launch
   runs in the lane's environment) write only as a lane of the project that is not retired: the lane this rule
   names, or `lane supervise`'s argument, must have a launch record on this host that is not retired,
@@ -244,7 +255,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
   own, not the working tree of a directory above it, with a commit, no remote, and a `.git` that no
   Syncthing folder may sync. A lane's `doctor` skips it, as it is the coordinator's and its fix, `steward
   init`, a lane may not run. When Orca answers, the coordinator's `doctor` checks whether Orca has the root
-  as a repo (`orca.project`) and registers a missing one, as `init` does.
+  as a repo (`orca.project`) and, in its Orca terminal at the root (§2), registers a missing one, as `init`
+  does.
 - **Orca repos:** when Orca answers, the coordinator's `doctor` checks whether it has each `src/<repo>` clone
   as an Orca repo; a missing one is registered (`orca-ide repo add --path`), as `steward init` and `lane
   start` do, and one Orca refuses warns.
@@ -927,8 +939,8 @@ demand"*. So:
   what they make or decide there. The coordinator still never works in it as code: it reads and writes the
   project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and the coordinator's `steward doctor` when it finds it
-  missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers, and
-  never touch another Orca repo or project.
+  missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers and
+  they run in the coordinator's Orca terminal at the root (§2), and never touch another Orca repo or project.
 - Each code repo under `src/<repo>` is registered as **its own Orca repo**, under which its lane worktrees
   show: steward makes each with `git worktree add` under `<root>/local/worktrees/`, and `worker-start
   --worktree path:<p>` dispatches the agent into it (§2). Steward registers the clone (`orca-ide repo add

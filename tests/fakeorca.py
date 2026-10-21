@@ -388,6 +388,7 @@ def worker_start(argv, args):
         number = len(os.listdir(calls)) + 1
         env = {key: value for key, value in os.environ.items() if not key.startswith(("STEWARD_", "ORCA_"))}
         env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
+        env["ORCA_WORKTREE_ID"] = f"repo_fake::{worktree}"  # as Orca sets it in each terminal
         env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
         record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
         staging = calls.parent / f".call-{os.getpid()}.json"  # linked in whole, as the fake agents do

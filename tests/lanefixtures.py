@@ -192,7 +192,8 @@ def plain_lab(project, tmp_path, fake_bin, monkeypatch):
 
 def orca_lab(project, tmp_path, fake_bin, monkeypatch):
     """The lab with lanes on the Orca backend, through the fake `orca-ide` (`fakeorca.py`), the coordinator
-    in an Orca terminal so that `auto` picks Orca (a generator for a fixture, as `plain_lab` is)."""
+    in an Orca terminal at its root so that `auto` picks Orca and Orca takes its commands (a generator for a
+    fixture, as `plain_lab` is)."""
     lab = build(project, tmp_path, fake_bin, monkeypatch)
     lab.orca = tmp_path / "orca"
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
@@ -205,5 +206,6 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch):
         "ORCA_WORKTREE_ID": f"repo_root::{project}",
     }.items():
         monkeypatch.setenv(name, str(value))
+    monkeypatch.chdir(project)
     yield lab
     stop(lab)

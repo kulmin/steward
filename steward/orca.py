@@ -182,13 +182,16 @@ def call(
     own: bool = False,
 ) -> dict:
     """Run one Orca command with `--json` and return its `result`; OrcaError when it failed, Ended when
-    `until` (see `_run`) ended it. In a lane (`environment.lane_variables`), which reaches the owner's Orca,
-    the command never runs unless it is `own`, a lane's own message or mailbox read: every other one is the
-    coordinator's, and may register, create, change or remove something there (#124)."""
+    `until` (see `_run`) ended it. A command that is not `own`, a lane's own message or mailbox read, is the
+    coordinator's and may register, create, change or remove something in the owner's Orca, which a lane
+    reaches too: it runs only with the evidence that this is the coordinator (`environment.coordinator`), and
+    never without it (#124)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
-    if not own and (lane := environment.lane_variables(environ)):
-        raise OrcaError(f"{verb}: refused: a lane changes nothing in the owner's Orca ({lane[1]})")
+    if not own:
+        root, why = environment.coordinator(environ)
+        if root is None:
+            raise OrcaError(f"{verb}: refused: this is no coordinator's Orca terminal at its root ({why})")
     if command is None:
         raise OrcaError(f"the Orca CLI {_name(environ)} is not on PATH")
     try:

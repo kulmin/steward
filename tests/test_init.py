@@ -241,12 +241,13 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     (root / "project.toml").write_text(repos)
     for name in ("app", "lib"):  # docs is not cloned on this machine
         git("init", "--quiet", str(root / "src" / name), cwd=root)
-    assert steward("init", str(root)).returncode == 0  # Orca does not answer
+    monkeypatch.setenv("ORCA_WORKTREE_ID", f"repo_root::{root}")  # the coordinator's Orca terminal
+    assert steward("init", str(root), cwd=root).returncode == 0  # Orca does not answer
 
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
     monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(root / "src" / "lib")]))
-    first, again = steward("init", str(root)), steward("init", str(root))
+    first, again = steward("init", str(root), cwd=root), steward("init", str(root), cwd=root)
     assert first.returncode == again.returncode == 0, first.stderr + again.stderr
     # Init, the owner's setup step, is the one command that sets a clone Orca had, and says so.
     assert f"set to show its lane worktrees in Orca: {root / 'src' / 'lib'}" in first.stdout

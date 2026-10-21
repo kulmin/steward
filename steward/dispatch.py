@@ -14,6 +14,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from pathlib import Path
 
 from steward import blobs
 from steward.config import Config, Repo
+from steward.project import GITHUB_REMOTE
 from steward.scrub import SecretError
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -34,6 +36,44 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # deletes it. As a `git -c` would, it goes last in GIT_CONFIG_PARAMETERS, which outranks every config file,
 # GIT_CONFIG_COUNT and an earlier entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
+# Every git steward runs reads config a lane may write: the shared repository's, any file it includes, and the
+# attributes in `info/attributes` and the lane's tree. None of it makes that git run a command or reach a host
+# (#132), by this allowlist, which `git`, the one way steward runs git, applies to every call. From
+# git-config(1) and githooks(5), 2.32 to current: no transport at all (`GIT_ALLOW_PROTOCOL`, which outranks
+# every `protocol.*.allow`), so nothing a transport runs or reaches, an ssh command, an askpass or a
+# credential helper, an http proxy, an upload-pack, a remote helper, a URL rewrite, an `ext::` URL, a
+# promisor's lazy fetch nor a submodule's; and no editor, which the environment names over config. A `remote`
+# call allows https, ssh and file, and runs where no repository's config is read (`git`).
+NO_COMMANDS = {"GIT_ALLOW_PROTOCOL": "", "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"}
+# And as `-c`, which outranks every config file: no detached `git maintenance run --auto` (after a commit,
+# fetch or merge), which could still be writing into a .git that steward renames or removes; no fsmonitor
+# (empty is off both to the hook path of git 2.35 and before and to the bool since); no hook in any hooks
+# directory; no external diff, alternate refs command or gpg program; no signature check that `log` runs
+# unasked; and no submodule's git, which reads that submodule's config.
+OFF = (
+    "maintenance.auto=false",
+    "advice.graftFileDeprecated=false",
+    "core.fsmonitor=",
+    "core.hooksPath=/dev/null",
+    "diff.external=",
+    "core.alternateRefsCommand=",
+    "gpg.program=",
+    "gpg.openpgp.program=",
+    "gpg.x509.program=",
+    "gpg.ssh.program=",
+    "gpg.ssh.defaultKeyCommand=",
+    "log.showSignature=false",
+    "submodule.recurse=false",
+)
+# The commands config names under a name of its own choosing, which no fixed `-c` reaches: a filter, diff or
+# merge driver an attribute picks, and a hook config defines (git 2.54), which `core.hooksPath` leaves on.
+# Each such key config holds, from any scope or include, is emptied for the call: no driver runs (nor is one
+# required) and no such hook has an event. A lane that writes one in the instant between that listing and the
+# call can still win; git offers no switch for the whole mechanism (`attr.tree` leaves info/attributes).
+NAMED = (
+    r"^(filter\..+\.(clean|smudge|process|required)|diff\..+\.(textconv|command)|merge\..+\.driver"
+    r"|hook\..+\.event)$"
+)
 REMOTE_WAIT = 60  # seconds a query of a remote may take (`git`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 
@@ -152,20 +192,24 @@ def git(
     stdin: str = "",
     remote: bool = False,
 ) -> str:
-    """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory
-    that is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the
-    project root's repository or any other around it. Nor does it start git's detached `git maintenance run
-    --auto` (after a commit, fetch or merge), which could still be writing into a .git that steward renames or
-    removes: a `-c` outranks every config file and `GIT_CONFIG_*` variable, and reaches the git it runs. No
-    replace ref nor graft, which any lane may write in the shared repository, stands in for an object or a
-    commit's parents that it or any git it runs reads (#122): both are off in its environment, which reaches
-    that git too, and so is the advice git gives on every graft file. A `cwd` that is gone, or no directory,
-    refuses as git's failure does. Its input is `stdin`, which holds any count of revisions an argv cannot.
-    A `remote` query waits on no one: it runs in a session of its own, so no terminal for ssh to ask on,
-    with git's prompt and every askpass off, and refuses once `REMOTE_WAIT` seconds pass. It goes by https or
-    ssh, or to a local repository, whatever transport config names; nor does it outlive its call, however it
-    is left (its time up, a Ctrl-C its session no longer gets)."""
+    """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory that
+    is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the project
+    root's repository or any other around it. Whatever config it reads, it runs no command and reaches no host
+    that config chose (`NO_COMMANDS`, `OFF`, `NAMED`): a `-c` outranks every config file, and like the
+    environment reaches every git it runs. Nor does any `GIT_*` variable of the environment steward runs in,
+    which a lane's may set (a `GIT_DIR`, a `GIT_CONFIG_*`), reach it: only `env`, steward's own for the call.
+    No replace ref nor graft, which any lane may write in the shared repository, stands in for an object or a
+    commit's parents that it or any git it runs reads (#122): both are off in its environment, and so is the
+    advice git gives on every graft file. A `cwd` that is gone, or no directory, refuses as git's failure
+    does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
+    kind that may reach a host, runs from `/`, outside every repository, or in a git directory of steward's
+    own (`GIT_DIR` in `env`), so no config a lane wrote picks its URL or transport. It waits on no one: it
+    runs in a session of its own, so no terminal for ssh to ask on, with git's prompt and every askpass off,
+    and refuses once `REMOTE_WAIT` seconds pass. It goes by https or ssh, or to a local repository, whatever
+    transport the owner's config names; nor does it outlive its call, however it is left (its time up, a
+    Ctrl-C its session no longer gets)."""
     fixed = {
+        **NO_COMMANDS,
         "GIT_CEILING_DIRECTORIES": str(Path(cwd).resolve().parent),
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_GRAFT_FILE": os.devnull,
@@ -178,17 +222,39 @@ def git(
             "SSH_ASKPASS_REQUIRE": "never",
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
         }
+    command = ["git", *(word for setting in OFF for word in ("-c", setting))]
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    environment |= {**(env or {}), **fixed}
+    # Each `NAMED` key, as config is now, emptied: as a quoted 'key'='' of GIT_CONFIG_PARAMETERS, since a name
+    # may hold a `=` that `-c` would split at.
+    try:
+        named = subprocess.run(
+            [*command, "config", "-z", "--name-only", "--get-regexp", NAMED],
+            cwd=cwd,
+            capture_output=True,
+            env=environment,
+        )
+    except OSError as error:
+        raise Refusal(f"git {' '.join(args)} could not run in {cwd}: {error.strerror}") from None
+    if named.returncode not in (0, 1):  # 1: no such key
+        said = named.stderr.strip().decode(errors="replace")
+        raise Refusal(f"git {' '.join(args)} failed: ", Written(said))
+    emptied = [
+        "'" + key.replace("'", "'\\''") + "'=''" for key in os.fsdecode(named.stdout).split("\0") if key
+    ]
+    if emptied:
+        environment["GIT_CONFIG_PARAMETERS"] = " ".join(emptied)
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said.
     try:
         with subprocess.Popen(
-            ["git", "-c", "maintenance.auto=false", "-c", "advice.graftFileDeprecated=false", *args],
+            [*command, *args],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env={**(os.environ if env is None else env), **fixed},
+            env=environment,
             start_new_session=remote,
         ) as process:
             try:
@@ -221,9 +287,22 @@ class Target:
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
 
+def origin_url(common: Path, slug: str) -> str:
+    """GitHub's URL of the repo `slug`, by the transport of origin's first URL in the config of the repository
+    whose git directory is `common`, https or ssh: the one thing of that config, which a lane may write
+    (#122, #128), that picks what steward asks. Nothing else of it reaches git or a refusal. Of several URLs,
+    the first, which git fetches from."""
+    urls = git("config", "--file", "config", "-z", "--get-all", "remote.origin.url", cwd=common)
+    url = urls.partition("\0")[0]
+    if GITHUB_REMOTE.fullmatch(url) is None:
+        raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
+    return f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
+
+
 def resolve_target(
     source: Path,
     repo: Repo,
+    url: str,
     *,
     kind: str,
     pr: int | None,
@@ -232,21 +311,21 @@ def resolve_target(
     branch: str,
     adopt: tuple[str, str] | None = None,
 ) -> Target:
-    """Fetch what the lane needs from `origin` and decide its checkout, refusing what would be wrong:
-    a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree holds or that holds
-    commits the remote branch lacks. Any other lane with `pr` works on `branch`, the PR's (`pr_branch`).
-    `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round takes over as
-    they are, once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing in the source
-    checkout's branches changes here."""
+    """Fetch what the lane needs from origin, at `url` (`origin_url`), and decide its checkout, refusing what
+    would be wrong: a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree
+    holds or that holds commits the remote branch lacks. Any other lane with `pr` works on `branch`, the PR's
+    (`pr_branch`). `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round
+    takes over as they are, once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing
+    in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
-        _fetch(source, f"refs/pull/{pr}/head", ref)
+        _fetch(source, url, f"refs/pull/{pr}/head", ref)
         sha = git("rev-parse", f"{ref}^{{commit}}", cwd=source)
         if sha != head:
             raise Refused(f"PR #{pr}'s head is {sha}, not --head {head}")
         return Target(sha, None, None, "detached")
     if pr is not None:
-        _fetch(source, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
+        _fetch(source, url, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
         remote = git("rev-parse", f"refs/remotes/origin/{branch}", cwd=source)
         if adopt is None:
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
@@ -257,36 +336,40 @@ def resolve_target(
             raise Refused(f"origin/{branch} has commits that the resumed lane's {tip} lacks")
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
-    _fetch(source, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
+    _fetch(source, url, f"refs/heads/{base}", f"refs/remotes/origin/{base}")
     sha = git("rev-parse", f"refs/remotes/origin/{base}", cwd=source)
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
-def _fetch(source: Path, ref: str, into: str) -> None:
-    """origin's `ref` into `into`, the one ref this writes: no tag it would follow, no ref the configured
-    refspecs map `ref` to, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not
-    name and walk (`unfolded`)."""
-    git(
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--refmap=",
-        "--no-write-fetch-head",
-        "--no-recurse-submodules",
-        "origin",
-        f"+{ref}:{into}",
-        cwd=source,
-    )
+def _fetch(source: Path, url: str, ref: str, into: str) -> None:
+    """`ref` of origin, at `url`, into `into`, the one ref this writes: no tag it would follow, no FETCH_HEAD
+    and no submodule's ref, so a fetch never moves a ref steward does not name and walk (`unfolded`). It runs
+    in a git directory of steward's own, so it reads none of the source repository's config, which a lane may
+    write (#128, #132), with the source's objects, where what it fetches lands, and as its refs the source's
+    tips, so origin sends only what is new and git checks only that."""
+    objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects", cwd=source)
+    tips = sorted(set(git("for-each-ref", "--format=%(objectname)", cwd=source).split()))
+    form = git("rev-parse", "--show-object-format", cwd=source)
+    with tempfile.TemporaryDirectory() as scratch:
+        git("init", "--quiet", "--bare", "--template=", f"--object-format={form}", scratch, cwd=Path("/"))
+        own = {"GIT_DIR": scratch, "GIT_OBJECT_DIRECTORY": objects}
+        created = "".join(f"create refs/tips/{number} {tip}\n" for number, tip in enumerate(tips))
+        git("update-ref", "--stdin", cwd=Path("/"), env=own, stdin=created)
+        fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+        git(*fetch, url, f"+{ref}:refs/fetched", cwd=Path("/"), env=own, remote=True)
+        fetched = git("rev-parse", "refs/fetched", cwd=Path("/"), env=own)
+    git("update-ref", into, fetched, cwd=source)
 
 
-def pr_branch(source: Path, pr: int) -> str:
+def pr_branch(url: str, pr: int) -> str:
     """The branch on `origin` whose tip is PR #`pr`'s head: the branch a lane with `pr` works on, a gate
     excepted. Read from origin, never fetched: no ref moves before the start has checked the name
     (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
     pull = f"refs/pull/{pr}/head"
     # Lines split on \n alone, which no ref name holds: one may hold any other line break. Names keep their
     # bytes, so one that is not UTF-8 is never taken for another.
-    lines = git("ls-remote", "origin", pull, "refs/heads/*", cwd=source, errors="surrogateescape").split("\n")
+    listed = git("ls-remote", url, pull, "refs/heads/*", cwd=Path("/"), errors="surrogateescape", remote=True)
+    lines = listed.split("\n")
     refs = {ref: sha for sha, ref in (line.split("\t", 1) for line in lines if line)}
     if pull not in refs:
         raise Refused(f"origin has no {pull}, PR #{pr}'s head")
@@ -479,11 +562,11 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace", 
     sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the
     launch record's, and the shared one is its repo's, never what the worktree's `.git` pointer or the git
     directory's `commondir` name (a live lane may flip either at any time). A repo whose worktrees read their
-    own config (which the lane's git directory holds) is refused, and fsmonitor and hooks, which git would run
-    as the owner, are off. So is every transport, so an object git lacks is never fetched lazily from a
-    promisor remote the lane configured, nor by a command it names (`GIT_NO_LAZY_FETCH` needs git 2.45). Once
-    the worktree's directory is gone, git runs in `gitdir` as its work tree too, for what needs none
-    (`update-ref` on its HEAD), whatever is left of the worktree's path."""
+    own config (which the lane's git directory holds) is refused. As every git of steward's, it runs no
+    command and reaches no host that config chose (`git`), so an object git lacks is never fetched lazily from
+    a promisor remote the lane configured, nor by a command it names. Once the worktree's directory is gone,
+    git runs in `gitdir` as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is
+    left of the worktree's path."""
     common = gitdir.parent.parent  # git keeps a worktree's git directory at <common>/worktrees/<id>
     worktree_config = git(
         "config", "--file", "config", "--type=bool", "extensions.worktreeConfig", cwd=common, check=False
@@ -493,15 +576,8 @@ def lane_git(gitdir: Path, worktree: Path, *args: str, errors: str = "replace", 
             f"the worktrees of {common} read their own config, which a lane may write; inspect it by hand"
         )
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
-    pinned = {
-        **os.environ,
-        "GIT_DIR": str(gitdir),
-        "GIT_COMMON_DIR": str(common),
-        "GIT_WORK_TREE": str(tree),
-        "GIT_ALLOW_PROTOCOL": "",
-    }
-    off = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
-    return git(*off, *args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
+    pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(common), "GIT_WORK_TREE": str(tree)}
+    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
 
 
 def unpushed(record: dict) -> list[str]:

@@ -109,8 +109,7 @@ def root_git(root: Path, *args: str, check: bool = True, errors: str = "replace"
     no system or global config file, and none of the machine's attributes or ignore file (`_repository`
     also turns off git's template). So no setting of the user's (a `GIT_DIR`, an author, an output encoding,
     a remote, a hook, an ignore pattern) changes what init makes there or what init and doctor read."""
-    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    env |= {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
+    env = {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
     return dispatch.git(*UNSHARED, *args, cwd=root, check=check, env=env, errors=errors)
 
 

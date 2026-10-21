@@ -1223,7 +1223,9 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
         git("update-ref", "refs/pull/7/head", "feature", cwd=origin)
         commit = git("commit-tree", "main^{tree}", "-p", "main", "-m", "the twin's own", cwd=origin)
         git("update-ref", "refs/heads/Feature", commit, cwd=origin)
-        git("remote", "set-url", "origin", str(origin), cwd=lab.source)
+        # The whole URL, which outranks the lab's shorter rewrite: the owner's config, as a start reads it.
+        rewrite = f"url.{origin.with_suffix('')}.insteadOf"
+        git("config", "--global", rewrite, "https://github.com/kulmin/app.git", cwd=lab.tmp)
         git("fetch", "--quiet", "origin", cwd=lab.source)
     elif twin == "upstream":
         git("branch", "Steward/wip", "main", cwd=lab.origin)
@@ -1683,7 +1685,8 @@ def test_an_interrupted_remote_query_leaves_no_git_nor_ssh_running(tmp_path):
         "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a background run's shell ignores it
         'dispatch.git("ls-remote", "git@github.com:o/r.git", cwd=Path("/"), remote=True)'
     )
-    env = {**os.environ, "PYTHONPATH": str(CHECKOUT), "GIT_SSH_COMMAND": str(ssh)}
+    git("config", "--global", "core.sshCommand", str(ssh), cwd=tmp_path)  # the owner's, as a query takes it
+    env = {**os.environ, "PYTHONPATH": str(CHECKOUT)}
     process = subprocess.Popen([sys.executable, "-c", query], env=env, stderr=subprocess.DEVNULL)
     group = None
     try:
@@ -2126,10 +2129,11 @@ def test_a_lane_cut_off_in_its_launch_resumes_once_the_owner_stopped_its_agent(l
     assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, lane)).split() == commits
 
 
-@pytest.mark.parametrize("plant", ["submodule", "fsmonitor"])
+@pytest.mark.parametrize("plant", ["submodule", "fsmonitor", "filter"])
 def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
     # The coordinator's git runs as the owner, outside any agent sandbox: a filter the lane set in a submodule
-    # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config.
+    # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config, nor a filter driver
+    # it defines there that its tree's attributes pick.
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
@@ -2145,9 +2149,104 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
         git("config", "filter.planted.clean", str(planted), cwd=sub)
         git("add", "sub", cwd=worktree)
         os.utime(sub / ".gitattributes", ns=(1, 1))  # same size, other stat: git must filter it to compare
+    elif plant == "filter":
+        Path(worktree, ".gitattributes").write_text("* filter=planted\n")
+        git("config", "filter.planted.clean", str(planted), cwd=lab.source)
+        os.utime(Path(worktree, "README"), ns=(1, 1))  # same size, other stat: git must filter it to compare
     else:
         git("config", "core.fsmonitor", str(planted), cwd=lab.source)
     steward("lane", "retire", lane, cwd=lab.root)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "git config core.fsmonitor {planted}",
+        "cp {planted} .git/hooks/post-checkout && "
+        "git config hook.planted.command {planted} && git config hook.planted.event post-checkout",
+        "git config core.sshCommand {planted} && git config core.askPass {planted} && "
+        "git config credential.helper '!{planted}' && "
+        "git config url.ssh://git@example.invalid/app.insteadOf https://github.com/kulmin/app.git",
+        "echo '* filter=planted' > .git/info/attributes && "
+        "git config filter.planted.smudge {planted} && git config filter.planted.required true",
+        "git config protocol.ext.allow always && "
+        "git config 'url.ext::sh -c touch% {marker}.insteadOf' https://github.com/kulmin/app.git",
+        "echo '* filter=planted' > .git/info/attributes && "
+        "printf '[filter \"planted\"]\\n\\tsmudge = {planted}\\n' > {planted}.config && "
+        "git config include.path {planted}.config",
+        "git remote set-url origin git@github.com:kulmin/app.git && "
+        "git config --global url.{origin}.insteadOf git@github.com:kulmin/app",
+        "",
+    ],
+    ids=[
+        "an fsmonitor",
+        "a hook, in the hooks directory and in config",
+        "an ssh command, askpass and credential helper by a URL rewrite",
+        "a filter driver its attributes pick",
+        "an ext:: URL a rewrite names",
+        "a filter driver in a file its config includes",
+        "origin by ssh, which the owner's config sends to origin",
+        "a rewrite to an ext:: URL in the environment",
+    ],
+)
+def test_a_start_runs_nothing_and_fetches_nothing_a_lane_wrote_in_the_shared_repository_names(lab, plant):
+    # Every lane's tree shares the source repository's config, hooks and attributes, which a lane may write.
+    # A later start runs its git as the owner, in the coordinator's environment, yet runs no command they
+    # name, nor fetches anything but origin's own: GitHub's repo of the slug, by https or, as origin's URL
+    # picks, by ssh, both as the owner's own config sends them (#128, #132). Nor does a `GIT_*` variable of
+    # the environment it runs in, which a lane's may set, reach its git.
+    marker, planted = lab.tmp / "planted-ran", lab.tmp / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    shell = plant.format(planted=planted, marker=marker, origin=lab.origin.with_suffix(""))
+    subprocess.run(shell, shell=True, cwd=lab.source, check=True)
+    git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    rewrite = f"'url.ext::sh -c touch% {marker}.insteadOf'='https://github.com/kulmin/app.git'"
+    given = {"GIT_CONFIG_PARAMETERS": f"'protocol.ext.allow'='always' {rewrite}"}
+    lane = lab.started("--kind", "author", env=None if plant else given)
+    assert not marker.exists()
+    assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "main", cwd=lab.origin)
+
+
+@pytest.mark.parametrize(
+    "plant, args",
+    [
+        ("git config diff.external {planted}", ["diff", "HEAD~"]),
+        (
+            "echo '* diff=planted' > .git/info/attributes && git config diff.planted.textconv {planted}",
+            ["log", "-p"],
+        ),
+        (
+            "echo '* merge=planted' > .git/info/attributes && git config merge.planted.driver {planted}",
+            ["merge", "side"],
+        ),
+        ("git config log.showSignature true && git config gpg.program {planted}", ["log", "--format=%H"]),
+    ],
+    ids=["an external diff", "a textconv", "a merge driver", "a gpg program"],
+)
+def test_no_git_of_stewards_runs_a_command_config_names(tmp_path, monkeypatch, plant, args):
+    # What no start, retire or resume runs yet, a diff, a merge or a signed commit's log, runs nothing the
+    # repository's config names either, since every git of steward's goes through `dispatch.git` (#132).
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    marker, planted, repo = tmp_path / "planted-ran", tmp_path / "planted.sh", tmp_path / "repo"
+    planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    planted.chmod(0o755)
+    # Main and a side branch that both change README, and HEAD signed, as far as its header says, so a check
+    # of it runs the gpg program.
+    signature = 'print "gpgsig -----BEGIN PGP SIGNATURE-----"; print " -----END PGP SIGNATURE-----"'
+    made = f"""
+        git init --quiet --initial-branch=main {repo} && cd {repo}
+        echo base > README && git add README && git commit --quiet -m base
+        git checkout --quiet -b side && echo side > README && git commit --quiet -am side
+        git checkout --quiet main && echo main > README && git commit --quiet -am main
+        git cat-file commit HEAD | awk '1; /^committer /{{{signature}}}' > signed
+        git update-ref HEAD "$(git hash-object -t commit -w signed)" && rm signed
+    """
+    subprocess.run(made + plant.format(planted=planted), shell=True, cwd=tmp_path, check=True)
+    dispatch.git(*args, cwd=repo, check=False)
     assert not marker.exists()
 
 

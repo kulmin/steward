@@ -35,7 +35,7 @@ from steward import (
 from steward.config import ConfigError, parse_duration
 from steward.dispatch import Refusal, Refused, Written
 from steward.events import EventError
-from steward.project import GITHUB_REMOTE, ProjectError, resolve
+from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
 
 HELP = "start, steer and retire lanes, or report from inside one"
@@ -275,9 +275,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
+    # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
+    url = dispatch.origin_url(source / ".git", repo.slug)
     # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
     # nothing. A gate checks out the PR's head detached.
-    pr = dispatch.pr_branch(source, args.pr) if args.kind != "gate" and args.pr is not None else None
+    pr = dispatch.pr_branch(url, args.pr) if args.kind != "gate" and args.pr is not None else None
     _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
@@ -300,6 +302,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         target = dispatch.resolve_target(
             source,
             repo,
+            url,
             kind=args.kind,
             pr=args.pr,
             head=args.head,
@@ -552,17 +555,10 @@ def _work(launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     try:
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
-        # it (#122). So steward asks GitHub's `slug` by its own URL, of which origin's in the config file
-        # only picks the transport, https or ssh, and from outside any repository, where no rewrite of it a
-        # lane wrote applies. Nothing else of that URL reaches git or the refusal. Of several URLs, the first,
-        # which git fetches from.
-        common = gitdir.parent.parent
-        urls = dispatch.git("config", "--file", "config", "-z", "--get-all", "remote.origin.url", cwd=common)
-        url = urls.partition("\0")[0]
-        if GITHUB_REMOTE.fullmatch(url) is None:
-            raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
-        ours = f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
-        listed = dispatch.git("ls-remote", ours, cwd=Path("/"), remote=True).split("\n")
+        # it (#122). So steward asks GitHub's `slug` by its own URL (`origin_url`), from outside any
+        # repository, where no rewrite of it a lane wrote applies.
+        url = dispatch.origin_url(gitdir.parent.parent, slug)
+        listed = dispatch.git("ls-remote", url, cwd=Path("/"), remote=True).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.

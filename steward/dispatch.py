@@ -412,17 +412,29 @@ def _common(source: Path) -> str:
     """The real path of the common directory of the checkout `source`, found as git finds it: its `.git`
     directory, or the git directory a `.git` file names (`gitdir: `), relative to `source` or not, and the one
     that one's `commondir` names, relative to it or not, if it has one (a linked worktree's). Raises
-    OSError."""
+    OSError, also for a path either names that git cannot use: empty, longer than PATH_MAX, or with a NUL
+    byte, which `os` would refuse with ValueError instead."""
+
+    def usable(value: bytes, what: str) -> str:
+        wrong = {
+            "is empty": not value,
+            "holds a NUL byte": b"\0" in value,
+            "is over 4,096 bytes": len(value) > 4096,  # PATH_MAX
+        }
+        if why := next((why for why, held in wrong.items() if held), None):
+            raise OSError(errno.EINVAL, f"{what} {why}")
+        return os.fsdecode(value)
+
     dot = source / ".git"
     if os.path.isdir(dot):  # not `Path.is_dir`, which raises on Python 3.11 on a path it cannot search
         return os.path.realpath(dot)
-    named = os.fsdecode(events.contents(dot)).rstrip("\r\n")
-    if not named.startswith("gitdir: "):
+    named = events.contents(dot).rstrip(b"\r\n")
+    if not named.startswith(b"gitdir: "):
         raise OSError(errno.EINVAL, "it names no git directory")
-    gitdir = os.path.join(source, named.removeprefix("gitdir: "))
+    gitdir = os.path.join(source, usable(named.removeprefix(b"gitdir: "), "the git directory it names"))
     with contextlib.suppress(FileNotFoundError):
-        commondir = events.contents(Path(gitdir, "commondir"), follow=True)
-        gitdir = os.path.join(gitdir, os.fsdecode(commondir).rstrip("\r\n"))
+        commondir = events.contents(Path(gitdir, "commondir"), follow=True).rstrip(b"\r\n")
+        gitdir = os.path.join(gitdir, usable(commondir, "the commondir there"))
     return os.path.realpath(gitdir)
 
 

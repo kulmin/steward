@@ -488,7 +488,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`local/git/<repo>`), which every git of steward's on the repo runs against: the start's fetch, `update-ref`
   and `worktree add -b`, and the removal's `git worktree remove` and Orca's `worktree rm` (#187, #194). Before
   each, steward refuses a link at `local/git`, `local/git/<repo>` or `src/<repo>/.git`, a `.git` it cannot read
-  as git does, one of its links in `local/git/<repo>` leading elsewhere than into the common directory that
+  as git does (a `gitdir:` or `commondir` that is empty, over 4,096 bytes or holds a NUL byte), one of its links in `local/git/<repo>` leading elsewhere than into the common directory that
   `src/<repo>/.git` leads to (a `.git` file by its `gitdir:` and that directory's `commondir`), so neither is
   judged by the other alone, and a link on the way to that directory's `config`, what steward's links lead
   to, the directories of `objects` a fetch writes its loose objects, packs and commit-graphs into, or a ref

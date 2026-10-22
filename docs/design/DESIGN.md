@@ -484,11 +484,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
   there, on either backend, whatever command runs it: the check is made where every such git runs
   (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
-  remedy. The check reads at most 10,000 entries of the git directory, and no path more than 4,096
-  characters below it (#197): past either, it refuses, naming the bound, so a lane that fills its git
-  directory costs a check some milliseconds at most, and `watch lanes` prints that refusal once and goes on
-  to the others. The removal has no such bound: it deletes a tree however deep, as `rm -rf` does. Steward
-  trusts what the owner set up and checks only what a lane could change since its start: the launch record
+  remedy. The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
+  below it (#197): past either, it refuses, naming the bound. Each directory costs the check the same however
+  deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a
+  lane that fills its git directory costs a check 130 ms in the worst run measured (41 to 127 ms at a load
+  average of 8.5 on 16 cores, for 8,000 directories nobody can open at the bottom of a 1,900-level chain, and
+  for 10,000 side by side), and `watch lanes` prints that refusal once and goes on to the others. The removal
+  has no such bound: it deletes a tree however deep, as `rm -rf` does. Steward trusts what the owner set up
+  and checks only what a lane could change since its start: the launch record
   holds the tree's real path and its git directory's, as they were before any agent ran, so an owner's link
   at the root, `local/`, `src/<repo>` or its git directory (`--separate-git-dir`), there then, is on neither.
   A link at either, or at any directory above either, looked for a component at a time from /

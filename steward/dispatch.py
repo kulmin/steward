@@ -78,9 +78,9 @@ CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktr
 CHECKOUT = Path(__file__).resolve().parent.parent
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
 # The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
-# steward's there, a watcher tick's too: a few milliseconds' reading. A tree's git directory holds its HEAD,
-# index, logs, its own refs and a rebase's or bisect's state, some dozens of entries, and no submodule's git
-# directory (`lanecmd._no_submodules`).
+# steward's there, a watcher tick's too: 130 ms of reading in the worst run measured, on a loaded host
+# (DESIGN). A tree's git directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's
+# state, some dozens of entries, and no submodule's git directory (`lanecmd._no_submodules`).
 GIT_DIR_ENTRIES = 10_000
 # The link check's bound on depth (`followed`), as a path's length below the git directory: so at most 2,048
 # levels. No path git opens is that long (PATH_MAX, 4,096 bytes, is the longest any lookup by name takes),
@@ -648,7 +648,7 @@ def delete(path: Path) -> None:
     """Delete the directory `path` and all in it, as far as it can, never through a link, nor `path` itself
     when it is no directory: `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`),
     however deep. Never raises; whatever is left, the caller names."""
-    for _, fd, entries, _ in directories(str(path)):  # each directory after all below it, so they are empty
+    for _, fd, entries, *_ in directories(str(path)):  # each directory after all below it, so they are empty
         for entry in entries if fd is not None else ():  # never by name from where steward runs
             with contextlib.suppress(OSError):
                 (os.rmdir if entry.is_dir(follow_symlinks=False) else os.unlink)(entry.name, dir_fd=fd)
@@ -734,8 +734,8 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
         return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
     if not launch.get("gitdir"):
         return None
-    unlisted: list[tuple[str, OSError | None]] = []
-    for at, fd, entries, error in directories(launch["gitdir"], GIT_DIR_ENTRIES, DEEPEST):
+    hiding, gone = None, (FileNotFoundError, NotADirectoryError)
+    for at, _, entries, error, lookup in directories(launch["gitdir"], GIT_DIR_ENTRIES, DEEPEST):
         if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
             what = f" holds {error}, past which steward reads no further"
             return (launch["gitdir"], what, f", so it cannot tell whether {by} would follow a link there")
@@ -752,14 +752,14 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
                 Written(error.filename),
                 f" changed as steward read it, so the rest may hide a link, which {by} would follow",
             )
-        if fd is None:
-            unlisted.append((at(), error))
+        if lookup:  # not one that is gone, or is no directory, nor one git cannot search: none hides a link
+            name, parent = lookup  # searched in the one above it: a cost that never grows with the depth
+            if hiding is None and not isinstance(error, gone):
+                hiding = at() if os.access(name, os.X_OK, dir_fd=parent, follow_symlinks=False) else None
         elif error:  # listed in part, or an entry that cannot be read
             return (Written(at()), f" cannot be read, so it may hide a link, which {by} would follow")
-    # Not one that is gone, or is no directory, nor one git cannot search: none hides a link git follows
-    gone = (FileNotFoundError, NotADirectoryError)
-    if hiding := [at for at, error in unlisted if not isinstance(error, gone) and os.access(at, os.X_OK)]:
-        return (Written(hiding[0]), f" cannot be listed, so it may hide a link, which {by} would follow")
+    if hiding:
+        return (Written(hiding), f" cannot be listed, so it may hide a link, which {by} would follow")
     return None
 
 
@@ -774,11 +774,18 @@ class Unclimbed(OSError):
 
 def directories(
     top: str, most: int | None = None, deepest: int | None = None
-) -> Iterator[tuple[Callable[[], str], int | None, list[os.DirEntry[str]], OSError | None]]:
+) -> Iterator[
+    tuple[
+        Callable[[], str], int | None, list[os.DirEntry[str]], OSError | None, tuple[str, int | None] | None
+    ]
+]:
     """Each directory at and below `top`, never through a link, bottom up, so each comes after all below it:
-    what gives its path, until the next is asked for; a descriptor open on it until then, or None when it
-    cannot be opened; its entries, each one's type read already, so asking it again never raises; and why it
-    could not be opened, or read to its end (listed in part, or an entry that cannot be read). A stack, not
+    what gives its path, until the next is asked for, at a cost that grows with its length, so a caller asks
+    only for those it names; a descriptor open on it until then, or None when it cannot be opened; its
+    entries, each one's type read already, so asking it again never raises; why it could not be opened, or
+    read to its end (listed in part, or an entry that cannot be read); and, when it could not be opened, its
+    name and a descriptor on the directory it is in, open until the next is asked for (None for `top`, whose
+    name is its path), so it can be looked up again without its path (#197), else None. A stack, not
     recursion, as `os.walk`, `os.fwalk` and `shutil.rmtree` recurse per level on Python 3.11, past its
     recursion limit in a chain of directories as deep as a lane may make one (#183, #196); a name per level,
     not its path, so memory grows with the depth, not its square; and two descriptors held at a time (four
@@ -828,13 +835,8 @@ def directories(
         ]
 
     def path() -> str:
-        """The path of the directory atop the stack: the last one's, cut back to its frames still on the
-        stack, joined on from there, so each name is joined once while its frame stays, however many ask
-        (#197)."""
-        text, kept, length = joined
-        text = text[: len(text) - length + stack[kept - 1][5]] if kept > 1 else top
-        joined[:] = os.path.join(text, *(frame[0] for frame in stack[kept:])), len(stack), stack[-1][5]
-        return joined[0]
+        """The path of the directory atop the stack."""
+        return os.path.join(top, *(frame[0] for frame in stack[1:]))
 
     def up(fd: int, frame: list) -> int | None:
         """A descriptor on the directory above the one atop the stack, open on `fd`, through its `..`, while
@@ -856,7 +858,9 @@ def directories(
 
     fd, frame = opened(top, None, 0)
     stack, above = [frame], None  # `above`: one on the directory above `fd`'s, until one below `fd`'s opens
-    joined = [top, 1, 0]  # `path`'s last, how many frames from the bottom it still runs through, its length
+    if fd is None:
+        yield path, None, frame[2], frame[3], (top, None)
+        return
     try:
         while stack:
             _, _, entries, error, below, length = stack[-1]
@@ -867,22 +871,20 @@ def directories(
                 child, frame = opened(name, fd, length + 1 + len(name))
                 stack.append(frame)
                 if child is None:
-                    yield path, None, frame[2], frame[3]
+                    yield path, None, frame[2], frame[3], (name, fd)
                     stack.pop()
-                    joined[1] = min(joined[1], len(stack))
                     continue
                 if above is not None:  # `fd`'s is searchable, as `child` opened in it: its `..` leads up
                     os.close(above)
                 above, fd = fd, child
                 continue
-            yield path, fd, entries, error
+            yield path, fd, entries, error, None
             if fd is not None:
                 done, fd, above = fd, above, None
                 if fd is None and len(stack) > 1:
                     fd = up(done, stack[-2])
                 os.close(done)
             stack.pop()
-            joined[1] = min(joined[1], len(stack))
     finally:  # a caller that stopped early
         for each in (fd, above):
             if each is not None:

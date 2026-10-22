@@ -2233,7 +2233,10 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
     "place",
     [
         *("local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"),
-        *("logs", "logs/HEAD", "unlisted", "owner:local", "owner:src/app"),
+        *("logs", "logs/HEAD", "owner:local", "owner:src/app"),
+        pytest.param(
+            "unlisted", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-300 directory")
+        ),
     ],
 )
 def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):

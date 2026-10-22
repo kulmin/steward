@@ -3144,9 +3144,10 @@ def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(e
 
 @pytest.mark.parametrize("what", ["a chain past the recursion limit", "a recorded path too long to look up"])
 def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
-    # On Python 3.11 `shutil.rmtree` recurses per level and `Path.exists` raises on a name too long, so a chain
-    # of directories a lane made in its tree and its git directory, or the path it wrote where git records its
-    # tree, made every retire die (#196): steward's removal, which git's refusal leaves it, deletes both.
+    # On Python 3.11 `shutil.rmtree` recurses per level and `Path.exists` raises on a name too long, so a
+    # chain of directories a lane made in its tree and its git directory, or the path it wrote where git
+    # records its tree, made every retire die (#196): steward's removal, which git's refusal leaves it,
+    # deletes both.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     launch = lanes.owned(lab.root, lane)

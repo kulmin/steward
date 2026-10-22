@@ -28,6 +28,7 @@ jobs:
       # No tracked text file (one without a NUL byte, as git judges it) holds a raw format character (Unicode Cf: a
       # bidi control or a zero-width mark), which makes a text read as other than its bytes; write its escape.
       - run: |
+          set -o pipefail
           ruff check
           git ls-files -z | xargs -0 python -c '
           import sys, unicodedata

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import lanes
-from steward.dispatch import worktrees_dir
+from steward.dispatch import Written, worktrees_dir
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 
@@ -23,10 +23,10 @@ def agent(environ: Mapping[str, str]) -> str:
 
 def role(
     environ: Mapping[str, str], cwd: Path, root: Path | None, launches: Mapping[str, dict]
-) -> tuple[str, str | None, str]:
-    """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why: who the caller is, for the
-    write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from here alone. The
-    lane is `$STEWARD_LANE`, with which steward starts a plain lane, else the lane worktree
+) -> tuple[str, str | None, tuple[str, ...]]:
+    """`lane`, `coordinator` or `unknown`, the lane when it is `lane`, and why (a refusal's parts): who the
+    caller is, for the write gate, `doctor`, a lane's own commands and the actor of `note`, which take it from
+    here alone. The lane is `$STEWARD_LANE`, with which steward starts a plain lane, else the lane worktree
     (`<root>/local/worktrees/<lane>`) that `$ORCA_WORKTREE_ID` names, as Orca sets it (`<repo id>::<path>`) in
     an Orca lane's terminal, whose environment steward cannot set (#76); both hold wherever the lane cds. Else
     it is the one whose worktree in `launches` (the root's `lanes.records`) holds the cwd (`lanes.at`); every
@@ -37,22 +37,22 @@ def role(
     git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
     (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone."""
     if environ.get("STEWARD_LANE"):
-        return "lane", environ["STEWARD_LANE"], f"STEWARD_LANE={environ['STEWARD_LANE']}"
+        return "lane", environ["STEWARD_LANE"], ("STEWARD_LANE=", Written(environ["STEWARD_LANE"]))
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
     if lanes.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
         or (root is not None and os.path.realpath(path.parent) == os.path.realpath(worktrees_dir(root)))
         or _linked(path)
     ):
-        return "lane", path.name, f"ORCA_WORKTREE_ID names the lane worktree {path}"
+        return "lane", path.name, ("ORCA_WORKTREE_ID names the lane worktree ", Written(str(path)))
     lane = lanes.at(launches, cwd)
     if lane:
-        return "lane", lane, f"the cwd is the worktree of {lane}"
+        return "lane", lane, (f"the cwd is the worktree of {lane}",)
     if root is not None and in_local(cwd, root):
-        return "unknown", None, f"the cwd is under {root / 'local'}, in no live lane's worktree"
+        return "unknown", None, (f"the cwd is under {root / 'local'}, in no live lane's worktree",)
     if root is not None and cwd.is_relative_to(root):
-        return "coordinator", None, "the cwd is at or below the project root"
-    return "unknown", None, "not a lane, and the cwd is outside the project root"
+        return "coordinator", None, ("the cwd is at or below the project root",)
+    return "unknown", None, ("not a lane, and the cwd is outside the project root",)
 
 
 def _linked(worktree: Path) -> bool:
@@ -73,11 +73,11 @@ def in_local(cwd: Path, root: Path) -> bool:
     return cwd.is_relative_to(os.path.realpath(root / "local"))
 
 
-def backend(configured: str, terminal: tuple[bool, str]) -> tuple[str, str]:
-    """The backend `dispatch.backend` selects, and why. `auto` reads the terminal (`orca.in_terminal`'s
-    answer, whose reason it names), never reachability."""
+def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[str, tuple[str, ...]]:
+    """The backend `dispatch.backend` selects, and why (a refusal's parts). `auto` reads the terminal
+    (`orca.in_terminal`'s answer, whose reason it names), never reachability."""
     if configured != "auto":
-        return configured, f'dispatch.backend = "{configured}"'
+        return configured, (f'dispatch.backend = "{configured}"',)
     if terminal[0]:
-        return "orca", f"dispatch.backend = auto, in an Orca terminal: {terminal[1]}"
-    return "plain", f"dispatch.backend = auto, not in an Orca terminal: {terminal[1]}"
+        return "orca", ("dispatch.backend = auto, in an Orca terminal: ", *terminal[1])
+    return "plain", ("dispatch.backend = auto, not in an Orca terminal: ", *terminal[1])

@@ -55,12 +55,12 @@ WAITS = 12
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 
 
-def require(environ: Mapping[str, str], reason: str) -> None:
+def require(environ: Mapping[str, str], reason: tuple[str, ...]) -> None:
     """Refuse when the chosen Orca does not answer; a lane never falls back to plain (DESIGN §2)."""
     if orca.cli(environ) is None:
-        raise Refused(f"the orca backend is chosen ({reason}), but the Orca CLI is not on PATH")
+        raise Refusal("the orca backend is chosen (", *reason, "), but the Orca CLI is not on PATH")
     if orca.probe(environ) is None:
-        raise Refused(f"the orca backend is chosen ({reason}), but Orca does not answer")
+        raise Refusal("the orca backend is chosen (", *reason, "), but Orca does not answer")
 
 
 def _subject(prefix: str, body: str) -> str:

@@ -36,10 +36,13 @@ def start_time(pid: int) -> str | None:
         if fields[0] == b"Z":  # field 3, state: a zombie has ended, only its parent has not reaped it
             return None
         return fields[19].decode()  # field 22, starttime: clock ticks after boot
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    # ps's output decoded with replacements, as a `/proc` read is: under a locale that is not UTF-8, its
+    # lstart's month names may not be, and a command line may be any bytes.
+    ps = {"capture_output": True, "text": True, "errors": "replace"}
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], **ps).stdout
     if not state.strip() or state.strip().startswith("Z"):
         return None
-    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], **ps)
     return result.stdout.strip() or None
 
 
@@ -51,7 +54,9 @@ def command(pid: int) -> str | None:
                 return file.read().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             return None
-    result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    result = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, errors="replace"
+    )
     return result.stdout.strip() or None
 
 

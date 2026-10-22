@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from steward import cache, clock, events
-from steward.dispatch import Refused
+from steward.dispatch import Refused, Written, parts
 
 TERMINAL = ("done", "failed", "stopped", "retired")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -382,16 +382,17 @@ def owned(root: Path, lane: str) -> dict:
     return found
 
 
-def write_gate(root: Path, lane: str) -> tuple[dict | None, str | None]:
-    """The lane's launch record on this host and, when the write gate refuses the lane's own commands, why:
-    a lane writes only while this host holds a record of it that is not retired. `doctor` reports the same
-    refusal, so the two never differ."""
+def write_gate(root: Path, lane: str) -> tuple[dict | None, tuple[str, ...] | None]:
+    """The lane's launch record on this host and, when the write gate refuses the lane's own commands, why
+    (a refusal's parts, the lane as its caller named it `Written`): a lane writes only while this host holds a
+    record of it that is not retired. `doctor` reports the same refusal, so the two never differ."""
     try:
         launch = record(root, lane)
     except Refused as error:  # an id no file may have
-        return None, str(error)
+        return None, parts(error)
     if launch is None or launch.get("retired"):
-        return launch, f"{lane} is {'retired' if launch else 'no lane'} in {root}, so it writes nothing there"
+        state = "retired" if launch else "no lane"
+        return launch, (Written(lane), f" is {state} in {root}, so it writes nothing there")
     return launch, None
 
 

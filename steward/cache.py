@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from steward import events
+from steward.dispatch import Written
 from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
@@ -84,6 +85,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
     from steward import expect, lanes, now  # noqa: F401
+    from steward.lanecmd import recordable
     from steward.log import shown  # which imports this module
 
     path(root).parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +119,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
                 connection.execute("ROLLBACK")
             raise
         for warning in warnings:  # after the commit: a reader slow to take stderr never holds the write lock
-            print(shown(warning), file=sys.stderr)
+            print(shown(recordable(*warning)), file=sys.stderr)
     except BaseException as error:  # a warning that cannot be printed too
         connection.close()
         if _busy(error):
@@ -175,9 +177,9 @@ def has_search(connection: sqlite3.Connection) -> bool:
     return connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'search'").fetchone() is not None
 
 
-def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[str]) -> bool:
-    """Read the bytes each file gained since the last refresh, adding a warning per line skipped. False when
-    a rebuild is needed instead."""
+def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str, ...]]) -> bool:
+    """Read the bytes each file gained since the last refresh, adding a warning per line skipped, as a
+    refusal's parts. False when a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
     search = has_search(connection)
     log = events.log_dir(root)
@@ -198,9 +200,8 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[str]) -> 
                 continue
             row = _row(line)
             if row is None:  # a host directory is synced, so its name is foreign input
-                warnings.append(
-                    f"steward: skipped an invalid line in {file}, line {position + 1} after byte {offset}"
-                )
+                where = f", line {position + 1} after byte {offset}"
+                warnings.append(("steward: skipped an invalid line in ", Written(str(file)), where))
                 continue
             # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
             if connection.execute(INSERT, row).rowcount:
@@ -321,14 +322,16 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    from steward.log import inert  # which imports this module
+    from steward.dispatch import parts
+    from steward.lanecmd import recordable  # which imports this module
+    from steward.log import inert
 
     started = time.perf_counter()
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         connection = refresh(root, rebuild=True)
     except (ProjectError, OSError, sqlite3.Error) as error:
-        print(inert(f"steward cache {args.action}: {error}"), file=sys.stderr)
+        print(inert(f"steward cache {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
         return 1
     count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
     files = connection.execute("SELECT count(*) FROM files").fetchone()[0]

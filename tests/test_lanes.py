@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, fed_after, skill, steward, write_script
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
@@ -633,10 +633,6 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == tip
 
 
-GITHUB_TOKEN = "ghp_" + "A1b2" * 9
-WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
-
-
 @pytest.mark.parametrize(
     ("cause", "said"),
     [
@@ -654,6 +650,7 @@ WITHHELD = "steward withheld what it did not write, which holds a secret-shaped 
             id="ref",
         ),
         pytest.param("tmux", "tmux new-session failed: withheld", id="tmux"),
+        pytest.param("tmux, not UTF-8", "tmux new-session failed: withheld", id="tmux-bytes"),  # #169
     ],
 )
 def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds(
@@ -674,7 +671,8 @@ def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds
         git("branch", f"feature/{GITHUB_TOKEN}", "main", cwd=lab.source)
         args += ["--pr", "7"]
     else:
-        tmux = write_script(lab.bin / "tmux-says", f"echo {GITHUB_TOKEN} >&2; exit 1")
+        stderr = GITHUB_TOKEN + ("\\377" if cause == "tmux, not UTF-8" else "")  # printf's octal escape
+        tmux = write_script(lab.bin / "tmux-says", f"printf '{stderr}\\n' >&2; exit 1")
         monkeypatch.setenv("STEWARD_TMUX", tmux.name)
     result = lab.start(*args)
     refused = next(event for event in lab.events() if event["kind"] == "lane.refused")

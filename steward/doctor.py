@@ -11,8 +11,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanes, log, orca, syncthing, watch
+from steward import dispatch, environment, lanecmd, lanes, log, orca, syncthing, watch
 from steward.config import ConfigError, load
+from steward.dispatch import Written
 from steward.inbox import cannot_pull, kept
 from steward.init import clones, made_by_steward, root_git
 from steward.project import ProjectError, resolve
@@ -39,8 +40,10 @@ def run(args: argparse.Namespace) -> int:
 def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     checks = []
 
-    def check(name: str, status: str, detail: str) -> None:
-        checks.append({"name": name, "status": status, "detail": detail})
+    def check(name: str, status: str, *detail: str) -> None:
+        """A check whose detail is its parts as `lanecmd.recordable` shows them: what git, Orca, a lane's
+        environment or project.toml said is `Written`, withheld when it holds a secret, and escaped."""
+        checks.append({"name": name, "status": status, "detail": lanecmd.recordable(*detail)})
 
     check("python", "OK", platform.python_version())
     git = _git_version()
@@ -56,9 +59,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         config = load(root)
         check("project", "OK", f"{root} (from {resolution.source})")
         for key in config.unknown_keys:
-            check("project", "WARN", f"project.toml: unknown key {key}")
+            check("project", "WARN", "project.toml: unknown key ", Written(key))
     except (ProjectError, ConfigError) as error:
-        check("project", "FAIL", str(error))
+        check("project", "FAIL", *dispatch.parts(error))
 
     role, lane, why = environment.role(environ, cwd, root, launches)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
@@ -73,9 +76,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if role == "lane":
         launch, refused = lanes.write_gate(root, lane) if root else (None, None)
         chosen, reason = (
-            (launch["backend"], f"{lane} started on it")
+            (launch["backend"], (Written(lane), " started on it"))
             if launch
-            else ("plain", f"no launch record of {lane} here")
+            else ("plain", ("no launch record of ", Written(lane), " here"))
         )
     else:
         chosen, reason = environment.backend(config.backend if config else "auto", (in_terminal, terminal))
@@ -86,18 +89,18 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
-    check("orca.cli", "FAIL" if needs_orca and not cli else "OK", cli or "not found")
+    check("orca.cli", "FAIL" if needs_orca and not cli else "OK", Written(cli) if cli else "not found")
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
-    check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} ({terminal})")
+    check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} (", *terminal, ")")
     if reachable:
-        status, detail = _contract(workers, environ if in_terminal else None)
-        check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, detail)
+        status, *detail = _contract(workers, environ if in_terminal else None)
+        check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, *detail)
     if coordinator and chosen == "orca" and reachable:  # the Run `lane start` binds; a lane has its own
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
-    check("role", status, f"{role} ({why})" + (f"; {refused}" if refused else ""))
+    check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *_root_repo(config.root))
     if config:
@@ -124,29 +127,32 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         idle = "it writes nothing" if refused else "this caller starts no lane"
         then = (f"{idle}, so " if chosen == "orca" else "") + "Orca is not needed"
         then += ", though it answers" if reachable else ""
-    check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} ({reason}); {then}")
+    check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} (", *reason, f"); {then}")
     inbox = None
     if coordinator:  # the coordinator's pull
-        status, detail = _inbox(runs, environ, reachable)
-        check("inbox", status, detail)
-        inbox = {"chosen": "orca" if runs else "plain", "reason": detail}
+        check("inbox", *_inbox(runs, environ, reachable))
+        inbox = {"chosen": "orca" if runs else "plain", "reason": checks[-1]["detail"]}
         check("watchers", *_watchers(config.root))
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
         "checks": checks,
         "python": platform.python_version(),
-        "git": git,
+        "git": git and lanecmd.recordable(Written(git)),  # as the checks show what others said
         "project": project,
-        "orca": {"cli": cli, "reachable": reachable, "in_terminal": in_terminal},
+        "orca": {
+            "cli": cli and lanecmd.recordable(Written(cli)),
+            "reachable": reachable,
+            "in_terminal": in_terminal,
+        },
         "agent": agent,
         "role": role,
-        "backend": {"chosen": chosen, "reason": reason},
+        "backend": {"chosen": chosen, "reason": lanecmd.recordable(*reason)},  # as the check shows it
         "inbox": inbox,
     }
 
 
-def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
+def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:
     """Whether the installed Orca's output still has the fields steward reads: the `worker-list` the probe
     returned, and in an Orca terminal every message of the caller's mailbox (`check --all`, which marks
     none read). An empty sample proves nothing about its fields, so it warns."""
@@ -155,13 +161,13 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, str]:
         if environ is not None and not orca.messages(environ):
             unchecked.append("check --all has no messages")
     except orca.OrcaError as error:
-        return "FAIL", str(error)
+        return "FAIL", *dispatch.parts(error)
     if unchecked:
         return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
     return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
-def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, str]:
+def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, ...]:
     """What the inbox pull reads: of the Runs live Orca lanes recorded and those it keeps
     (`lanes.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to its
     coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live lanes
@@ -172,55 +178,63 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
         return "FAIL", f"orca (Runs {', '.join(runs)}); Orca does not answer, so every pull fails"
     try:
         current = orca.current_run(environ, pull=True)
-        why = f"this terminal coordinates {current or 'no Run'}"
+        why: tuple[str, ...] = ("this terminal coordinates ", Written(current) if current else "no Run")
     except orca.OrcaError as error:
-        current, why = None, str(error)
-    pulled = "orca"
+        current, why = None, dispatch.parts(error)
+    pulled: tuple[str, ...] = ("orca",)
     if current in runs:
         names = runs[current]
-        pulled += f" (Run {current}, {'of ' + ', '.join(names) if names else 'kept with no live lane'})"
+        pulled += (f" (Run {current}, {'of ' + ', '.join(names) if names else 'kept with no live lane'})",)
     problems = [
-        f"Run {run}: {''.join(cannot_pull(run, names, (why,), current))}"
+        part
         for run, names in runs.items()
         if run != current
+        for part in ("; ", f"Run {run}: ", *cannot_pull(run, names, why, current))
     ]
     if problems:
-        return "FAIL", f"{pulled}; {'; '.join(problems)}"
-    return "OK", f"{pulled}; this terminal coordinates it, so its pulls read it"
+        return "FAIL", *pulled, *problems
+    return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
 
 
-def _watchers(root: Path) -> tuple[str, str]:
+def _watchers(root: Path) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads."""
     names = watch.names()
     try:
         stopped = [name for name in names if not watch.running(root, name)]
     except OSError as error:  # a `local/` that loops or that this user cannot read
-        return "WARN", f"cannot tell which run: {error}"
+        return "WARN", "cannot tell which run: ", *dispatch.parts(error)
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"
 
 
-def _root_repo(root: Path) -> tuple[str, str]:
+def _root_repo(root: Path) -> tuple[str, ...]:
     """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
     repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
-    out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3)."""
+    out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3). A
+    remote's remedy is words, never a command: git writes a config through a link, a `.git` file or a
+    `commondir`, which a lane may have made (§6.5), and a name may hold what no printed command can."""
     init = f"run `steward init {dispatch.quoted(root)}`"
     if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
-    problems = []
-    # By their bytes, shown escaped and quoted: a name may hold U+00A0, or bytes that are not UTF-8. A name
-    # may start with `-`, which no `remote remove` form takes on both git 2.32 and current git.
-    for remote in filter(None, root_git(root, "remote", check=False, errors="surrogateescape").split("\n")):
-        section = dispatch.quoted(f"remote.{remote}")
-        remove = f"git -C {dispatch.quoted(root)} config --remove-section {section}"
-        problems.append(f"remote {dispatch.escaped(remote)}, but it stays local; run `{remove}`")
+    remove = (
+        f"; remove that remote's section from the git config of {root} by hand, after checking that git "
+        "does not reach its git directory or config through a link"
+    )
+    # By their bytes, as git said them (`Written`), shown escaped: a name may hold U+00A0, or bytes that are
+    # not UTF-8.
+    remotes = root_git(root, "remote", check=False, errors="surrogateescape").split("\n")
+    problems: list[tuple[str, ...]] = [
+        ("remote ", Written(remote), ", but it stays local", remove) for remote in filter(None, remotes)
+    ]
     if syncthing.synced(root / ".git"):
-        problems.append(f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore")
+        problems.append(
+            (f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore",)
+        )
     if problems:
-        return "WARN", "; ".join(problems)
+        return "WARN", *lanecmd._joined(problems)
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 
@@ -248,48 +262,53 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     ]
 
 
-def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, str]:
+def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, ...]:
     """Whether Orca has the repository at `path`, the root as the coordinator's project or a clone as a
     lane-source repo; a missing one is registered here, as `init` does (decision 22). A clone Orca had keeps
     its setting: doctor only names one that hides the lane worktrees."""
     try:
         outcome = orca.ensure_repo(environ, root, path)
     except orca.OrcaError as error:
-        return "WARN", f"{error}; {fix}"
+        return "WARN", *dispatch.parts(error), f"; {fix}"
     if outcome == "hidden":
         shows = f"`steward init {dispatch.quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
     return "OK", f"{path}, registered now" if outcome == "added" else str(path)
 
 
-def _orca_run(environ: dict[str, str]) -> tuple[str, str]:
+def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:
     """The coordinator's Run, which `lane start` reads the same way and creates and binds when none is. No
     failure to read it is fixed by binding one (`run-create` would rebind a bound one), so each names its own
     fix."""
     try:
         run = orca.current_run(environ)
     except orca.ContractError as error:
-        return "FAIL", (
-            f"{error}: this Orca answers in a shape steward does not read (it reads orca-ide 1.4.223's), so "
+        unread = (
+            ": this Orca answers in a shape steward does not read (it reads orca-ide 1.4.223's), so "
             "`lane start` refuses too; run that orca-ide, or a steward that reads this one"
         )
+        return "FAIL", *dispatch.parts(error), unread
     except orca.Unanswered as error:
-        return "FAIL", f"{error}; until Orca answers, `lane start` refuses too"
+        return "FAIL", *dispatch.parts(error), "; until Orca answers, `lane start` refuses too"
     except orca.OrcaError as error:  # Orca refused to name the caller's Run, as for any other terminal
-        return "FAIL", f"{error}; `lane start` refuses too: run steward from the coordinator's Orca terminal"
-    return "OK", f"{run} bound" if run else "no Run bound yet; `lane start` creates and binds one"
+        refuses = "; `lane start` refuses too: run steward from the coordinator's Orca terminal"
+        return "FAIL", *dispatch.parts(error), refuses
+    if run:
+        return "OK", Written(run), " bound"
+    return "OK", "no Run bound yet; `lane start` creates and binds one"
 
 
-def _git(version: str | None) -> tuple[str, str]:
+def _git(version: str | None) -> tuple[str, ...]:
     if not version:
         return "FAIL", "git is not on PATH"
     found = re.search(r"(\d+)\.(\d+)", version)
     if found and tuple(map(int, found.groups())) >= MIN_GIT:
-        return "OK", version
-    return "FAIL", f"{version}; steward needs git {'.'.join(map(str, MIN_GIT))} or newer"
+        return "OK", Written(version)
+    return "FAIL", Written(version), f"; steward needs git {'.'.join(map(str, MIN_GIT))} or newer"
 
 
 def _git_version() -> str | None:
     if not shutil.which("git"):
         return None
-    return subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip() or None
+    result = subprocess.run(["git", "--version"], capture_output=True, text=True, errors="replace")
+    return result.stdout.strip() or None

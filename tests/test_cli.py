@@ -6,7 +6,7 @@ import sys
 import types
 
 import pytest
-from helpers import CHECKOUT, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
 
 from steward import __version__, cli
 
@@ -93,36 +93,41 @@ def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
 
 
 @pytest.mark.parametrize(
-    ("script", "says"),
+    ("script", "command", "says"),
     [
-        ('cd gone && rmdir "$PWD" && exec "$0" pin x', "the cwd no longer exists"),
-        ('ln -s loop loop && exec "$0" pin x --project loop', "loop"),
+        ('cd gone && rmdir "$PWD" && exec "$0" pin x', "pin", "the cwd no longer exists"),
+        ('ln -s loop loop && exec "$0" pin x --project loop', "pin", "loop"),
         (
             "git init -q && git config remote.origin.url \"$(printf 'https://github.com/a/b\\377')\" && "
-            'exec "$0" pin x',
-            "utf-8",
+            'exec "$0" cache rebuild',
+            "cache rebuild",
+            "the origin remote's repo a/b\ufffd is in no registered project",
         ),
     ],
     ids=["deleted cwd", "symlink loop", "non-UTF-8 origin URL"],
 )
-def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script, says):
+def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script, command, says):
     (tmp_path / "gone").mkdir()
     result = subprocess.run(
         ["sh", "-c", script, CHECKOUT / "bin" / "steward"], cwd=tmp_path, capture_output=True, text=True
     )
     assert result.returncode == 1
-    assert result.stderr.startswith("steward pin: ") and result.stderr.count("\n") == 1, result.stderr
+    assert result.stderr.startswith(f"steward {command}: ") and result.stderr.count("\n") == 1, result.stderr
     assert says in result.stderr
 
 
 HOSTILE = "lane_1\x1b[2J\nFORGED"
 
 
-def test_a_refusal_shows_the_lane_it_names_inert(project):
-    # A lane sets its own environment, so the lane id a refusal names never clears the screen or adds a line.
-    result = steward("pin", "x", cwd=project, env={"STEWARD_LANE": HOSTILE})
+@pytest.mark.parametrize(
+    ("lane", "shown"), [(HOSTILE, r"\x1b[2J\nFORGED"), (GITHUB_TOKEN, WITHHELD + "refused")]
+)
+def test_a_refusal_shows_the_lane_it_names_inert_or_withheld(project, lane, shown):
+    # A lane sets its own environment, so the lane id a refusal names never clears the screen or adds a line,
+    # and a secret-shaped one is withheld, with steward's words kept.
+    result = steward("pin", "x", cwd=project, env={"STEWARD_LANE": lane})
     assert result.returncode == 1 and result.stderr.count("\n") == 1, result.stderr
-    assert "\x1b" not in result.stderr and r"\x1b[2J" in result.stderr, result.stderr
+    assert lane not in result.stderr and shown in result.stderr, result.stderr
 
 
 ONE_PER_COMMAND = [

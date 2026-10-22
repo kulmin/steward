@@ -439,23 +439,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **Nothing a start makes is orphaned, and no lane's branch is deleted.** Once the fetch passes, the start
   writes the lane's launch record (below) before it makes anything, and adds the worktree to it as it is made.
   Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup
-  that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while git lists it,
-  its directory gone too, which also drops Orca's record of it; with git alone for one Orca has not discovered
-  or git no longer lists) and returns what is still there. It removes the lane's own tree and nothing else:
-  no repository-wide prune, so another lane's tree and the owner's keep their git directories and the commits
-  only their HEADs hold, their directories gone too. Orca removes a tree in the background, and once its own
-  `git worktree remove` finds no such tree it prunes every tree of the repo whose directory is gone, so git
-  takes what Orca's removal left only once that removal is done, as Orca's `worktree list` shows the tree
-  again or its git directory is gone, and a removal Orca has not finished after 60 s is named, never raced
-  (#118). A tree git keeps locked (`git worktree lock`) is removed by neither backend, and the refusal names
-  the lock. A retire holds the lane's lock through that wait, which no watcher refuses on: `watch lanes`
-  leaves the lane to a later tick and the inbox watcher holds its batch (below, #127). The
-  lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,
-  which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
-  Orca's `worktree rm` deletes the branch checked out in the worktree once it can tell it is merged
-  (orca-ide 1.4.223), the worktree's HEAD is detached first; a worktree git cannot detach (a stale
-  `index.lock`) is never removed through Orca, but kept and
-  named, as a dirty one is. A failed `worker-start`
+  that reads that record: it removes the worktree with steward's own git (`git worktree remove`, under its
+  heap bound), on both backends, and returns what is still there. Under Orca too no Orca command removes it:
+  Orca's `worktree rm` runs git of Orca's, which no bound of steward's covers, and which first lists every
+  tree, reading each registration, a HEAD a lane made a sparse file of any size among them (#226). So Orca
+  keeps its record of the tree, which none of its lists shows once it rescans the repo, and its own cleanup
+  of the tree (file watchers, its metadata) does not run; the worker and its terminal are stopped and closed
+  before (`worker-stop`, `worker-release`). It removes the lane's own tree and nothing else: no
+  repository-wide prune, so another lane's tree and the owner's keep their git directories and the commits
+  only their HEADs hold, their directories gone too (#118). A tree git keeps locked (`git worktree lock`) is
+  removed by neither backend, and the refusal names the lock. A retire holds the lane's lock while its git
+  removes the tree, up to that git's bound, which no watcher refuses on: `watch lanes` leaves the lane to a
+  later tick and the inbox watcher holds its batch (below, #127). The lane's branch is kept, and named in the
+  receipt, on every path: it holds either nothing the base lacks, which a later start on that `--branch`
+  reuses, or the lane's work; steward deletes no branch. A failed `worker-start`
   also marks its task failed (`task-update --status failed --result cancelled`), after stopping the dispatch a
   not-ready (or unreadable ready) answer names (`worker-stop`) and closing its agent terminal
   (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide 1.4.223, 2026-10-16: a
@@ -468,28 +465,26 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   as Orca's discovery and readiness may take longer, so the coordinator never hangs on a start; it says it waits only when its stderr is
   a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
   `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane
-  retire` appends it, with the receipt the record holds. When Orca refuses `worktree rm`, the worktree stays whole, in Orca and on disk, and a file git
-  cannot delete stays too: the refusal names what is left (`left` on its event), and a plain `lane retire`,
-  which the launch record lets act even on a start refused before `lane.started`, removes it once Orca or git
-  lets go; a retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch
-  lanes` never takes the lane its owner stopped for dead. Such a removal takes the tree's git directory, and
-  may leave its `.git` (git deletes the tree up to the first entry it cannot delete), so it has no branch to
-  detach and Orca lists it no more: a later retire removes it with git alone, and does not check again a tree
+  retire` appends it, with the receipt the record holds. A file git cannot delete stays: the refusal names
+  what is left (`left` on its event), and a plain `lane retire`, which the launch record lets act even on a
+  start refused before `lane.started`, removes it once git lets go; a retire that cannot remove it all stops
+  the lane (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for
+  dead. Such a removal takes the tree's git directory, and may leave its `.git` (git deletes the tree up to
+  the first entry it cannot delete): a later retire removes it, and does not check again a tree
   an earlier retire found clean and pushed before its removal took that link, or a refused start's removal
   took before any agent ran there (`removing` on the launch record, which a removal that leaves the link whole
   clears); one a removal left whole is checked again, launched or not, so work its owner added since is kept,
   and one whose link went any other way, or was never on record, is refused, as git cannot check it.
-  A tree a lane made a link on the way to, which git's, Orca's and steward's removal would each follow out of
+  A tree a lane made a link on the way to, which git's and steward's removal would each follow out of
   the repository and the tree, into another repository too, stays, all of it, and the refusal names the link
   (#176). So does a tree with a link anywhere inside its git directory, which a sandboxed lane writes, or a
-  directory there steward cannot list, which may hide one: the Orca removal first detaches the tree from its
-  branch, and that checkout, or `update-ref` once the tree's directory is gone, appends its reflog line to
-  `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
+  directory there steward cannot list, which may hide one: a checkout there, as a resume's detach, appends
+  its reflog line to `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
   there, on either backend, whatever command runs it: the check is made where every such git runs
   (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
   remedy. Nor does any git of steward's in `src/<repo>` or against its own common directory
   (`local/git/<repo>`), which every git of steward's on the repo runs against: the start's fetch, `update-ref`
-  and `worktree add -b`, and the removal's `git worktree remove` and Orca's `worktree rm` (#187, #194). Before
+  and `worktree add -b`, and the removal's `git worktree remove` (#187, #194). Before
   each, steward refuses a link at `local/git`, `local/git/<repo>` or `src/<repo>/.git`, a `.git` it cannot read
   as git does (a `gitdir:` or `commondir` that is empty or over 4,096 bytes), one of its links in
   `local/git/<repo>` leading elsewhere than into the common directory that
@@ -505,8 +500,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   made it, copy every object it borrows in, as a full repack does, before deleting the file, or the
   repository is left without them: once any git, a lane's too, wrote there while the file named the other
   stores, it needs objects only they hold;
-  and, before a fetch, `worktree list`, `worktree add` and the removal's `worktree remove` or Orca's
-  `worktree rm`, which read every tree's registration (its HEAD, gitdir, rebase and bisect state), a link in
+  and, before a fetch, `worktree list`, `worktree add` and the removal's `worktree remove`, which read every
+  tree's registration (its HEAD, gitdir, rebase and bisect state), a link in
   any registration, or a `commondir` there that leads, as git reads it (trailing line ends dropped, relative
   to the registration or absolute, as a libgit2 tool writes it), elsewhere than to the common directory or
   through a link, in whose refs that tree's HEAD would resolve, each walked within the bounds below
@@ -819,7 +814,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
   idle agent terminal; Orca keeps one it counts as taken over by the user, and answers `retained` for it even
   once it is closed, so the retire then asks Orca for that terminal (`terminal show`), and while it still runs
-  (Orca neither forgets its handle nor shows it with an `exitCause`), keeps everything and stops the lane, naming it (`lane.stopped`, exit 1, as for a dirty worktree, so `watch lanes` never takes it for dead); a failed start records its terminal with its dispatch for this, and a lane with no terminal on record (an older failed start's, or a start whose answer named none) is kept the same way until the owner closed it and says so with `--agent-stopped`; a `worker-stop` that fails refuses with nothing recorded), keeps a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` fails, the retire stops the lane and keeps the worktree, so it is retried rather than leaving the worktree registered in Orca. `doctor` checks the
+  (Orca neither forgets its handle nor shows it with an `exitCause`), keeps everything and stops the lane, naming it (`lane.stopped`, exit 1, as for a dirty worktree, so `watch lanes` never takes it for dead); a failed start records its terminal with its dispatch for this, and a lane with no terminal on record (an older failed start's, or a start whose answer named none) is kept the same way until the owner closed it and says so with `--agent-stopped`; a `worker-stop` that fails refuses with nothing recorded), keeps a dirty or unpushed worktree as on plain, and otherwise removes it as on plain, with steward's own git, never Orca's `worktree rm` (#226). `doctor` checks the
   installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
   against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a
@@ -861,6 +856,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,
     such as a commit a ref of its names, can each take all of the host's memory in the git that reads it;
     `doctor` warns (`git.heap`).
+  - Orca runs git of its own on each repo whose worktrees it shows, `git worktree list` whenever it rescans
+    one, outside any bound of steward's: it reads every tree's registration, a HEAD a live lane made a
+    sparse file of any size among them, to its end (#233). No retire runs Orca's git (#226), and Orca keeps
+    its record of a retired lane's tree, which none of its lists shows once it rescans.
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes
@@ -968,7 +967,7 @@ and never repeats an unchanged state:
   its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
   reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
   again there, so a heartbeat that lands meanwhile counts as the sign of life it is; a lane whose lock another
-  holds (a start making its checkout, a retire waiting for Orca's removal) it leaves to a later tick, never
+  holds (a start making its checkout, a retire whose git removes the tree) it leaves to a later tick, never
   waiting for it. `DEAD`, `UNPUSHED` and
   the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also

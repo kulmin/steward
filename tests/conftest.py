@@ -1,5 +1,6 @@
 import contextlib
 import os
+import resource
 import shutil
 import signal
 import sys
@@ -93,6 +94,16 @@ def fake_bin(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     yield bin_dir
     assert not calls.exists(), f"bare `orca` ran with: {calls.read_text()}"
+
+
+@pytest.fixture
+def heap():
+    """At most 1 GiB of heap for the row and every git it runs, steward's or not, so a row whose bound fails
+    never takes the host's memory."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
 
 
 @pytest.fixture(scope="session")

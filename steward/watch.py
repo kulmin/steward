@@ -297,7 +297,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
         # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
         # life, not a STALL. The watcher never waits for that lock: a lane another holds it for, a retire
-        # while Orca removes its tree among them, is checked on a later tick (#127).
+        # while its git removes the lane's tree among them, is checked on a later tick (#127).
         with lanes.locked(root, state.id, wait=0) as free:
             if not free:
                 return

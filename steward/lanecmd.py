@@ -362,7 +362,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
             left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
         else:
-            left = _remove(root, lane, environ, record["checked_out"])
+            left = _remove(root, lane, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
             reason = (*dispatch.parts(error), f"; left for `steward lane retire {lane}`: ", *_joined(left))
             return refuse(*reason, left=[recordable(*each) for each in left], **data)
@@ -895,7 +895,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 except Refused as error:
                     reasons.append(dispatch.parts(error))
         if not reasons:
-            reasons = [("could not remove ", *what) for what in _remove(root, lane, environ, head)]
+            reasons = [("could not remove ", *what) for what in _remove(root, lane, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = recordable(*_joined(reasons))
             data = {"reason": reason, "worktree": launch.get("worktree")}
@@ -953,25 +953,27 @@ def _stop(
     return backend.stop(lane, agent_stopped)
 
 
-def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None) -> list[tuple[str, ...]]:
+def _remove(root: Path, lane: str, head: str | None) -> list[tuple[str, ...]]:
     """Remove the lane's worktree, as this host's launch record names it, never its branch. Returns what is
     still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
-    of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
-    and so does one a lane made a link on the way to, which every removal would follow. The record holds the
-    tree's `head` as `removing` while the removal runs, and after it only once the removal took the tree's git
-    link, so a retire trusts a lost link only when a removal took it."""
+    of every refused start and every retire, on every backend: steward's own git removes the tree, under its
+    heap bound, never Orca's, which no bound of steward's covers and which reads every tree's registration, a
+    file any lane may make endless among them (#226). A tree git keeps locked (`git worktree lock`) stays,
+    all of it, and so does one a lane made a link on the way to, which every removal would follow. The record
+    holds the tree's `head` as `removing` while the removal runs, and after it only once the removal took the
+    tree's git link, so a retire trusts a lost link only when a removal took it."""
     launch = lanes.owned(root, lane)
-    backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
+    worktree = launch.get("worktree")
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    # Before anything here reads through one, `dispatch.left` too, and Orca's `worktree rm` every registration
+    # Before anything here reads through one, `dispatch.left` too, and git's removal every registration
     if cause := dispatch.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cause, "; clear that, then retire the lane")]
-    if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
+    if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git refuses it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
-    left = backend.remove(root / "src" / launch["repo"], launch)
+    left = dispatch.remove_worktree(root / "src" / launch["repo"], Path(worktree), gitdir)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
     return left

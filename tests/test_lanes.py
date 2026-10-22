@@ -2264,10 +2264,10 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
 
 @pytest.mark.parametrize("place", ["local/git", "local/git/app", "src/app, re-pointed"])
 def test_a_retire_runs_no_git_in_the_source_or_its_common_directory_through_a_lanes_link(lab, place):
-    # The removal's `git worktree remove`, as Orca's `worktree rm`, runs in src/app, and every git of
-    # steward's on the lane's repository against steward's own common directory local/git/app (#187): a link
-    # a lane made at local/git or local/git/app, or an owner's link at src/app it re-points, would lead that
-    # git into another repository. The retire refuses, naming where, and what it leads to is untouched.
+    # The removal's `git worktree remove` runs in src/app, and every git of steward's on the lane's repository
+    # against steward's own common directory local/git/app (#187): a link a lane made at local/git or
+    # local/git/app, or an owner's link at src/app it re-points, would lead that git into another repository.
+    # The retire refuses, naming where, and what it leads to is untouched.
     if "re-pointed" in place:
         (lab.tmp / "owners").mkdir()
         lab.source.rename(lab.tmp / "owners" / "app")
@@ -2441,11 +2441,11 @@ def test_a_first_start_makes_no_common_directory_of_stewards_it_cannot_tie_to_th
     [("start", "a link"), ("retire", "a link"), ("start", "a linked registration"), ("start", "unreadable")],
 )
 def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_in_one(lab, by, held):
-    # A fetch, `worktree add` and `worktree remove`, as Orca's `worktree rm`, read every tree's registration
-    # in the repository's common directory (its HEAD, gitdir, rebase and bisect state), and a sandboxed lane
-    # writes its own (`git_dirs`): through a link there, or a registration that is one, the start's or the
-    # retire's git would read out of the repository. Each refuses in one line, naming the link, before that
-    # git runs; and so for a `worktrees` directory steward cannot list, which may hide one.
+    # A fetch, `worktree add` and `worktree remove` read every tree's registration in the repository's common
+    # directory (its HEAD, gitdir, rebase and bisect state), and a sandboxed lane writes its own (`git_dirs`):
+    # through a link there, or a registration that is one, the start's or the retire's git would read out of
+    # the repository. Each refuses in one line, naming the link, before that git runs; and so for a
+    # `worktrees` directory steward cannot list, which may hide one.
     if by == "retire":
         lab.set_behaviour("steward lane done --outcome succeeded --body done")
         lane = lab.started("--kind", "author")
@@ -2477,16 +2477,6 @@ def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_i
         else f"{at} is a link, which {by} would follow"
     )
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
-
-
-@pytest.fixture
-def heap():
-    """At most 1 GiB of heap for the row and every git it runs, as on main, which bounds none, so a row that
-    fails never takes the host's memory."""
-    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-    resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, hard))
-    yield
-    resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
 
 
 @pytest.mark.parametrize("by", ["fetch", "worktree list", "rev-parse"])
@@ -3685,16 +3675,12 @@ def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
 
 
 @pytest.mark.parametrize("whose", ["another lane's", "the owner's"])
-def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(
-    either_lab, monkeypatch, whose
-):
+def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(either_lab, whose):
     # Another lane's directory, or that of a tree the owner added, is gone (deleted by hand, or a crash), and
     # its detached HEAD alone holds a commit. Retiring a lane removes only that lane's tree: git still lists
     # the other, its git directory and commit there, and the other lane's own retire refuses, naming it
-    # (#118, #112). Orca's removal runs late, and were steward's to take the tree first, Orca would prune the
-    # repo.
+    # (#118, #112).
     lab = either_lab
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
     if whose == "the owner's":
         tree = lab.tmp / "owners"
         git("worktree", "add", "--quiet", "--detach", str(tree), cwd=lab.source)
@@ -3716,9 +3702,6 @@ def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_onl
     lane = lab.started("--kind", "author")
 
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    if hasattr(lab, "orca"):  # once Orca's background removal, and any prune it runs, is done
-        state = lab.orca / "state.json"
-        lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
     assert not os.path.exists(worktree_of(lab, lane))
     assert (gitdir / "HEAD").read_text().strip() == commit
     assert f"worktree {tree}\n" in git("worktree", "list", "--porcelain", cwd=lab.source)
@@ -3777,12 +3760,11 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         assert git("status", "--porcelain", cwd=elsewhere) == ""
 
 
-def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab, monkeypatch):
-    # Git refuses to remove a tree whose `.git` points elsewhere, and so Orca's removal fails, in the
-    # background and late; once that is done, and the directory gone, steward removes the tree's own
-    # registration, so no list of git's (nor Orca's, which reads it) shows a retired lane's tree.
+def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab):
+    # Git refuses to remove a tree whose `.git` points elsewhere; once steward deleted the directory, it
+    # removes the tree's own registration, so no list of git's (nor Orca's, which reads it) shows a retired
+    # lane's tree.
     lab = either_lab
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     worktree = worktree_of(lab, lane)

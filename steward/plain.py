@@ -36,7 +36,6 @@ from steward.dispatch import (
     Written,
     add_worktree,
     lane_env,
-    remove_worktree,
     worktrees_dir,
 )
 from steward.lanes import Lane
@@ -169,10 +168,6 @@ class PlainBackend(DispatchBackend):
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=os.path.realpath(worktree))
         add_worktree(source, worktree, target)
         return worktree
-
-    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
-        gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-        return remove_worktree(source, Path(launch["worktree"]), gitdir)
 
     def start(self, lane: str) -> None:
         lanes.update_record(self.root, lane, launched=True)

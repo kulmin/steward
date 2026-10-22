@@ -4,7 +4,7 @@ It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, qu
 answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
 `calls.jsonl` with the caller's terminal. `worker-start` records the worker like the fake agents do
 (`calls/<n>.json`, the task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the
-worker's terminal. It, `worktree show` and `worktree rm` answer `selector_not_found` for a path that is no git
+worker's terminal. It and `worktree show` answer `selector_not_found` for a path that is no git
 worktree of a repo Orca has, or one git made less than FAKE_ORCA_SCAN_DELAY seconds ago, which Orca has not
 discovered yet (it rescans every 30 s).
 
@@ -24,13 +24,10 @@ timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it t
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch: text, or with
 `nested` an array nested deeper than a JSON decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
-FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. `worktree rm` answers at
-once and removes the tree in the background, FAKE_ORCA_RM_DELAY seconds later and once the file that
-FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it is done, and `worktree list`
-leaving it out until then. FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
-the terminal, as Orca does `retained` for one it counts as taken over: `terminal show` answers it as live
-until `terminal close` closes it, and then as exited, as Orca shows one the operator closed; with
-FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
+FAKE_ORCA_STOP_FAILS fails `worker-stop`. FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it
+holds and leaves the terminal, as Orca does `retained` for one it counts as taken over: `terminal show`
+answers it as live until `terminal close` closes it, and then as exited, as Orca shows one the operator
+closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
 them.
@@ -88,8 +85,6 @@ def state():
             data.setdefault(key, {})
         data.setdefault("repos", [])
         data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
-        data.setdefault("worktrees", [])  # Orca's record of each worktree it found
-        data.setdefault("removing", [])  # the worktrees its background removal has not finished
         data.setdefault("seq", 0)
         try:
             yield data
@@ -240,22 +235,15 @@ def repo_set(args):
 
 
 def discovered(path):
-    """The git directory of the worktree at `path` once Orca has found it, else None. Orca lists what `git
-    worktree list` lists in a repo it has, a tree whose directory is gone too until git prunes it, once
-    FAKE_ORCA_SCAN_DELAY seconds have passed since git made it, as Orca rescans a repo's worktrees only every
-    30 s. Its record of a tree it found (`worktrees`) outlives git's and drops only in its `worktree rm`."""
+    """Whether Orca has found the worktree at `path`. Orca lists what `git worktree list` lists in a repo it
+    has, a tree whose directory is gone too until git prunes it, once FAKE_ORCA_SCAN_DELAY seconds have passed
+    since git made it, as Orca rescans a repo's worktrees only every 30 s."""
     delay = float(os.environ.get("FAKE_ORCA_SCAN_DELAY", 0))
-    for repo in repos():
-        for link in Path(repo, ".git", "worktrees").glob("*/gitdir"):
-            if (
-                Path(link.read_text().strip()).parent == Path(path)
-                and time.time() - link.stat().st_mtime >= delay
-            ):
-                with state() as data:
-                    if str(path) not in data["worktrees"]:
-                        data["worktrees"].append(str(path))
-                return link.parent
-    return None
+    return any(
+        Path(link.read_text().strip()).parent == Path(path) and time.time() - link.stat().st_mtime >= delay
+        for repo in repos()
+        for link in Path(repo, ".git", "worktrees").glob("*/gitdir")
+    )
 
 
 def worktree_show(args):
@@ -265,69 +253,6 @@ def worktree_show(args):
     result = fixture("worktree-show")["result"]
     result["worktree"] |= {"path": path}
     ok(result)
-
-
-def worktree_rm(args):
-    if os.environ.get("FAKE_ORCA_RM_FAILS"):
-        emit(fixture("error"), 1)
-    path = Path(args["worktree"].removeprefix("path:"))
-    gitdir = discovered(path)
-    if not gitdir:
-        emit(fixture("worktree-not-found"), 1)
-    with state() as data:
-        for dispatch in data["dispatches"].values():
-            if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
-                close(dispatch)
-        data["worktrees"].remove(str(path))
-        data["removing"].append(str(path))
-    head = (gitdir / "HEAD").read_text().strip()
-    branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else None
-    if os.fork() == 0:
-        os.setsid()
-        null = os.open(os.devnull, os.O_RDWR)
-        for descriptor in (0, 1, 2):  # so the caller, reading the answer, never waits for this
-            os.dup2(null, descriptor)
-        # Orca's removal, FAKE_ORCA_RM_DELAY seconds late, as under a load or behind Orca's queue (orca-ide
-        # 1.4.223). When git finds no such tree, Orca takes it for an orphan and prunes the repo, every tree
-        # whose directory is gone; else it deletes the branch that was checked out there, as it read it when
-        # it answered, once a remote branch holds all of it. A removal git refuses just fails.
-        common = gitdir.parent.parent
-        try:
-            time.sleep(float(os.environ.get("FAKE_ORCA_RM_DELAY", 0)))
-            gate = os.environ.get("FAKE_ORCA_RM_GATE")
-            while gate and not os.path.exists(gate):
-                time.sleep(0.02)
-            removal = subprocess.run(
-                ["git", "worktree", "remove", "--force", str(path)], cwd=common, capture_output=True
-            )
-            held = removal.returncode == 0 and branch
-            held = held and git("branch", "--remotes", "--contains", f"refs/heads/{branch}", cwd=common)
-            if b"is not a working tree" in removal.stderr:
-                git("worktree", "prune", cwd=common)
-            elif held:
-                git("branch", "--quiet", "-D", branch, cwd=common)
-        finally:
-            with state() as data:
-                data["removing"].remove(str(path))
-            os._exit(0)
-    ok(fixture("worktree-rm")["result"])
-
-
-def worktree_list(args):
-    """The repo's worktrees Orca found, but one its background removal has not finished, which Orca leaves
-    out of a list until then, and lists again once that removal failed, as git still does. It follows
-    orca-ide 1.4.223's `worktree.list` handler, not a recording: each row as `worktree show` answers one."""
-    repo = Path(args["repo"].removeprefix("path:"))
-    with state() as data:
-        removing = list(data["removing"])
-    listed = git("worktree", "list", "--porcelain", cwd=repo).splitlines()
-    paths = [line.removeprefix("worktree ") for line in listed if line.startswith("worktree ")]
-    rows = [
-        fixture("worktree-show")["result"]["worktree"] | {"path": path}
-        for path in paths
-        if path not in removing and discovered(path)
-    ]
-    ok({"worktrees": rows, "totalCount": len(rows), "truncated": False})
 
 
 def stop(dispatch):
@@ -692,8 +617,6 @@ def main():
         "repo add": repo_add,
         "repo set": repo_set,
         "worktree show": worktree_show,
-        "worktree list": worktree_list,
-        "worktree rm": worktree_rm,
         "orchestration run-current": run_current,
         "orchestration run-create": run_create,
         "orchestration task-create": task_create,

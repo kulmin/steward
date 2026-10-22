@@ -284,8 +284,8 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     coordinator's tool call or a log reads a wait that gets the lock as nothing at all (#100).
 
     Only a watcher (`watch lanes`, the inbox watcher's pull) says how long it waits (`wait`) and gets whether
-    it holds the lock, never a refusal: `lane retire` holds it while Orca removes the tree, up to
-    REMOVAL_WAIT, as long as LOCK_WAIT, and a refusal would wake the coordinator with nothing to act on. A
+    it holds the lock, never a refusal: `lane retire` holds it while its git removes the tree, up to
+    GIT_WAIT, as long as LOCK_WAIT, and a refusal would wake the coordinator with nothing to act on. A
     command a human or the coordinator runs, `inbox drain` among them, refuses as above (#127)."""
     from steward import watch  # which imports this module
 

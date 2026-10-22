@@ -132,22 +132,17 @@ def parts(error: Exception) -> tuple[str, ...]:
 
 
 class DispatchBackend(abc.ABC):
-    """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
-    `start`, `send`, `inbox`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the
-    reply to an ask, once it landed), `check` (unread replies and messages) and `mark_read` (after printing
-    them)."""
+    """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` (the worktree, which steward's own
+    git removes on every backend, `remove_worktree`), `start`, `send`, `inbox`, `reply`, `alive` and `stop`;
+    the lane side: `report`, `ask`, `answer` (the reply to an ask, once it landed), `check` (unread replies
+    and messages) and `mark_read` (after printing them)."""
 
     name: str
 
     @abc.abstractmethod
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
         """Make the lane's worktree with `target` checked out and return it. The worktree goes into the lane's
-        launch record before anything can refuse, so a refusal leaves it for `remove`."""
-
-    @abc.abstractmethod
-    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
-        """Remove the worktree of the lane whose launch record is `launch`, never its branch. Returns what is
-        still there, and why, as a refusal's parts (`left`); empty once it is gone."""
+        launch record before anything can refuse, so a refusal leaves it for `remove_worktree`."""
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
@@ -870,7 +865,7 @@ def delete(path: Path) -> None:
 
 def left(worktree: Path, gitdir: Path | None, *cause: str) -> tuple[str, ...]:
     """A worktree a removal left, as its refusal's parts name it, `cause` among them: whether its git link is
-    whole, or its directory is gone but git still lists it, so what Orca or git names holds it, or its link is
+    whole, or its directory is gone but git still lists it, so what git names holds it, or its link is
     gone, so only a file nobody may delete holds it, and what clears it."""
     if whole(worktree, gitdir):
         return f"the worktree {worktree}, its git link whole: ", *cause, "; clear that, then retire the lane"
@@ -924,12 +919,12 @@ def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", st
 
 
 def followed(launch: dict, by: str = "its removal", registrations: bool = False) -> tuple[str, ...] | None:
-    """Why git's, Orca's and steward's removal of the lane's tree, or the git `by` names, would follow a link
-    out of the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its
-    git directory, or at a directory above either, looked for from / down, one component at a time, so none is
+    """Why git's and steward's removal of the lane's tree, or the git `by` names, would follow a link out of
+    the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its git
+    directory, or at a directory above either, looked for from / down, one component at a time, so none is
     read through, or the tree's recorded path leading elsewhere than at its start, through a link of the
     owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
-    git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
+    git's checkout, a resume's detach among them, appends its reflog line to `logs/HEAD` through one, or a
     directory there steward cannot list but git can search, or one steward cannot read to its end, which may
     hide one that git, opening it by name, would follow, or one the walk could not climb back out of, as it
     changed while steward read it (`Unclimbed`), which leaves the rest unread; steward's own limit stopping it

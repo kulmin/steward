@@ -144,9 +144,10 @@ disposable SQLite cache.
 **Acceptance criteria:**
 - 8 processes appending 200 events each produce 1,600 valid lines with nothing interleaved.
 - A last line without a newline is skipped by readers and ingested once it is complete.
-- An appender that finds an unterminated last line while holding the lock (its writer died) moves the
-  fragment to a blob, truncates the file to the last newline and writes a `log.fragment` event before its
-  own; the cache treats the shrink as a rebuild. Test: partial line, then a new event, then rebuild.
+- An appender that finds an unterminated last line while holding the lock (its writer died) ends it in
+  place with a newline, so readers skip it as one invalid line, and writes a `log.fragment` event naming
+  the file and the byte it ends at before its own; it never cuts the file, so a failed append loses
+  nothing. Test: partial line, then a new event, then rebuild.
 - The same blob written from two hosts yields one file with identical bytes.
 - Events sort by (hlc, host, id). A host whose wall clock is an hour behind still orders its new events
   after the events it has already read.

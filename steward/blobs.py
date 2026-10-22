@@ -18,6 +18,10 @@ from steward.scrub import SecretError
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PREFIX = "blob:"
+# bytes: the most a blob may hold, for `put` to store it and `get` to read it. Far above any blob steward
+# writes, for the reason of `events.MAX_FILE`: the largest is a launch's argv as JSON, which execve caps at
+# 6 MiB grown at most sixfold.
+MAX_BLOB = 64 * 2**20
 
 
 class BlobError(Exception):
@@ -35,8 +39,10 @@ def put(root: Path, content: bytes) -> str:
     partial blob; content another host already stored is left as it is, since its bytes are the same. The
     blob tree is synced, so foreign input: a symlinked store or fan-out directory is refused, and so is a
     directory under the hash or a non-directory under the fan-out name; a file under the hash that is a
-    symlink or holds other bytes is replaced.
+    symlink or holds other bytes is replaced. Content over MAX_BLOB is refused before anything is written.
     """
+    if len(content) > MAX_BLOB:
+        raise BlobError(f"{len(content)} bytes is over the {MAX_BLOB} a blob may hold, so it is refused")
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
     store, target = root / "state" / "blobs", path(root, sha)
@@ -71,7 +77,8 @@ def get(root: Path, ref: str) -> bytes:
 
     The blob tree is synced, so foreign input: a symlink in it (the store, its fan-out directory or the blob
     itself) is refused rather than followed, and so is anything but a regular file, so a read never leaves
-    the store. A Codex lane may write the store, so content that is not its hash's is refused too.
+    the store. A Codex lane may write the store, so content that is not its hash's is refused too, and so is
+    content over MAX_BLOB, before more of it is read.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
@@ -87,7 +94,9 @@ def get(root: Path, ref: str) -> bytes:
         if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
             raise refused
         with os.fdopen(descriptors.pop(), "rb") as file:
-            content = file.read()
+            content = file.read(MAX_BLOB + 1)
+        if len(content) > MAX_BLOB:
+            raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused")
         if hashlib.sha256(content).hexdigest() != sha:
             raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
         return content

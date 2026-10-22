@@ -965,7 +965,8 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    if cause := dispatch.followed(launch):  # before anything here reads through one, `dispatch.left` too
+    # Before anything here reads through one, `dispatch.left` too, and Orca's `worktree rm` every registration
+    if cause := dispatch.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cause, "; clear that, then retire the lane")]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]

@@ -2375,6 +2375,45 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
 
 
+def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(lab):
+    # The checkout makes the shared `worktrees` directory, which git deletes once no tree is left, through
+    # steward's own links (`add_worktree`): with local/git/app a link a lane made, to a directory whose
+    # `worktrees` link names one outside the repository, it refuses before making that directory (#187).
+    dispatch.own_common(lab.source)
+    own, crafted, outside = lab.root / "local" / "git" / "app", lab.tmp / "crafted", lab.tmp / "outside"
+    crafted.mkdir()
+    outside.mkdir()
+    (crafted / "worktrees").symlink_to(outside / "worktrees")
+    shutil.rmtree(own)
+    own.symlink_to(crafted)
+    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached")
+    with pytest.raises(dispatch.Refused, match="is a link, which steward's git would follow"):
+        dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
+    assert not (outside / "worktrees").exists()
+
+
+@pytest.mark.parametrize("by", ["start", "retire"])
+def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_in_one(lab, by):
+    # A fetch, `worktree add` and `worktree remove`, as Orca's `worktree rm`, read every tree's registration
+    # in the repository's common directory (its HEAD, gitdir, rebase and bisect state), and a sandboxed lane
+    # writes its own (`git_dirs`): through a link there, the start's or the retire's git would read out of the
+    # repository. Each refuses in one line, naming the link, before that git runs.
+    if by == "retire":
+        lab.set_behaviour("steward lane done --outcome succeeded --body done")
+        lane = lab.started("--kind", "author")
+        lab.wait_kind(lane, "lane.exited")
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
+    head = Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD"
+    (lab.tmp / "victim").write_text("ref: refs/heads/victim\n")
+    head.unlink()
+    head.symlink_to(lab.tmp / "victim")
+    kept = lab.start("--kind", "author") if by == "start" else steward("lane", "retire", lane, cwd=lab.root)
+    told = (
+        f"{head} is a link, which {'steward' + chr(39) + 's git' if by == 'start' else 'its removal'} would"
+    )
+    assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
 def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
     # Python 3.11's `Path.is_dir` raises on a path it cannot search: the check before every git of steward's

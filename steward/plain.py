@@ -111,8 +111,9 @@ def supervisor(lane: str) -> tuple[str, ...]:
 
 
 def running(record: dict) -> bool:
-    """Whether the launch record's supervisor still runs the lane. One that recorded its exit delivers
-    nothing more, though its process may take a moment to end: the watcher relaunches over it, never DEAD."""
+    """Whether the launch record's supervisor still runs the lane. One that recorded its exit runs it no
+    more, though its process may not have ended yet: DEAD and the relaunch read it alike, so such a lane with
+    an unread reply or message is relaunched, never judged DEAD first."""
     started = record.get("supervisor") or {}
     return not record.get("exited") and process.alive(started.get("pid"), started.get("pid_start"))
 

@@ -1012,6 +1012,8 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once(plain
     said = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
     assert line == f"steward watch lanes: {lane}: {said}"
     assert [event["subject"] for event in logged(lab.root, "lane.dead")] == [f"lane:{lane}"]
+    judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
+    assert judged.index("lane.exited") < judged.index("lane.dead"), judged
 
 
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):

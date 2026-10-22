@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import abc
 import contextlib
+import errno
 import itertools
 import os
 import re
@@ -638,7 +639,7 @@ def delete(path: Path) -> None:
     when it is no directory: `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`).
     Never raises; whatever is left, the caller names."""
     for _, fd, entries, _ in directories(str(path)):  # each directory after all below it, so they are empty
-        for entry in entries:
+        for entry in entries if fd is not None else ():  # never by name from where steward runs
             with contextlib.suppress(OSError):
                 (os.rmdir if entry.is_dir(follow_symlinks=False) else os.unlink)(entry.name, dir_fd=fd)
     with contextlib.suppress(OSError):
@@ -708,10 +709,10 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
     git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
     directory there steward cannot list but git can search, or one steward cannot read to its end, which may
-    hide one that git, opening it by name, would follow. A git directory that is gone, or is no directory,
-    holds none. Only what a lane could change since its start is checked: its real paths then (`resolved`), so
-    an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. Never
-    raises."""
+    hide one that git, opening it by name, would follow; steward's own limit stopping it (open files, memory)
+    is named as that, never as the lane's. A git directory that is gone, or is no directory, holds none. Only
+    what a lane could change since its start is checked: its real paths then (`resolved`), so an owner's link
+    on their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. Never raises."""
     paths = resolved(launch)
     above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
     if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
@@ -724,6 +725,12 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     for at, fd, entries, error in directories(launch["gitdir"]):
         if link := next((entry for entry in entries if entry.is_symlink()), None):
             return (Written(os.path.join(at, link.name)), f" is a link, which {by} would follow")
+        if error and error.errno in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):  # steward's limit, no lane's
+            return (
+                "steward could not read ",
+                Written(at),
+                f" ({error.strerror}), so it cannot tell whether {by} would follow a link there",
+            )
         if fd is None:
             unlisted.append((at, error))
         elif error:  # listed in part, or an entry that cannot be read
@@ -741,43 +748,77 @@ def directories(top: str) -> Iterator[tuple[str, int | None, list[os.DirEntry[st
     entries, each one's type read already, so asking it again never raises; and why it could not be opened,
     or read to its end (listed in part, or an entry that cannot be read). A stack, not recursion, as
     `os.walk`, `os.fwalk` and `shutil.rmtree` recurse per level on Python 3.11, past its recursion limit in a
-    chain of directories as deep as a lane may make one (#183, #196), with one descriptor open per level of
-    it. Never raises."""
+    chain of directories as deep as a lane may make one (#183, #196); and one descriptor open at a time, not
+    one per level, which the open-file limit cuts off (a soft limit of 1024 is common): each directory is
+    opened in the one above it, and that one again through its `..` once all below came, only while it is
+    still the directory it came from, which a lane may move meanwhile; else what is left above comes with no
+    descriptor, its entries as they were read, the rest of it unwalked. Never raises."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
-    def opened(path: str, name: str, dir_fd: int | None) -> tuple:
+    def opened(path: str, name: str, dir_fd: int | None) -> tuple[int | None, list]:
+        """A descriptor on `name` in `dir_fd`, and its frame: its path, what it is, its entries, why they stop
+        short or it cannot be opened, and the directories among them, to go down into."""
         entries: list[os.DirEntry[str]] = []
+        itself, error = None, None
         try:
             fd = os.open(name, flags, dir_fd=dir_fd)
-        except OSError as error:
-            return path, None, entries, error, iter(())
-        error = None
+        except OSError as failed:
+            return None, [path, itself, entries, failed, iter(())]
         try:
+            itself = os.fstat(fd)
             with os.scandir(fd) as listing:
                 for entry in listing:
                     entry.is_dir(follow_symlinks=False)
                     entries.append(entry)
         except OSError as failed:
             error = failed
-        return path, fd, entries, error, iter([e.name for e in entries if e.is_dir(follow_symlinks=False)])
+        return fd, [
+            path,
+            itself,
+            entries,
+            error,
+            iter([e.name for e in entries if e.is_dir(follow_symlinks=False)]),
+        ]
 
-    stack = [opened(top, top, None)]
+    def up(fd: int, frame: list) -> int | None:
+        """A descriptor on the directory above `fd`'s, through its `..`, while that is `frame`'s; else None,
+        and `frame` and those above it say why."""
+        try:
+            above = os.open("..", flags, dir_fd=fd)
+        except OSError as failed:
+            lost = failed
+        else:
+            with contextlib.suppress(OSError):
+                if frame[1] is not None and os.path.samestat(os.fstat(above), frame[1]):
+                    return above
+            os.close(above)
+            lost = OSError(f"{frame[0]} moved while it was read")
+        for each in stack:
+            each[3] = each[3] or lost
+        return None
+
+    fd, frame = opened(top, top, None)
+    stack = [frame]
     try:
         while stack:
-            path, fd, entries, error, below = stack[-1]
-            if (name := next(below, None)) is not None:
-                stack.append(opened(os.path.join(path, name), name, fd))
+            path, _, entries, error, below = stack[-1]
+            if fd is not None and (name := next(below, None)) is not None:
+                child, frame = opened(os.path.join(path, name), name, fd)
+                if child is None:
+                    yield frame[0], None, frame[2], frame[3]
+                    continue
+                os.close(fd)
+                fd = child
+                stack.append(frame)
                 continue
             stack.pop()
-            try:
-                yield path, fd, entries, error
-            finally:
-                if fd is not None:
-                    os.close(fd)
+            yield path, fd, entries, error
+            if fd is not None:
+                done, fd = fd, (up(fd, stack[-1]) if stack else None)
+                os.close(done)
     finally:  # a caller that stopped early
-        for frame in stack:
-            if frame[1] is not None:
-                os.close(frame[1])
+        if fd is not None:
+            os.close(fd)
 
 
 def resolved(launch: dict) -> list[Path]:

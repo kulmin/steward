@@ -3147,22 +3147,90 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
     # On Python 3.11 `shutil.rmtree` recurses per level and `Path.exists` raises on a name too long, so a
     # chain of directories a lane made in its tree and its git directory, or the path it wrote where git
     # records its tree, made every retire die (#196): steward's removal, which git's refusal leaves it,
-    # deletes both.
+    # deletes both, under an open-file limit far below the chain's depth (#189 too, whose check reads it).
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     launch = lanes.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     Path(worktree, ".git").write_text("gitdir: /nowhere\n")
-    if what == "a chain past the recursion limit":
-        for deepest in (worktree, gitdir):
-            for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
-                deepest /= "a"
-                deepest.mkdir()
-    else:
-        (gitdir / "gitdir").write_text("a" * 300 + "\n")
+    deepest = {}
+    try:
+        if what == "a chain past the recursion limit":
+            for top in (worktree, gitdir):
+                deepest[top] = top
+                for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
+                    deepest[top] /= "a"
+                    deepest[top].mkdir()
+        else:
+            (gitdir / "gitdir").write_text("a" * 300 + "\n")
 
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
+        few_files = ["sh", "-c", 'ulimit -n 256 && exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
+        retired = subprocess.run(
+            [*few_files, "lane", "retire", lane], cwd=lab.root, capture_output=True, text=True
+        )
+        assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
+    finally:  # bottom up, as pytest's own cleanup recurses on 3.11
+        for top, at in deepest.items():
+            while at != top:
+                with contextlib.suppress(FileNotFoundError):
+                    at.rmdir()
+                at = at.parent
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+def test_a_retire_refuses_in_one_line_a_tree_the_lane_made_unsearchable(lab):
+    # A lane may take the search bit off its own tree, so not even its `.git` can be looked up, which
+    # `Path.exists` raises on before Python 3.14: the retire refuses in one line, naming it, its agent gone.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    worktree = Path(worktree_of(lab, lane))
+    worktree.chmod(0o600)
+    try:
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+    finally:
+        worktree.chmod(0o700)
+    refused = f"steward lane retire: stopped {lane}, not retired: "
+    assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
+    assert str(worktree) in kept.stderr and kept.stderr.count("\n") == 1 and "lane.stopped" in lab.kinds(lane)
+
+
+def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
+    # A lane's tree may hold a link out of it, or a process that outlived its stop may put one where the tree
+    # was: the removal deletes that link alone, or nothing, never what it leads to (#176).
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_text("kept\n")
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "out").symlink_to(outside)
+    dispatch.delete(tree)
+    assert not os.path.lexists(tree)
+    tree.symlink_to(outside)
+    dispatch.delete(tree)
+    assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
+
+
+def test_a_trees_removal_never_climbs_out_of_it_through_a_directory_moved_meanwhile(tmp_path, monkeypatch):
+    # The removal holds one descriptor at a time, climbing back up through `..`; a process that outlived the
+    # lane's stop may move the directory it is in out of the tree meanwhile: the removal climbs only into the
+    # directory it came down from, nor deletes by name from where steward runs (#176).
+    tree, outside = tmp_path / "tree", tmp_path / "outside"
+    (tree / "a" / "b").mkdir(parents=True)
+    outside.mkdir()
+    for each in (tree, outside):
+        (each / "file").write_text("kept\n")
+    monkeypatch.chdir(outside)
+    walk = dispatch.directories
+
+    def moving(top):
+        for step in walk(top):
+            yield step
+            if step[0] == str(tree / "a" / "b"):
+                (tree / "a").rename(outside / "a")
+
+    monkeypatch.setattr(dispatch, "directories", moving)
+    dispatch.delete(tree)
+    assert (outside / "file").read_text() == "kept\n" and (outside / "a").is_dir()
 
 
 @pytest.mark.parametrize("directory", ["there", "gone"])

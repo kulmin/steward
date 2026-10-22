@@ -198,7 +198,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
         if size < recorded:
             return False
         if size == recorded == offset:
-            continue  # nothing unread; an unread tail is read again, since a repair may rewrite it in place
+            continue  # nothing unread; a withheld tail is read again, as a hand may rewrite it
         rows, end, first, skipped = [], offset, 0, 0
         for position, (line, after) in enumerate(events.complete_lines(file, offset), 1):
             end = after

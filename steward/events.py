@@ -2,7 +2,7 @@
 
 Only the host named by a directory ever writes it, so Syncthing never sees two writers. Processes on one host
 append under `flock` on the host's directory. Readers take complete lines only: a last line without a
-newline is a write still in progress, or the fragment of a writer that died, which the next appender repairs.
+newline is a write still in progress, or the fragment of a writer that died, which the next appender ends.
 """
 
 from __future__ import annotations

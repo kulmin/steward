@@ -1,5 +1,4 @@
 import errno
-import io
 import itertools
 import json
 import multiprocessing
@@ -216,7 +215,7 @@ def test_a_symlink_loop_leaves_the_coordinator_its_role(project, looping):
 
 @pytest.mark.parametrize("obstacle", ["symlink", "directory"])
 def test_a_write_refused_after_a_dead_writers_fragment_leaves_the_fragment_in_place(project, obstacle):
-    # The repair and its record are one step (#213): today's file refuses, so yesterday's fragment stays.
+    # Every file is opened before any write (#213): today's file refuses, so yesterday's fragment stays.
     env = {**os.environ, "STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
     events.append(project, "note", actor="root", environ=env)
     (own,) = events.log_files(project)
@@ -269,6 +268,28 @@ def test_a_failed_append_leaves_every_reader_on_a_line_boundary(project, monkeyp
     assert [event["kind"] for event in log_lines(project)] == logged
 
 
+def test_an_append_interrupted_at_its_first_write_hides_no_fragment(project, monkeypatch):
+    # Interrupted before it ends the fragment, the append leaves only the next day's file, empty: the next
+    # append passes that file and ends the fragment in the one before.
+    env = {**os.environ, "STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    events.append(project, "note", actor="root", environ=env)
+    (own,) = events.log_files(project)
+    with own.open("ab") as file:
+        file.write(b'{"partial')
+    later = {**env, "STEWARD_CLOCK": "2099-01-02T12:00:00Z"}
+
+    def interrupted(descriptor, data):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(events, "_write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            events.append(project, "note", actor="root", environ=later)
+    assert own.with_name("2099-01-02.jsonl").read_bytes() == b""
+    events.append(project, "note", actor="root", environ=later)
+    assert [event["kind"] for event in log_lines(project)] == ["note", "log.fragment", "note"]
+
+
 @pytest.mark.parametrize("whose", ["another host's", "this host's"])
 def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project, whose):
     # The latest clock is read from each log's last 2 MiB, and a dead writer's fragment from its last byte, so
@@ -296,9 +317,11 @@ def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project, w
 
 def test_a_line_past_the_bound_without_holes_is_passed_over_once(tmp_path, monkeypatch):
     # Its blocks are read once, and the lines on both sides of it still are.
+    # Blocks smaller than any read buffer, so a buffered read would run ahead of where the skip starts.
     monkeypatch.setattr(events, "MAX_READ", 64)
+    monkeypatch.setattr(events, "CHUNK", 512)
     file = tmp_path / "2099-01-01.jsonl"
-    file.write_bytes(b'{"a":1}\n' + b"x" * 4 * io.DEFAULT_BUFFER_SIZE + b'\n{"b":2}\n')
+    file.write_bytes(b'{"a":1}\n' + b"x" * 8 * events.CHUNK + b'\n{"b":2}\n')
     lines = list(itertools.islice(events.complete_lines(file, 0), 4))
     assert [line for line, _ in lines] == [b'{"a":1}', None, b'{"b":2}']
     assert [end for _, end in lines] == [8, file.stat().st_size - 8, file.stat().st_size]

@@ -144,7 +144,7 @@ def test_a_fragment_replaced_by_lines_of_the_same_length_is_read(project):
     fragment = b'{"v":1,"id":"01DEAD"' + b"x" * (len(second) - 20)
     file.write_bytes(first + fragment)
     assert ids(project) == ["01A"]
-    # A repair cut the fragment and appended a complete line that happens to fill exactly its length.
+    # A hand rewrote the fragment as a complete line that happens to fill exactly its length.
     assert len(second) == len(fragment)
     file.write_bytes(first + second)
     assert ids(project) == ["01A", "01B"]

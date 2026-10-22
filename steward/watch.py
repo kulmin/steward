@@ -147,11 +147,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
-        try:
-            earlier = events.parsed(file.read_bytes())
-        except FileNotFoundError:
-            earlier = None
-        earlier = earlier if isinstance(earlier, dict) else {}  # none yet, or one written by hand
+        earlier = events.stored(file, cache.MONITOR) or {}  # none yet, or one written by hand
         beat = clock.iso(clock.now(environ))
         monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}

@@ -328,6 +328,20 @@ def test_a_watcher_started_under_nohup_runs_on_through_a_hangup(project, watchin
     watcher.stop()
 
 
+@pytest.mark.parametrize(
+    "earlier", ['{"last_event": "\\ud800"}', '{"cursor": [1]}'], ids=["surrogate", "cursor"]
+)
+def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching, earlier):
+    # A hand or a lane may write it: the watcher starts as with none, and every tick runs (#202, #203).
+    cache.monitors_dir(project).mkdir(parents=True)
+    (cache.monitors_dir(project) / "expectations.json").write_text(earlier)
+    watcher = watching("expectations", project)
+    assert watcher.line() == "START expectations -"
+    watcher.quiet(0.5)
+    watcher.stop()
+    assert watcher.process.stderr.read() == b""
+
+
 def test_a_watcher_killed_mid_tick_and_rearmed_loses_no_line_and_repeats_none_it_printed(project, watching):
     # The kill lands while a tick is held in a check, after an earlier tick printed an OVERDUE and once this
     # tick has written a MET it has not printed: `held` holds only once `unprinted`'s check has passed, and a

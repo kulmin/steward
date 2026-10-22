@@ -170,6 +170,45 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
+def stored(path: Path, shape: object) -> object:
+    """What a file steward writes under `local/` holds, or None when it holds nothing steward can use: the
+    file cannot be read, holds no JSON (`parsed`), or holds a value not of `shape` (`_fits`). A hand or a lane
+    may write there, so a value reaches SQLite, a log line or argv only once it fits."""
+    try:
+        found = parsed(path.read_bytes())
+    except OSError:
+        return None
+    return found if _fits(found, shape) else None
+
+
+def _fits(value: object, shape: object) -> bool:
+    """Whether `value` is of `shape`: a type, exactly (a bool is no int), that SQLite can store (`bindable`);
+    a dict of the shapes of the keys an object may hold, each also None; a list of one shape, every item's;
+    or a tuple of the shapes of a list of that length."""
+    if isinstance(shape, dict):
+        return isinstance(value, dict) and all(
+            value.get(key) is None or _fits(value[key], each) for key, each in shape.items()
+        )
+    if isinstance(shape, list):
+        return isinstance(value, list) and all(_fits(item, shape[0]) for item in value)
+    if isinstance(shape, tuple):
+        return isinstance(value, list) and len(value) == len(shape) and all(map(_fits, value, shape))
+    return type(value) is shape and bindable(value)
+
+
+def bindable(value: object) -> bool:
+    """Whether SQLite can store `value`: not an object or array, an int past 64 bits or a lone surrogate."""
+    if isinstance(value, int):
+        return -(2**63) <= value < 2**63
+    if isinstance(value, str):
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return False
+        return True
+    return value is None or isinstance(value, float)
+
+
 def _encode(event: dict) -> bytes:
     try:
         text = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

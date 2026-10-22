@@ -49,11 +49,21 @@ def ids(root):
 
 @pytest.mark.parametrize(
     "garbled",
-    [b"\xff{}", b'{"backend":"plain","host":"\xed\xa0\x80"}', '{"backend":"plain"}'.encode("utf-16")],
-    ids=["not utf-8", "surrogate", "utf-16"],  # what main's strict UTF-8 read refused, never a crash (#200)
+    [
+        b"\xff{}",
+        b'{"backend":"plain","host":"\xed\xa0\x80"}',
+        '{"backend":"plain"}'.encode("utf-16"),
+        b'{"backend":"plain","host":[1],"kind":[1]}',
+        b'{"backend":"plain","host":{},"kind":{}}',
+        b'{"backend":"plain","pid":9223372036854775808,"supervisor":{"pid":9223372036854775808}}',
+        b'{"backend":"plain","host":"\\ud800","kind":"\\ud800"}',
+    ],
+    # What main's strict UTF-8 read refused, never a crash (#200); then what SQLite or UTF-8 cannot take
+    # (#202, #203), which main bound into the monitors row and returned in the launch record.
+    ids=["not utf-8", "surrogate", "utf-16", "list", "object", "too large", "escaped surrogate"],
 )
-def test_a_local_file_holding_a_byte_no_utf8_decodes_reads_as_one_steward_did_not_write(project, garbled):
-    # A lane can write under `local/`: its launch record reads as none, a watcher file gives no row (#200).
+def test_a_local_file_steward_cannot_use_reads_as_one_steward_did_not_write(project, garbled):
+    # A lane can write under `local/`: its launch record reads as none, a watcher file gives no row.
     lanes.record_path(project, "lane_1").parent.mkdir(parents=True, exist_ok=True)
     lanes.record_path(project, "lane_1").write_bytes(garbled)
     cache.monitors_dir(project).mkdir(parents=True, exist_ok=True)

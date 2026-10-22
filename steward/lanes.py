@@ -331,6 +331,17 @@ LEGACY = (
 )
 
 
+# What a launch record holds (`lanecmd.start`, the backends), each field also None, and no other key is read.
+RECORD = {
+    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out", "gitdir"), str),
+    **dict.fromkeys(("worktree", "resolved", "model", "effort", "session", "brief", "resumed_by"), str),
+    **dict.fromkeys(("removing", "task", "dispatch", "run", "terminal"), str),
+    **dict.fromkeys(("launched", "retired", "exited"), bool),
+    "argv": [str],
+    "supervisor": {"pid": int, "pid_start": str, "via": str, "tmux": str},
+}
+
+
 def record_path(root: Path, lane: str) -> Path:
     return _local(root, lane, ".launch.json")
 
@@ -364,11 +375,8 @@ def update_record(root: Path, lane: str, **changes) -> dict:
 def record(root: Path, lane: str) -> dict | None:
     """The lane's launch record on this host, or None when it has none (or only an older steward's, which
     named the agent, argv and worktree alone)."""
-    try:
-        found = events.parsed(record_path(root, lane).read_bytes())
-    except OSError:
-        return None
-    return found if isinstance(found, dict) and found.get("backend") in ("plain", "orca") else None
+    found = events.stored(record_path(root, lane), RECORD) or {}
+    return found if found.get("backend") in ("plain", "orca") else None
 
 
 def owned(root: Path, lane: str) -> dict:

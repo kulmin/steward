@@ -13,9 +13,9 @@ import zoneinfo
 from collections.abc import Iterator
 from pathlib import Path
 
-from steward import cache, clock, config, environment, events, lanes
+from steward import cache, clock, config, environment, events, lanes, scrub
 from steward.config import ConfigError
-from steward.dispatch import parts
+from steward.dispatch import escaped, parts
 from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
@@ -89,6 +89,22 @@ def inert(line: str) -> str:
         else char
         for char in line
     )
+
+
+def unrecordable(text: str) -> str | None:
+    """What in `text` no record can hold, or None: a secret-shaped string, or a surrogate that stands for no
+    byte (Orca's JSON may hold one). The scrub reads the bytes, since an escape's last digit, right before a
+    secret, would hide it from the patterns' left guard, and the text as a terminal prints it, since joining
+    its lines (`shown`) can complete a key header and a line break's escape (`inert`) the `n` of an npm
+    token. `lanecmd.recordable` withholds by it, and a cut of outside text reads it on the whole first, since
+    a secret the cut splits keeps no prefix the patterns key on (`orca._result`)."""
+    try:
+        raw = os.fsencode(text)
+    except UnicodeEncodeError:
+        return "a surrogate that stands for no byte"
+    printed = escaped(text)
+    name = scrub.found(raw) or scrub.found(shown(printed)) or scrub.found(inert(printed))
+    return name and f"a secret-shaped string ({name})"
 
 
 def control(char: str) -> bool:

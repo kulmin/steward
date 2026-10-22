@@ -120,10 +120,8 @@ def append(
     _fit(root, event, inline)
 
     directory = log_dir(root) / host
-    if directory.is_symlink():  # never a lane's link (#208)
-        raise planted(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time

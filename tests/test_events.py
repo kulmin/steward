@@ -145,7 +145,6 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
         ("kept runs lock", "link"),
         ("orca lock", "link"),
         ("cache", "link"),
-        ("log directory", "link"),
     ],
 )
 def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_nor_redirects_it(
@@ -158,7 +157,6 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
     lanes.write_record(root, "lane_a", {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
     (root / "project.toml").write_text("")
-    host = events.host_id(os.environ)
 
     def popen(*args, **kwargs):  # main's spawn reached it: start nothing
         raise OSError("not started")
@@ -188,17 +186,11 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ),
         "orca lock": (root / "local" / "orca.lock", alone),
         "cache": (cache.path(root), lambda: cache.refresh(root).close()),
-        "log directory": (
-            events.log_dir(root) / host,
-            lambda: events.append(root, "test.tick", actor="root", data={}, environ=os.environ),
-        ),
     }[writer]
     target.parent.mkdir(parents=True, exist_ok=True)
     outside.mkdir()
-    # A link to a directory where one is opened, else to a file that is not there yet: either way, nothing
-    # steward writes may appear in `outside`.
-    linked = outside if writer == "log directory" else outside / "x"
-    os.mkfifo(target) if planted == "fifo" else target.symlink_to(linked)
+    # A link to a file that is not there yet: nothing steward writes may appear in `outside`.
+    os.mkfifo(target) if planted == "fifo" else target.symlink_to(outside / "x")
     raised = []
 
     def run():

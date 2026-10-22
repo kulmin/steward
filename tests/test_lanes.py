@@ -2298,6 +2298,33 @@ def test_a_resume_refuses_a_lane_whose_git_directory_is_gone_naming_that(lab, go
     assert not lanes.owned(lab.root, paused).get("resumed_by")
 
 
+def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tmp_path):
+    # A lane may nest directories in its git directory deeper than Python's recursion limit, which a walk
+    # that recurses per level (`os.walk` on 3.11) raises on, out of every retire, resume and watch tick
+    # (#183): the check reads to the bottom, finding no link there, then the one a lane put there.
+    real = Path(os.path.realpath(tmp_path))
+    worktree, gitdir = real / "local/worktrees/lane_deep", real / "gitdir"
+    worktree.mkdir(parents=True)
+    deepest = gitdir
+    gitdir.mkdir()
+    try:
+        for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
+            deepest /= "a"
+            deepest.mkdir()
+        launch = {"worktree": str(worktree), "resolved": str(worktree), "gitdir": str(gitdir)}
+        assert dispatch.followed(launch) is None
+        (deepest / "HEAD").symlink_to(tmp_path)
+        assert dispatch.followed(launch) == (
+            str(deepest / "HEAD"),
+            " is a link, which its removal would follow",
+        )
+    finally:  # bottom up, as pytest's own cleanup recurses on 3.11
+        (deepest / "HEAD").unlink(missing_ok=True)
+        while deepest != gitdir:
+            deepest.rmdir()
+            deepest = deepest.parent
+
+
 MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it

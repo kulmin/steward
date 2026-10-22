@@ -667,16 +667,18 @@ def git_dirs(gitdir: Path) -> list[Path]:
 
 def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", stdin: str = "") -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
-    one way every git of steward's in a lane's tree goes, on every backend. That git runs as the owner,
-    outside any sandbox, so it never runs while a lane's link would lead it out of the tree and the repository
-    (`followed`, #183), and it reads no git directory or config a lane can redirect: the git directory is the
-    launch record's, and the common one is steward's own for the source checkout `source` (`own_common`),
-    never what the worktree's `.git` pointer or the git directory's `commondir` name (a live lane may flip
-    either at any time), so it reads no config the lane wrote, its own `config.worktree` neither. As every git
-    of steward's, it runs no command and reaches no host that config chose (`git`), so an object git lacks is
-    never fetched lazily from a promisor remote the lane configured, nor by a command it names. Once the
-    worktree's directory is gone, git runs in the git directory as its work tree too, for what needs none
-    (`update-ref` on its HEAD), whatever is left of the worktree's path."""
+    one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
+    run in the tree it has just made, before any agent ran there (`add_worktree`'s checkout and the start's
+    `rev-parse --absolute-git-dir`). That git runs as the owner, outside any sandbox, so it never runs while a
+    lane's link would lead it out of the tree and the repository (`followed`, #183), and it reads no git
+    directory or config a lane can redirect: the git directory is the launch record's, and the common one is
+    steward's own for the source checkout `source` (`own_common`), never what the worktree's `.git` pointer or
+    the git directory's `commondir` name (a live lane may flip either at any time), so it reads no config the
+    lane wrote, its own `config.worktree` neither. As every git of steward's, it runs no command and reaches
+    no host that config chose (`git`), so an object git lacks is never fetched lazily from a promisor remote
+    the lane configured, nor by a command it names. Once the worktree's directory is gone, git runs in the git
+    directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
+    worktree's path."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch, "steward's git"):
         raise Refusal(f"the worktree {worktree}: ", *cause)
@@ -692,10 +694,11 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     read through, or the tree's recorded path leading elsewhere than at its start, through a link of the
     owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
     git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
-    directory there steward cannot list but git can search, which may hide one that git, opening it by name,
-    would follow. A git directory that is gone, or is no directory, holds none. Only what a lane could change
-    since its start is checked: its real paths then (`resolved`), so an owner's link on their way, at the
-    root, `local/`, `src/<repo>` or its git directory, is trusted. Never raises."""
+    directory there steward cannot list but git can search, or one steward cannot read to its end, which may
+    hide one that git, opening it by name, would follow. A git directory that is gone, or is no directory,
+    holds none. Only what a lane could change since its start is checked: its real paths then (`resolved`), so
+    an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. Never
+    raises."""
     paths = resolved(launch)
     above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
     if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
@@ -704,11 +707,28 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
         return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
     if not launch.get("gitdir"):
         return None
+    # A stack, not `os.walk` or `os.fwalk`, which recurse per level on Python 3.11, past its recursion limit
+    # in a chain of directories as deep as a lane may make one; never into a link.
     unlisted: list[OSError] = []
-    walked = os.walk(launch["gitdir"], onerror=unlisted.append)  # never into a link
-    inside = (os.path.join(at, name) for at, dirs, files in walked for name in [*dirs, *files])
-    if link := next((path for path in inside if os.path.islink(path)), None):
-        return (Written(link), f" is a link, which {by} would follow")
+    pending = [launch["gitdir"]]
+    while pending:
+        try:
+            listing = os.scandir(at := pending.pop())
+        except OSError as error:
+            unlisted.append(error)
+            continue
+        try:
+            with listing:
+                for entry in listing:
+                    if entry.is_symlink():
+                        return (Written(entry.path), f" is a link, which {by} would follow")
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+        except OSError as error:  # listed in part, or an entry that cannot be read
+            return (
+                Written(error.filename or at),
+                f" cannot be read, so it may hide a link, which {by} would follow",
+            )
     # Not one that is gone, or is no directory, nor one git cannot search: none hides a link git follows
     gone = (FileNotFoundError, NotADirectoryError)
     if hiding := [e for e in unlisted if not isinstance(e, gone) and os.access(e.filename, os.X_OK)]:

@@ -1,5 +1,8 @@
+import contextlib
 import os
+import resource
 import subprocess
+import threading
 import time
 
 import pytest
@@ -141,6 +144,48 @@ def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path
     with fed_after(fifo, 10), pytest.raises(ProjectError, match="gave no answer in 1 s"):
         resolve(None, os.environ, worktree)
     assert time.monotonic() - began < 10
+
+
+def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_path, monkeypatch):
+    # A lane-written `include.path` may name a FIFO that feeds one value without end: the git that reads the
+    # origin remote takes at most the heap bound of every git of steward's, past which it fails (#216), so the
+    # project resolves by no remote, in one line, rather than that git taking the host's memory.
+    make_project(tmp_path / "one", slug="o/app")
+    worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    fifo = tmp_path / "fifo"
+    subprocess.run(["git", "-C", str(worktree), "config", "include.path", str(fifo)], check=True)
+    os.mkfifo(fifo)
+    monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
+
+    def feed():  # twice the bound, yet an end, so a git without the bound reads it whole and resolves
+        with contextlib.suppress(BrokenPipeError), open(fifo, "wb", buffering=0) as file:
+            file.write(b"[a]\n\tb = ")
+            for _ in range(128):
+                file.write(b"x" * (1 << 20))
+            file.write(b"\n")
+
+    feeder = threading.Thread(target=feed, daemon=True)
+    feeder.start()
+    with pytest.raises(ProjectError, match="no GitHub origin remote here") as refused:
+        resolve(None, os.environ, worktree)
+    assert "\n" not in str(refused.value)
+    feeder.join()
+
+
+def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatch):
+    # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
+    # refuses (a MemoryError there), refuses in one line, never a traceback (#216).
+    def failing(which, limits):
+        raise MemoryError
+
+    worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    monkeypatch.setattr(resource, "setrlimit", failing)
+    with pytest.raises(ProjectError) as refused:
+        resolve(None, os.environ, worktree)
+    assert str(refused.value) == (
+        f"git config --get remote.origin.url could not be set up in {worktree}: "
+        "Exception occurred in preexec_fn."
+    )
 
 
 @pytest.mark.parametrize(

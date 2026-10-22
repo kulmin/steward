@@ -64,6 +64,10 @@ OFF = (
 # git reads there but its config and `info`, of which only `info/exclude` is linked, so ignored files stay
 # ignored. Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
+# The directories of the shared `objects` git writes a fetch's objects into, which a sandboxed lane writes
+# too (`git_dirs`): a loose object's fanout directory, a pack's, and a commit-graph's
+# (`fetch.writeCommitGraph`).
+OBJECTS = (*(f"objects/{byte:02x}" for byte in range(256)), "objects/pack", "objects/info/commit-graphs")
 # What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
 # format and extensions, which say how to read its objects and refs, and the settings that change only how a
 # tree's files compare with its index, which git writes at clone for the filesystem or the owner sets, so
@@ -338,12 +342,13 @@ def planted(source: Path, *refs: tuple[str, ...], by: str = "steward's git") -> 
     common directory for it (`own_common`), would write or read through a link a lane made (#187, #194), as a
     refusal's parts, or None. Below the owner's `local/` and `src/<repo>`, trusted as they resolve now (a
     retire holds the source to its start's, `followed`): a link at `local/git`, `local/git/<repo>`, its
-    `config` or `info`, or at the source's `.git`; one of steward's links there (`LINKED`) leading elsewhere
-    than to the repository's common directory as git gave it when steward made them, real; a `.git`
-    directory other than that one; or a link, looked for from / down, on the way to or at what of it steward's
-    links lead to, its `config`, or each of `refs` (each as its parts, which the git writes) or its reflog
-    (`logs/<ref>`), which git appends to through one. Before steward's links are made, only the first. Never
-    raises."""
+    `config` or `info`, or at the source's `.git`; a `.git` steward cannot read as git does (`_common`); one
+    of steward's links there (`LINKED`) leading elsewhere than into the common directory that `.git`, or the
+    `.git` file and its `commondir`, lead to, or all of them, as once the repository moved; or a link, looked
+    for from / down, on the way to or at what of it steward's links lead to, its `config`, the directories
+    of `objects` a fetch writes (`OBJECTS`), or each of `refs` (each as its parts, which the git writes) or
+    its reflog (`logs/<ref>`), which git appends to through one. Each path read from a link or `.git` is
+    `Written`. Before steward's links are made, only the first. Never raises."""
     own = source.parent.parent / "local" / "git" / source.name
     for path in (own.parent, own, own / "config", own / "info", source / ".git"):
         if os.path.islink(path):
@@ -351,24 +356,61 @@ def planted(source: Path, *refs: tuple[str, ...], by: str = "steward's git") -> 
     if not os.path.lexists(own):
         return None
     try:
-        common = Path(os.readlink(own / "refs")).parent
+        common = Path(_common(source))
+    except OSError as error:
+        return (f"{source / '.git'} cannot be read as git reads it ({error.strerror})",)
+    try:
         led = {name: os.readlink(own / name) for name in LINKED.split()}
     except OSError as error:
         return (f"{error.filename} is not the link steward made ({error.strerror})",)
-    if wrong := next((name for name, to in led.items() if to != str(common / name)), None):
+    wrong = [name for name, to in led.items() if to != str(common / name)]
+    if len(wrong) == len(led):
         return (
-            f"{own / wrong} leads to ",
-            Written(led[wrong]),
-            f", not to {common / wrong} as steward made it",
+            f"{source / '.git'} leads to ",
+            Written(str(common)),
+            f", not to the repository {own}'s links lead to: if its owner moved it, check that no lane of "
+            f"{source.name} is live and that no directory above {own}, from / down, is a link, then delete "
+            f"{own} with all it holds, a link there alone, never what it leads to; steward makes it again",
         )
-    if (source / ".git").is_dir() and (now := os.path.realpath(source / ".git")) != str(common):
-        return (f"{source / '.git'} leads to ", Written(now), f", not to {common}, as {own}'s links do")
-    paths = [common / name for name in (*LINKED.split(), "config")]
+    if wrong:
+        return (
+            f"{own / wrong[0]} leads to ",
+            Written(led[wrong[0]]),
+            ", not to ",
+            Written(str(common / wrong[0])),
+            f", where {source / '.git'} leads",
+        )
+    paths = [common / name for name in (*LINKED.split(), "config", *OBJECTS)]
     paths += [common / logs / "".join(ref) for ref in refs for logs in ("", "logs")]
     on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
     if link := next((up for up in on if os.path.islink(up)), None):
         return (Written(str(link)), f" is a link, which {by} would follow")
     return None
+
+
+def _common(source: Path) -> str:
+    """The real path of the common directory of the checkout `source`, found as git finds it: its `.git`
+    directory, or the git directory a `.git` file names (`gitdir: `), relative to `source` or not, and the one
+    that one's `commondir` names, relative to it or not, if it has one (a linked worktree's). Raises
+    OSError."""
+    dot = os.path.join(source, ".git")
+    if os.path.isdir(dot):  # not `Path.is_dir`, which raises on Python 3.11 on a path it cannot search
+        return os.path.realpath(dot)
+    named = os.fsdecode(regular(dot)).rstrip("\r\n")
+    if not named.startswith("gitdir: "):
+        raise OSError(errno.EINVAL, "it names no git directory")
+    gitdir = os.path.join(source, named.removeprefix("gitdir: "))
+    with contextlib.suppress(FileNotFoundError):
+        gitdir = os.path.join(gitdir, os.fsdecode(regular(os.path.join(gitdir, "commondir"))).rstrip("\r\n"))
+    return os.path.realpath(gitdir)
+
+
+def regular(path: str | Path) -> bytes:
+    """What the regular file at `path` holds, never waiting on a FIFO a lane made there. Raises OSError."""
+    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "it is no regular file")
+        return file.read()
 
 
 def source_git(
@@ -636,7 +678,8 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     own = own_common(source)
-    (own / "worktrees").readlink().mkdir(exist_ok=True)  # git deletes it once no tree is left
+    common = (own / "worktrees").readlink().parent  # where `planted` holds steward's links to lead
+    (common / "worktrees").mkdir(exist_ok=True)  # git deletes it once no tree is left
     registration = own / "worktrees" / path.name  # git names it by the tree, while no other has that name
     made = not os.path.lexists(registration)
     # The branch, and its reflog, which `-b` appends to (`planted`)
@@ -655,7 +698,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
         # the repository's own config, which the lane's git reads.
-        config, branch = str(common_dir(source) / "config"), Written(target.branch)
+        config, branch = str(common / "config"), Written(target.branch)
         for key, value in (
             ("remote", "origin"),
             ("pushRemote", "origin"),
@@ -683,9 +726,7 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     if gitdir is None or not gitdir.is_dir():
         return []
     try:  # the tree's `.git`, as git records it, relative to the git directory or not
-        with open(os.open(gitdir / "gitdir", os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
-            regular = stat.S_ISREG(os.fstat(file.fileno()).st_mode)
-            recorded = os.fsdecode(file.read().strip()) if regular else ""
+        recorded = os.fsdecode(regular(gitdir / "gitdir").strip())
     except OSError:
         recorded = ""
     # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched

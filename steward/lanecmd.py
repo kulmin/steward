@@ -277,7 +277,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if reason := _uncarried("the project root", str(project.root)):
         raise Refused(reason)
     source = root / "src" / repo.name
-    if not (source / ".git").exists():
+    # Not `Path.exists`, which raises on Python 3.11 on a path it cannot search
+    if not os.path.exists(source / ".git"):
         raise Refused(f"{source} is not a checkout of {repo.slug}")
     # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
     url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)

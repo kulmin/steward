@@ -487,12 +487,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   remedy. Nor does any git of steward's in `src/<repo>` or against its own common directory
   (`local/git/<repo>`), which every git of steward's on the repo runs against: the start's fetch, `update-ref`
   and `worktree add -b`, and the removal's `git worktree remove` and Orca's `worktree rm` (#187, #194). Before
-  each, steward refuses a link at `local/git` or `local/git/<repo>`, one of its links there leading elsewhere
-  than to the repo's common directory as git gave it, a `src/<repo>/.git` that is a link or another directory,
-  and a link on the way to that directory's `config`, what steward's links lead to, or a ref the git writes or
-  its reflog, through which git would append its line out of the repository (`dispatch.planted`); and a retire
-  refuses once `src/<repo>` leads elsewhere than at the lane's start, through an owner's link there a lane
-  re-pointed (`source` on the launch record).
+  each, steward refuses a link at `local/git`, `local/git/<repo>` or `src/<repo>/.git`, a `.git` it cannot read
+  as git does, one of its links in `local/git/<repo>` leading elsewhere than into the common directory that
+  `src/<repo>/.git` leads to (a `.git` file by its `gitdir:` and that directory's `commondir`), so neither is
+  judged by the other alone, and a link on the way to that directory's `config`, what steward's links lead
+  to, the directories of `objects` a fetch writes its loose objects, packs and commit-graphs into, or a ref
+  the git writes or its reflog, through which git would append its line out of the repository
+  (`dispatch.planted`); and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
+  through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
+  or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
+  owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
+  words: check that no lane of the repo is live and that no directory above `local/git/<repo>`, from / down,
+  is a link, then delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to,
+  which the next start makes again. That steward checks these paths and then runs git, in two steps, a live
+  lane may race (#214).
   The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
   below it (#197): past either, it refuses, naming the bound. Each directory costs the check the same however
   deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a

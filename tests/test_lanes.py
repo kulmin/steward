@@ -2282,13 +2282,24 @@ def test_a_retire_runs_no_git_in_the_source_or_its_common_directory_through_a_la
     assert lab.status(lane) == "stopped"
 
 
-@pytest.mark.parametrize("place", ["created", "fast-forwarded", "fetched", "fetched, through refs/remotes"])
+@pytest.mark.parametrize(
+    "place",
+    [
+        "created",
+        "fast-forwarded",
+        "fetched",
+        "fetched, through refs/remotes",
+        "fetched, through objects/<xx>",
+        "fetched, through objects/pack",
+    ],
+)
 def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository(lab, place):
-    # A lane may make a link in the repository's common directory src/app/.git, whose refs and reflogs a
-    # sandboxed lane writes (`git_dirs`): the start's git, as the owner, would append a reflog line through it
-    # (#194), to the branch `worktree add -b` creates or `update-ref` fast-forwards, or to origin's branch
-    # its fetch moves, or write that ref through a link on its way (#187). The start refuses in one line
-    # before that git runs, and what the link leads to is untouched, byte for byte, with nothing added.
+    # A lane may make a link in the repository's common directory src/app/.git, whose objects, refs and
+    # reflogs a sandboxed lane writes (`git_dirs`): the start's git, as the owner, would append a reflog line
+    # through it (#194), to the branch `worktree add -b` creates or `update-ref` fast-forwards, or to origin's
+    # branch its fetch moves, or write that ref, or the objects it fetches, loose or packed, through a link on
+    # their way (#187). The start refuses in one line before that git runs, and what the link leads to is
+    # untouched, byte for byte, with nothing added.
     common, other = Path(os.path.realpath(lab.source / ".git")), Path(os.path.realpath(lab.tmp)) / "other"
     start = ("--kind", "author", "--branch", "steward/next")
     if place == "fast-forwarded":  # a local branch behind origin's feature
@@ -2297,11 +2308,12 @@ def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository
     elif place.startswith("fetched"):  # so the fetch moves origin/main
         moved = git("commit-tree", "-p", "origin/main", "-m", "moved", "origin/main^{tree}", cwd=lab.seed)
         git("push", "--quiet", "origin", f"{moved}:refs/heads/main", cwd=lab.seed)
-    if place.endswith("refs/remotes"):
-        at = common / "refs" / "remotes"
-        shutil.copytree(at, other / "remotes", symlinks=True)
+    if "through" in place:  # a directory the fetch writes into: the moved commit's fanout one, or a pack's
+        at = common / place.partition("through ")[2].replace("<xx>", moved[:2])
+        at.mkdir(exist_ok=True)
+        shutil.copytree(at, other / at.name, symlinks=True)
         shutil.rmtree(at)
-        at.symlink_to(other / "remotes")
+        at.symlink_to(other / at.name)
     else:
         branch = "remotes/origin/main" if place == "fetched" else "heads/steward/next"
         at = common / "logs" / "refs" / branch
@@ -2315,6 +2327,65 @@ def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository
     told = f"{at} is a link, which steward's git would follow"
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
+@pytest.mark.parametrize("place", ["local/git/app/refs", "src/app", "src/app/.git"])
+def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_lead_to(lab, place):
+    # Steward's own common directory local/git/app links into the repository src/app/.git leads to
+    # (`own_common`): one of those links a lane re-points, an owner's link at src/app a lane re-points, or a
+    # `.git` file (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes refs and
+    # the branch's config, into another repository (#187). The start refuses in one line, naming what
+    # disagrees, each path a link or `.git` gave marked as not steward's, so a secret-shaped one is withheld
+    # alone; once the repository moved, as the owner may move it too, with the remedy in words. The other
+    # repository is untouched.
+    own, other = lab.root / "local" / "git" / "app", lab.tmp / GITHUB_TOKEN / "app"
+    if place == "src/app":
+        (lab.tmp / "owners").mkdir()
+        lab.source.rename(lab.tmp / "owners" / "app")
+        lab.source.symlink_to(lab.tmp / "owners" / "app")
+    elif place == "src/app/.git":
+        shutil.rmtree(lab.source)
+        clone = ["clone", "--quiet", f"--separate-git-dir={lab.tmp}/app-git", f"file://{lab.origin}"]
+        git(*clone, str(lab.source), cwd=lab.tmp)
+        git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    dispatch.own_common(lab.source)  # as a first start makes it
+    moved = f"{lab.source / '.git'} leads to withheld, not to the repository {own}'s links lead to: "
+    remedy = (
+        "if its owner moved it, check that no lane of app is live and that no directory above "
+        f"{own}, from / down, is a link, then delete {own} with all it holds, a link there alone, "
+        "never what it leads to; steward makes it again"
+    )
+    if place == "local/git/app/refs":
+        shutil.copytree(os.path.realpath(lab.source / ".git"), other, symlinks=True)
+        (own / "refs").unlink()
+        (own / "refs").symlink_to(other / "refs")
+        told = f"{own / 'refs'} leads to withheld, not to withheld, where {lab.source / '.git'} leads"
+    elif place == "src/app":
+        shutil.copytree(lab.tmp / "owners" / "app", other, symlinks=True)
+        lab.source.unlink()
+        lab.source.symlink_to(other)
+        told = moved + remedy
+    else:
+        shutil.copytree(lab.tmp / "app-git", other, symlinks=True)
+        (lab.source / ".git").write_text(f"gitdir: {other}\n")
+        told = moved + remedy
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = lab.start("--kind", "author")
+    assert kept.returncode == 1 and kept.stderr == f"steward lane start: {WITHHELD}{told}\n", kept.stderr
+    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
+    # Python 3.11's `Path.is_dir` raises on a path it cannot search: the check before every git of steward's
+    # in src/app, a retire's and a watcher's too (`followed`), says why instead, and never raises (#187).
+    dispatch.own_common(lab.source)
+    lab.source.chmod(0o600)
+    try:
+        cause = dispatch.planted(lab.source)
+    finally:
+        lab.source.chmod(0o755)
+    assert cause == (f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)",)
 
 
 @pytest.mark.parametrize(

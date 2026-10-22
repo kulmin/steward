@@ -2282,6 +2282,22 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
     assert lab.status(paused) == "stopped" and not lanes.owned(lab.root, paused).get("resumed_by")
 
 
+@pytest.mark.parametrize("gone", ["deleted", "a file"])
+def test_a_resume_refuses_a_lane_whose_git_directory_is_gone_naming_that(lab, gone):
+    # The owner deleted the stopped lane's git directory by hand, or a file is in its place: no chmod brings
+    # back its commits, and the refusal says why rather than ask for a readable directory (#183).
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    gitdir = Path(lanes.owned(lab.root, paused)["gitdir"])
+    shutil.rmtree(gitdir)
+    if gone == "a file":
+        gitdir.write_text("a file\n")
+    kept = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert kept.returncode == 1 and f"{gitdir} is gone or is not a directory" in kept.stderr, kept.stderr
+    assert not lanes.owned(lab.root, paused).get("resumed_by")
+
+
 MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it
@@ -2330,9 +2346,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "retire",
             "lib",
             True,
-            # a link where git keeps them, out of the tree: never followed, only removed
+            # a link where git keeps them, out of the tree: no git runs while there (#183), deleted alone
             f'git submodule --quiet deinit --force lib; rm -rf {MODULES}; ln -s "$OUT" {MODULES}',
-            "/modules, which is not a directory",
+            "/modules is a link, which its removal would follow; clear that, then retire the lane",
         ),
         (
             "retire",
@@ -2467,7 +2483,10 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
         assert not os.path.lexists(modules) or all(str(modules) in text for text in [kept.stderr, *stopped])
         # The owner kept what they need, then takes the step, and only that, as its words say
-        assert removed_as_told(kept.stderr)
+        if f"{modules} is a link" in kept.stderr:  # no git runs while it is there (#183): deleted alone
+            modules.unlink()
+        else:
+            assert removed_as_told(kept.stderr)
         if "retire or resume" in kept.stderr and stop == "resume":
             lab.set_behaviour("exec sleep 60")
             lab.started(*resume)

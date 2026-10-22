@@ -119,9 +119,9 @@ class DispatchBackend(abc.ABC):
         launch record before anything can refuse, so a refusal leaves it for `remove`."""
 
     @abc.abstractmethod
-    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
-        """Remove a lane's worktree, never its branch; `gitdir` is its launch record's git directory. Returns
-        what is still there, and why, as a refusal's parts (`left`); empty once it is gone."""
+    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
+        """Remove the worktree of the lane whose launch record is `launch`, never its branch. Returns what is
+        still there, and why, as a refusal's parts (`left`); empty once it is gone."""
 
     @abc.abstractmethod
     def start(self, lane: str) -> None:
@@ -665,21 +665,68 @@ def git_dirs(gitdir: Path) -> list[Path]:
     return [*shared, *reftable, gitdir]
 
 
-def lane_git(
-    source: Path, gitdir: Path, worktree: Path, *args: str, errors: str = "replace", stdin: str = ""
-) -> str:
-    """Run git in a lane's worktree from the coordinator's side. That git runs as the owner, outside any
-    sandbox, so it reads no git directory or config a lane can redirect: the git directory is `gitdir`, the
+def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", stdin: str = "") -> str:
+    """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
+    one way every git of steward's in a lane's tree goes, on every backend. That git runs as the owner,
+    outside any sandbox, so it never runs while a lane's link would lead it out of the tree and the repository
+    (`followed`, #183), and it reads no git directory or config a lane can redirect: the git directory is the
     launch record's, and the common one is steward's own for the source checkout `source` (`own_common`),
     never what the worktree's `.git` pointer or the git directory's `commondir` name (a live lane may flip
     either at any time), so it reads no config the lane wrote, its own `config.worktree` neither. As every git
     of steward's, it runs no command and reaches no host that config chose (`git`), so an object git lacks is
     never fetched lazily from a promisor remote the lane configured, nor by a command it names. Once the
-    worktree's directory is gone, git runs in `gitdir` as its work tree too, for what needs none (`update-ref`
-    on its HEAD), whatever is left of the worktree's path."""
+    worktree's directory is gone, git runs in the git directory as its work tree too, for what needs none
+    (`update-ref` on its HEAD), whatever is left of the worktree's path."""
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    if cause := followed(launch, "steward's git"):
+        raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
     return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
+
+
+def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
+    """Why git's, Orca's and steward's removal of the lane's tree, or the git `by` names, would follow a link
+    out of the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its
+    git directory, or at a directory above either, looked for from / down, one component at a time, so none is
+    read through, or the tree's recorded path leading elsewhere than at its start, through a link of the
+    owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
+    git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
+    directory there steward cannot list but git can search, which may hide one that git, opening it by name,
+    would follow. A git directory that is gone, or is no directory, holds none. Only what a lane could change
+    since its start is checked: its real paths then (`resolved`), so an owner's link on their way, at the
+    root, `local/`, `src/<repo>` or its git directory, is trusted. Never raises."""
+    paths = resolved(launch)
+    above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
+    if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
+        return (f"{link} is a link, which {by} would follow",)
+    if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
+        return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
+    if not launch.get("gitdir"):
+        return None
+    unlisted: list[OSError] = []
+    walked = os.walk(launch["gitdir"], onerror=unlisted.append)  # never into a link
+    inside = (os.path.join(at, name) for at, dirs, files in walked for name in [*dirs, *files])
+    if link := next((path for path in inside if os.path.islink(path)), None):
+        return (Written(link), f" is a link, which {by} would follow")
+    # Not one that is gone, or is no directory, nor one git cannot search: none hides a link git follows
+    gone = (FileNotFoundError, NotADirectoryError)
+    if hiding := [e for e in unlisted if not isinstance(e, gone) and os.access(e.filename, os.X_OK)]:
+        return (
+            Written(hiding[0].filename),
+            f" cannot be listed, so it may hide a link, which {by} would follow",
+        )
+    return None
+
+
+def resolved(launch: dict) -> list[Path]:
+    """The lane's tree and its git directory, whichever is on record, as real paths when its start made
+    them, before any agent ran there: the tree's `resolved` and its `gitdir`, which git records real. An older
+    steward's record has only the tree's `worktree`: its `local/` is taken as it resolves now, an owner's link
+    there or above it trusted, and `local/worktrees` and the tree itself are still checked."""
+    worktree = Path(launch["worktree"])
+    tree = Path(launch.get("resolved") or Path(os.path.realpath(worktree.parents[1]), *worktree.parts[-2:]))
+    return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 
 def unpushed(record: dict) -> list[str]:

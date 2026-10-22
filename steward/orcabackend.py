@@ -109,7 +109,7 @@ class OrcaBackend(DispatchBackend):
         add_worktree(source, worktree, target)
         return worktree
 
-    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
+    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
         leave it registered there. Orca lists the trees git lists (orca-ide 1.4.223 reads `git worktree
         list`), one whose directory is gone too, until git prunes it, and drops its own record of one only in
@@ -128,6 +128,7 @@ class OrcaBackend(DispatchBackend):
         removes what is left only once Orca's removal is done, as its git directory is gone or Orca says so,
         a removal git refused too (a `.git` the lane redirected or deleted), and while Orca still removes it
         after REMOVAL_WAIT, names the tree rather than race Orca."""
+        worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         if gitdir and gitdir.is_dir():
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch.
             detach = (
@@ -136,7 +137,7 @@ class OrcaBackend(DispatchBackend):
                 else ("update-ref", "--no-deref", "HEAD", "HEAD")
             )
             try:
-                lane_git(source, gitdir, worktree, *detach)
+                lane_git(source, launch, *detach)
             except Refused as error:
                 return [
                     left(worktree, gitdir, "git could not detach it from its branch (", *parts(error), ")")

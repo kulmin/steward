@@ -894,7 +894,7 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
 
 def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_lanes(plain, capsys):
     # A live lane may fill its git directory past the bound of the link check that runs before every git of
-    # steward's there (#197): each tick stops reading it there, says once that it cannot check that lane yet,
+    # steward's there (#197): each tick stops reading it there, says once that it cannot check that lane,
     # naming the bound, and checks the other lanes as ever.
     lab = plain
     lab.set_behaviour(
@@ -915,7 +915,7 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
     for _ in range(2):
         watch._tick_lanes(lab.root, {**os.environ, **LATER})
     (line,) = capsys.readouterr().err.splitlines()
-    assert line.startswith(f"steward watch lanes: {filled}: cannot check this lane yet: "), line
+    assert line.startswith(f"steward watch lanes: {filled}: "), line
     assert f"{gitdir} holds more than 10,000 entries, past which steward reads no further" in line
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{other}"]
 

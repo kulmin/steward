@@ -3279,6 +3279,32 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
 
 
+@pytest.mark.parametrize("shape", ["a deep branch beside shallow ones", "a 2,100-level chain"])
+def test_a_trees_removal_deletes_all_of_it_however_deep(tmp_path, shape):
+    # A lane may nest directories in its tree deeper than any bound of the link check (#197): the removal
+    # deletes all of it, as `shutil.rmtree` does, the deep path and all beside it.
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    beside = shape == "a deep branch beside shallow ones"
+    name, levels = ("a" * 10, 410) if beside else ("a", 2100)
+    for sibling in "bcdefgh" if beside else "":
+        (tree / sibling / "src").mkdir(parents=True)
+        (tree / sibling / "src" / "f.py").write_text("x\n")
+    fd = os.open(tree, os.O_RDONLY)
+    try:
+        for _ in range(levels):  # one level at a time: the path grows longer than any lookup by name takes
+            os.mkdir(name, dir_fd=fd)
+            fd, above = os.open(name, os.O_RDONLY, dir_fd=fd), fd
+            os.close(above)
+    finally:
+        os.close(fd)
+    try:
+        dispatch.delete(tree)
+        assert not os.path.lexists(tree)
+    finally:  # `rm` walks as deep as a lane makes a chain
+        subprocess.run(["rm", "-rf", str(tree)], check=True)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches and reads any directory")
 @pytest.mark.parametrize("mode", [0o644, 0o000], ids=["644", "000"])
 def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_removal(tmp_path, mode):
@@ -3322,7 +3348,7 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
     def moving(top, *bound):
         for step in walk(top, *bound):
             yield step
-            if step[0] == str(tree / "a" / "b"):
+            if step[0]() == str(tree / "a" / "b"):
                 (tree / "a").rename(outside / "a")
 
     monkeypatch.setattr(dispatch, "directories", moving)

@@ -486,11 +486,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
   remedy. The check reads at most 10,000 entries of the git directory, and no path more than 4,096
   characters below it (#197): past either, it refuses, naming the bound, so a lane that fills its git
-  directory costs a check some milliseconds at most, and `watch lanes` says once that it cannot check that
-  lane yet and goes on to the others. Steward trusts what the owner set up and checks only what a lane could change since its start: the
-  launch record holds the tree's real path and its git directory's, as they were before any agent ran, so an
-  owner's link at the root, `local/`, `src/<repo>` or its git directory (`--separate-git-dir`), there then,
-  is on neither. A link at either, or at any directory above either, looked for a component at a time from /
+  directory costs a check some milliseconds at most, and `watch lanes` prints that refusal once and goes on
+  to the others. The removal has no such bound: it deletes a tree however deep, as `rm -rf` does. Steward
+  trusts what the owner set up and checks only what a lane could change since its start: the launch record
+  holds the tree's real path and its git directory's, as they were before any agent ran, so an owner's link
+  at the root, `local/`, `src/<repo>` or its git directory (`--separate-git-dir`), there then, is on neither.
+  A link at either, or at any directory above either, looked for a component at a time from /
   down, is a lane's, and so is a tree path that now leads elsewhere than its real one, through an owner's
   link re-pointed. A record an older steward wrote holds no real path for the tree: its `local/` is taken as
   it resolves at the retire, an owner's link there or above it trusted, and `local/worktrees` and the tree

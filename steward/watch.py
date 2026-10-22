@@ -323,20 +323,15 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
                 write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
-        # `lane retire` names: said once while it lasts, and the tick goes on to the other lanes.
+        # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
         try:
             _unpushed(root, now, record, rows, write)
-        except Refused as refused:
-            if state.id not in _UNCHECKED:
-                said = lanecmd.recordable(*dispatch.parts(refused))
-                print(
-                    log.shown(f"steward watch lanes: {state.id}: cannot check this lane yet: {said}"),
-                    file=sys.stderr,
-                    flush=True,
-                )
+        except Refused:
+            if state.id in _UNCHECKED:
+                return
             _UNCHECKED.add(state.id)
-        else:
-            _UNCHECKED.discard(state.id)
+            raise
+        _UNCHECKED.discard(state.id)
 
 
 def _life(rows: list) -> tuple[int, set[str]]:

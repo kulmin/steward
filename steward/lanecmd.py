@@ -474,10 +474,26 @@ def _hand_over(
         try:
             if kept:
                 raise Refusal(*kept)
+            prefix, remedy = f"lane {lane}'s worktree {worktree}: ", "; clear that, then resume it"
             # Before any git of the resume's, `git status` writing the index and checkout the tree (#183)
             if cause := _followed(launch, "the resume's git"):
-                raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, "; clear that, then resume it")
+                raise Refusal(prefix, *cause, remedy)
+            # Nor while a link is inside its git directory, which a sandboxed lane writes (`git_dirs`): the
+            # checkout appends its reflog line to `logs/HEAD` through one. A directory there steward cannot
+            # list may hide one, which git, opening it by name, would follow.
             gitdir, branch, source = Path(launch["gitdir"]), launch["branch"], root / "src" / repo.name
+            unlisted: list[OSError] = []
+            walked = os.walk(gitdir, onerror=unlisted.append)  # never into a link
+            inside = (os.path.join(at, name) for at, dirs, files in walked for name in [*dirs, *files])
+            if link := next((path for path in inside if os.path.islink(path)), None):
+                raise Refusal(
+                    prefix, Written(link), " is a link, which the resume's git would follow", remedy
+                )
+            if unlisted:
+                hides = " cannot be listed, so it may hide a link the resume's git would follow"
+                raise Refusal(
+                    prefix, Written(unlisted[0].filename), hides, "; make it readable, then resume it"
+                )
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
             if any(dispatch.lane_git(source, gitdir, worktree, *each) for each in CHANGES):
                 raise Refusal(

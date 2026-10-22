@@ -372,7 +372,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   never launches after this), stops the lane's agent as `lane retire` does (`--agent-stopped` when nothing
   on record names it), refuses a tree a lane made a link on the way to, before any git runs there, by the
   walk `lane retire` makes (below; `git status` would write the index and the checkout the tree and HEAD
-  through it, #183), refuses unless the lane is an author of the repo whose worktree is clean and at the
+  through it, #183) or a link anywhere inside its git directory, which a sandboxed lane writes (the checkout
+  appends its reflog line to `logs/HEAD` through it), or a directory there it cannot list, which may hide
+  one, refuses unless the lane is an author of the repo whose worktree is clean and at the
   tip of its branch, and detaches that worktree there. Whatever follows the stop, the lane is recorded
   stopped (`lane.stopped`, with why), so neither `lane send`, a relaunch nor `watch lanes` ever runs or
   judges it again beside the new lane, and its expectations are closed, as `lane retire` closes them. The new lane then checks the branch out at that tip, once it is the

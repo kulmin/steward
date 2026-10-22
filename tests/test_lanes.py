@@ -2231,13 +2231,18 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
 
 @pytest.mark.parametrize(
     "place",
-    ["local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir", "owner:local", "owner:src/app"],
+    [
+        *("local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"),
+        *("logs", "logs/HEAD", "unlisted", "owner:local", "owner:src/app"),
+    ],
 )
 def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):
     # `git status` may write the stopped lane's index and its checkout the tree and HEAD, through a link a
-    # lane made on the way to either, into another repository (#183): the resume refuses before any git,
-    # naming the link, and what it leads to is untouched, byte for byte. An owner's link there at the lane's
-    # start is trusted, as a retire trusts it, and the resume takes the lane over.
+    # lane made on the way to either, into another repository (#183), and the checkout its reflog line
+    # through one inside the git directory, at `logs` or `logs/HEAD`, or behind a directory there steward
+    # cannot list: the resume refuses before any git, naming the link, and what it leads to is untouched,
+    # byte for byte. An owner's link there at the lane's start is trusted, as a retire trusts it, and the
+    # resume takes the lane over.
     if "owner" in place:
         linked, owners = lab.root / place.partition(":")[2], lab.tmp / "owners"
         (owners / linked.name).mkdir(parents=True)
@@ -2255,18 +2260,24 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
     launch = lanes.owned(lab.root, paused)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
+    named |= {"logs": gitdir / "logs", "logs/HEAD": gitdir / "logs/HEAD", "unlisted": gitdir / "logs/HEAD"}
     at, other = named.get(place, lab.root / place), lab.tmp / "other"
-    copied = lab.source / ".git" if place in (".git/worktrees", "gitdir") else at
+    copied = lab.source / ".git" if at.is_relative_to(lab.source / ".git") and place != ".git" else at
     shutil.copytree(copied, other, symlinks=True)
-    shutil.rmtree(at)
+    shutil.rmtree(at) if at.is_dir() else at.unlink()
     at.symlink_to(other / at.relative_to(copied))
-    led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, lab.source / ".git")]
-    files = (path for base in led for path in base.rglob("*") if path.is_file())
+    led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, gitdir / "logs", lab.source / ".git")]
+    files = (Path(os.path.realpath(path)) for base in led for path in base.rglob("*") if path.is_file())
     held = {path: path.read_bytes() for path in files if path.is_relative_to(other)}
+    if place == "unlisted":  # searchable, as git needs it to open `logs/HEAD`, but not readable
+        at.parent.chmod(0o300)
     kept = lab.start(*resume)
-    link = f"{at} is a link, which the resume's git would follow"
+    if place == "unlisted":
+        at.parent.chmod(0o700)
+    link = f"{at.parent} cannot be listed" if place == "unlisted" else f"{at} is a link"
     assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
-    assert {path: path.read_bytes() for path in held} == held
+    assert "the resume's git would follow" in kept.stderr
+    assert held and {path: path.read_bytes() for path in held} == held
     assert lab.status(paused) == "stopped" and not lanes.owned(lab.root, paused).get("resumed_by")
 
 

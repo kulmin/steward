@@ -1495,11 +1495,16 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     refs = git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)
     result = lab.start("--kind", *start)
     left = [opened] if twin in ("packed", "empty") else [f"logs/{opened}", opened]  # and its reflog's twin
-    assert result.returncode == 1 and f"{meant} opens {opened}," in result.stderr
+    # A symlink ref, which a lane may plant, as every link where every git of steward's reads (#216)
+    told = f"{common / opened} is a link" if twin == "symlink" else f"{meant} opens {opened},"
+    assert result.returncode == 1 and told in result.stderr and result.stderr.count("\n") == 1, result.stderr
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
-    read = [] if twin == "remote" else [common / each.replace(opened, meant[: len(opened)]) for each in left]
-    left_to_a_person(result.stderr, read)
+    if twin != "symlink":
+        read = (
+            [] if twin == "remote" else [common / each.replace(opened, meant[: len(opened)]) for each in left]
+        )
+        left_to_a_person(result.stderr, read)
 
 
 @pytest.mark.folding

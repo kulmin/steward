@@ -496,13 +496,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the git writes or its reflog, through which git would append its line out of the repository; a link
   anywhere in what every git of steward's reads and a sandboxed lane writes, the loose refs below `refs`, the
   tables in `reftable` and the loose objects, packs and indexes below `objects`, such as a ref linked to
-  /dev/zero that a tree's HEAD names, which git would read to its end (#216), and an `objects/info/alternates`
-  file, which would lead it into other object stores; and, before a fetch, `worktree list`, `worktree add`
-  and the removal's `worktree remove` or Orca's `worktree rm`, which read every tree's registration (its
-  HEAD, gitdir, rebase and bisect state), a link in any registration, or a `commondir` there naming any other
-  common directory than git writes (`../..`), in whose refs that tree's HEAD would resolve, each walked
-  within the bounds below (`dispatch.planted`). A registration's `gitdir` git only looks up, never opens or
-  lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
+  /dev/zero that a tree's HEAD names, which git would read to its end (#216), or a symbolic ref git itself
+  made a link (`core.preferSymlinkRefs`, which git deprecates), as a lane may plant one, and an
+  `objects/info/alternates` file, which would lead it into other object stores; and, before a fetch,
+  `worktree list`, `worktree add` and the removal's `worktree remove` or Orca's `worktree rm`, which read
+  every tree's registration (its HEAD, gitdir, rebase and bisect state), a link in any registration, or a
+  `commondir` there naming any other common directory than git writes (`../..`), in whose refs that tree's
+  HEAD would resolve, each walked within the bounds below (`dispatch.planted`). A registration's `gitdir`
+  git only looks up, never opens or lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
   owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in

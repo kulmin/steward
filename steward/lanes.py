@@ -334,14 +334,15 @@ LEGACY = (
 # What a launch record holds (`lanecmd.start`, the backends), each field also None, and no other key is read:
 # each as its writer, on main too, gives it. A path or an argv item as git or the file system gave it, and an
 # agent's option as an older steward wrote it (`events.fits`); every other str as UTF-8, the worktree too, as
-# the project root and the lane id are.
+# the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave it.
 RECORD = {
-    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out", "worktree"), str),
+    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
+    "worktree": {str, Path},
     **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir"), Path),
     **dict.fromkeys(("launched", "retired", "exited"), bool),
-    "argv": [Path],
+    "argv": [events.ARGUMENT],
     "supervisor": {"pid": range(1, 2**31), "pid_start": str, "via": str, "tmux": str},  # a pid, as a C int
 }
 

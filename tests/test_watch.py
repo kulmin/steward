@@ -444,6 +444,21 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
     assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
 
 
+def test_a_watcher_file_whose_cursor_id_holds_a_nul_resumes_from_it(project, watching):
+    # The cache takes any id, one holding a NUL too, and the watcher copies the id it printed into its file.
+    expect(project, "--what", "printed", "--due", "1m")
+    lost = expect(project, "--what", "lost", "--due", "1m", clock="2026-10-16T10:00:01Z")
+    expectations_tick(project, {**os.environ, **LATER})  # one tick writes both OVERDUEs
+    listed = steward("log", "--json", "--kind", "expect.overdue", cwd=project).stdout.splitlines()
+    printed = json.loads(listed[0])
+    after = printed["id"] + "\0"  # sorts right after the printed one
+    monitor = {"last_event": after, "cursor": [printed["hlc"], printed["host"], after]}
+    (cache.monitors_dir(project) / "expectations.json").write_text(json.dumps(monitor))
+    rearmed = watching("expectations", project, LATER)
+    assert rearmed.line() == f"START expectations {printed['id']}\\x00"
+    assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
+
+
 # As a lane may write them: a CSI that clears the screen, an OSC 8 link, a carriage return, a C1 CSI, a bidi
 # override and a zero-width space.
 HOSTILE = "a\x1b[2J\x1b]8;;https://x.test\x1b\\b\x1b]8;;\x1b\\\rc\x9b31md\u202ee\u200bf"

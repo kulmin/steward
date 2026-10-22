@@ -181,26 +181,33 @@ def stored(path: Path, shape: object) -> object:
     return found if fits(found, shape) else None
 
 
+# A shape (`fits`): an item of an argv, a str as `Path` is that may also hold a NUL: project.toml can escape
+# one into an agent's argument, and `plain.spawn` refuses it before `Popen` meets it.
+ARGUMENT = object()
+
+
 def fits(value: object, shape: object) -> bool:
     """Whether `value` is of `shape`: a type, exactly (a bool is no int), that SQLite can store (`bindable`);
-    a range, an int in it; `Path`, a str for a path or argv, which `os.fsencode` takes, so also a path that is
-    not UTF-8 as steward keeps one (surrogate escapes); a dict of the shapes of the keys an object may hold,
-    each also None; a list of one shape, every item's; or a tuple of the shapes of a list of that length. No
-    str holds a NUL, which no path, argv item or id steward writes holds, and every one of them refuses."""
+    a range, an int in it; `Path`, a str for a path, which `os.fsencode` takes, so also one that is not UTF-8
+    as steward keeps it (surrogate escapes), and which holds no NUL, as no path a writer gives does; ARGUMENT,
+    such a str that may hold a NUL; a set of shapes, each of which it is; a dict of the shapes of the keys an
+    object may hold, each also None; a list of one shape, every item's; or a tuple of the shapes of a list of
+    that length. Any other str may hold a NUL, as an id from the cache or Orca may: a sink that cannot take
+    one refuses it there (`orca.call`)."""
     if isinstance(shape, dict):
         return isinstance(value, dict) and all(
             value.get(key) is None or fits(value[key], each) for key, each in shape.items()
         )
+    if isinstance(shape, set):
+        return all(fits(value, each) for each in shape)
     if isinstance(shape, list):
         return isinstance(value, list) and all(fits(item, shape[0]) for item in value)
     if isinstance(shape, tuple):
         return isinstance(value, list) and len(value) == len(shape) and all(map(fits, value, shape))
     if isinstance(shape, range):
         return type(value) is int and value in shape
-    if isinstance(value, str) and "\0" in value:
-        return False
-    if shape is Path:
-        if type(value) is not str:
+    if shape is Path or shape is ARGUMENT:
+        if type(value) is not str or (shape is Path and "\0" in value):  # every path call refuses a NUL
             return False
         try:
             os.fsencode(value)

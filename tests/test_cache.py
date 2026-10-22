@@ -58,13 +58,13 @@ def ids(root):
         b'{"backend":"plain","pid":9223372036854775808,"supervisor":{"pid":9223372036854775808}}',
         b'{"backend":"plain","host":"\\ud800","kind":"\\ud800"}',
         b'{"backend":"plain","host":"\\udcff","worktree":"/x/\\udcff"}',
-        b'{"backend":"plain","host":"\\u0000","worktree":"/x\\u0000"}',
-        b'{"backend":"plain","host":"\\u0000","supervisor":{"pid":2147483648}}',
+        b'{"backend":"plain","host":"\\ud800","worktree":"/x\\u0000"}',
+        b'{"backend":"plain","host":"\\ud800","supervisor":{"pid":2147483648}}',
     ],
     # What main's strict UTF-8 read refused, never a crash (#200); then what SQLite or UTF-8 cannot take
     # (#202, #203), which main bound into the monitors row and returned in the launch record, where no
-    # writer puts a path that is not UTF-8 in place of a worktree's, a NUL, which no path or id holds, or a
-    # pid that `os.killpg` cannot take.
+    # writer puts a path that is not UTF-8 in place of a worktree's, a NUL in a path, which every path call
+    # refuses, or a pid that `os.killpg` cannot take.
     ids=[
         "not utf-8",
         "surrogate",

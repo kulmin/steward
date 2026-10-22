@@ -2821,7 +2821,8 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
 def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):
     # Its worktree's git directory, as git names it, holds a surrogate escape, which the launch record keeps
     # and reads back, so the owner's commands act on the lane. A --model not UTF-8, which goes into the
-    # lane.started event, refuses before the lane id; a record main df12ec1 wrote with one still retires.
+    # lane.started event, refuses before the lane id; a record main df12ec1 wrote with one still retires, as
+    # does one whose argv holds a NUL from project.toml, which a start now refuses in one line.
     lab.configure(backend="plain")
     shutil.rmtree(lab.source)
     byte = os.fsdecode(b"\xff")
@@ -2841,10 +2842,17 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     main = lab.started("--kind", "author")
     lab.wait_kind(main, "lane.exited")
     written = lanes.record_path(lab.root, main)
-    written.write_text(json.dumps({**json.loads(written.read_text()), "model": byte, "effort": byte}))
+    found = json.loads(written.read_text())
+    found |= {"model": byte, "effort": byte, "argv": [*found["argv"], "--x\0"]}
+    written.write_text(json.dumps(found))
     retired = steward("lane", "retire", main, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert not Path(worktree_of(lab, main)).exists()
+    toml = lab.root / "project.toml"
+    toml.write_text(toml.read_text().replace("claude_args = []", 'claude_args = ["--x\\u0000"]'))
+    nul = lab.start("--kind", "author")
+    assert nul.returncode == 1 and "argv holds a NUL" in nul.stderr and len(nul.stderr.splitlines()) == 1
+    toml.write_text(toml.read_text().replace('claude_args = ["--x\\u0000"]', "claude_args = []"))
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     assert lab.start("--kind", "author").returncode == 1
     for record in lanes.records(lab.root).values():

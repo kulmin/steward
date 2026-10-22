@@ -210,10 +210,10 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
     if check is None:
         return False
     try:
-        command = check.read_text(encoding="utf-8")
+        command = events.contents(check).decode()
     except FileNotFoundError:
         return False
-    except (OSError, ValueError) as error:  # unreadable, or not UTF-8
+    except (OSError, ValueError) as error:  # unreadable (`events.contents`), or not UTF-8
         failure = error
     else:
         try:

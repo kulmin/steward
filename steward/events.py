@@ -7,12 +7,14 @@ newline is a write still in progress, or the fragment of a writer that died, whi
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
 import re
 import secrets
 import socket
+import stat
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
@@ -28,6 +30,10 @@ HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 CHUNK = 8192
+# bytes: the most a file from outside steward's log may hold (`contents`). Far above any file steward writes:
+# the largest, a launch record, holds an agent's argv, which execve caps at 6 MiB, grown by JSON's escapes at
+# most sixfold; a check command is one argument, at most 128 KiB.
+MAX_FILE = 64 * 2**20
 JSON_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|(.))", re.DOTALL)
 JSON_UNESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
@@ -170,12 +176,39 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
+def _regular(path: Path, flags: int) -> int:
+    """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
+    directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
+    a regular file, so the open never blocks (a FIFO no writer or reader holds), no read runs without end
+    (`/dev/zero`) and no write lands where no reader looks. The check is on the descriptor, opened
+    non-blocking, so what is read or written is what was checked."""
+    descriptor = os.open(path, flags | os.O_NONBLOCK, 0o644)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return descriptor
+
+
+def _opened(path: Path, *, follow: bool = False) -> BinaryIO:
+    """The file at `path` open for reading (`_regular`), refused too for a link unless it may `follow` one."""
+    return os.fdopen(_regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
+
+
+def contents(path: Path, *, follow: bool = False) -> bytes:
+    """The bytes of the file at `path` (`_opened`), refused (OSError) too when it holds over MAX_FILE."""
+    with _opened(path, follow=follow) as file:
+        content = file.read(MAX_FILE + 1)
+    if len(content) > MAX_FILE:
+        raise OSError(errno.EFBIG, f"over {MAX_FILE} bytes", str(path))
+    return content
+
+
 def stored(path: Path, shape: object) -> object:
     """What a file steward writes under `local/` holds, or None when it holds nothing steward can use: the
-    file cannot be read, holds no JSON (`parsed`), or holds a value not of `shape` (`fits`). A hand or a lane
-    may write there, so a value reaches SQLite, a log line or argv only once it fits."""
+    file cannot be read (`contents`), holds no JSON (`parsed`), or holds a value not of `shape` (`fits`). A
+    hand or a lane may write there, so a value reaches SQLite, a log line or argv only once it fits."""
     try:
-        found = parsed(path.read_bytes())
+        found = parsed(contents(path))
     except OSError:
         return None
     return found if fits(found, shape) else None
@@ -258,7 +291,8 @@ def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
 
 
 def _write(path: Path, line: bytes) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    # Refused for a link or anything else `_days` skips (`_regular`), so no line lands where none is read
+    descriptor = _regular(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
     try:
         view = memoryview(line)
         while view:
@@ -272,7 +306,7 @@ def _repair(root: Path, path: Path) -> dict | None:
 
     Called with the host's lock held, so no live writer can be mid-line. Returns the `log.fragment` data.
     """
-    with path.open("rb") as file:
+    with _opened(path) as file:
         size = file.seek(0, os.SEEK_END)
         end = _last_newline(file, size) + 1
         if end == size:
@@ -290,7 +324,7 @@ def _repair(root: Path, path: Path) -> dict | None:
 
 
 def _unterminated(path: Path) -> bool:
-    with path.open("rb") as file:
+    with _opened(path) as file:
         size = file.seek(0, os.SEEK_END)
         if size == 0:
             return False
@@ -312,7 +346,7 @@ def _unescape(text: str) -> str:
 
 
 def _newest(directory: Path) -> Path | None:
-    names = sorted(name for name in os.listdir(directory) if LOG_FILE.fullmatch(name))
+    names = _days(directory)
     return directory / names[-1] if names else None
 
 
@@ -321,7 +355,7 @@ def latest_hlc(root: Path) -> Hlc | None:
     it, so the highest is the last complete line of the host's newest file that has one."""
     best = None
     for host in host_dirs(root):
-        for name in sorted((name for name in os.listdir(host) if LOG_FILE.fullmatch(name)), reverse=True):
+        for name in reversed(_days(host)):
             found = _last_hlc(host / name)
             if found is not None:
                 best = max(best, found) if best else found
@@ -330,7 +364,7 @@ def latest_hlc(root: Path) -> Hlc | None:
 
 
 def _last_hlc(path: Path) -> Hlc | None:
-    with path.open("rb") as file:
+    with _opened(path) as file:
         end = _last_newline(file, file.seek(0, os.SEEK_END))
         for line in _lines_backwards(file, end):
             try:
@@ -376,19 +410,26 @@ def host_dirs(root: Path) -> list[Path]:
     return sorted(entry for entry in directory.iterdir() if entry.is_dir() and not entry.name.startswith("."))
 
 
+def _days(host: Path) -> list[str]:
+    """The names of a host directory's day files, oldest first: regular files alone, as `_opened` reads, never
+    a link, a FIFO or a device a hand or a lane made there."""
+    with os.scandir(host) as entries:
+        return sorted(
+            entry.name
+            for entry in entries
+            if LOG_FILE.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+        )
+
+
 def log_files(root: Path) -> list[Path]:
     """Every day file of every host, in a stable order."""
-    return [
-        host / name
-        for host in host_dirs(root)
-        for name in sorted(os.listdir(host))
-        if LOG_FILE.fullmatch(name) and (host / name).is_file()
-    ]
+    return [host / name for host in host_dirs(root) for name in _days(host)]
 
 
 def complete_lines(path: Path, offset: int) -> tuple[list[bytes], int]:
-    """The complete lines from byte `offset` on, and the offset just past the last of them."""
-    with path.open("rb") as file:
+    """The complete lines from byte `offset` on, and the offset just past the last of them. Read to the end:
+    the cache projects in clock order, so a bounded read would leave lines another host's later ones pass."""
+    with _opened(path) as file:
         file.seek(offset)
         data = file.read()
     cut = data.rfind(b"\n")

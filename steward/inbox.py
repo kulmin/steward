@@ -201,11 +201,8 @@ def kept(root: Path) -> set[str]:
     (`--drop`); nothing else (an Orca error, a refusal, no answer) changes that. Each is pulled, whether a
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""
-    try:
-        runs = json.loads((cache.monitors_dir(root) / KEPT).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):  # none yet, cut off before its rename, or unreachable
-        return set()
-    return {run for run in runs if isinstance(run, str)} if isinstance(runs, list) else set()
+    # None when there is none yet, or one cut off before its rename, unreachable or written by hand
+    return set(events.stored(cache.monitors_dir(root) / KEPT, [str]) or ())
 
 
 def keep(root: Path, run: str, mark: bool) -> None:

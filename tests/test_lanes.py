@@ -2851,6 +2851,47 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
 
 
+def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):
+    # Its worktree's git directory, as git names it, holds a surrogate escape, which the launch record keeps
+    # and reads back, so the owner's commands act on the lane. A --model not UTF-8, which goes into the
+    # lane.started event, refuses before the lane id; a record main df12ec1 wrote with one still retires, as
+    # does one whose argv holds a NUL from project.toml, which a start now refuses in one line.
+    lab.configure(backend="plain")
+    shutil.rmtree(lab.source)
+    byte = os.fsdecode(b"\xff")
+    (lab.tmp / byte).mkdir()
+    apart = f"--separate-git-dir={lab.tmp / byte / 'app-git'}"
+    git("clone", "--quiet", apart, f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    lane = lab.started("--kind", "author")
+    assert f"/{byte}/app-git/worktrees/" in lanes.record(lab.root, lane)["gitdir"]
+    lab.wait_kind(lane, "lane.exited")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not Path(worktree_of(lab, lane)).exists()
+    model = lab.start("--kind", "author", "--model", byte)
+    assert model.returncode == 2 and "--model \\xff is not UTF-8" in model.stderr
+    assert list(lanes.records(lab.root)) == [lane]
+    main = lab.started("--kind", "author")
+    lab.wait_kind(main, "lane.exited")
+    written = lanes.record_path(lab.root, main)
+    found = json.loads(written.read_text())
+    found |= {"model": byte, "effort": byte, "argv": [*found["argv"], "--x\0"]}
+    written.write_text(json.dumps(found))
+    retired = steward("lane", "retire", main, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not Path(worktree_of(lab, main)).exists()
+    toml = lab.root / "project.toml"
+    toml.write_text(toml.read_text().replace("claude_args = []", 'claude_args = ["--x\\u0000"]'))
+    nul = lab.start("--kind", "author")
+    assert nul.returncode == 1 and "argv holds a NUL" in nul.stderr and len(nul.stderr.splitlines()) == 1
+    toml.write_text(toml.read_text().replace('claude_args = ["--x\\u0000"]', "claude_args = []"))
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
+    assert lab.start("--kind", "author").returncode == 1
+    for record in lanes.records(lab.root).values():
+        assert record["retired"] and not Path(record["worktree"]).exists()
+
+
 @pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
 def test_an_lfs_repo_starts_with_pointers_its_lane_fetches_and_no_filtered_file_counts_as_work(lab):
     # The owner's git-lfs still runs in steward's git, which fetches no content: a start checks out a tracked

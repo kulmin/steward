@@ -244,6 +244,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         )
     if args.agent_stopped and args.resume is None:
         raise UsageError("--agent-stopped is for --resume: it says the resumed lane's agent is stopped")
+    for option, value in (("--model", args.model), ("--effort", args.effort)):
+        if value is not None and dispatch.escaped(value) != value:  # lane.started holds it, which is UTF-8
+            raise UsageError(f"{option} {dispatch.escaped(value)} is not UTF-8")
     try:
         due = parse_duration(args.due) if args.due else project.due[args.kind]
     except ValueError as error:

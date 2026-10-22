@@ -209,7 +209,7 @@ def call(
         raise OrcaError("the Orca CLI ", Written(_name(environ)), " is not on PATH")
     try:
         code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
-    except OSError as error:
+    except (OSError, ValueError) as error:  # ValueError: an id, from Orca or a file, that holds a NUL
         raise OrcaError(f"{verb}: ", Written(str(error))) from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None

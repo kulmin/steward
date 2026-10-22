@@ -666,7 +666,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   turn is therefore never lost. A message counts as read when `lane ask` or `lane check` printed it, or when
   a relaunch's stdin delivered it and the agent then ran a lane command of its own (`heartbeat`, `ask`,
   `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
-  again, at most three times. A lane that is done, failed, stopped or retired is never relaunched, and
+  again, at most three times. A relaunch whose supervisor cannot start (`spawn` refuses it) counts as one
+  that died, its refusal said once per lane by `watch lanes`, which judges the lane DEAD past the limit. A
+  lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`<root>/local/lanes/<lane>.lock`); the lane's own commands never take it, so it
   needs no place in a Codex lane's writable roots. `watch lanes` repeats the check on every tick, so a

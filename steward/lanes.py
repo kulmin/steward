@@ -164,11 +164,11 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
-        elif kind == "lane.resumed":
+        if kind in ("lane.resumed", "lane.exited"):  # an exit's are a refused relaunch's (`watch._relaunch`)
             delivered = [key for key in data.get("delivered", []) if isinstance(key, str)]
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
-            pending = delivered
+            pending = delivered if kind == "lane.resumed" else pending
         if lane.status != "exited":  # so the exit shown is always the exited status's own
             lane.exited = ran = None
         if kind == "lane.read":
@@ -331,6 +331,22 @@ LEGACY = (
 )
 
 
+# What a launch record holds (`lanecmd.start`, the backends), each field also None, and no other key is read:
+# each as its writer, on main too, gives it. A path or an argv item as git or the file system gave it, and an
+# agent's option as an older steward wrote it (`events.fits`); every other str as UTF-8, the worktree too, as
+# the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave it.
+RECORD = {
+    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
+    "worktree": {str, Path},
+    **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
+    **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
+    **dict.fromkeys(("model", "effort", "resolved", "gitdir"), Path),
+    **dict.fromkeys(("launched", "retired", "exited"), bool),
+    "argv": [events.ARGUMENT],
+    "supervisor": {"pid": range(1, 2**31), "pid_start": str, "via": str, "tmux": str},  # a pid, as a C int
+}
+
+
 def record_path(root: Path, lane: str) -> Path:
     return _local(root, lane, ".launch.json")
 
@@ -346,7 +362,10 @@ def write_record(root: Path, lane: str, record: dict) -> None:
 
 def update_record(root: Path, lane: str, **changes) -> dict:
     """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
-    (callers may hold the lane's lock, which is not reentrant)."""
+    (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
+    `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
+    if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
+        raise Refused(f"lane {lane}'s launch record cannot hold its {wrong} {changes[wrong]!r}")
     path = record_path(root, lane)
     descriptor = os.open(path.with_name(f"{lane}.launch.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -364,11 +383,8 @@ def update_record(root: Path, lane: str, **changes) -> dict:
 def record(root: Path, lane: str) -> dict | None:
     """The lane's launch record on this host, or None when it has none (or only an older steward's, which
     named the agent, argv and worktree alone)."""
-    try:
-        found = events.parsed(record_path(root, lane).read_bytes())
-    except OSError:
-        return None
-    return found if isinstance(found, dict) and found.get("backend") in ("plain", "orca") else None
+    found = events.stored(record_path(root, lane), RECORD) or {}
+    return found if found.get("backend") in ("plain", "orca") else None
 
 
 def owned(root: Path, lane: str) -> dict:

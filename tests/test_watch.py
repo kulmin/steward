@@ -982,6 +982,26 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{other}"]
 
 
+def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once(plain, capsys):
+    # A launch record main wrote may hold a NUL in its argv, which spawn refuses: each refused relaunch counts
+    # toward the limit as one that died, so the lane is DEAD once it is reached, and the refusal is said once.
+    lab = plain
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    written = lanes.record_path(lab.root, lane)
+    found = json.loads(written.read_text())
+    written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for _ in range(lanes.MAX_DELIVERIES):
+        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    (line,) = capsys.readouterr().err.splitlines()
+    said = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
+    assert line == f"steward watch lanes: {lane}: {said}"
+    assert [event["subject"] for event in logged(lab.root, "lane.dead")] == [f"lane:{lane}"]
+
+
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):
     environ = {**os.environ, **LATER}
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()

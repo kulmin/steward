@@ -164,11 +164,11 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
-        elif kind == "lane.resumed":
+        if kind in ("lane.resumed", "lane.exited"):  # an exit's are a refused relaunch's (`watch._relaunch`)
             delivered = [key for key in data.get("delivered", []) if isinstance(key, str)]
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
-            pending = delivered
+            pending = delivered if kind == "lane.resumed" else pending
         if lane.status != "exited":  # so the exit shown is always the exited status's own
             lane.exited = ran = None
         if kind == "lane.read":

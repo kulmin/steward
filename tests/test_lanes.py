@@ -2353,6 +2353,39 @@ def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tm
             deepest = deepest.parent
 
 
+@pytest.mark.parametrize(("past", "by"), [("entries", "retire"), ("depth", "resume")])
+def test_a_retire_or_resume_refuses_in_one_line_a_git_directory_past_the_walks_bound(lab, past, by):
+    # A lane may fill its git directory with more entries, or a deeper chain, than any real one holds, which
+    # the link check before every git of steward's there would read to its end, its memory growing with the
+    # square of the depth (#197): it stops at its bound, and the retire or resume refuses in one line,
+    # naming the bound, never a path of the lane's.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    filled = Path(lanes.owned(lab.root, lane)["gitdir"]) / "filled"
+    filled.mkdir()
+    try:
+        if past == "entries":
+            for name in range(10_001):
+                (filled / str(name)).touch()
+        else:  # a path longer than any lookup by name takes, so made one level at a time
+            fd = os.open(filled, os.O_RDONLY)
+            for _ in range(2100):
+                os.mkdir("a", dir_fd=fd)
+                fd, above = os.open("a", os.O_RDONLY, dir_fd=fd), fd
+                os.close(above)
+            os.close(fd)
+        if by == "retire":
+            kept = steward("lane", "retire", lane, cwd=lab.root)
+        else:
+            kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+    finally:  # `rm` walks as deep as a lane makes a chain
+        subprocess.run(["rm", "-rf", str(filled)], check=True)
+    bound = "more than 10,000 entries" if past == "entries" else "a path more than 4,096 characters below it"
+    assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
+    assert f"{filled.parent} holds {bound}, past which steward reads no further" in kept.stderr
+
+
 MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it
@@ -2589,7 +2622,7 @@ git -C src/r worktree add -q ../../t
 for path; do git -C t update-index --add --cacheinfo "160000,$(git -C src/r rev-parse HEAD),$path"; done
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
-tree = {"gitdir": Path("src/r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
+tree = {"gitdir": str(Path("src/r/.git/worktrees/t").absolute()), "worktree": Path("t").absolute()}
 lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
     checked = subprocess.run(
@@ -2621,7 +2654,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
         lanecmd._no_submodules(
-            repo, "lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree}, "o/r"
+            repo, "lane_X", {"gitdir": str(repo / ".git" / "worktrees" / "tree"), "worktree": tree}, "o/r"
         )
     assert time.monotonic() - start < 5 * status + 1, status
 
@@ -3286,8 +3319,8 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
     monkeypatch.chdir(outside)
     walk = dispatch.directories
 
-    def moving(top):
-        for step in walk(top):
+    def moving(top, *bound):
+        for step in walk(top, *bound):
             yield step
             if step[0] == str(tree / "a" / "b"):
                 (tree / "a").rename(outside / "a")

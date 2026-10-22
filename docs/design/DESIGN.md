@@ -484,7 +484,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
   there, on either backend, whatever command runs it: the check is made where every such git runs
   (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
-  remedy. Steward trusts what the owner set up and checks only what a lane could change since its start: the
+  remedy. The check reads at most 10,000 entries of the git directory, and no path more than 4,096
+  characters below it (#197): past either, it refuses, naming the bound, so a lane that fills its git
+  directory costs a check some milliseconds at most, and `watch lanes` says once that it cannot check that
+  lane yet and goes on to the others. Steward trusts what the owner set up and checks only what a lane could change since its start: the
   launch record holds the tree's real path and its git directory's, as they were before any agent ran, so an
   owner's link at the root, `local/`, `src/<repo>` or its git directory (`--separate-git-dir`), there then,
   is on neither. A link at either, or at any directory above either, looked for a component at a time from /

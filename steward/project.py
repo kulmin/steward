@@ -76,6 +76,8 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:
     """Record `root` in the registry; False when it was already recorded."""
+    from steward.events import replace  # which imports this module
+
     projects = registered(environ)
     if root in projects:
         return False
@@ -84,9 +86,7 @@ def register(root: Path, environ: Mapping[str, str]) -> bool:
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
     for project_root in sorted({*projects, root}):
         lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
-    staging = path.with_name(f"{path.name}.{os.getpid()}")
-    staging.write_text("".join(lines), encoding="utf-8")
-    os.replace(staging, path)
+    replace(path, "".join(lines))
     return True
 
 

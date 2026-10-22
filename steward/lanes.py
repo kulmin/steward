@@ -371,10 +371,7 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         updated = {**owned(root, lane), **changes}
-        staging = path.with_name(f".{path.name}.{os.getpid()}")
-        staging.write_text(json.dumps(updated), encoding="utf-8")
-        os.chmod(staging, 0o600)
-        os.replace(staging, path)
+        events.replace(path, json.dumps(updated))
     finally:
         os.close(descriptor)
     return updated

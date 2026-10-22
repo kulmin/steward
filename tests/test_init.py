@@ -72,6 +72,17 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
     ]
 
 
+def test_a_link_a_lane_planted_at_inits_staging_name_refuses_the_init_in_one_line(tmp_path):
+    # Through a link to no file there, main's git made the root's repository at the link's target and
+    # renamed the link to .git (#208).
+    root, outside = tmp_path / "project", tmp_path / "outside"
+    root.mkdir()
+    (root / ".git.partial").symlink_to(outside)
+    result = steward("init", str(root), timeout=30)
+    assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
+    assert not os.path.lexists(root / ".git") and not outside.exists()
+
+
 def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
     tmp_path, isolated_env, monkeypatch
 ):

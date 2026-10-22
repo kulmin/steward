@@ -240,9 +240,7 @@ def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -
 
 
 def _save(file: Path, monitor: dict) -> None:
-    staging = file.with_name(f".{file.name}.{os.getpid()}")
-    staging.write_text(json.dumps(monitor), encoding="utf-8")
-    os.replace(staging, file)
+    events.replace(file, json.dumps(monitor))
 
 
 # `steward watch lanes`: STALL, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.

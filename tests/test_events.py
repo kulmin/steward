@@ -3,13 +3,15 @@ import itertools
 import json
 import multiprocessing
 import os
+import threading
 import tracemalloc
 from pathlib import Path
 
 import pytest
 from helpers import steward
 
-from steward import events, lanes
+from steward import cache, events, inbox, lanes, watch
+from steward.project import register, registered, registry_path
 
 
 def host_env(home, name, **extra):
@@ -80,6 +82,53 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
     assert stray == b""
     assert [event for event in log_lines(project) if event["kind"] == "note"] == []
+
+
+@pytest.mark.parametrize("planted", ["fifo", "link"])
+@pytest.mark.parametrize("writer", ["watcher cursor", "kept runs", "launch record", "registry"])
+def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hangs_nor_redirects_it(
+    tmp_path, writer, planted
+):
+    # Main staged each at `<name>.<pid>`, a name a lane can predict: a FIFO there hung the write, and through
+    # a link it wrote the link's target, then renamed the link into place (#208).
+    root, outside, pid = tmp_path / "root", tmp_path / "outside", os.getpid()
+    cursor, kept = cache.monitors_dir(root) / "lanes.json", cache.monitors_dir(root) / inbox.KEPT
+    registry = registry_path(os.environ)
+    lanes.write_record(root, "lane_a", {"backend": "plain"})
+    target, write, read, expected = {
+        "watcher cursor": (
+            cursor,
+            lambda: watch._save(cursor, {"pid": 1}),
+            lambda: events.stored(cursor, {"pid": int}),
+            {"pid": 1},
+        ),
+        "kept runs": (kept, lambda: inbox.keep(root, "run_a", True), lambda: inbox.kept(root), {"run_a"}),
+        "launch record": (
+            lanes.record_path(root, "lane_a"),
+            lambda: lanes.update_record(root, "lane_a", session="s"),
+            lambda: (lanes.record(root, "lane_a") or {}).get("session"),
+            "s",
+        ),
+        "registry": (
+            registry,
+            lambda: register(root, os.environ),
+            lambda: registered(os.environ),
+            [root],
+        ),
+    }[writer]
+    staging = target.with_name(f"{'' if target == registry else '.'}{target.name}.{pid}")
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    outside.touch()
+    os.mkfifo(staging) if planted == "fifo" else staging.symlink_to(outside)
+    thread = threading.Thread(target=write)
+    thread.start()
+    thread.join(5)
+    if hung := thread.is_alive():  # free it, with a reader of the FIFO it waits for
+        reader = os.open(staging, os.O_RDWR)
+        thread.join()
+        os.close(reader)
+    assert not hung
+    assert read() == expected and not target.is_symlink() and outside.read_bytes() == b""
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

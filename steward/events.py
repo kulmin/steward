@@ -15,6 +15,7 @@ import re
 import secrets
 import socket
 import stat
+import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
@@ -232,6 +233,20 @@ def stored(path: Path, shape: object) -> object:
     except OSError:
         return None
     return found if fits(found, shape) else None
+
+
+def replace(path: Path, text: str) -> None:
+    """Make `text` the whole of the file at `path`, by a staging file beside it and a rename. The staging file
+    is new, at a name no lane can predict (`mkstemp`: O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants
+    beside `path` hangs the write or sends it elsewhere (#208)."""
+    descriptor, staging = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(staging, path)
+    except BaseException:
+        os.unlink(staging)
+        raise
 
 
 # A shape (`fits`): an item of an argv, a str as `Path` is that may also hold a NUL: project.toml can escape

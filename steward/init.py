@@ -125,8 +125,9 @@ def _repository(root: Path) -> None:
     if (root / ".git").exists():  # init accepted it, so it is one steward made
         return
     partial = root / ".git.partial"
-    if partial.exists():  # left by an init that stopped part way
+    if partial.is_dir() and not partial.is_symlink():  # left by an init that stopped part way
         shutil.rmtree(partial)
+    partial.mkdir()  # so a link or FIFO a lane planted at its name refuses the init, never leads git (#208)
     ignore = root / ".gitignore"
     if not ignore.exists():  # a synced root may already have the other machine's
         ignore.write_text(GITIGNORE, encoding="utf-8")

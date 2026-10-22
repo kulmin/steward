@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -3273,10 +3274,10 @@ def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_
 
 @pytest.mark.parametrize("by", ["the removal", "the link check"])
 def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_path, monkeypatch, by):
-    # The walk climbs back up through `..`, holding few descriptors; a process that outlived the lane's stop
-    # may move the directory it is in out of the tree meanwhile: the walk climbs only into the directory it
-    # came down from, so the removal deletes nothing by name from where steward runs, and the link check
-    # names the directory that moved (#176).
+    # The walk holds few descriptors, so it climbs out of some directories through their `..` (here `a`'s); a
+    # process that outlived the lane's stop may move the directory it is in out of the tree meanwhile: the
+    # walk climbs only into the directory it came down from, so the removal deletes nothing by name from where
+    # steward runs, and the link check names the directory that moved (#176).
     tree, outside = Path(os.path.realpath(tmp_path)) / "tree", tmp_path / "outside"
     (tree / "a" / "b").mkdir(parents=True)
     outside.mkdir()
@@ -3300,6 +3301,26 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
             str(tree / "a"),
             " changed as steward read it, so the rest may hide a link, which its removal would follow",
         )
+
+
+def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(tmp_path, monkeypatch):
+    # A network filesystem (NFS, FUSE) may answer ESTALE as steward lists a directory removed on the server:
+    # the link check names that directory's path, as for any it cannot read, never what the call was given.
+    real = Path(os.path.realpath(tmp_path))
+    (real / "gitdir" / "sub").mkdir(parents=True)
+    sub, scandir = os.stat(real / "gitdir" / "sub"), os.scandir
+
+    def stale(path):
+        if isinstance(path, int) and os.path.samestat(os.fstat(path), sub):
+            raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", stale)
+    launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(real / "gitdir")}
+    assert dispatch.followed(launch) == (
+        str(real / "gitdir" / "sub"),
+        " cannot be read, so it may hide a link, which its removal would follow",
+    )
 
 
 @pytest.mark.parametrize("directory", ["there", "gone"])

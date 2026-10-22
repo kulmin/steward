@@ -710,10 +710,12 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
     git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
     directory there steward cannot list but git can search, or one steward cannot read to its end, which may
-    hide one that git, opening it by name, would follow; steward's own limit stopping it (open files, memory)
-    is named as that, never as the lane's. A git directory that is gone, or is no directory, holds none. Only
-    what a lane could change since its start is checked: its real paths then (`resolved`), so an owner's link
-    on their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. Never raises."""
+    hide one that git, opening it by name, would follow, or one the walk could not climb back out of, as it
+    changed while steward read it (`Unclimbed`), which leaves the rest unread; steward's own limit stopping it
+    (open files, memory) is named as that, never as the lane's. A git directory that is gone, or is no
+    directory, holds none. Only what a lane could change since its start is checked: its real paths then
+    (`resolved`), so an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory,
+    is trusted. Never raises."""
     paths = resolved(launch)
     above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
     if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
@@ -732,9 +734,9 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
                 Written(at),
                 f" ({error.strerror}), so it cannot tell whether {by} would follow a link there",
             )
-        if error and error.errno == errno.ESTALE:  # what the walk could not climb back out of (`directories`)
+        if isinstance(error, Unclimbed):
             return (
-                Written(error.filename or at),
+                Written(error.filename),
                 f" changed as steward read it, so the rest may hide a link, which {by} would follow",
             )
         if fd is None:
@@ -746,6 +748,11 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     if hiding := [at for at, error in unlisted if not isinstance(error, gone) and os.access(at, os.X_OK)]:
         return (Written(hiding[0]), f" cannot be listed, so it may hide a link, which {by} would follow")
     return None
+
+
+class Unclimbed(OSError):
+    """The walk's own ESTALE (`directories`), naming the directory it could not climb back out of, so no
+    filesystem's ESTALE, which names what the call was given (a bare name, a descriptor), passes for it."""
 
 
 def directories(top: str) -> Iterator[tuple[str, int | None, list[os.DirEntry[str]], OSError | None]]:
@@ -761,7 +768,7 @@ def directories(top: str) -> Iterator[tuple[str, int | None, list[os.DirEntry[st
     open, needs no lookup in it; above that, a directory is opened again through the `..` of the one it came
     up from, only while it is still the directory it came from, which a lane may move meanwhile; else what is
     left above comes with no descriptor, its entries as they were read, the rest of it unwalked, and why:
-    steward's limit, or that the one it came from changed while it was read (ESTALE, naming it). Never
+    steward's limit, or that the one it came from changed while it was read (`Unclimbed`, naming it). Never
     raises."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -793,7 +800,7 @@ def directories(top: str) -> Iterator[tuple[str, int | None, list[os.DirEntry[st
     def up(fd: int, path: str, frame: list) -> int | None:
         """A descriptor on the directory above `path`'s, open on `fd`, through its `..`, while that is
         `frame`'s; else None, and `frame` and those above it say why."""
-        lost = OSError(errno.ESTALE, "changed while it was read", path)
+        lost = Unclimbed(errno.ESTALE, "changed while it was read", path)
         try:
             above = os.open("..", flags, dir_fd=fd)
         except OSError as failed:

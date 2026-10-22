@@ -329,14 +329,42 @@ def test_a_watcher_started_under_nohup_runs_on_through_a_hangup(project, watchin
 
 
 @pytest.mark.parametrize(
-    "earlier", ['{"last_event": "\\ud800"}', '{"cursor": [1]}'], ids=["surrogate", "cursor"]
+    ("earlier", "mode"),
+    [
+        pytest.param('{"last_event": "\\ud800"}', 0o600, id="surrogate"),
+        pytest.param('{"cursor": [1]}', 0o600, id="cursor"),
+        pytest.param('{"cursor": ["\\ud800", "", ""]}', 0o600, id="cursor-surrogate"),
+        pytest.param(
+            "{}", 0, id="unreadable", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads it")
+        ),
+    ],
 )
-def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching, earlier):
+def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching, earlier, mode):
     # A hand or a lane may write it: the watcher starts as with none, and every tick runs (#202, #203).
     cache.monitors_dir(project).mkdir(parents=True)
     (cache.monitors_dir(project) / "expectations.json").write_text(earlier)
+    (cache.monitors_dir(project) / "expectations.json").chmod(mode)
     watcher = watching("expectations", project)
     assert watcher.line() == "START expectations -"
+    watcher.quiet(0.5)
+    watcher.stop()
+    assert watcher.process.stderr.read() == b""
+
+
+@pytest.mark.parametrize("unreadable", ["undecodable", "directory"])
+def test_a_check_steward_cannot_read_fails_its_expectation_alone(project, watching, unreadable):
+    # A hand or a lane may write it: its expectation is not met, and the tick goes on to the next one.
+    bad = expect(project, "--what", "bad", "--due", "1d", "--check", "true")
+    good = expect(project, "--what", "good", "--due", "1d", "--check", "true", clock=LATER["STEWARD_CLOCK"])
+    check = cache.monitors_dir(project) / "checks" / bad
+    if unreadable == "directory":
+        check.unlink()
+        check.mkdir()
+    else:
+        check.write_bytes(b"\xff")
+    watcher = watching("expectations", project, LATER)
+    assert watcher.line() == "START expectations -"
+    assert watcher.line() == f'MET {good} "good": its check passed'
     watcher.quiet(0.5)
     watcher.stop()
     assert watcher.process.stderr.read() == b""

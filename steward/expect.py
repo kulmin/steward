@@ -210,7 +210,7 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
         return False
     try:
         command = check.read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except (OSError, UnicodeDecodeError):  # gone, unreadable or not UTF-8: a hand's or a lane's, never run
         return False
     with process.group(  # its own group, which a timeout ends whole; once cancelled, it raises Cancelled
         ["sh", "-c", command],

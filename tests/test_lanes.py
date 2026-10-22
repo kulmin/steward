@@ -2818,6 +2818,31 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
 
 
+def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):
+    # Its worktree's git directory, as git names it, holds a surrogate escape, which the launch record keeps
+    # and reads back, so the owner's commands act on the lane. A value UTF-8 cannot take, which goes into the
+    # lane.started event, the record refuses as it is given, so the start that gave it still abandons.
+    lab.configure(backend="plain")
+    shutil.rmtree(lab.source)
+    byte = os.fsdecode(b"\xff")
+    (lab.tmp / byte).mkdir()
+    apart = f"--separate-git-dir={lab.tmp / byte / 'app-git'}"
+    git("clone", "--quiet", apart, f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    lane = lab.started("--kind", "author")
+    assert f"/{byte}/app-git/worktrees/" in lanes.record(lab.root, lane)["gitdir"]
+    lab.wait_kind(lane, "lane.exited")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not Path(worktree_of(lab, lane)).exists()
+    model = lab.start("--kind", "author", "--model", byte)
+    assert model.returncode == 1 and "launch record cannot hold its model '\\udcff'" in model.stderr
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
+    assert lab.start("--kind", "author").returncode == 1
+    for record in lanes.records(lab.root).values():
+        assert record["retired"] and not Path(record["worktree"]).exists()
+
+
 @pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs git-lfs")
 def test_an_lfs_repo_starts_with_pointers_its_lane_fetches_and_no_filtered_file_counts_as_work(lab):
     # The owner's git-lfs still runs in steward's git, which fetches no content: a start checks out a tracked

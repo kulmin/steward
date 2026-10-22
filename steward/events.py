@@ -172,27 +172,36 @@ def parsed(text: str | bytes | None) -> object:
 
 def stored(path: Path, shape: object) -> object:
     """What a file steward writes under `local/` holds, or None when it holds nothing steward can use: the
-    file cannot be read, holds no JSON (`parsed`), or holds a value not of `shape` (`_fits`). A hand or a lane
+    file cannot be read, holds no JSON (`parsed`), or holds a value not of `shape` (`fits`). A hand or a lane
     may write there, so a value reaches SQLite, a log line or argv only once it fits."""
     try:
         found = parsed(path.read_bytes())
     except OSError:
         return None
-    return found if _fits(found, shape) else None
+    return found if fits(found, shape) else None
 
 
-def _fits(value: object, shape: object) -> bool:
+def fits(value: object, shape: object) -> bool:
     """Whether `value` is of `shape`: a type, exactly (a bool is no int), that SQLite can store (`bindable`);
-    a dict of the shapes of the keys an object may hold, each also None; a list of one shape, every item's;
-    or a tuple of the shapes of a list of that length."""
+    `Path`, a str for a path or argv, which `os.fsencode` takes, so also a path that is not UTF-8 as steward
+    keeps one (surrogate escapes); a dict of the shapes of the keys an object may hold, each also None; a list
+    of one shape, every item's; or a tuple of the shapes of a list of that length."""
     if isinstance(shape, dict):
         return isinstance(value, dict) and all(
-            value.get(key) is None or _fits(value[key], each) for key, each in shape.items()
+            value.get(key) is None or fits(value[key], each) for key, each in shape.items()
         )
     if isinstance(shape, list):
-        return isinstance(value, list) and all(_fits(item, shape[0]) for item in value)
+        return isinstance(value, list) and all(fits(item, shape[0]) for item in value)
     if isinstance(shape, tuple):
-        return isinstance(value, list) and len(value) == len(shape) and all(map(_fits, value, shape))
+        return isinstance(value, list) and len(value) == len(shape) and all(map(fits, value, shape))
+    if shape is Path:
+        if type(value) is not str:
+            return False
+        try:
+            os.fsencode(value)
+        except UnicodeEncodeError:  # a surrogate that escapes no byte
+            return False
+        return True
     return type(value) is shape and bindable(value)
 
 

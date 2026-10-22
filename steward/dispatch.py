@@ -13,6 +13,7 @@ import errno
 import itertools
 import os
 import re
+import resource
 import shlex
 import shutil
 import subprocess
@@ -77,6 +78,10 @@ COPIED = (
     r"|trustctime)|extensions\..+)$"
 )
 GIT_WAIT = 60  # seconds a git of steward's may take (`git`)
+# And the heap, in bytes (`git`, RLIMIT_DATA): so a file a lane made endless, a ref linked to /dev/zero or a
+# sparse HEAD of any size, which git reads to its end, costs the host no more (#216). No git of steward's
+# needs near it: a pack, which git maps from its file, never counts.
+GIT_MEMORY = 2 << 30
 CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktree`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
@@ -89,6 +94,12 @@ GIT_DIR_ENTRIES = 10_000
 # levels. No path git opens is that long (PATH_MAX, 4,096 bytes, is the longest any lookup by name takes),
 # and no real tree's or git directory's comes near it.
 DEEPEST = 4096
+# What of the shared repository every git of steward's reads, through a link too, and a sandboxed lane writes
+# (`git_dirs`): its loose refs, its reftable and its objects (`planted`, #216).
+STORE = ("refs", "reftable", "objects")
+# The link check's bound on the entries it reads of each: one per loose ref and loose object, some thousands
+# in a repository nobody packs, at about 1 µs each (DESIGN).
+STORE_ENTRIES = 100_000
 
 
 class Refused(Exception):
@@ -234,7 +245,8 @@ def git(
     `include.path`, its index, a `.gitattributes` or a tree's registration names, #141): each runs in a
     process group of its own and refuses once `wait` seconds pass (`GIT_WAIT`, or `CHECKOUT_WAIT` for the
     checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
-    left (`process.group`)."""
+    left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
+    takes at most `GIT_MEMORY` of heap, or the owner's lower limit, past which it fails at once (#216)."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -259,9 +271,12 @@ def git(
     # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name).
     words = [(arg,) if isinstance(arg, str) else arg for arg in args]
     command = [part for word in words for part in (" ", *word)][1:]
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)  # the owner's own, when lower, stays
+    heap = GIT_MEMORY if soft == resource.RLIM_INFINITY else min(soft, GIT_MEMORY)
     try:  # its group too: the ssh or credential helper it started, which would outlive it
         with process.group(
             ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_DATA, (heap, hard)),
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -348,12 +363,16 @@ def planted(
     `.git` file and its `commondir`, lead to, or all of them, as once the repository moved; or a link, looked
     for from / down, on the way to or at what of it steward's links lead to, its `config`, the directories
     of `objects` a fetch writes (`OBJECTS`), or each of `refs` (each as its parts, which the git writes) or
-    its reflog (`logs/<ref>`), which git appends to through one; and, for a git that reads every tree's
-    registration (`registrations`: a fetch, `worktree add` and `worktree remove` read each one's HEAD, gitdir,
-    rebase and bisect state), a link in one, each within the walk's bounds (`walked`). Each path read from a
-    link or `.git` is `Written`. Before steward's links are made, only the first. Never raises, on any input
-    and any Python: whatever its body raises, from any helper, is its one line, the exception's class and
-    message `Written`, while KeyboardInterrupt and SystemExit, no `Exception`, still stop steward."""
+    its reflog (`logs/<ref>`), which git appends to through one; a link anywhere in what every git of its
+    reads (`STORE`), a loose ref or object, a pack, a table, a directory of them, or an `alternates` file,
+    which names other object stores (#216); and, for a git that reads every tree's registration
+    (`registrations`: a fetch, `worktree list`, `worktree add` and `worktree remove` read each one's HEAD,
+    gitdir, rebase and bisect state), a link in one, or a `commondir` there that names any other common
+    directory than git writes (`../..`), whose refs that tree's HEAD would resolve in, each walk within its
+    bounds (`walked`). Each path read from a link or `.git` is `Written`. Before steward's links are made,
+    only the first. Never raises, on any input and any Python: whatever its body raises, from any helper, is
+    its one line, the exception's class and message `Written`, while KeyboardInterrupt and SystemExit, no
+    `Exception`, still stop steward."""
     try:
         own = source.parent.parent / "local" / "git" / source.name
         for path in (own.parent, own, own / "config", own / "info", source / ".git"):
@@ -392,6 +411,11 @@ def planted(
         on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
         if link := next((up for up in on if os.path.islink(up)), None):
             return (Written(str(link)), f" is a link, which {by} would follow")
+        for name in STORE:
+            if cause := walked(Written(str(common / name)), by, STORE_ENTRIES):
+                return cause
+        if os.path.lexists(alternates := common / "objects" / "info" / "alternates"):
+            return (Written(str(alternates)), f" names other object stores, which {by} would read")
         if not registrations:
             return None
         try:
@@ -409,6 +433,18 @@ def planted(
                 return (Written(registration), f" is a link, which {by} would follow")
             if cause := walked(Written(registration), by):  # its name, any tree's, as not steward's
                 return cause
+            commondir = Written(os.path.join(registration, "commondir"))
+            try:  # the ref store git resolves that tree's HEAD in, which git writes as ../..
+                named = events.contents(Path(commondir))
+            except FileNotFoundError:  # git then takes the registration itself, just walked, for it
+                continue
+            except OSError:
+                named = None
+            if named != b"../..\n":
+                return (
+                    commondir,
+                    f" names another common directory than the repository's, which {by} would read",
+                )
         return None
     except Exception as error:  # from any helper, on any input and any Python: one line, never a traceback
         why = Written(f"{type(error).__name__}: {error}")
@@ -587,7 +623,10 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     # more lines, never fewer, so at worst a name made of its tail is refused as held.
     # The first tree is the source, which git names by the common directory it runs with.
     path = None
-    for line in source_git(source, "worktree", "list", "--porcelain", errors="surrogateescape").split("\n"):
+    listed = source_git(
+        source, "worktree", "list", "--porcelain", errors="surrogateescape", registrations=True
+    )
+    for line in listed.split("\n"):
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ") if path is not None else str(source)
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
@@ -872,12 +911,13 @@ def followed(launch: dict, by: str = "its removal", registrations: bool = False)
         return (f"steward cannot tell whether {by} would follow a link: ", why)
 
 
-def walked(gitdir: str, by: str) -> tuple[str, ...] | None:
-    """Why the git `by` names would follow a link inside the git directory `gitdir`, a lane's tree's
-    registration, which a sandboxed lane writes (`git_dirs`), as a refusal's parts, or None (`followed`). A
-    git directory that is gone, or is no directory, holds none. Never raises."""
+def walked(gitdir: str, by: str, most: int = GIT_DIR_ENTRIES) -> tuple[str, ...] | None:
+    """Why the git `by` names would follow a link inside the git directory `gitdir`, which a sandboxed lane
+    writes (`git_dirs`): a lane's tree's registration (`followed`), or the shared one's refs, reftable or
+    objects (`planted`), read to at most `most` entries; as a refusal's parts, or None. A git directory that
+    is gone, or is no directory, holds none. Never raises."""
     hiding, gone = None, (FileNotFoundError, NotADirectoryError)
-    for at, _, entries, error, lookup in directories(gitdir, GIT_DIR_ENTRIES, DEEPEST):
+    for at, _, entries, error, lookup in directories(gitdir, most, DEEPEST):
         if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
             what = f" holds {error}, past which steward reads no further"
             return (gitdir, what, f", so it cannot tell whether {by} would follow a link there")

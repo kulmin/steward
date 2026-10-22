@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import select
 import shutil
 import signal
@@ -2471,6 +2472,113 @@ def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_i
         else f"{at} is a link, which {by} would follow"
     )
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+
+
+@pytest.fixture
+def heap():
+    """At most 1 GiB of heap for the row and every git it runs, as on main, which bounds none, so a row that
+    fails never takes the host's memory."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+
+
+@pytest.mark.parametrize("by", ["fetch", "worktree list", "rev-parse"])
+def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, heap, by):
+    # A lane that writes the shared refs and its own registration (`git_dirs`) links a loose ref to /dev/zero
+    # and names it as its tree's HEAD: the start's fetch and `worktree list`, which resolve every tree's HEAD,
+    # and a rev-parse of that ref by name would read it to its end, taking the host's memory (#216). Each
+    # refuses in one line, naming the link, before that git runs.
+    dispatch.own_common(lab.source)
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
+    common = Path(os.path.realpath(lab.source / ".git"))
+    at = common / "refs" / "heads" / "zz"
+    at.symlink_to("/dev/zero")
+    (common / "worktrees" / "another" / "HEAD").write_text("ref: refs/heads/zz\n")
+    url, main = "https://github.com/kulmin/app.git", ("refs/heads/main",)
+    run = {
+        "fetch": lambda: dispatch._fetch(lab.source, url, main, ("refs/remotes/origin/main",)),
+        "worktree list": lambda: dispatch._local(lab.source, "x", "main"),
+        "rev-parse": lambda: dispatch.source_git(lab.source, "rev-parse", "--verify", "refs/heads/zz"),
+    }
+    with pytest.raises(dispatch.Refused) as refused:
+        run[by]()
+    assert str(refused.value) == f"{at} is a link, which steward's git would follow"
+
+
+def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_bound(lab, heap, monkeypatch):
+    # A lane may make its registration's HEAD, no link, a sparse file of any size, which `worktree list`, as
+    # every git that resolves each tree's HEAD, reads to its end (#216): that git fails at its heap bound, in
+    # one line, never taking the host's memory.
+    monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
+    dispatch.own_common(lab.source)
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
+    os.truncate(Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD", 256 << 20)
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch._local(lab.source, "x", "main")
+    assert "Out of memory" in str(refused.value) and "\n" not in str(refused.value), refused.value
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        "refs/heads/planted",
+        "refs/heads/x",
+        "a loose object",
+        "a pack's index",
+        "reftable/tables.list",
+        "objects/info/alternates",
+        "a registration's commondir",
+        "refs past the bound",
+    ],
+)
+def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_reads(lab, monkeypatch, place):
+    # Every git of steward's reads the shared refs, reftable and objects, which a sandboxed lane writes
+    # (`git_dirs`), and a git that resolves every tree's HEAD, as `worktree list`, reads each registration's
+    # `commondir`: through a link a lane made there, to a directory or a file, an `alternates` file naming
+    # other object stores, or a `commondir` naming another common directory, it would read out of the
+    # repository (#216). It refuses in one line before it runs, and so past the walk's bound.
+    dispatch.own_common(lab.source)
+    common, outside = Path(os.path.realpath(lab.source / ".git")), lab.tmp / "outside"
+    outside.mkdir()
+    (outside / "file").write_text("ref: refs/heads/main\n")
+    told = "{at} is a link, which steward's git would follow"
+    if place == "refs/heads/planted":
+        at = common / place
+        at.symlink_to(outside)
+    elif place in ("refs/heads/x", "reftable/tables.list"):
+        at = common / place
+        at.parent.mkdir(exist_ok=True)
+        at.symlink_to(outside / "file")
+    elif place in ("a loose object", "a pack's index"):
+        at = (
+            common
+            / "objects"
+            / ("ab/" + "c" * 38 if place == "a loose object" else f"pack/pack-{'c' * 40}.idx")
+        )
+        at.parent.mkdir(exist_ok=True)
+        at.symlink_to(outside / "file")
+    elif place == "objects/info/alternates":
+        at = common / place
+        at.parent.mkdir(exist_ok=True)
+        at.write_text(f"{outside}\n")
+        told = "{at} names other object stores, which steward's git would read"
+    elif place == "a registration's commondir":
+        git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
+        at = common / "worktrees" / "another" / "commondir"
+        at.write_text(f"{outside}\n")
+        told = "{at} names another common directory than the repository's, which steward's git would read"
+    else:
+        monkeypatch.setattr(dispatch, "STORE_ENTRIES", 3)
+        at = common / "refs"
+        told = (
+            "{at} holds more than 3 entries, past which steward reads no further, so it cannot tell whether "
+            "steward's git would follow a link there"
+        )
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch._local(lab.source, "x", "main")
+    assert str(refused.value) == told.format(at=at)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")

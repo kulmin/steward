@@ -3142,6 +3142,28 @@ def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(e
     assert worktree not in git("worktree", "list", "--porcelain", cwd=lab.source)
 
 
+@pytest.mark.parametrize("what", ["a chain past the recursion limit", "a recorded path too long to look up"])
+def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
+    # On Python 3.11 `shutil.rmtree` recurses per level and `Path.exists` raises on a name too long, so a chain
+    # of directories a lane made in its tree and its git directory, or the path it wrote where git records its
+    # tree, made every retire die (#196): steward's removal, which git's refusal leaves it, deletes both.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    Path(worktree, ".git").write_text("gitdir: /nowhere\n")
+    if what == "a chain past the recursion limit":
+        for deepest in (worktree, gitdir):
+            for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
+                deepest /= "a"
+                deepest.mkdir()
+    else:
+        (gitdir / "gitdir").write_text("a" * 300 + "\n")
+
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
+
+
 @pytest.mark.parametrize("directory", ["there", "gone"])
 def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, directory):
     # Git refuses to remove a locked tree, as Orca does, and so does steward: the retire keeps all of it, the

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
+from helpers import FIXTURES, ORCA_FAKES, WITHHELD, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, UNCARRIED, git, orca_lab
 
 from steward import (
@@ -309,16 +309,16 @@ def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
 
 
 KEY = "AIza" + "b" * 35
-WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (Google API key): "
+KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
 
 
 @pytest.mark.parametrize(
     "out, err, said",
     [
-        (f"orca-ide: lost the app with {KEY}", "", WITHHELD + "worker-start exited 1: withheld"),
-        (json.dumps({"ok": False, "error": {"message": KEY}}), "", WITHHELD + "worker-start: withheld"),
+        (f"orca-ide: lost the app with {KEY}", "", KEY_WITHHELD + "worker-start exited 1: withheld"),
+        (json.dumps({"ok": False, "error": {"message": KEY}}), "", KEY_WITHHELD + "worker-start: withheld"),
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
-        ("", "e" * 94 + f" {KEY} " + "e" * 465, WITHHELD + "worker-start exited 1: withheld"),
+        ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1: withheld"),
         ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
     ],
     ids=["text", "json", "straddled", "blank stderr"],
@@ -1463,8 +1463,7 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
 ):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS" if start == "failed" else "FAKE_ORCA_START_MALFORMED", "1")
-    key = "AIza" + "b" * 35
-    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", key if "key" in start else "retained")
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", KEY if "key" in start else "retained")
     started = lab.start("--kind", "investigate").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     if "key" in start:  # Orca's text withheld, steward's reason and remedy kept

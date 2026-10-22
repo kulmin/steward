@@ -209,6 +209,9 @@ belongs to a host, not a project. Everything that changes over time is an event 
   at. `dispatch.backend = auto` selects Orca by the same predicate, and its reason carries that why.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
+- **git's heap** (`git.heap`): which bound holds the memory of steward's gits on this host (§6, #216): the heap
+  bound, OK, or, where the host refuses it, as macOS does, a WARN that only the size bound on what of a lane's
+  git reads whole holds, and that an object a lane wrote that inflates past memory is unbounded (#229).
 - **Role:** a lane when `$STEWARD_LANE` is set, or `ORCA_WORKTREE_ID`'s path is a lane worktree
   (`<root>/local/worktrees/<lane>`), wherever the cwd is, or when the cwd is at or below the worktree that
   this host's launch record of a lane not yet retired names; the coordinator when the cwd is at or below the
@@ -498,15 +501,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   /dev/zero that a tree's HEAD names, which git would read to its end (#216), or a symbolic ref git itself
   made a link (`core.preferSymlinkRefs`, which git deprecates), as a lane may plant one, and an
   `objects/info/alternates` file, which would lead it into other object stores, with the remedy in words:
-  check that no lane of the repo is live and that `objects` and `objects/info` are no links; if the owner
-  borrows objects there, copy every borrowed object in, as a full repack does, before deleting the file, or
-  the repository is left without them; if the owner made no such file, a lane did, and deleting it is enough;
+  check that no lane of the repo is live and that `objects` and `objects/info` are no links, then, whoever
+  made it, copy every object it borrows in, as a full repack does, before deleting the file, or the
+  repository is left without them: once any git, a lane's too, wrote there while the file named the other
+  stores, it needs objects only they hold;
   and, before a fetch, `worktree list`, `worktree add` and the removal's `worktree remove` or Orca's
   `worktree rm`, which read every tree's registration (its HEAD, gitdir, rebase and bisect state), a link in
   any registration, or a `commondir` there that leads, as git reads it (trailing line ends dropped, relative
   to the registration or absolute, as a libgit2 tool writes it), elsewhere than to the common directory or
   through a link, in whose refs that tree's HEAD would resolve, each walked within the bounds below
-  (`dispatch.planted`). What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
+  (`dispatch.planted`). In either walk, a file past 64 MiB (`WHOLE`) that git reads whole, such as a loose ref
+  or a tree's HEAD made sparse, is refused too, with the remedy in words: once no lane is live, move it out of
+  the repository, which keeps what it holds, as git writes none that large there; every file but those git
+  maps from their files (a reftable's tables, the objects, packs and indexes, a tree's index) counts.
+  What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
   steward. A registration's `gitdir` git only looks up, never opens or lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
@@ -526,7 +534,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the same and any may be a link git follows, and a repository steward alone uses reaches it, since steward
   turns git's maintenance off; its refusal says so, with the remedy in words: once no lane of the repo is
   live, check that nothing below `refs`, `reftable` and `objects` is a link, then pack the loose objects and
-  refs. Each directory costs the check the same however
+  refs, which brings all git made there back under the bound. The depth bound's refusal, of any walk, says
+  that git makes and opens no path that long, so once no lane is live, deleting what lies that deep loses
+  nothing git reads. Each directory costs the check the same however
   deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a
   lane that fills its git directory costs a check 130 ms in the worst run measured (41 to 127 ms at a load
   average of 8.5 on 16 cores, for 8,000 directories nobody can open at the bottom of a 1,900-level chain, and
@@ -664,7 +674,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`CHECKOUT_WAIT`), apart from the `worktree add --no-checkout` that reads every registration. Nor does
   one read a file a lane made endless to its end, a sparse HEAD of any size as much as a device: each, with
   what it runs, takes at most 2 GiB of heap (`GIT_MEMORY`, RLIMIT_DATA, which no pack git maps from its file
-  counts), or the owner's lower limit, and fails at once past it, in one line (#216). The two
+  counts), or the owner's lower limit, and fails at once past it, in one line (#216). A host may refuse that
+  bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's shared region
+  alone passes. There git runs without it, and the link check's size bound on what of a lane's git reads
+  whole (`WHOLE`, above) holds its heap, but for an object a lane wrote that inflates past memory, which no
+  file's size shows (#229); `doctor` says which holds (`git.heap`, §2). A git that cannot be set up, for
+  whatever reason, refuses in one line. The two
   gits that resolve a project from a checkout outside every project refuse once 60 s pass too, each in a
   session of its own (#141, #135). A bound that fires leaves nothing half-done on
   record: a removal git did not finish, steward finishes, as one git refused, so a retire still retires or
@@ -846,6 +861,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
     from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as
     its refusal says.
+  - On a host that refuses git's heap bound (macOS), a loose object or pack entry a lane wrote whose content
+    inflates past memory, such as a commit a ref of its names, is inflated whole by the git that reaches it
+    (#229): no file's size bounds it, and `doctor` warns (`git.heap`).
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes

@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import re
+import resource
 import shutil
 import subprocess
 from pathlib import Path
@@ -48,6 +49,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("python", "OK", platform.python_version())
     git = _git_version()
     check("git", *_git(git))
+    if git:
+        check("git.heap", *_heap())
 
     project = config = root = None
     launches: dict[str, dict] = {}  # read once: the role, its worktree, the Runs and the worktree checks
@@ -305,6 +308,26 @@ def _git(version: str | None) -> tuple[str, ...]:
     if found and tuple(map(int, found.groups())) >= MIN_GIT:
         return "OK", Written(version)
     return "FAIL", Written(version), f"; steward needs git {'.'.join(map(str, MIN_GIT))} or newer"
+
+
+def _heap() -> tuple[str, ...]:
+    """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.git` sets
+    it, or, where the host refuses it, the link check's size bound alone (`dispatch.WHOLE`, #216)."""
+    limit, hard = dispatch.heap()
+    try:
+        subprocess.run(
+            ["git", "--version"],
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_DATA, (limit, hard)),
+            capture_output=True,
+        )
+    except subprocess.SubprocessError:  # as XNU refuses it
+        return (
+            "WARN",
+            "this host refuses steward's gits a heap bound, so they run without one: steward refuses a file "
+            f"of a lane's that git reads whole past {dispatch.WHOLE >> 20} MiB, but an object a lane wrote "
+            "that inflates past memory is read whole (#229)",
+        )
+    return "OK", f"at most {limit >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
 
 
 def _git_version() -> str | None:

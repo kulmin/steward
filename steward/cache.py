@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import stat
 import sys
 import time
 import urllib.parse
@@ -80,7 +81,14 @@ def monitors_dir(root: Path) -> Path:
 
 
 def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
-    """The one way into the cache, rows by name: it waits up to WAIT seconds for a lock another holds."""
+    """The one way into the cache, rows by name: it waits up to WAIT seconds for a lock another holds. Refused
+    (OSError) when anything but a regular file is at a name SQLite opens beside the database (its rollback
+    journal, its WAL and the WAL's index), as a lane may plant there (#208): SQLite opens a journal it finds
+    without O_NONBLOCK, so a FIFO hangs it, and may follow a link."""
+    for companion in (f"{path(root)}-journal", f"{path(root)}-wal", f"{path(root)}-shm"):
+        with contextlib.suppress(FileNotFoundError):
+            if not stat.S_ISREG(os.lstat(companion).st_mode):
+                raise events.planted(companion)
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)
@@ -98,6 +106,8 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     from steward.log import shown  # which imports this module
 
     path(root).parent.mkdir(parents=True, exist_ok=True)
+    # SQLite follows a link at the database's name, so one a lane planted there refuses here (#208).
+    os.close(events.own_file(path(root), os.O_RDWR | os.O_CREAT))
     connection, warnings, started = connect(root), [], time.monotonic()
     try:
         # The switch to WAL mode reads the header and then writes it, and SQLite does not wait for a lock met

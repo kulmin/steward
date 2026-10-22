@@ -1148,7 +1148,7 @@ def write_mcp_config(worktree: Path) -> Path:
     """The lane's generated per-role MCP config, empty for every role in phase 1 (§7 fills it in 1b). It lives
     next to the worktree, never in it, so it can neither change a tracked file nor be committed."""
     config = worktree.with_name(f"{worktree.name}.mcp.json")
-    config.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+    events.replace(config, '{"mcpServers": {}}\n')  # never into a FIFO or link a lane planted there (#208)
     return config
 
 

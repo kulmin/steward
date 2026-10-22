@@ -5,9 +5,10 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 
 import pytest
-from helpers import ORCA_FAKES, steward, write_script
+from helpers import ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, init, plain, project, syncthing
@@ -70,6 +71,55 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
         "rules",
         "state",
     ]
+
+
+def test_a_link_a_lane_planted_at_inits_staging_name_refuses_the_init_in_one_line(tmp_path):
+    # Through a link to no file there, main's git made the root's repository at the link's target and
+    # renamed the link to .git (#208).
+    root, outside = tmp_path / "project", tmp_path / "outside"
+    root.mkdir()
+    (root / ".git.partial").symlink_to(outside)
+    result = steward("init", str(root), timeout=30)
+    assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
+    assert "remove it, then init again" in result.stderr
+    assert not os.path.lexists(root / ".git") and not outside.exists()
+
+
+@pytest.mark.parametrize(
+    "planted", [".gitignore", ".gitattributes", "rules/.gitignore", "rules/shared/.git/HEAD"]
+)
+def test_a_fifo_a_lane_planted_where_inits_git_add_reads_refuses_the_init_in_one_line(tmp_path, planted):
+    # git add reads the ignore and attributes files of each directory it adds, and a repository's inside one:
+    # on main it waited on a FIFO there until its bound passed (#208).
+    root = tmp_path / "project"
+    (root / planted).parent.mkdir(parents=True)
+    os.mkfifo(root / planted)
+    began = time.monotonic()
+    with fed_after(root / planted, 10):
+        result = steward("init", str(root), timeout=120)
+    assert time.monotonic() - began < 10
+    assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
+    assert "then init again" in result.stderr  # after the remedy it names
+    assert not os.path.lexists(root / ".git")
+
+
+def test_a_clone_of_shared_rules_in_rules_refuses_the_init_with_a_remedy_that_inits_it(tmp_path):
+    # git add reads a repository under rules/, so a FIFO a lane planted in one hung it (#208): init refuses
+    # one, where main added it, and the remedy it names, the clone moved out and linked to, inits.
+    root, moved = tmp_path / "project", tmp_path / "shared"
+    shared = root / "rules" / "shared"
+    shared.mkdir(parents=True)
+    (shared / "review.md").write_text("Review it.\n")
+    git("init", "--quiet", cwd=shared)
+    git("add", "review.md", cwd=shared)
+    git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "--quiet", "-m", "rules", cwd=shared)
+    refused = steward("init", str(root), timeout=30)
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert f"move it out of the root and make {shared} a link to it" in refused.stderr
+    shared.rename(moved)
+    shared.symlink_to(moved)
+    assert steward("init", str(root), timeout=30).returncode == 0
+    assert git("ls-files", "--stage", "rules", cwd=root).startswith("120000 ")  # the link, as a link
 
 
 def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(

@@ -15,6 +15,7 @@ import re
 import secrets
 import socket
 import stat
+import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
@@ -136,9 +137,9 @@ def append(
         descriptors = {}
         try:
             for file in {*files, *([own] if end is not None else [])}:
-                # Refused for a link or anything else `_days` skips (`_regular`), so no line lands where none
+                # Refused for a link or anything else `_days` skips (`regular`), so no line lands where none
                 # is read
-                descriptors[file] = _regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
+                descriptors[file] = regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
@@ -196,22 +197,42 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
-def _regular(path: Path, flags: int) -> int:
+def regular(path: Path, flags: int, mode: int = 0o644) -> int:
     """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
     directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
     a regular file, so the open never blocks (a FIFO no writer or reader holds), no read runs without end
     (`/dev/zero`) and no write lands where no reader looks. The check is on the descriptor, opened
     non-blocking, so what is read or written is what was checked."""
-    descriptor = os.open(path, flags | os.O_NONBLOCK, 0o644)
+    descriptor = os.open(path, flags | os.O_NONBLOCK, mode)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
         raise OSError(errno.EINVAL, "not a regular file", str(path))
     return descriptor
 
 
+def own_file(path: Path, flags: int, mode: int = 0o644) -> int:
+    """A descriptor of `path`, a file steward makes and opens again where a lane can reach it (a lock, a
+    lane's log, the cache), opened with `flags`, never through a link and never blocking (`regular`): a link,
+    a FIFO or any other file a lane planted at its name refuses (`planted`)."""
+    try:
+        return regular(path, flags | os.O_NOFOLLOW, mode)
+    except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
+        if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise planted(path) from None
+        raise
+
+
+def planted(path: Path | str) -> OSError:
+    """The refusal of a link, a FIFO or any other file at `path` where steward makes its own, as a lane may
+    plant one (#208), with its remedy: once it is removed, steward makes its own again."""
+    return OSError(
+        f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it anew"
+    )
+
+
 def _opened(path: Path, *, follow: bool = False) -> BinaryIO:
-    """The file at `path` open for reading (`_regular`), refused too for a link unless it may `follow` one."""
-    return os.fdopen(_regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
+    """The file at `path` open for reading (`regular`), refused too for a link unless it may `follow` one."""
+    return os.fdopen(regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
 
 
 def contents(path: Path, *, follow: bool = False) -> bytes:
@@ -232,6 +253,20 @@ def stored(path: Path, shape: object) -> object:
     except OSError:
         return None
     return found if fits(found, shape) else None
+
+
+def replace(path: Path, text: str) -> None:
+    """Make `text` the whole of the file at `path`, by a staging file beside it and a rename. The staging file
+    is new, at a name no lane can predict (`mkstemp`: O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants
+    beside `path` hangs the write or sends it elsewhere (#208)."""
+    descriptor, staging = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(staging, path)
+    except BaseException:
+        os.unlink(staging)
+        raise
 
 
 # A shape (`fits`): an item of an argv, a str as `Path` is that may also hold a NUL: project.toml can escape
@@ -398,7 +433,7 @@ def complete_lines(path: Path, offset: int) -> Iterator[tuple[bytes | None, int]
     it there (`append`), so a reader resumes on a line boundary. Read to the end: the cache projects in clock
     order, so a bounded read would leave lines another host's later ones pass."""
     # Unbuffered, so the file's position is the descriptor's, which the skip below moves.
-    with os.fdopen(_regular(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
+    with os.fdopen(regular(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
         file.seek(offset)
         parts, length, end = [], 0, offset  # the line being read: its blocks, its length and where it starts
         while block := file.read(CHUNK):

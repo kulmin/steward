@@ -2144,7 +2144,7 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     # tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
     launch = lanes.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
@@ -2199,7 +2199,7 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         linked.symlink_to(owners / linked.name)
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row copies (#190)
     tree = Path(os.path.realpath(lanes.owned(lab.root, lane)["worktree"]))
     if "legacy" in layout:
         lanes.update_record(lab.root, lane, resolved=None)
@@ -2252,7 +2252,7 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
         linked.symlink_to(owners / linked.name)
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     paused = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(paused, "lane.done")
+    lab.wait_kind(paused, "lane.exited")  # its supervisor's last write under local/, which a row moves
     resume = ("--kind", "author", "--pr", "7", "--resume", paused)
     if "owner" in place:
         lab.started(*resume)

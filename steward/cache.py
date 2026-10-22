@@ -98,6 +98,8 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     from steward.log import shown  # which imports this module
 
     path(root).parent.mkdir(parents=True, exist_ok=True)
+    # SQLite follows a link at the database's name, so one a lane planted there refuses here (#208).
+    os.close(events.regular(path(root), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW))
     connection, warnings, started = connect(root), [], time.monotonic()
     try:
         # The switch to WAL mode reads the header and then writes it, and SQLite does not wait for a lock met

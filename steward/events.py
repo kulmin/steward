@@ -121,7 +121,7 @@ def append(
 
     directory = log_dir(root) / host
     directory.mkdir(parents=True, exist_ok=True)
-    lock = os.open(directory, os.O_RDONLY)
+    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # never a lane's link (#208)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
@@ -137,9 +137,9 @@ def append(
         descriptors = {}
         try:
             for file in {*files, *([own] if end is not None else [])}:
-                # Refused for a link or anything else `_days` skips (`_regular`), so no line lands where none
+                # Refused for a link or anything else `_days` skips (`regular`), so no line lands where none
                 # is read
-                descriptors[file] = _regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
+                descriptors[file] = regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
@@ -197,7 +197,7 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
-def _regular(path: Path, flags: int) -> int:
+def regular(path: Path, flags: int) -> int:
     """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
     directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
     a regular file, so the open never blocks (a FIFO no writer or reader holds), no read runs without end
@@ -211,8 +211,8 @@ def _regular(path: Path, flags: int) -> int:
 
 
 def _opened(path: Path, *, follow: bool = False) -> BinaryIO:
-    """The file at `path` open for reading (`_regular`), refused too for a link unless it may `follow` one."""
-    return os.fdopen(_regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
+    """The file at `path` open for reading (`regular`), refused too for a link unless it may `follow` one."""
+    return os.fdopen(regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
 
 
 def contents(path: Path, *, follow: bool = False) -> bytes:
@@ -413,7 +413,7 @@ def complete_lines(path: Path, offset: int) -> Iterator[tuple[bytes | None, int]
     it there (`append`), so a reader resumes on a line boundary. Read to the end: the cache projects in clock
     order, so a bounded read would leave lines another host's later ones pass."""
     # Unbuffered, so the file's position is the descriptor's, which the skip below moves.
-    with os.fdopen(_regular(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
+    with os.fdopen(regular(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
         file.seek(offset)
         parts, length, end = [], 0, offset  # the line being read: its blocks, its length and where it starts
         while block := file.read(CHUNK):

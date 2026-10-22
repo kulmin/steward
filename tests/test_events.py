@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers import steward
 
-from steward import cache, events, inbox, lanes, watch
+from steward import cache, dispatch, events, inbox, init, lanes, orca, plain, watch
 from steward.project import register, registered, registry_path
 
 
@@ -129,6 +129,95 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
         os.close(reader)
     assert not hung
     assert read() == expected and not target.is_symlink() and outside.read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    ("writer", "planted"),
+    [
+        ("lane log, spawn", "fifo"),
+        ("lane log, spawn", "link"),
+        ("lane log, supervise", "fifo"),
+        ("lane log, supervise", "link"),
+        ("mcp config", "fifo"),
+        ("mcp config", "link"),
+        (".gitignore", "link"),
+        ("launch record lock", "link"),
+        ("kept runs lock", "link"),
+        ("orca lock", "link"),
+        ("cache", "link"),
+        ("log directory", "link"),
+    ],
+)
+def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_nor_redirects_it(
+    tmp_path, writer, planted
+):
+    # Main opened each at its own name, following a link and blocking on a FIFO: a FIFO hung the open, and
+    # through a link it created or wrote the link's target (#208). Each is refused, or replaced, or kept.
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
+    lanes.write_record(root, "lane_a", {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
+    (root / "project.toml").write_text("")
+    host = events.host_id(os.environ)
+
+    def popen(*args, **kwargs):  # main's spawn reached it: start nothing
+        raise OSError("not started")
+
+    def alone():
+        with orca._alone(root):
+            pass
+
+    target, write = {
+        "lane log, spawn": (
+            worktree.with_name("lane_a.log"),
+            lambda: plain.spawn(root, "lane_a", environ, relaunch=True),
+        ),
+        "lane log, supervise": (
+            worktree.with_name("lane_b.log"),  # a lane with no record, so main's supervisor runs nothing
+            lambda: plain.supervise(root, "lane_b", environ, relaunch=False),
+        ),
+        "mcp config": (worktree.with_name("lane_a.mcp.json"), lambda: dispatch.write_mcp_config(worktree)),
+        ".gitignore": (root / ".gitignore", lambda: init._repository(root)),
+        "launch record lock": (
+            lanes.record_path(root, "lane_a").with_name("lane_a.launch.lock"),
+            lambda: lanes.update_record(root, "lane_a", session="s"),
+        ),
+        "kept runs lock": (
+            cache.monitors_dir(root) / f"{inbox.KEPT}.lock",
+            lambda: inbox.keep(root, "run_a", True),
+        ),
+        "orca lock": (root / "local" / "orca.lock", alone),
+        "cache": (cache.path(root), lambda: cache.refresh(root).close()),
+        "log directory": (
+            events.log_dir(root) / host,
+            lambda: events.append(root, "test.tick", actor="root", data={}, environ=os.environ),
+        ),
+    }[writer]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    outside.mkdir()
+    # A link to a directory where one is opened, else to a file that is not there yet: either way, nothing
+    # steward writes may appear in `outside`.
+    linked = outside if writer == "log directory" else outside / "x"
+    os.mkfifo(target) if planted == "fifo" else target.symlink_to(linked)
+    raised = []
+
+    def run():
+        try:
+            write()
+        except BaseException as error:
+            raised.append(error)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(plain.subprocess, "Popen", popen)
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(5)
+        if hung := thread.is_alive():  # free it, with a reader of the FIFO it waits for
+            reader = os.open(target, os.O_RDWR)
+            thread.join()
+            os.close(reader)
+    assert not hung
+    assert all(isinstance(error, (OSError, dispatch.Refused)) for error in raised), raised
+    assert list(outside.iterdir()) == []
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

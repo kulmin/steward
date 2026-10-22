@@ -128,9 +128,11 @@ def _repository(root: Path) -> None:
     if partial.is_dir() and not partial.is_symlink():  # left by an init that stopped part way
         shutil.rmtree(partial)
     partial.mkdir()  # so a link or FIFO a lane planted at its name refuses the init, never leads git (#208)
-    ignore = root / ".gitignore"
-    if not ignore.exists():  # a synced root may already have the other machine's
-        ignore.write_text(GITIGNORE, encoding="utf-8")
+    try:  # created new, so never through a link a lane planted (#208); a synced root may have one already
+        with (root / ".gitignore").open("x", encoding="utf-8") as file:
+            file.write(GITIGNORE)
+    except FileExistsError:
+        pass
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity

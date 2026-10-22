@@ -19,6 +19,7 @@ from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, skill, steward,
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
+from steward.events import fits
 from steward.project import ProjectError, remote_slug
 
 
@@ -2490,34 +2491,119 @@ def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
     assert cause == (f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)",)
 
 
+def chained(directory: Path, end: Path) -> Path:
+    """The first of a chain of links in `directory`, each to the next, past the recursion limit, the last to
+    `end`, which Python 3.11's `realpath` recurses through, one level per link."""
+    links = [directory / f"link{each}" for each in range(sys.getrecursionlimit() + 100)]
+    for link, to in zip(links, [*links[1:], end], strict=True):
+        link.symlink_to(to)
+    return links[0]
+
+
+UNREAD = "{dot} cannot be read as git reads it "
+UNCHECKED = "steward cannot tell whether steward" + chr(39) + "s git would follow a link in {source}: "
+
+
 @pytest.mark.parametrize(
-    "where, value, why",
+    "where, value, told",
     [
-        (".git", b"gitdir: <it>" + bytes(1) + b"more\n", "the git directory it names holds a NUL byte"),
-        (".git", b"gitdir: \n", "the git directory it names is empty"),
-        (".git", b"nothing\n", "it names no git directory"),
-        ("commondir", b"." + bytes(1) + b"more\n", "the commondir there holds a NUL byte"),
-        ("commondir", b"a/" * 2049, "the commondir there is over 4,096 bytes"),
+        (".git", b"gitdir: <it>" + bytes(1) + b"more\n", UNCHECKED + "ValueError: "),
+        (".git", b"gitdir: \n", UNREAD + "(the git directory it names is empty)"),
+        (".git", b"nothing\n", UNREAD + "(it names no git directory)"),
+        ("commondir", b"." + bytes(1) + b"more\n", UNCHECKED + "ValueError: "),
+        ("commondir", b"a/" * 2049, UNREAD + "(the commondir there is over 4,096 bytes)"),
+        ("commondir", b"<chain>\n", ""),
     ],
-    ids=["gitdir with a NUL", "gitdir empty", "no gitdir", "commondir with a NUL", "commondir over-long"],
+    ids=[
+        *("gitdir with a NUL", "gitdir empty", "no gitdir", "commondir with a NUL", "commondir over-long"),
+        "commondir through a chain of links",
+    ],
 )
-def test_a_git_file_steward_cannot_use_is_refused_in_one_line(lab, where, value, why):
+def test_a_git_file_steward_cannot_use_is_refused_in_one_line(lab, where, value, told):
     # src/app/.git as a file (`--separate-git-dir`) names the git directory, and its `commondir` the common
-    # one (`_common`): either a lane may rewrite. A value git cannot use, empty, over PATH_MAX or with a NUL
-    # byte (on which `os` raises ValueError, not OSError), is refused in one line, before any git of
-    # steward's runs there, and never raises, a retire's and a watcher's check too (`followed`).
+    # one (`_common`): either a lane may rewrite. A value git cannot use, empty or over PATH_MAX, is refused
+    # in one line, before any git of steward's runs there, and so is one that makes Python raise: a NUL
+    # byte, on which `os` raises ValueError, or a chain of links past the recursion limit, which Python
+    # 3.11's `realpath` recurses through, each said by `planted`'s own boundary; a retire's and a watcher's
+    # check never raises either (`followed`).
     shutil.rmtree(lab.source)
     gitdir = lab.tmp / "app-git"
     clone = ["clone", "--quiet", f"--separate-git-dir={gitdir}", f"file://{lab.origin}"]
     git(*clone, str(lab.source), cwd=lab.tmp)
     git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
     dispatch.own_common(lab.source)  # as a first start makes it
+    if value == b"<chain>\n":
+        (lab.tmp / "chain").mkdir()
+        value = os.fsencode(chained(lab.tmp / "chain", lab.tmp)) + b"\n"
     at = lab.source / ".git" if where == ".git" else gitdir / "commondir"
     at.write_bytes(value.replace(b"<it>", os.fsencode(gitdir)))
-    told = f"{lab.source / '.git'} cannot be read as git reads it ({why})"
+    told = told.format(dot=lab.source / ".git", source=lab.source)
     kept = lab.start("--kind", "author")
-    assert kept.returncode == 1 and kept.stderr == f"steward lane start: {told}\n", kept.stderr
-    assert dispatch.planted(lab.source) == (told,)
+    assert kept.returncode == 1 and kept.stderr.startswith(f"steward lane start: {told}"), kept.stderr
+    assert kept.stderr.count("\n") == 1, kept.stderr
+    cause = dispatch.planted(lab.source)
+    assert "".join(cause).startswith(told) and "\n" not in "".join(cause), cause
+
+
+class Injected(Exception):
+    """Any exception a link check's body may raise, from any helper."""
+
+
+@pytest.mark.parametrize("raised", [Injected, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("check, helper", [("planted", "_common"), ("followed", "resolved")])
+def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypatch, check, helper, raised):
+    # `planted` and `followed`, before every git of steward's in a lane's repository and its tree, never
+    # raise on any input and any Python (#187): whatever their body raises is their one line of refusal, the
+    # exception's class and message as what steward did not write, so a start, retire, resume or watcher
+    # names it and never dies in a traceback; Ctrl-C and an exit still stop steward.
+    source = tmp_path / "src" / "app"
+    (source / ".git").mkdir(parents=True)
+    (tmp_path / "local" / "git" / "app").mkdir(parents=True)
+
+    def fail(*_):
+        raise raised("injected")
+
+    monkeypatch.setattr(dispatch, helper, fail)
+    run = (
+        (lambda: dispatch.planted(source))
+        if check == "planted"
+        else (lambda: dispatch.followed({"worktree": str(tmp_path / "local" / "worktrees" / "lane")}))
+    )
+    if raised is not Injected:
+        with pytest.raises(raised):
+            run()
+        return
+    said, why = run()
+    assert said == (
+        f"steward cannot tell whether steward{chr(39)}s git would follow a link in {source}: "
+        if check == "planted"
+        else "steward cannot tell whether its removal would follow a link: "
+    )
+    assert why == "Injected: injected" and isinstance(why, dispatch.Written)
+
+
+@pytest.mark.parametrize(
+    "record", ["a NUL byte in its repo", "a short worktree path", "a short worktree path alone", "a chain"]
+)
+def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record):
+    # A hand or a lane may write a launch record under `local/`, which steward reads once it fits `RECORD`
+    # (`events.stored`): on each such record that made Python raise inside `followed`, a retire, a resume
+    # and a watcher's check got a traceback; now each gets one line, or nothing to refuse (#187).
+    root = Path(os.path.realpath(tmp_path))
+    tree = root / "local" / "worktrees" / "lane"
+    tree.mkdir(parents=True)
+    launch = {"worktree": str(tree), "resolved": str(tree)}
+    if record == "a NUL byte in its repo":
+        launch |= {"repo": "app" + chr(0), "source": str(root / "src" / "app")}
+    elif record == "a short worktree path":
+        launch = {"worktree": "/lane", "resolved": "/lane", "repo": "app"}
+    elif record == "a short worktree path alone":
+        launch = {"worktree": "/lane"}
+    else:
+        launch["worktree"] = str(chained(root, tree))
+    assert fits(launch, lanes.RECORD)
+    cause = dispatch.followed(launch)
+    assert cause is None or ("\n" not in "".join(cause) and cause[0].startswith("steward cannot tell")), cause
 
 
 @pytest.mark.parametrize(

@@ -488,7 +488,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`local/git/<repo>`), which every git of steward's on the repo runs against: the start's fetch, `update-ref`
   and `worktree add -b`, and the removal's `git worktree remove` and Orca's `worktree rm` (#187, #194). Before
   each, steward refuses a link at `local/git`, `local/git/<repo>` or `src/<repo>/.git`, a `.git` it cannot read
-  as git does (a `gitdir:` or `commondir` that is empty, over 4,096 bytes or holds a NUL byte), one of its links in `local/git/<repo>` leading elsewhere than into the common directory that
+  as git does (a `gitdir:` or `commondir` that is empty or over 4,096 bytes), one of its links in
+  `local/git/<repo>` leading elsewhere than into the common directory that
   `src/<repo>/.git` leads to (a `.git` file by its `gitdir:` and that directory's `commondir`), so neither is
   judged by the other alone, and a link on the way to that directory's `config`, what steward's links lead
   to, the directories of `objects` a fetch writes its loose objects, packs and commit-graphs into, or a ref
@@ -502,7 +503,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   words: check that no lane of the repo is live and that no directory above `local/git/<repo>`, from / down,
   is a link, then delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to,
   which the next start makes again. That steward checks these paths and then runs git, in two steps, a live
-  lane may race (#214).
+  lane may race (#214). Neither check (`planted`, `followed`) raises, on any input and any Python: each one's
+  body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
+  3.11's `realpath` recurses through, a launch record's short path), is that check's one line of refusal,
+  naming the exception's class and message as not steward's, in the start, retire, resume and watcher alike;
+  only an interrupt or an exit passes through.
   The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
   below it (#197): past either, it refuses, naming the bound. Each directory costs the check the same however
   deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a

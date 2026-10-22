@@ -351,74 +351,79 @@ def planted(
     its reflog (`logs/<ref>`), which git appends to through one; and, for a git that reads every tree's
     registration (`registrations`: a fetch, `worktree add` and `worktree remove` read each one's HEAD, gitdir,
     rebase and bisect state), a link in one, each within the walk's bounds (`walked`). Each path read from a
-    link or `.git` is `Written`. Before steward's links are made, only the first. Never raises."""
-    own = source.parent.parent / "local" / "git" / source.name
-    for path in (own.parent, own, own / "config", own / "info", source / ".git"):
-        if os.path.islink(path):
-            return (f"{path} is a link, which {by} would follow",)
-    if not os.path.lexists(own):
+    link or `.git` is `Written`. Before steward's links are made, only the first. Never raises, on any input
+    and any Python: whatever its body raises, from any helper, is its one line, the exception's class and
+    message `Written`, while KeyboardInterrupt and SystemExit, no `Exception`, still stop steward."""
+    try:
+        own = source.parent.parent / "local" / "git" / source.name
+        for path in (own.parent, own, own / "config", own / "info", source / ".git"):
+            if os.path.islink(path):
+                return (f"{path} is a link, which {by} would follow",)
+        if not os.path.lexists(own):
+            return None
+        try:
+            common = Path(_common(source))
+        except OSError as error:
+            return (f"{source / '.git'} cannot be read as git reads it ({error.strerror})",)
+        try:
+            led = {name: os.readlink(own / name) for name in LINKED.split()}
+        except OSError as error:
+            return (f"{error.filename} is not the link steward made ({error.strerror})",)
+        wrong = [name for name, to in led.items() if to != str(common / name)]
+        if len(wrong) == len(led):
+            return (
+                f"{source / '.git'} leads to ",
+                Written(str(common)),
+                f", not to the repository {own}'s links lead to: if its owner moved it, check that no lane "
+                f"of {source.name} is live and that no directory above {own}, from / down, is a link, then "
+                f"delete {own} with all it holds, a link there alone, never what it leads to; steward makes "
+                "it again",
+            )
+        if wrong:
+            return (
+                f"{own / wrong[0]} leads to ",
+                Written(led[wrong[0]]),
+                ", not to ",
+                Written(str(common / wrong[0])),
+                f", where {source / '.git'} leads",
+            )
+        paths = [common / name for name in (*LINKED.split(), "config", *OBJECTS)]
+        paths += [common / logs / "".join(ref) for ref in refs for logs in ("", "logs")]
+        on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
+        if link := next((up for up in on if os.path.islink(up)), None):
+            return (Written(str(link)), f" is a link, which {by} would follow")
+        if not registrations:
+            return None
+        try:
+            with os.scandir(common / "worktrees") as listing:
+                held = [(entry.path, entry.is_symlink()) for entry in listing]
+        except (FileNotFoundError, NotADirectoryError):  # no tree left, which git deletes it for
+            held = []
+        except OSError as error:
+            return (
+                Written(str(common / "worktrees")),
+                f" cannot be read ({error.strerror}), so it may hide a link, which {by} would follow",
+            )
+        for registration, link in held:
+            if link:
+                return (Written(registration), f" is a link, which {by} would follow")
+            if cause := walked(Written(registration), by):  # its name, any tree's, as not steward's
+                return cause
         return None
-    try:
-        common = Path(_common(source))
-    except OSError as error:
-        return (f"{source / '.git'} cannot be read as git reads it ({error.strerror})",)
-    try:
-        led = {name: os.readlink(own / name) for name in LINKED.split()}
-    except OSError as error:
-        return (f"{error.filename} is not the link steward made ({error.strerror})",)
-    wrong = [name for name, to in led.items() if to != str(common / name)]
-    if len(wrong) == len(led):
-        return (
-            f"{source / '.git'} leads to ",
-            Written(str(common)),
-            f", not to the repository {own}'s links lead to: if its owner moved it, check that no lane of "
-            f"{source.name} is live and that no directory above {own}, from / down, is a link, then delete "
-            f"{own} with all it holds, a link there alone, never what it leads to; steward makes it again",
-        )
-    if wrong:
-        return (
-            f"{own / wrong[0]} leads to ",
-            Written(led[wrong[0]]),
-            ", not to ",
-            Written(str(common / wrong[0])),
-            f", where {source / '.git'} leads",
-        )
-    paths = [common / name for name in (*LINKED.split(), "config", *OBJECTS)]
-    paths += [common / logs / "".join(ref) for ref in refs for logs in ("", "logs")]
-    on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
-    if link := next((up for up in on if os.path.islink(up)), None):
-        return (Written(str(link)), f" is a link, which {by} would follow")
-    if not registrations:
-        return None
-    try:
-        with os.scandir(common / "worktrees") as listing:
-            held = [(entry.path, entry.is_symlink()) for entry in listing]
-    except (FileNotFoundError, NotADirectoryError):  # no tree left, which git deletes it for
-        held = []
-    except OSError as error:
-        return (
-            Written(str(common / "worktrees")),
-            f" cannot be read ({error.strerror}), so it may hide a link, which {by} would follow",
-        )
-    for registration, link in held:
-        if link:
-            return (Written(registration), f" is a link, which {by} would follow")
-        if cause := walked(Written(registration), by):  # its name, any tree's, as not steward's
-            return cause
-    return None
+    except Exception as error:  # from any helper, on any input and any Python: one line, never a traceback
+        why = Written(f"{type(error).__name__}: {error}")
+        return (f"steward cannot tell whether {by} would follow a link in {source}: ", why)
 
 
 def _common(source: Path) -> str:
     """The real path of the common directory of the checkout `source`, found as git finds it: its `.git`
     directory, or the git directory a `.git` file names (`gitdir: `), relative to `source` or not, and the one
     that one's `commondir` names, relative to it or not, if it has one (a linked worktree's). Raises
-    OSError, also for a path either names that git cannot use: empty, longer than PATH_MAX, or with a NUL
-    byte, which `os` would refuse with ValueError instead."""
+    OSError, also for a path either names that git cannot use, empty or longer than PATH_MAX."""
 
     def usable(value: bytes, what: str) -> str:
         wrong = {
             "is empty": not value,
-            "holds a NUL byte": b"\0" in value,
             "is over 4,096 bytes": len(value) > 4096,  # PATH_MAX
         }
         if why := next((why for why, held in wrong.items() if held), None):
@@ -848,19 +853,23 @@ def followed(launch: dict, by: str = "its removal", registrations: bool = False)
     is trusted. And what leads the git in `src/<repo>`, against steward's own common directory, through a
     link (#187): `src/<repo>` leading elsewhere than at the start, through an owner's link there then, or a
     link a lane made below it or in `local/git`, or in every tree's registration, for a removal that reads
-    them all (`planted`). Never raises."""
-    paths = resolved(launch)
-    above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
-    if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
-        return (f"{link} is a link, which {by} would follow",)
-    if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
-        return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
-    source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
-    if source and launch.get("source") and (now := os.path.realpath(source)) != launch["source"]:
-        return (f"{source} leads to ", Written(now), f", not to {launch['source']} as at its start")
-    if source and (cause := planted(source, by=by, registrations=registrations)):
-        return cause
-    return walked(launch["gitdir"], by) if launch.get("gitdir") else None
+    them all (`planted`). Never raises, as `planted`."""
+    try:
+        paths = resolved(launch)
+        above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
+        if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
+            return (f"{link} is a link, which {by} would follow",)
+        if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
+            return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
+        source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
+        if source and launch.get("source") and (now := os.path.realpath(source)) != launch["source"]:
+            return (f"{source} leads to ", Written(now), f", not to {launch['source']} as at its start")
+        if source and (cause := planted(source, by=by, registrations=registrations)):
+            return cause
+        return walked(launch["gitdir"], by) if launch.get("gitdir") else None
+    except Exception as error:  # as `planted`'s
+        why = Written(f"{type(error).__name__}: {error}")
+        return (f"steward cannot tell whether {by} would follow a link: ", why)
 
 
 def walked(gitdir: str, by: str) -> tuple[str, ...] | None:

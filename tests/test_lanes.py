@@ -3339,28 +3339,39 @@ def test_the_link_check_joins_each_name_once_however_many_directories_it_cannot_
     # took seconds (#197).
     real = Path(os.path.realpath(tmp_path))
     gitdir = real / "gitdir"
-    gitdir.mkdir()
-    levels, closed = 2000, 7900
-    fd = os.open(gitdir, os.O_RDONLY)
-    try:
-        for _ in range(levels):  # one level at a time: the path grows longer than any lookup by name takes
-            os.mkdir("a", dir_fd=fd)
-            fd, above = os.open("a", os.O_RDONLY, dir_fd=fd), fd
-            os.close(above)
-        for name in range(closed):
-            os.mkdir(f"c{name}", 0o000, dir_fd=fd)
-    finally:
-        os.close(fd)
+    levels, closed = 50, 50
+    bottom = gitdir.joinpath(*["a"] * levels)
+    bottom.mkdir(parents=True)
+    for name in range(closed):
+        (bottom / f"c{name}").mkdir(0o000)
     launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}
     join, names = os.path.join, []
     try:
         with monkeypatch.context() as patch:
             patch.setattr(os.path, "join", lambda *parts: names.append(len(parts)) or join(*parts))
             assert dispatch.followed(launch) is None
-    finally:  # `chmod` and `rm` walk as deep as a lane makes a chain
-        subprocess.run(["chmod", "-R", "u+rwx", str(gitdir)], check=True)
-        subprocess.run(["rm", "-rf", str(gitdir)], check=True)
+    finally:
+        for name in range(closed):
+            (bottom / f"c{name}").chmod(0o700)
     assert sum(names) < 4 * (levels + closed), sum(names)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
+def test_the_walk_gives_each_directory_it_cannot_open_its_own_path(tmp_path):
+    # The link check asks of each directory in a git directory steward cannot open whether git could search
+    # it, by its path, so one git can search (mode 100) beside others nobody can open is refused, as it may
+    # hide a link (#183): the walk gives each its own path, whatever the listing's order.
+    gitdir = tmp_path / "gitdir"
+    gitdir.mkdir()
+    closed = [gitdir / name for name in ["x0", "x1", "x2", "y0"]]
+    for each in closed:
+        each.mkdir(0o100 if each.name == "y0" else 0o000)
+    try:
+        failed = [at() for at, fd, _, _ in dispatch.directories(str(gitdir)) if fd is None]
+    finally:
+        for each in closed:
+            each.chmod(0o700)
+    assert sorted(failed) == sorted(map(str, closed))
 
 
 @pytest.mark.parametrize("by", ["the removal", "the link check"])

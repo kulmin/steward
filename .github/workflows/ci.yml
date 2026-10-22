@@ -25,22 +25,23 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: python -m pip install -r requirements-dev.txt
-      # No tracked text file (one without a NUL byte, as git judges it) holds a raw format character (Unicode Cf: a
-      # bidi control or a zero-width mark), which makes a text read as other than its bytes; write its escape.
+      # No tracked text file (one without a NUL byte, as git judges it) holds a raw control character but a tab
+      # or a line break, LF or CRLF (log.controls, which `lane start` refuses too: a C0, a lone CR among them, a
+      # C1, a bidi control, a zero-width mark, a lone surrogate, or a line or paragraph separator), which makes a
+      # text read as other than its bytes; write its escape.
       - run: |
           set -o pipefail
           ruff check
           git ls-files -z | xargs -0 python -c '
-          import sys, unicodedata
+          import sys
+          from steward.log import controls
           found = False
           for path in sys.argv[1:]:
               data = open(path, "rb").read()
               if b"\0" not in data:
-                  for number, line in enumerate(data.decode(errors="replace").split("\n"), 1):
-                      for char in line:
-                          if unicodedata.category(char) == "Cf":
-                              print(f"{path}:{number}: raw U+{ord(char):04X}")
-                              found = True
+                  for number, column, char in controls(data.decode(errors="replace")):
+                      print(f"{path}:{number}:{column}: raw U+{ord(char):04X}")
+                      found = True
           sys.exit(found)
           '
       - run: ruff format --check

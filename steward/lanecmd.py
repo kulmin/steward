@@ -249,6 +249,39 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     except ValueError as error:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
+    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
+    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
+        errors="surrogateescape"
+    )
+    if not spec.strip():
+        raise Refused("the brief (--spec) is empty")
+    rules = dispatch.snippets(project, args.kind)
+    for text in [spec, *(text for _, text in rules)]:
+        scrub.check(text)
+    # What the agent is given holds no control character, which Orca's worker start fails on with no word of
+    # why (#193): checked before the start calls Orca, changes anything or stops a resumed lane. Here the
+    # brief, the snippets, and the setup and root the preamble names; the base and branch it names in
+    # `_check_names`. Steward makes the rest, or config's patterns bound it; the lane contract is tracked
+    # text, which CI's scan checks.
+    texts = [
+        ("the brief (--spec)", spec),
+        *((f"the {args.kind} rule snippet {name}", text) for name, text in rules),
+        (f"repo {repo.name}'s setup", repo.setup),
+    ]
+    for what, text in texts:
+        if reason := _uncarried(what, text):
+            raise Refused(f"{reason}: remove it, or write its escape")
+    if reason := _uncarried("the project root", str(project.root)):
+        raise Refused(reason)
+    source = root / "src" / repo.name
+    if not (source / ".git").exists():
+        raise Refused(f"{source} is not a checkout of {repo.slug}")
+    # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
+    url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
+    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
+    # nothing. A gate checks out the PR's head detached.
+    pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
+    _check_names(source, repo, args, pr)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -261,24 +294,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
     backend = BACKENDS[chosen](root, environ)
-    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
-    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
-        errors="surrogateescape"
-    )
-    if not spec.strip():
-        raise Refused("the brief (--spec) is empty")
-    rules = dispatch.snippets(project, args.kind)
-    for text in [spec, *(text for _, text in rules)]:
-        scrub.check(text)
-    source = root / "src" / repo.name
-    if not (source / ".git").exists():
-        raise Refused(f"{source} is not a checkout of {repo.slug}")
-    # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
-    url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
-    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
-    # nothing. A gate checks out the PR's head detached.
-    pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
-    _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
             orca.ensure_run(environ, root, f"steward {root.name}")
@@ -509,6 +524,17 @@ def _hand_over(
     return branch, tip
 
 
+def _uncarried(what: str, text: str) -> str | None:
+    """Why `text`, which goes into the agent's input as `what`, cannot: the first control character it holds
+    (`log.controls`), which Orca's worker start fails on with no word of the cause (#193)."""
+    for line, column, char in log.controls(text):
+        return (
+            f"{what} holds U+{ord(char):04X} at line {line}, column {column}, a control character the "
+            "agent's input cannot carry"
+        )
+    return None
+
+
 def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> list[str]:
     """The parts of `reasons`, each a refusal's parts, as one refusal's: the reasons joined `by`, semicolons
     or a list's commas."""
@@ -628,6 +654,8 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`run`)
             raise Refusal(f"{option} ", Written(name), " is not UTF-8")
+        if reason := _uncarried(option, name):  # the preamble names the branch, and a new one's base
+            raise Refused(reason)
         read = dispatch.source_git(
             source, "check-ref-format", "--branch", Written(name), errors="surrogateescape"
         )

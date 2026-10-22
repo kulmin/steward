@@ -24,7 +24,7 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, lanecmd, lanes, log, now, watch
+from steward import cache, clock, config, events, lanecmd, lanes, log, now, watch
 from steward.dispatch import parts
 from steward.project import resolve
 
@@ -255,7 +255,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if row["summary"]:
             parts.append(f"<h2>Report</h2><pre>{_html(now.text(self.server.root, row['summary']))}</pre>")
         parts.append(f"<h2>Brief</h2><pre>{_html(now.text(self.server.root, row['spec_blob']))}</pre>")
-        listed = json.loads(row["rules"] or "[]")  # a synced lane.started's: foreign input
+        listed = events.parsed(row["rules"])  # a synced lane.started's: foreign input
         rules = [rule for rule in listed if isinstance(rule, dict)] if isinstance(listed, list) else []
         parts.append("<h2>Rule snippets</h2>")
         for rule in rules:

@@ -97,7 +97,7 @@ def unrecordable(text: str) -> str | None:
     secret, would hide it from the patterns' left guard, and the text as a terminal prints it, since joining
     its lines (`shown`) can complete a key header and a line break's escape (`inert`) the `n` of an npm
     token. `lanecmd.recordable` withholds by it, and a cut of outside text reads it on the whole first, since
-    a secret the cut splits keeps no prefix the patterns key on (`orca._result`)."""
+    a secret the cut splits keeps no prefix the patterns key on (`orca._said`)."""
     try:
         raw = os.fsencode(text)
     except UnicodeEncodeError:

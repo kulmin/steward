@@ -21,7 +21,8 @@ FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended t
 FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
 timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
 `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without `effects`, and
-FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch.
+FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch: text, or with
+`nested` an array nested deeper than a JSON decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. `worktree rm` answers at
 once and removes the tree in the background, FAKE_ORCA_RM_DELAY seconds later and once the file that
@@ -438,8 +439,12 @@ def worker_start(argv, args):
             data["dispatches"][dispatch]["status"] = "failed"
         failed |= {"runId": run, "taskId": args["task"], "dispatchId": dispatch}
         emit({"id": "fake", "ok": True, "result": failed}, 1)
-    if os.environ.get("FAKE_ORCA_START_UNREADABLE"):
-        print("orca-ide: lost the connection to the app")
+    if unreadable := os.environ.get("FAKE_ORCA_START_UNREADABLE"):
+        print(
+            "[" * 100000 + "]" * 100000
+            if unreadable == "nested"
+            else "orca-ide: lost the connection to the app"
+        )
         sys.exit(1)
     if os.environ.get("FAKE_ORCA_START_MALFORMED"):
         ok({key: value for key, value in result.items() if key != "effects"})

@@ -14,7 +14,6 @@ resume acts on what steward itself recorded here. The log says the same, but a C
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -26,7 +25,7 @@ import traceback
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, lanes, process, scrub
+from steward import blobs, cache, events, lanes, process, scrub
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -411,10 +410,7 @@ def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) 
 
 
 def _thread_started(line: bytes) -> str | None:
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return None
+    event = events.parsed(line)
     if isinstance(event, dict) and event.get("type") == "thread.started":
         thread = event.get("thread_id")
         return thread if isinstance(thread, str) and thread else None

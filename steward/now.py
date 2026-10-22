@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import os
 import sqlite3
 import sys
@@ -71,7 +70,7 @@ def sections(
         elif row["status"] == "exited":
             exited.append(f"{row['id']}  {row['kind']}  {where(row)}: {state.exited}")
         elif row["status"] == "stopped":
-            reason = json.loads(row["retire_receipt"] or "{}").get("reason")
+            reason = (events.parsed(row["retire_receipt"]) or {}).get("reason")  # a lane.stopped's data
             stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
         else:
             settled.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}")

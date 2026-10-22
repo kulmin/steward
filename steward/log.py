@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import unicodedata
 import zoneinfo
+from collections.abc import Iterator
 from pathlib import Path
 
 from steward import cache, clock, config, environment, events, lanes
@@ -83,10 +84,26 @@ def inert(line: str) -> str:
     that is not UTF-8 (`\\xff`, as `project.utf8` names it), or else as its own escape."""
     return "".join(
         (f"\\x{ord(char) - 0xDC00:02x}" if "\udc80" <= char <= "\udcff" else repr(char)[1:-1])
-        if char != "\t" and unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+        if control(char)
         else char
         for char in line
     )
+
+
+def control(char: str) -> bool:
+    """Whether `char` makes a text read or break as other than it is: a control character (Unicode Cc and Cf,
+    so a C0, a C1, and a bidi or zero-width mark), a lone surrogate (Cs), or a line or paragraph separator (Zl
+    and Zp). A tab is not: it only moves to a tab stop."""
+    return char != "\t" and unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+
+def controls(text: str) -> Iterator[tuple[int, int, str]]:
+    """Each `control` character of `text` but its line breaks (`\\n`), with its line and column from 1: what
+    no tracked text file holds (CI's scan) and `lane start` refuses to give an agent."""
+    for number, line in enumerate(text.split("\n"), 1):
+        for column, char in enumerate(line, 1):
+            if control(char):
+                yield number, column, char
 
 
 def parse_since(text: str, now: datetime.datetime, zone: zoneinfo.ZoneInfo) -> str:

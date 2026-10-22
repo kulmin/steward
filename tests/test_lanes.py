@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, skill, steward, write_script
-from lanefixtures import GIT_ENV, HAS_TMUX, RULE, git, plain_lab
+from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
 from steward.project import ProjectError, remote_slug
@@ -59,7 +59,8 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
         """
     )
     orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1", "CLAUDECODE": "1"}
-    lane = lab.started("--kind", "author", "--issue", "4", spec="Build the thing.\n", env=orca)
+    spec = "Build\tthe thing, naïvely.\n"  # a tab and letters past ASCII reach the agent as they are
+    lane = lab.started("--kind", "author", "--issue", "4", spec=spec, env=orca)
     assert lane.startswith("lane_")
     assert lab.status(lane) == "starting"
 
@@ -108,7 +109,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     # The brief: the preamble, the contract, the brief and the author's snippets, verbatim and in order.
     stdin = call["stdin"]
     assert stdin.startswith(f"# Steward lane {lane}\n")
-    parts = [skill("steward-lane"), "Build the thing.\n", RULE, "Second rule, verbatim.\n  "]
+    parts = [skill("steward-lane"), spec, RULE, "Second rule, verbatim.\n  "]
     positions = [stdin.index(part) for part in parts]
     assert positions == sorted(positions) and stdin.endswith(parts[-1])
     assert [rule["name"] for rule in started["rules"]] == ["touch-it-move-it", "second"]
@@ -135,6 +136,20 @@ def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(l
     assert lab.events() == []
     assert not dispatch.worktrees_dir(lab.root).exists()
     assert lab.call(1) is None
+
+
+@pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
+def test_a_control_character_in_the_agents_input_refuses_the_start_in_one_line_before_anything_runs(
+    lab, spec, rule, setup, refused
+):
+    # Orca's worker start fails on one with no word of why; the plain backend refuses it the same.
+    (lab.root / "rules" / "touch-it-move-it.md").write_text(rule)
+    lab.configure(setup=setup)
+    result = lab.start("--kind", "author", spec=spec)
+    assert result.returncode == 1 and result.stderr.count("\n") == 1 and refused in result.stderr
+    [event] = lab.events()
+    assert event["kind"] == "lane.refused" and refused in event["data"]["reason"]
+    assert not dispatch.worktrees_dir(lab.root).exists() and lab.call(1) is None
 
 
 def test_a_body_on_stdin_is_read_as_utf8_under_any_locale(lab):
@@ -874,7 +889,7 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
     def cut_off(*args, **kwargs):
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
 
-    monkeypatch.setattr(dispatch, "preamble", cut_off)
+    monkeypatch.setattr(dispatch, "compose", cut_off)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):

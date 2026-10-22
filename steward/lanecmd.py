@@ -284,8 +284,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *dispatch.parts(error)) from None
-    resumed = lanes.resolve(root, args.resume) if args.resume else None
-    adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
@@ -298,7 +296,19 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
         return Refused(f"{lane}: {reason}")
 
+    # What goes into the agent's input is checked before the start stops a resumed lane, makes anything or
+    # calls tmux, and calls Orca only for its Run (#193): the preamble once the checkout it names is known.
+    # The lane contract is steward's own, which CI's scan checks.
+    texts = [
+        ("the brief (--spec)", spec),
+        *((f"the {args.kind} rule snippet {name}", text) for name, text in rules),
+    ]
+    for what, text in texts:
+        if reason := _uncarried(what, text):
+            raise refuse(reason)
     try:
+        resumed = lanes.resolve(root, args.resume) if args.resume else None
+        adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
         target = dispatch.resolve_target(
             source,
             repo,
@@ -312,6 +322,20 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         )
     except Refused as error:
         raise refuse(*dispatch.parts(error)) from None
+    worktree = dispatch.worktrees_dir(root) / lane
+    preamble = dispatch.preamble(
+        project,
+        lane,
+        args.kind,
+        repo,
+        worktree,
+        target,
+        issue=args.issue,
+        pr=args.pr,
+        sandboxed=chosen == "plain" and agent == "codex",
+    )
+    if reason := _uncarried("the preamble", preamble):
+        raise refuse(reason)
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -355,7 +379,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if lanes.owned(root, lane).get("retired"):  # by a retire that took the lock first: nothing is made
             raise Refused(f"{lane}: retired before its start")
         try:
-            worktree = backend.prepare(lane, source, target)
+            backend.prepare(lane, source, worktree, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
             own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
@@ -379,17 +403,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),
                 )
-            preamble = dispatch.preamble(
-                project,
-                lane,
-                args.kind,
-                repo,
-                worktree,
-                target,
-                issue=args.issue,
-                pr=args.pr,
-                sandboxed=chosen == "plain" and agent == "codex",
-            )
             parts = (preamble, dispatch.contract(args.kind), spec, *(text for _, text in rules))
             brief = blobs.put(root, dispatch.compose(*parts).encode())
             lanes.update_record(
@@ -499,6 +512,17 @@ def _hand_over(
             lanes.append(root, lane, "lane.stopped", data, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
+
+
+def _uncarried(what: str, text: str) -> str | None:
+    """Why `text`, which goes into the agent's input as `what`, cannot: the first control character it holds
+    (`log.controls`), which Orca's worker start fails on with no word of the cause (#193)."""
+    for line, column, char in log.controls(text):
+        return (
+            f"{what} holds U+{ord(char):04X} at line {line}, column {column}, a control character the "
+            "agent's input cannot carry: remove it, or write its escape"
+        )
+    return None
 
 
 def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> list[str]:

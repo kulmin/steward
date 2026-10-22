@@ -34,7 +34,6 @@ from steward.dispatch import (
     left,
     parts,
     remove_worktree,
-    worktrees_dir,
 )
 from steward.lanes import Lane
 
@@ -99,15 +98,13 @@ class OrcaBackend(DispatchBackend):
 
     # The worktree.
 
-    def prepare(self, lane: str, source: Path, target: Target) -> Path:
+    def prepare(self, lane: str, source: Path, worktree: Path, target: Target) -> None:
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
         last saw it is registered, and shows the worktree."""
         self._orca(orca.ensure_repo, self.root, source)
-        worktree = worktrees_dir(self.root) / lane
         resolved = os.path.realpath(worktree)  # first, as plain's
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
-        return worktree
 
     def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
         """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than

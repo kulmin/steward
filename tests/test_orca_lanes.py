@@ -14,7 +14,7 @@ from unittest.mock import ANY
 
 import pytest
 from helpers import FIXTURES, ORCA_FAKES, skill, steward, write_script
-from lanefixtures import HAS_TMUX, RULE, git, orca_lab
+from lanefixtures import HAS_TMUX, RULE, UNCARRIED, git, orca_lab
 
 from steward import (
     blobs,
@@ -72,7 +72,8 @@ def test_an_orca_lane_round_trip(lab):
         steward lane done --outcome succeeded --body "did it"
         """
     )
-    lane = lab.started("--kind", "author", "--issue", "4", spec="Build the thing.\n")
+    spec = "Build\tthe thing, naïvely.\n"  # a tab and letters past ASCII reach the agent as they are
+    lane = lab.started("--kind", "author", "--issue", "4", spec=spec)
     assert lab.status(lane) == "starting"
     dispatched = data_of(lab, lane, "lane.dispatched")
     task, dispatch_id = dispatched["task"], dispatched["dispatch"]
@@ -143,7 +144,7 @@ def test_an_orca_lane_round_trip(lab):
     assert call["cwd"] == worktree and not [name for name in call["env"] if name.startswith("STEWARD_")]
     started = data_of(lab, lane, "lane.started")
     assert call["stdin"] == blobs.get(lab.root, started["brief"]).decode()
-    positions = [call["stdin"].index(part) for part in (skill("steward-lane"), "Build the thing.\n", RULE)]
+    positions = [call["stdin"].index(part) for part in (skill("steward-lane"), spec, RULE)]
     assert call["stdin"].startswith(f"# Steward lane {lane}\n") and positions == sorted(positions)
 
 
@@ -677,6 +678,26 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
     assert flag(update, "--status") == "failed"
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
+
+
+@pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
+def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_task_worker_or_worktree(
+    lab, spec, rule, setup, refused
+):
+    # Orca's worker start failed on one with only an outcome_unknown: now no task or worker is made.
+    (lab.root / "rules" / "touch-it-move-it.md").write_text(rule)
+    lab.configure(setup=setup)
+    result = lab.start("--kind", "author", spec=spec)
+    assert result.returncode == 1 and result.stderr.count("\n") == 1 and refused in result.stderr
+    [event] = lab.events()
+    assert event["kind"] == "lane.refused" and refused in event["data"]["reason"]
+    # Only the probe that chooses the backend and the Run the start binds before it names a lane.
+    assert commands(lab) == [
+        "orchestration worker-list",
+        "orchestration run-current",
+        "orchestration run-create",
+    ]
+    assert not dispatch.worktrees_dir(lab.root).exists()
 
 
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):

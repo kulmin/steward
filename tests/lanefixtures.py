@@ -35,6 +35,23 @@ RULE = """\
 A lane that changes a controller method moves that method's authorization checks into the service and lowers
 the ratchet count in the same PR. Gates verify the count fell for each touched method.
 """
+# What `lane start` refuses to give an agent (#193), as a brief, a rule snippet and a setup, and its refusal:
+# a bidi override in the brief, a zero-width space in the snippet, a C0 in the setup the preamble holds.
+UNCARRIED = {
+    "brief": (
+        "Do the\nbig " + chr(0x202E) + "thing.\n",
+        RULE,
+        "",
+        "the brief (--spec) holds U+202E at line 2, column 5",
+    ),
+    "snippet": (
+        "Do the thing.\n",
+        "A " + chr(0x200B) + "rule.\n",
+        "",
+        "the author rule snippet touch-it-move-it holds U+200B at line 1, column 3",
+    ),
+    "setup": ("Do the thing.\n", RULE, "make" + chr(0x7), "the preamble holds U+0007 at line 9, column 5"),
+}
 
 FAKE_AGENT = """\
 #!{python}

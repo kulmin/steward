@@ -492,18 +492,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `local/git/<repo>` leading elsewhere than into the common directory that
   `src/<repo>/.git` leads to (a `.git` file by its `gitdir:` and that directory's `commondir`), so neither is
   judged by the other alone, and a link on the way to that directory's `config`, what steward's links lead
-  to, the directories of `objects` a fetch writes its loose objects, packs and commit-graphs into, or a ref
-  the git writes or its reflog, through which git would append its line out of the repository; a link
-  anywhere in what every git of steward's reads and a sandboxed lane writes, the loose refs below `refs`, the
+  to, or the reflog of a ref the git writes, through which git would append its line out of the repository; a
+  link anywhere in what every git of steward's reads and a sandboxed lane writes, the loose refs below `refs`, the
   tables in `reftable` and the loose objects, packs and indexes below `objects`, such as a ref linked to
   /dev/zero that a tree's HEAD names, which git would read to its end (#216), or a symbolic ref git itself
   made a link (`core.preferSymlinkRefs`, which git deprecates), as a lane may plant one, and an
-  `objects/info/alternates` file, which would lead it into other object stores; and, before a fetch,
-  `worktree list`, `worktree add` and the removal's `worktree remove` or Orca's `worktree rm`, which read
-  every tree's registration (its HEAD, gitdir, rebase and bisect state), a link in any registration, or a
-  `commondir` there naming any other common directory than git writes (`../..`), in whose refs that tree's
-  HEAD would resolve, each walked within the bounds below (`dispatch.planted`). A registration's `gitdir`
-  git only looks up, never opens or lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
+  `objects/info/alternates` file, which would lead it into other object stores, with the remedy in words:
+  check that no lane of the repo is live and that `objects` and `objects/info` are no links; if the owner
+  borrows objects there, copy every borrowed object in, as a full repack does, before deleting the file, or
+  the repository is left without them; if the owner made no such file, a lane did, and deleting it is enough;
+  and, before a fetch, `worktree list`, `worktree add` and the removal's `worktree remove` or Orca's
+  `worktree rm`, which read every tree's registration (its HEAD, gitdir, rebase and bisect state), a link in
+  any registration, or a `commondir` there that leads, as git reads it (trailing line ends dropped, relative
+  to the registration or absolute, as a libgit2 tool writes it), elsewhere than to the common directory or
+  through a link, in whose refs that tree's HEAD would resolve, each walked within the bounds below
+  (`dispatch.planted`). What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
+  steward. A registration's `gitdir` git only looks up, never opens or lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
   owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
@@ -518,7 +522,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
   below it (#197), and at most 100,000 of each of `refs`, `reftable` and `objects`, one per loose ref and
   loose object, of which a repository nobody packs holds some thousands (6 ms for 5,000 at a load average of
-  15): past any, it refuses, naming the bound. Each directory costs the check the same however
+  15): past any, it refuses, naming the bound. The store's bound counts every entry, as each costs the walk
+  the same and any may be a link git follows, and a repository steward alone uses reaches it, since steward
+  turns git's maintenance off; its refusal says so, with the remedy in words: once no lane of the repo is
+  live, check that nothing below `refs`, `reftable` and `objects` is a link, then pack the loose objects and
+  refs. Each directory costs the check the same however
   deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a
   lane that fills its git directory costs a check 130 ms in the worst run measured (41 to 127 ms at a load
   average of 8.5 on 16 cores, for 8,000 directories nobody can open at the bottom of a 1,900-level chain, and
@@ -836,7 +844,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     `reftable`.
   - A repository that borrows objects from another (`objects/info/alternates`, as `clone --reference` or
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
-    from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file.
+    from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as
+    its refusal says.
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes

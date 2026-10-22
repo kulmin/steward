@@ -64,10 +64,6 @@ OFF = (
 # git reads there but its config and `info`, of which only `info/exclude` is linked, so ignored files stay
 # ignored. Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
-# The directories of the shared `objects` git writes a fetch's objects into, which a sandboxed lane writes
-# too (`git_dirs`): a loose object's fanout directory, a pack's, and a commit-graph's
-# (`fetch.writeCommitGraph`).
-OBJECTS = (*(f"objects/{byte:02x}" for byte in range(256)), "objects/pack", "objects/info/commit-graphs")
 # What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
 # format and extensions, which say how to read its objects and refs, and the settings that change only how a
 # tree's files compare with its index, which git writes at clone for the filesystem or the owner sets, so
@@ -361,18 +357,18 @@ def planted(
     `config` or `info`, or at the source's `.git`; a `.git` steward cannot read as git does (`_common`); one
     of steward's links there (`LINKED`) leading elsewhere than into the common directory that `.git`, or the
     `.git` file and its `commondir`, lead to, or all of them, as once the repository moved; or a link, looked
-    for from / down, on the way to or at what of it steward's links lead to, its `config`, the directories
-    of `objects` a fetch writes (`OBJECTS`), or each of `refs` (each as its parts, which the git writes) or
-    its reflog (`logs/<ref>`), which git appends to through one; a link anywhere in what every git of its
-    reads (`STORE`), a loose ref or object, a pack, a table, a directory of them, or an `alternates` file,
-    which names other object stores (#216); and, for a git that reads every tree's registration
-    (`registrations`: a fetch, `worktree list`, `worktree add` and `worktree remove` read each one's HEAD,
-    gitdir, rebase and bisect state), a link in one, or a `commondir` there that names any other common
-    directory than git writes (`../..`), whose refs that tree's HEAD would resolve in, each walk within its
-    bounds (`walked`). Each path read from a link or `.git` is `Written`. Before steward's links are made,
-    only the first. Never raises, on any input and any Python: whatever its body raises, from any helper, is
-    its one line, the exception's class and message `Written`, while KeyboardInterrupt and SystemExit, no
-    `Exception`, still stop steward."""
+    for from / down, on the way to or at what of it steward's links lead to, its `config`, or the reflog of
+    each of `refs` (`logs/<ref>`, each as its parts, which the git writes), which git appends to through one;
+    a link anywhere in what every git of its reads and writes (`STORE`), a loose ref or object, a pack, a
+    table, a directory of them, or an `alternates` file, which names other object stores (#216), each refusal
+    with its remedy; and, for a git that reads every tree's registration (`registrations`: a fetch,
+    `worktree list`, `worktree add` and `worktree remove` read each one's HEAD, gitdir, rebase and bisect
+    state; what is no directory there, git ignores), a link in one, or a `commondir` there that leads, as git
+    reads it (`_commondir`), elsewhere than to the common directory or through a link, whose refs that
+    tree's HEAD would resolve in, each walk within its bounds (`walked`). Each path read from a link or
+    `.git` is `Written`. Before steward's links are made, only the first. Never raises, on any input and any
+    Python: whatever its body raises, from any helper, is its one line, the exception's class and message
+    `Written`, while KeyboardInterrupt and SystemExit, no `Exception`, still stop steward."""
     try:
         own = source.parent.parent / "local" / "git" / source.name
         for path in (own.parent, own, own / "config", own / "info", source / ".git"):
@@ -406,21 +402,39 @@ def planted(
                 Written(str(common / wrong[0])),
                 f", where {source / '.git'} leads",
             )
-        paths = [common / name for name in (*LINKED.split(), "config", *OBJECTS)]
-        paths += [common / logs / "".join(ref) for ref in refs for logs in ("", "logs")]
+        paths = [common / name for name in (*LINKED.split(), "config")]
+        paths += [common / "logs" / "".join(ref) for ref in refs]
         on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
         if link := next((up for up in on if os.path.islink(up)), None):
             return (Written(str(link)), f" is a link, which {by} would follow")
+        packed = (  # each remedy in steward's own text alone, in words (DESIGN)
+            ": git's maintenance packs them, which steward turns off for its gits and every lane's; once no "
+            f"lane of {source.name} is live, check that nothing below refs, reftable and objects of the "
+            f"repository {source} uses is a link, then pack its loose objects and refs, which brings it back "
+            "under the bound"
+        )
         for name in STORE:
-            if cause := walked(Written(str(common / name)), by, STORE_ENTRIES):
+            if cause := walked(Written(str(common / name)), by, STORE_ENTRIES, packed):
                 return cause
         if os.path.lexists(alternates := common / "objects" / "info" / "alternates"):
-            return (Written(str(alternates)), f" names other object stores, which {by} would read")
+            return (
+                Written(str(alternates)),
+                f" names other object stores, which {by} would read: check that no lane of {source.name} is "
+                f"live and that objects and objects/info of the repository {source} uses are no links; if "
+                "its owner borrows objects there (a clone made with a reference or shared), copy every "
+                "borrowed object into it, as a full repack does, before deleting objects/info/alternates "
+                "there, or it is left without them; if the owner made no such file, a lane did, and deleting "
+                "it is enough",
+            )
         if not registrations:
             return None
         try:
-            with os.scandir(common / "worktrees") as listing:
-                held = [(entry.path, entry.is_symlink()) for entry in listing]
+            with os.scandir(common / "worktrees") as listing:  # what is no directory, git ignores
+                held = [
+                    (entry.path, entry.is_symlink())
+                    for entry in listing
+                    if entry.is_symlink() or entry.is_dir(follow_symlinks=False)
+                ]
         except (FileNotFoundError, NotADirectoryError):  # no tree left, which git deletes it for
             held = []
         except OSError as error:
@@ -434,16 +448,18 @@ def planted(
             if cause := walked(Written(registration), by):  # its name, any tree's, as not steward's
                 return cause
             commondir = Written(os.path.join(registration, "commondir"))
-            try:  # the ref store git resolves that tree's HEAD in, which git writes as ../..
-                named = events.contents(Path(commondir))
-            except FileNotFoundError:  # git then takes the registration itself, just walked, for it
+            try:  # the ref store git resolves that tree's HEAD in, as git reads it
+                led = _commondir(registration)
+            except OSError as error:
+                return (commondir, f" cannot be read as git reads it ({error.strerror})")
+            if led is None:  # git then takes the registration itself, just walked, for it
                 continue
-            except OSError:
-                named = None
-            if named != b"../..\n":
+            if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
+                return (Written(str(link)), f" is a link, which {by} would follow from ", commondir)
+            if os.path.realpath(led) != str(common):
                 return (
                     commondir,
-                    f" names another common directory than the repository's, which {by} would read",
+                    f" leads to another common directory than the repository's, which {by} would read",
                 )
         return None
     except Exception as error:  # from any helper, on any input and any Python: one line, never a traceback
@@ -457,26 +473,37 @@ def _common(source: Path) -> str:
     that one's `commondir` names, relative to it or not, if it has one (a linked worktree's). Raises
     OSError, also for a path either names that git cannot use, empty or longer than PATH_MAX."""
 
-    def usable(value: bytes, what: str) -> str:
-        wrong = {
-            "is empty": not value,
-            "is over 4,096 bytes": len(value) > 4096,  # PATH_MAX
-        }
-        if why := next((why for why, held in wrong.items() if held), None):
-            raise OSError(errno.EINVAL, f"{what} {why}")
-        return os.fsdecode(value)
-
     dot = source / ".git"
     if os.path.isdir(dot):  # not `Path.is_dir`, which raises on Python 3.11 on a path it cannot search
         return os.path.realpath(dot)
     named = events.contents(dot).rstrip(b"\r\n")
     if not named.startswith(b"gitdir: "):
         raise OSError(errno.EINVAL, "it names no git directory")
-    gitdir = os.path.join(source, usable(named.removeprefix(b"gitdir: "), "the git directory it names"))
-    with contextlib.suppress(FileNotFoundError):
-        commondir = events.contents(Path(gitdir, "commondir"), follow=True).rstrip(b"\r\n")
-        gitdir = os.path.join(gitdir, usable(commondir, "the commondir there"))
-    return os.path.realpath(gitdir)
+    gitdir = os.path.join(source, _usable(named.removeprefix(b"gitdir: "), "the git directory it names"))
+    return os.path.realpath(_commondir(gitdir) or gitdir)
+
+
+def _commondir(gitdir: str) -> Path | None:
+    """The common directory the `commondir` of the git directory `gitdir` names, as git reads it: its trailing
+    line ends dropped, relative to `gitdir` or not, unresolved; or None when it has none. Raises OSError, also
+    for one git cannot use (`_usable`)."""
+    try:
+        named = events.contents(Path(gitdir, "commondir"), follow=True).rstrip(b"\r\n")
+    except FileNotFoundError:
+        return None
+    return Path(gitdir, _usable(named, "the commondir there"))
+
+
+def _usable(value: bytes, what: str) -> str:
+    """The path `value` that the file `what` names, refused (OSError) when git cannot use it: empty or longer
+    than PATH_MAX."""
+    wrong = {
+        "is empty": not value,
+        "is over 4,096 bytes": len(value) > 4096,  # PATH_MAX
+    }
+    if why := next((why for why, held in wrong.items() if held), None):
+        raise OSError(errno.EINVAL, f"{what} {why}")
+    return os.fsdecode(value)
 
 
 def source_git(
@@ -911,16 +938,17 @@ def followed(launch: dict, by: str = "its removal", registrations: bool = False)
         return (f"steward cannot tell whether {by} would follow a link: ", why)
 
 
-def walked(gitdir: str, by: str, most: int = GIT_DIR_ENTRIES) -> tuple[str, ...] | None:
+def walked(gitdir: str, by: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[str, ...] | None:
     """Why the git `by` names would follow a link inside the git directory `gitdir`, which a sandboxed lane
     writes (`git_dirs`): a lane's tree's registration (`followed`), or the shared one's refs, reftable or
-    objects (`planted`), read to at most `most` entries; as a refusal's parts, or None. A git directory that
-    is gone, or is no directory, holds none. Never raises."""
+    objects (`planted`), read to at most `most` entries, past which `under` says what brings it back under;
+    as a refusal's parts, or None. A git directory that is gone, or is no directory, holds none. Never
+    raises."""
     hiding, gone = None, (FileNotFoundError, NotADirectoryError)
     for at, _, entries, error, lookup in directories(gitdir, most, DEEPEST):
         if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
             what = f" holds {error}, past which steward reads no further"
-            return (gitdir, what, f", so it cannot tell whether {by} would follow a link there")
+            return (gitdir, what, f", so it cannot tell whether {by} would follow a link there", under)
         if link := next((entry for entry in entries if entry.is_symlink()), None):
             return (Written(os.path.join(at(), link.name)), f" is a link, which {by} would follow")
         if error and error.errno in OWN_LIMITS:

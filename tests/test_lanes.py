@@ -2535,6 +2535,7 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
         "reftable/tables.list",
         "objects/info/alternates",
         "a registration's commondir",
+        "a commondir through a link",
         "refs past the bound",
     ],
 )
@@ -2542,13 +2543,14 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
     # Every git of steward's reads the shared refs, reftable and objects, which a sandboxed lane writes
     # (`git_dirs`), and a git that resolves every tree's HEAD, as `worktree list`, reads each registration's
     # `commondir`: through a link a lane made there, to a directory or a file, an `alternates` file naming
-    # other object stores, or a `commondir` naming another common directory, it would read out of the
-    # repository (#216). It refuses in one line before it runs, and so past the walk's bound.
+    # other object stores, or a `commondir` leading to another common directory or through a link, it would
+    # read out of the repository (#216). It refuses in one line before it runs, and so past the walk's bound,
+    # each refusal of what the owner may have made with its remedy in words.
     dispatch.own_common(lab.source)
     common, outside = Path(os.path.realpath(lab.source / ".git")), lab.tmp / "outside"
     outside.mkdir()
     (outside / "file").write_text("ref: refs/heads/main\n")
-    told = "{at} is a link, which steward's git would follow"
+    told, remedy = "{at} is a link, which steward's git would follow", ""
     if place == "refs/heads/planted":
         at = common / place
         at.symlink_to(outside)
@@ -2569,11 +2571,23 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
         at.parent.mkdir(exist_ok=True)
         at.write_text(f"{outside}\n")
         told = "{at} names other object stores, which steward's git would read"
-    elif place == "a registration's commondir":
+        remedy = (
+            "copy every borrowed object into it, as a full repack does, before deleting "
+            "objects/info/alternates there"
+        )
+    elif place in ("a registration's commondir", "a commondir through a link"):
         git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
-        at = common / "worktrees" / "another" / "commondir"
-        at.write_text(f"{outside}\n")
-        told = "{at} names another common directory than the repository's, which steward's git would read"
+        commondir = common / "worktrees" / "another" / "commondir"
+        if place == "a registration's commondir":
+            at = commondir
+            told = (
+                "{at} leads to another common directory than the repository's, which steward's git would read"
+            )
+        else:  # to the common directory itself, through a link a lane may re-point
+            at = lab.tmp / "link"
+            at.symlink_to(common)
+            told = f"{{at}} is a link, which steward's git would follow from {commondir}"
+        commondir.write_text(f"{outside if at == commondir else at}\n")
     else:
         monkeypatch.setattr(dispatch, "STORE_ENTRIES", 3)
         at = common / "refs"
@@ -2581,9 +2595,26 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
             "{at} holds more than 3 entries, past which steward reads no further, so it cannot tell whether "
             "steward's git would follow a link there"
         )
+        remedy = f"of the repository {lab.source} uses is a link, then pack its loose objects and refs"
     with pytest.raises(dispatch.Refused) as refused:
         dispatch._local(lab.source, "x", "main")
-    assert str(refused.value) == told.format(at=at)
+    said = str(refused.value)
+    assert said.startswith(told.format(at=at)) and remedy in said and "\n" not in said, said
+
+
+@pytest.mark.parametrize("entry", ["an absolute commondir", "a file in worktrees"])
+def test_a_registration_git_reads_as_the_repositorys_own_is_never_refused(lab, entry):
+    # A tree a libgit2 tool made (GitKraken, gitui) names the common directory by its absolute path, with a
+    # trailing slash, and a file among the registrations, such as a `.DS_Store`, git ignores: git reads the
+    # repository's own refs for each, so `worktree list`, as every git that reads every registration, runs.
+    dispatch.own_common(lab.source)
+    common = Path(os.path.realpath(lab.source / ".git"))
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
+    if entry == "an absolute commondir":
+        (common / "worktrees" / "another" / "commondir").write_text(f"{common}/\n")
+    else:
+        (common / "worktrees" / ".DS_Store").write_bytes(b"\0")
+    assert dispatch._local(lab.source, "x", "main") is None
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")

@@ -2820,8 +2820,8 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
 
 def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):
     # Its worktree's git directory, as git names it, holds a surrogate escape, which the launch record keeps
-    # and reads back, so the owner's commands act on the lane. A value UTF-8 cannot take, which goes into the
-    # lane.started event, the record refuses as it is given, so the start that gave it still abandons.
+    # and reads back, so the owner's commands act on the lane. A --model not UTF-8, which goes into the
+    # lane.started event, refuses before the lane id; a record main df12ec1 wrote with one still retires.
     lab.configure(backend="plain")
     shutil.rmtree(lab.source)
     byte = os.fsdecode(b"\xff")
@@ -2836,7 +2836,15 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     assert retired.returncode == 0, retired.stderr
     assert not Path(worktree_of(lab, lane)).exists()
     model = lab.start("--kind", "author", "--model", byte)
-    assert model.returncode == 1 and "launch record cannot hold its model '\\udcff'" in model.stderr
+    assert model.returncode == 2 and "--model \\xff is not UTF-8" in model.stderr
+    assert list(lanes.records(lab.root)) == [lane]
+    main = lab.started("--kind", "author")
+    lab.wait_kind(main, "lane.exited")
+    written = lanes.record_path(lab.root, main)
+    written.write_text(json.dumps({**json.loads(written.read_text()), "model": byte, "effort": byte}))
+    retired = steward("lane", "retire", main, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not Path(worktree_of(lab, main)).exists()
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     assert lab.start("--kind", "author").returncode == 1
     for record in lanes.records(lab.root).values():

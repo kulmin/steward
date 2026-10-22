@@ -205,24 +205,34 @@ def _check_path(root: Path, ident: str) -> Path | None:
 
 
 def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
-    """Whether this host's copy of the check exits 0; one recorded only in the log or the cache never runs."""
+    """Whether this host's copy of the check exits 0; one recorded only in the log or the cache never runs. A
+    copy that cannot run, which a hand or a lane wrote, fails its expectation alone, in one line on stderr."""
     if check is None:
         return False
     try:
         command = check.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):  # gone, unreadable or not UTF-8: a hand's or a lane's, never run
+    except FileNotFoundError:
         return False
-    with process.group(  # its own group, which a timeout ends whole; once cancelled, it raises Cancelled
-        ["sh", "-c", command],
-        cwd=root,
-        env=dict(environ),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
-    ) as check:
+    except (OSError, ValueError) as error:  # unreadable, or not UTF-8
+        failure = error
+    else:
         try:
-            return check.wait(timeout=CHECK_TIMEOUT) == 0
-        except subprocess.TimeoutExpired:
-            return False
+            with process.group(  # its own group, which a timeout ends whole; once cancelled, raises Cancelled
+                ["sh", "-c", command],
+                cwd=root,
+                env=dict(environ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,  # the watcher's stdout holds only its lines; stderr stays visible
+            ) as child:
+                try:
+                    return child.wait(timeout=CHECK_TIMEOUT) == 0
+                except subprocess.TimeoutExpired:
+                    return False
+        except (OSError, ValueError) as error:  # a NUL byte, or longer than one argument may be
+            failure = error
+    text = f"steward watch expectations: {check.name}: its check cannot run: {failure}"
+    print(log.shown(text), file=sys.stderr, flush=True)
+    return False
 
 
 def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: str) -> None:

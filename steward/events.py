@@ -183,9 +183,10 @@ def stored(path: Path, shape: object) -> object:
 
 def fits(value: object, shape: object) -> bool:
     """Whether `value` is of `shape`: a type, exactly (a bool is no int), that SQLite can store (`bindable`);
-    `Path`, a str for a path or argv, which `os.fsencode` takes, so also a path that is not UTF-8 as steward
-    keeps one (surrogate escapes); a dict of the shapes of the keys an object may hold, each also None; a list
-    of one shape, every item's; or a tuple of the shapes of a list of that length."""
+    a range, an int in it; `Path`, a str for a path or argv, which `os.fsencode` takes, so also a path that is
+    not UTF-8 as steward keeps one (surrogate escapes); a dict of the shapes of the keys an object may hold,
+    each also None; a list of one shape, every item's; or a tuple of the shapes of a list of that length. No
+    str holds a NUL, which no path, argv item or id steward writes holds, and every one of them refuses."""
     if isinstance(shape, dict):
         return isinstance(value, dict) and all(
             value.get(key) is None or fits(value[key], each) for key, each in shape.items()
@@ -194,6 +195,10 @@ def fits(value: object, shape: object) -> bool:
         return isinstance(value, list) and all(fits(item, shape[0]) for item in value)
     if isinstance(shape, tuple):
         return isinstance(value, list) and len(value) == len(shape) and all(map(fits, value, shape))
+    if isinstance(shape, range):
+        return type(value) is int and value in shape
+    if isinstance(value, str) and "\0" in value:
+        return False
     if shape is Path:
         if type(value) is not str:
             return False

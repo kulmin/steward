@@ -351,23 +351,28 @@ def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching
     assert watcher.process.stderr.read() == b""
 
 
-@pytest.mark.parametrize("unreadable", ["undecodable", "directory"])
-def test_a_check_steward_cannot_read_fails_its_expectation_alone(project, watching, unreadable):
-    # A hand or a lane may write it: its expectation is not met, and the tick goes on to the next one.
+@pytest.mark.parametrize("unusable", ["undecodable", "directory", "nul", "too long"])
+def test_a_check_steward_cannot_run_fails_its_expectation_alone(project, watching, unusable):
+    # A hand or a lane may write it: its expectation is not met, in one line, the tick going on to the next.
     bad = expect(project, "--what", "bad", "--due", "1d", "--check", "true")
     good = expect(project, "--what", "good", "--due", "1d", "--check", "true", clock=LATER["STEWARD_CLOCK"])
     check = cache.monitors_dir(project) / "checks" / bad
-    if unreadable == "directory":
+    if unusable == "directory":
         check.unlink()
         check.mkdir()
-    else:
-        check.write_bytes(b"\xff")
+    else:  # past the 128 KiB Linux takes for one argument
+        check.write_bytes(
+            {"undecodable": b"\xff", "nul": b"true\0", "too long": b"true " + b"#" * 2**17}[unusable]
+        )
     watcher = watching("expectations", project, LATER)
     assert watcher.line() == "START expectations -"
     assert watcher.line() == f'MET {good} "good": its check passed'
     watcher.quiet(0.5)
     watcher.stop()
-    assert watcher.process.stderr.read() == b""
+    said = watcher.process.stderr.read().decode().splitlines()
+    assert said and all(
+        line.startswith(f"steward watch expectations: {bad}: its check cannot run: ") for line in said
+    )
 
 
 def test_a_watcher_killed_mid_tick_and_rearmed_loses_no_line_and_repeats_none_it_printed(project, watching):

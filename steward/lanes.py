@@ -332,15 +332,17 @@ LEGACY = (
 
 
 # What a launch record holds (`lanecmd.start`, the backends), each field also None, and no other key is read:
-# a path or an argv item as git or the file system gave it (`events.fits`), every other str as UTF-8.
+# each as its writer, on main too, gives it. A path or an argv item as git or the file system gave it, and an
+# agent's option as an older steward wrote it (`events.fits`); every other str as UTF-8, the worktree too, as
+# the project root and the lane id are.
 RECORD = {
-    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
-    **dict.fromkeys(("model", "effort", "session", "brief", "resumed_by"), str),
-    **dict.fromkeys(("removing", "task", "dispatch", "run", "terminal"), str),
-    **dict.fromkeys(("worktree", "resolved", "gitdir"), Path),
+    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out", "worktree"), str),
+    **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
+    **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
+    **dict.fromkeys(("model", "effort", "resolved", "gitdir"), Path),
     **dict.fromkeys(("launched", "retired", "exited"), bool),
     "argv": [Path],
-    "supervisor": {"pid": int, "pid_start": str, "via": str, "tmux": str},
+    "supervisor": {"pid": range(1, 2**31), "pid_start": str, "via": str, "tmux": str},  # a pid, as a C int
 }
 
 
@@ -360,7 +362,7 @@ def write_record(root: Path, lane: str, record: dict) -> None:
 def update_record(root: Path, lane: str, **changes) -> dict:
     """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
     (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
-    `record` would read as none: an id or a session from Orca or an agent, or an option, UTF-8 cannot take."""
+    `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
     if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
         raise Refused(f"lane {lane}'s launch record cannot hold its {wrong} {changes[wrong]!r}")
     path = record_path(root, lane)

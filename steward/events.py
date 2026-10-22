@@ -120,8 +120,10 @@ def append(
     _fit(root, event, inline)
 
     directory = log_dir(root) / host
+    if directory.is_symlink():  # never a lane's link (#208)
+        raise planted(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # never a lane's link (#208)
+    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
@@ -197,17 +199,37 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
-def regular(path: Path, flags: int) -> int:
+def regular(path: Path, flags: int, mode: int = 0o644) -> int:
     """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
     directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
     a regular file, so the open never blocks (a FIFO no writer or reader holds), no read runs without end
     (`/dev/zero`) and no write lands where no reader looks. The check is on the descriptor, opened
     non-blocking, so what is read or written is what was checked."""
-    descriptor = os.open(path, flags | os.O_NONBLOCK, 0o644)
+    descriptor = os.open(path, flags | os.O_NONBLOCK, mode)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
         raise OSError(errno.EINVAL, "not a regular file", str(path))
     return descriptor
+
+
+def own_file(path: Path, flags: int, mode: int = 0o644) -> int:
+    """A descriptor of `path`, a file steward makes and opens again where a lane can reach it (a lock, a
+    lane's log, the cache), opened with `flags`, never through a link and never blocking (`regular`): a link,
+    a FIFO or any other file a lane planted at its name refuses (`planted`)."""
+    try:
+        return regular(path, flags | os.O_NOFOLLOW, mode)
+    except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
+        if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise planted(path) from None
+        raise
+
+
+def planted(path: Path | str) -> OSError:
+    """The refusal of a link, a FIFO or any other file at `path` where steward makes its own, as a lane may
+    plant one (#208), with its remedy: once it is removed, steward makes its own again."""
+    return OSError(
+        f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it anew"
+    )
 
 
 def _opened(path: Path, *, follow: bool = False) -> BinaryIO:

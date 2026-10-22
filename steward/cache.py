@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import json
 import os
 import sqlite3
@@ -89,7 +88,7 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     for companion in (f"{path(root)}-journal", f"{path(root)}-wal", f"{path(root)}-shm"):
         with contextlib.suppress(FileNotFoundError):
             if not stat.S_ISREG(os.lstat(companion).st_mode):
-                raise OSError(errno.EINVAL, "not a regular file", companion)
+                raise events.planted(companion)
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)
@@ -108,7 +107,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
 
     path(root).parent.mkdir(parents=True, exist_ok=True)
     # SQLite follows a link at the database's name, so one a lane planted there refuses here (#208).
-    os.close(events.regular(path(root), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW))
+    os.close(events.own_file(path(root), os.O_RDWR | os.O_CREAT))
     connection, warnings, started = connect(root), [], time.monotonic()
     try:
         # The switch to WAL mode reads the header and then writes it, and SQLite does not wait for a lock met

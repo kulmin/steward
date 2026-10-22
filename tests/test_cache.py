@@ -124,8 +124,9 @@ def test_a_fifo_a_lane_planted_at_the_caches_journal_blocks_no_refresh_nor_the_v
         if reader == "a command's refresh":
             shown = steward("now", cwd=project, timeout=60)
             assert shown.returncode == 1 and len(shown.stderr.splitlines()) == 1, shown.stderr
+            assert "remove it, and steward makes it anew" in shown.stderr
         else:
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match="remove it, and steward makes it anew"):
                 cache.connect(project, readonly=True).execute("SELECT 1 FROM files")
     assert time.monotonic() - began < 10
 

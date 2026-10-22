@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import errno
 import os
 import shutil
 import stat
@@ -129,7 +128,12 @@ def _repository(root: Path) -> None:
     partial = root / ".git.partial"
     if partial.is_dir() and not partial.is_symlink():  # left by an init that stopped part way
         shutil.rmtree(partial)
-    partial.mkdir()  # so a link or FIFO a lane planted at its name refuses the init, never leads git (#208)
+    try:  # so a link or FIFO a lane planted at its name refuses the init, never leads git (#208)
+        partial.mkdir()
+    except FileExistsError:
+        raise ProjectError(
+            f"{partial} is a link or another file init did not make: remove it, then init again"
+        ) from None
     try:  # created new, so never through a link a lane planted (#208); a synced root may have one already
         with (root / ".gitignore").open("x", encoding="utf-8") as file:
             file.write(GITIGNORE)
@@ -137,17 +141,21 @@ def _repository(root: Path) -> None:
         pass
     # git add reads the ignore and attributes files of each directory it walks, and the files of a repository
     # inside one, without O_NONBLOCK: a FIFO a lane planted at one would hang it, and a link lead it (#208).
-    # It adds a link at rules/ as a link, so neither walks the directory one names.
+    # It adds a link under rules/ as a link, so neither walks the directory one names: a clone of shared
+    # rules, which main added as a repository, inits once it is linked there instead.
     rules = [] if (root / "rules").is_symlink() else os.walk(root / "rules")
     for directory in [root, *(Path(top) for top, _, _ in rules)]:
-        for name in (".gitignore", ".gitattributes", ".git"):
-            entry = directory / name
-            if not os.path.lexists(entry):
-                continue
-            if name == ".git":  # of any kind, a link to nothing too: git reads the repository it makes
-                raise ProjectError(f"{directory} holds a .git of its own, which git add would read")
-            if not stat.S_ISREG(entry.lstat().st_mode):
-                raise OSError(errno.EINVAL, "not a regular file", str(entry))
+        if directory != root and os.path.lexists(directory / ".git"):  # of any kind, a link to nothing too
+            raise ProjectError(
+                f"{directory} is a git repository, which init's git add would read: move it out of the root"
+                f" and make {directory} a link to it, then init again"
+            )
+        for entry in (directory / ".gitignore", directory / ".gitattributes"):
+            if os.path.lexists(entry) and not stat.S_ISREG(entry.lstat().st_mode):
+                raise ProjectError(
+                    f"{entry} is not a regular file, which init's git add would read: make it one or remove"
+                    " it, then init again"
+                )
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity

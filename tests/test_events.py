@@ -11,7 +11,7 @@ import pytest
 from helpers import steward
 
 from steward import cache, dispatch, events, inbox, init, lanes, orca, plain, watch
-from steward.project import register, registered, registry_path
+from steward.project import ProjectError, register, registered, registry_path
 
 
 def host_env(home, name, **extra):
@@ -152,7 +152,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     tmp_path, writer, planted
 ):
     # Main opened each at its own name, following a link and blocking on a FIFO: a FIFO hung the open, and
-    # through a link it created or wrote the link's target (#208). Each is refused, or replaced, or kept.
+    # through a link it created or wrote the link's target (#208). Each is refused with its remedy, or
+    # replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
     lanes.write_record(root, "lane_a", {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
@@ -216,7 +217,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             thread.join()
             os.close(reader)
     assert not hung
-    assert all(isinstance(error, (OSError, dispatch.Refused)) for error in raised), raised
+    assert all(isinstance(error, (OSError, dispatch.Refused, ProjectError)) for error in raised), raised
+    assert all("remove it" in str(error) for error in raised), raised
     assert list(outside.iterdir()) == []
 
 

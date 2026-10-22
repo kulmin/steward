@@ -199,19 +199,22 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
             return False
         if size == recorded == offset:
             continue  # nothing unread; an unread tail is read again, since a repair may rewrite it in place
-        lines, end = events.complete_lines(file, offset)
-        rows = []
-        for position, line in enumerate(lines):
-            if not line.strip():
+        rows, end, first, skipped = [], offset, 0, 0
+        for position, (line, after) in enumerate(events.complete_lines(file, offset), 1):
+            end = after
+            if line is not None and not line.strip():
                 continue
             row = _row(line)
-            if row is None:  # a host directory is synced, so its name is foreign input
-                where = f", line {position + 1} after byte {offset}"
-                warnings.append(("steward: skipped an invalid line in ", Written(str(file)), where))
+            if row is None:
+                first, skipped = first or position, skipped + 1
                 continue
             # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
             if connection.execute(INSERT, row).rowcount:
                 rows.append(row)
+        if skipped:  # one warning a file, however many invalid lines; its name is synced, foreign input
+            more = f" and {skipped - 1} more" if skipped > 1 else ""
+            where = f", line {first} after byte {offset}{more}"
+            warnings.append(("steward: skipped an invalid line in ", Written(str(file)), where))
         if search:
             connection.executemany(
                 "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
@@ -243,8 +246,9 @@ def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
     return next((tuple(row) for row in rows if row[2] not in new), ())
 
 
-def _row(line: bytes) -> tuple | None:
-    """The `events` row for a log line, or None when it is not one. Other hosts' lines are foreign input."""
+def _row(line: bytes | None) -> tuple | None:
+    """The `events` row for a log line, or None when it is not one (or None, a line past the bound). Other
+    hosts' lines are foreign input."""
     event = events.parsed(line)
     if not isinstance(event, dict) or not all(
         isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind")

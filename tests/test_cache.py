@@ -426,3 +426,41 @@ def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(pro
         cache.refresh(project)
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         opened[0].execute("SELECT 1")
+
+
+def test_a_day_file_past_memory_reads_its_long_line_as_malformed(project):
+    # A 1 TiB line, sparse, under a 512 MiB address space: the lines around it read, and it is one warning;
+    # its holes are passed unread.
+    file = other_host_file(project)
+    file.write_bytes(foreign_line("01A", "1792097240990-0000"))
+    os.truncate(file, 2**40)
+    with file.open("ab") as handle:
+        handle.write(b"\n" + foreign_line("01B", "1792097240991-0000"))
+    result = subprocess.run(
+        [CHECKOUT / "bin" / "steward", "log", "--json"],
+        capture_output=True,
+        text=True,
+        cwd=project,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (2**29, 2**29)),
+    )
+    assert result.returncode == 0, result.stderr
+    assert [json.loads(line)["id"] for line in result.stdout.splitlines()] == ["01A", "01B"]
+    assert result.stderr.count("skipped an invalid line") == 1
+
+
+def test_a_line_past_the_bound_is_skipped_and_never_read_again(project, monkeypatch, capsys):
+    first, second = foreign_line("01A", "1792097240990-0000"), foreign_line("01B", "1792097240991-0000")
+    monkeypatch.setattr(events, "MAX_READ", len(first) - 1)  # a line's newline is not counted
+    file = other_host_file(project)
+    file.write_bytes(first + b"x" * len(first) + b"\n" + b"y" * len(first) + b"\n" + b"z" * (len(first) - 1))
+    assert ids(project) == ["01A"]
+    assert capsys.readouterr().err.count("skipped an invalid line") == 1  # one warning for both
+    # An unterminated line within the bound is withheld, a write in progress; past it, it is skipped once.
+    with file.open("ab") as handle:
+        handle.write(b"z")
+    assert ids(project) == ["01A"]
+    assert "line 1 after byte" in capsys.readouterr().err
+    with file.open("ab") as handle:
+        handle.write(b"\n" + second)
+    assert ids(project) == ["01A", "01B"]
+    assert capsys.readouterr().err == ""

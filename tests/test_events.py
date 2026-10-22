@@ -1,6 +1,8 @@
+import errno
 import json
 import multiprocessing
 import os
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -213,6 +215,85 @@ def test_a_fragment_hiding_a_token_behind_a_json_escape_is_refused(project, esca
     assert "blob" not in repair
     assert repair["refused"].endswith("(GitHub token)")
     assert not list((project / "state" / "blobs").rglob("*"))
+
+
+@pytest.mark.parametrize("obstacle", ["symlink", "directory"])
+def test_a_write_refused_after_a_dead_writers_fragment_leaves_the_fragment_in_place(project, obstacle):
+    # The repair and its record are one step (#213): today's file refuses, so yesterday's fragment stays.
+    env = {**os.environ, "STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    events.append(project, "note", actor="root", environ=env)
+    (own,) = events.log_files(project)
+    with own.open("ab") as file:
+        file.write(b'{"partial')
+    before = own.read_bytes()
+    today = own.with_name("2099-01-02.jsonl")
+    today.symlink_to(own.name) if obstacle == "symlink" else today.mkdir()
+    with pytest.raises(OSError):
+        events.append(project, "note", actor="root", environ={**env, "STEWARD_CLOCK": "2099-01-02T12:00:00Z"})
+    assert own.read_bytes() == before
+    assert not list((project / "state" / "blobs").rglob("*"))
+
+
+@pytest.mark.parametrize("day", ["2099-01-01", "2099-01-02"], ids=["same file", "next file"])
+def test_a_record_that_fails_to_write_puts_every_file_back(project, monkeypatch, day):
+    env = {**os.environ, "STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    events.append(project, "note", actor="root", environ=env)
+    (own,) = events.log_files(project)
+    with own.open("ab") as file:
+        file.write(b'{"partial')
+    before = own.read_bytes()
+    later = {**env, "STEWARD_CLOCK": f"{day}T12:00:00Z"}
+    write = events._write
+
+    def full(descriptor, data):  # a disk that fills once the fragment is cut and its record half written
+        if b"log.fragment" in data:
+            write(descriptor, data[:10])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(descriptor, data)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(events, "_write", full)
+        with pytest.raises(OSError):
+            events.append(project, "note", actor="root", environ=later)
+    assert own.read_bytes() == before
+    # The next append repairs that fragment, past the empty file the refused one may have left.
+    events.append(project, "note", actor="root", environ=later)
+    lines = b"".join(file.read_bytes() for file in events.log_files(project)).splitlines()
+    assert [json.loads(line)["kind"] for line in lines] == ["note", "log.fragment", "note"]
+
+
+def test_a_fragment_past_the_bound_is_ended_in_place_unread(project, monkeypatch):
+    # A reader may have passed it already (`complete_lines`), so the file never shrinks below it.
+    events.append(project, "note", actor="root", environ=os.environ)
+    (own,) = events.log_files(project)
+    monkeypatch.setattr(events, "MAX_READ", 64)
+    with own.open("ab") as file:
+        file.write(b"x" * 65)
+    before = own.read_bytes()
+    events.append(project, "note", actor="root", data={"text": "after"}, environ=os.environ)
+    ended, written = own.read_bytes().split(before + b"\n")
+    assert ended == b""
+    repair, after = (json.loads(line) for line in written.splitlines())
+    assert repair["kind"] == "log.fragment"
+    assert repair["data"]["refused"] == "over 64 bytes, so it is ended in place"
+    assert after["data"]["text"] == "after"
+    assert not list((project / "state" / "blobs").rglob("*"))
+
+
+def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project):
+    # The latest clock is read from each log's last 2 MiB, so no line's length slows an append (#211).
+    other = events.log_dir(project) / "other-0000"
+    other.mkdir(parents=True)
+    (other / "2026-10-16.jsonl").write_bytes(b'{"hlc":"1792097240990-0000"}\n' + b"x" * 16 * 2**20 + b"\n")
+    tracemalloc.start()
+    try:
+        event = events.append(project, "note", actor="root", environ=os.environ)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 2**20
+    (own,) = (events.log_dir(project) / event["host"]).iterdir()
+    assert json.loads(own.read_bytes())["id"] == event["id"]
 
 
 @pytest.mark.parametrize("moment", ["1969-12-31T23:59:59Z", "2286-11-21T00:00:00Z"], ids=["pre-epoch", "far"])

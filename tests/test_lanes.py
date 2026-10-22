@@ -3245,11 +3245,39 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
 
 
-def test_a_trees_removal_never_climbs_out_of_it_through_a_directory_moved_meanwhile(tmp_path, monkeypatch):
-    # The removal holds one descriptor at a time, climbing back up through `..`; a process that outlived the
-    # lane's stop may move the directory it is in out of the tree meanwhile: the removal climbs only into the
-    # directory it came down from, nor deletes by name from where steward runs (#176).
-    tree, outside = tmp_path / "tree", tmp_path / "outside"
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches and reads any directory")
+@pytest.mark.parametrize("mode", [0o644, 0o000], ids=["644", "000"])
+def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_removal(tmp_path, mode):
+    # A lane may take the search bit off a directory in its git directory or tree (`chmod -R 644`), or every
+    # bit: git can no more look in it than steward, so the link check reads past it, finding no link, and the
+    # removal deletes all around it, as `shutil.rmtree` did, and it too when empty, which that left at 000.
+    real = Path(os.path.realpath(tmp_path))
+    gitdir, tree = real / "gitdir", real / "tree"
+    for each in ["gitdir/logs", "gitdir/refs/heads", "gitdir/x/sub", "tree/a/deep", "tree/x", "tree/z/deep"]:
+        (real / each).mkdir(parents=True)
+    for each in (gitdir / "x/f", tree / "a/f"):
+        each.write_text("x\n")
+    (gitdir / "x").chmod(mode)
+    (tree / "x").chmod(mode)
+    try:
+        assert (
+            dispatch.followed({"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}) is None
+        )
+        dispatch.delete(tree)
+        assert not os.path.lexists(tree)
+    finally:
+        for each in (gitdir / "x", tree / "x"):
+            with contextlib.suppress(FileNotFoundError):
+                each.chmod(0o700)
+
+
+@pytest.mark.parametrize("by", ["the removal", "the link check"])
+def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_path, monkeypatch, by):
+    # The walk climbs back up through `..`, holding few descriptors; a process that outlived the lane's stop
+    # may move the directory it is in out of the tree meanwhile: the walk climbs only into the directory it
+    # came down from, so the removal deletes nothing by name from where steward runs, and the link check
+    # names the directory that moved (#176).
+    tree, outside = Path(os.path.realpath(tmp_path)) / "tree", tmp_path / "outside"
     (tree / "a" / "b").mkdir(parents=True)
     outside.mkdir()
     for each in (tree, outside):
@@ -3264,8 +3292,14 @@ def test_a_trees_removal_never_climbs_out_of_it_through_a_directory_moved_meanwh
                 (tree / "a").rename(outside / "a")
 
     monkeypatch.setattr(dispatch, "directories", moving)
-    dispatch.delete(tree)
-    assert (outside / "file").read_text() == "kept\n" and (outside / "a").is_dir()
+    if by == "the removal":
+        dispatch.delete(tree)
+        assert (outside / "file").read_text() == "kept\n" and (outside / "a").is_dir()
+    else:
+        assert dispatch.followed({"worktree": str(tree), "resolved": str(tree), "gitdir": str(tree)}) == (
+            str(tree / "a"),
+            " changed as steward read it, so the rest may hide a link, which its removal would follow",
+        )
 
 
 @pytest.mark.parametrize("directory", ["there", "gone"])

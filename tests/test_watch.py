@@ -863,6 +863,29 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     assert not marker.exists()
 
 
+def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain, monkeypatch):
+    # The watcher checks no lane up front: `lane_git`'s own check is all that keeps its `git log` from
+    # following a link a live lane made in its git directory (#183), so no git runs and no alert is written.
+    lab = plain
+    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    record = lanes.record(lab.root, lane)
+    logs, other = Path(record["gitdir"]) / "logs", lab.tmp / "other"
+    logs.rename(other)
+    logs.symlink_to(other)
+    ran, popen = [], subprocess.Popen
+
+    def recorded(argv, *args, **kwargs):
+        ran.append(argv)
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", recorded)
+    written = []
+    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data))
+    assert ran == [] and written == []
+
+
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):
     environ = {**os.environ, **LATER}
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()

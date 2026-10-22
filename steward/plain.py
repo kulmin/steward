@@ -158,13 +158,14 @@ class PlainBackend(DispatchBackend):
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
         worktree = worktrees_dir(self.root) / lane
         # Recorded first: a failed `worktree add` may leave part of it. With its real path, before any agent
-        # runs, which every removal checks it still leads to (`lanecmd._followed`).
+        # runs, which every removal checks it still leads to (`dispatch.followed`).
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=os.path.realpath(worktree))
         add_worktree(source, worktree, target)
         return worktree
 
-    def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
-        return remove_worktree(source, worktree, gitdir)
+    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
+        gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
+        return remove_worktree(source, Path(launch["worktree"]), gitdir)
 
     def start(self, lane: str) -> None:
         lanes.update_record(self.root, lane, launched=True)

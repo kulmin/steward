@@ -484,25 +484,33 @@ def _hand_over(
             raise Refused(f"lane {lane}'s start has launched no agent, so it has no commits to take over")
         if worktree is None or not worktree.exists() or not launch.get("gitdir"):
             raise Refused(f"lane {lane} has no worktree whose commits a lane could take over")
+        if not (gitdir := Path(launch["gitdir"])).is_dir():
+            gone = f"lane {lane}'s git directory {gitdir} is gone or is not a directory"
+            raise Refused(f"{gone}, so it has no commits a lane could take over")
         kept = _stop(backend, lane, launch, agent_stopped)
         reason: tuple[str, ...] = ("stopped for `lane start --resume`",)
         try:
             if kept:
                 raise Refusal(*kept)
-            gitdir, branch, source = Path(launch["gitdir"]), launch["branch"], root / "src" / repo.name
+            # No git of the resume's runs through a lane's link (`lane_git`), `git status` writing the index
+            # there, the checkout the tree and its reflog line (#183): refused here, before `_no_submodules`
+            # reads the tree, so the refusal names its remedy.
+            if cause := dispatch.followed(launch, "the resume's git"):
+                raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, "; clear that, then resume it")
+            branch, source = launch["branch"], root / "src" / repo.name
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
-            if any(dispatch.lane_git(source, gitdir, worktree, *each) for each in CHANGES):
+            if any(dispatch.lane_git(source, launch, *each) for each in CHANGES):
                 raise Refusal(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
                 )
-            head = Written(dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD"))
+            head = Written(dispatch.lane_git(source, launch, "rev-parse", "HEAD"))
             ref = ("refs/heads/", Written(branch))
             tip = Written(dispatch.source_git(source, "rev-parse", "--verify", "--quiet", ref))
             if head != tip:
                 raise Refusal(
                     f"lane {lane}'s worktree is at ", head, f", not at the tip of its branch {branch}"
                 )
-            dispatch.lane_git(source, gitdir, worktree, "checkout", "--quiet", "--detach")
+            dispatch.lane_git(source, launch, "checkout", "--quiet", "--detach")
         except Refused as error:
             refused = dispatch.parts(error)
             reason += (", which refused: ", *refused)
@@ -577,7 +585,7 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
     work: list[tuple[str, ...]] = []
     try:
         checks = CHANGES if worktree.is_dir() else CHANGES[:1]
-        if any(dispatch.lane_git(source, gitdir, worktree, *each) for each in checks):
+        if any(dispatch.lane_git(source, launch, *each) for each in checks):
             work.append(("uncommitted changes",))
     except Refused as error:
         work.append(("uncommitted changes steward could not check (", *dispatch.parts(error), ")"))
@@ -598,8 +606,8 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
         tips = sorted({line.partition("\t")[0] for line in listed if line})
         revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
-        unpushed = int(dispatch.lane_git(source, gitdir, worktree, *counted, stdin=revisions))
-        head = dispatch.lane_git(source, gitdir, worktree, "rev-parse", "HEAD")
+        unpushed = int(dispatch.lane_git(source, launch, *counted, stdin=revisions))
+        head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
     except Refused as error:
         return None, [*work, ("commits steward could not check (", *dispatch.parts(error), ")")]
     return head, [*work, (f"{unpushed} commits not pushed, at HEAD ", Written(head))] if unpushed else work
@@ -608,50 +616,24 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
 def _by_hand(launch: dict, work: list[tuple[str, ...]]) -> tuple[str, ...]:
     """The owner's way out of a refusal to remove a lane's tree, as a refusal's parts: first `work`, what
     `_work` found there, since the step deletes it, then the removal of the tree's directory and its git
-    directory, as the launch record names them (`_resolved`), so the next retire finds no tree to check and
-    removes what git still lists. Removing the directory alone leaves the git directory, whose HEAD, index and
-    `modules` that retire checks."""
+    directory, as the launch record names them (`dispatch.resolved`), so the next retire finds no tree to
+    check and removes what git still lists. Removing the directory alone leaves the git directory, whose HEAD,
+    index and `modules` that retire checks."""
     named = ("its removal deletes the work there (", *_joined(work, ", "), "); ") if work else ()
-    return (*named, f"keep what you need; {_removal(_resolved(launch))}; then retire the lane")
+    return (*named, f"keep what you need; {_removal(dispatch.resolved(launch))}; then retire the lane")
 
 
 def _removal(paths: list[Path]) -> str:
     """The words, never a command, that remove `paths` and all they hold, whichever of them is still there:
-    once no directory above them is a link, the check `_followed` makes, their own directories made readable,
-    writable and searchable, which a deletion alone cannot always remove, and a link among them, a path itself
-    too, deleted alone. No command: every one that deletes follows a link on the path it is given. The paths
-    are the launch record's real ones (`_resolved`), never a lane's."""
+    once no directory above them is a link, the check `dispatch.followed` makes, their own directories made
+    readable, writable and searchable, which a deletion alone cannot always remove, and a link among them, a
+    path itself too, deleted alone. No command: every one that deletes follows a link on the path it is given.
+    The paths are the launch record's real ones (`dispatch.resolved`), never a lane's."""
     return (
         f"check that no directory above {', '.join(map(str, paths))}, from / down, is a link, then make the "
         "directories in each readable, writable and searchable by you (u+rwx) and delete it with all it "
         "holds, a link alone, never what it points to"
     )
-
-
-def _followed(launch: dict) -> tuple[str, ...] | None:
-    """Why git's, Orca's and steward's removal of the lane's tree would follow a link out of the repository
-    and the tree (#176), as a refusal's parts, or None: a link at the tree or its git directory, or at a
-    directory above either, looked for from / down, one component at a time, so none is read through, or the
-    tree's recorded path leading elsewhere than at its start, through a link of the owner's there then. Only
-    what a lane could change since its start is checked: its real paths then (`_resolved`), so an owner's link
-    on their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. Never raises."""
-    paths = _resolved(launch)
-    above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
-    if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
-        return (f"{link} is a link, which its removal would follow",)
-    if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
-        return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
-    return None
-
-
-def _resolved(launch: dict) -> list[Path]:
-    """The lane's tree and its git directory, whichever is on record, as real paths when its start made
-    them, before any agent ran there: the tree's `resolved` and its `gitdir`, which git records real. An older
-    steward's record has only the tree's `worktree`: its `local/` is taken as it resolves now, an owner's link
-    there or above it trusted, and `local/worktrees` and the tree itself are still checked."""
-    worktree = Path(launch["worktree"])
-    tree = Path(launch.get("resolved") or Path(os.path.realpath(worktree.parents[1]), *worktree.parts[-2:]))
-    return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -859,9 +841,10 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         head = None
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-        # A tree a lane made a link on the way to, or whose path leads elsewhere than at its start, is never
-        # read, git's status writing its index there too: its removal refuses, naming why (`_remove`).
-        followed = worktree is not None and _followed(launch) is not None
+        # A tree a lane made a link on the way to or inside its git directory, or whose path leads elsewhere
+        # than at its start, is never read, as no git of steward's runs there (`lane_git`): its removal
+        # refuses, naming why (`_remove`).
+        followed = worktree is not None and dispatch.followed(launch) is not None
         present = not followed and worktree is not None and worktree.exists()
         # A tree whose directory is gone took its files with it, but while git lists it, its git directory
         # (recorded only once the tree is) holds its HEAD, its index and its submodules' git directories,
@@ -984,12 +967,12 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    if cause := _followed(launch):  # before anything here reads through one, `dispatch.left` too
+    if cause := dispatch.followed(launch):  # before anything here reads through one, `dispatch.left` too
         return [(f"the worktree {worktree}: ", *cause, "; clear that, then retire the lane")]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
-    left = backend.remove(root / "src" / launch["repo"], Path(worktree), gitdir)
+    left = backend.remove(root / "src" / launch["repo"], launch)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
     return left
@@ -1036,9 +1019,7 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     found = [(f"submodules' git directories in {modules} (", shown(named), ")")] if named else []
     found += [(f"{modules}, {trouble}",)] if trouble else []
     try:
-        listed = dispatch.lane_git(
-            source, gitdir, worktree, "ls-files", "--stage", "-z", errors="surrogateescape"
-        )
+        listed = dispatch.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:
         holds = ("; it holds ", *_joined(found)) if found else ()
         raise Refusal(

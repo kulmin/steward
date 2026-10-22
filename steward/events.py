@@ -161,10 +161,11 @@ def strings(value: object) -> Iterator[str]:
 
 
 def parsed(text: str | bytes | None) -> object:
-    """The JSON value `text` holds, or None when it holds none steward reads: no text, not JSON, or nested
-    deeper than the decoder reads (a RecursionError, which is no ValueError). For all text from outside."""
+    """The JSON value `text` holds, or None when it holds none steward reads: no text, bytes that are not
+    UTF-8 (for which `json.loads` would guess an encoding and pass surrogates), not JSON, or nested deeper
+    than the decoder reads (a RecursionError, which is no ValueError). For all text from outside."""
     try:
-        return json.loads(text)
+        return json.loads(text.decode() if isinstance(text, bytes) else text)
     except (TypeError, ValueError, RecursionError):
         return None
 

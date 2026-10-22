@@ -19,7 +19,7 @@ import stat
 import subprocess
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -77,6 +77,15 @@ GIT_WAIT = 60  # seconds a git of steward's may take (`git`)
 CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktree`)
 CHECKOUT = Path(__file__).resolve().parent.parent
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
+# The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
+# steward's there, a watcher tick's too: a few milliseconds' reading. A tree's git directory holds its HEAD,
+# index, logs, its own refs and a rebase's or bisect's state, some dozens of entries, and no submodule's git
+# directory (`lanecmd._no_submodules`).
+GIT_DIR_ENTRIES = 10_000
+# The link check's bound on depth (`followed`), as a path's length below the git directory: so at most 2,048
+# levels. No path git opens is that long (PATH_MAX, 4,096 bytes, is the longest any lookup by name takes),
+# and no real tree's or git directory's comes near it.
+DEEPEST = 4096
 
 
 class Refused(Exception):
@@ -637,8 +646,8 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
 
 def delete(path: Path) -> None:
     """Delete the directory `path` and all in it, as far as it can, never through a link, nor `path` itself
-    when it is no directory: `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`).
-    Never raises; whatever is left, the caller names."""
+    when it is no directory: `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`),
+    however deep. Never raises; whatever is left, the caller names."""
     for _, fd, entries, _ in directories(str(path)):  # each directory after all below it, so they are empty
         for entry in entries if fd is not None else ():  # never by name from where steward runs
             with contextlib.suppress(OSError):
@@ -712,7 +721,8 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     directory there steward cannot list but git can search, or one steward cannot read to its end, which may
     hide one that git, opening it by name, would follow, or one the walk could not climb back out of, as it
     changed while steward read it (`Unclimbed`), which leaves the rest unread; steward's own limit stopping it
-    (open files, memory) is named as that, never as the lane's. A git directory that is gone, or is no
+    (open files, memory) is named as that, never as the lane's, and so is a git directory past the walk's
+    bounds (`GIT_DIR_ENTRIES`, `DEEPEST`), by the bound alone. A git directory that is gone, or is no
     directory, holds none. Only what a lane could change since its start is checked: its real paths then
     (`resolved`), so an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory,
     is trusted. Never raises."""
@@ -725,13 +735,16 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     if not launch.get("gitdir"):
         return None
     unlisted: list[tuple[str, OSError | None]] = []
-    for at, fd, entries, error in directories(launch["gitdir"]):
+    for at, fd, entries, error in directories(launch["gitdir"], GIT_DIR_ENTRIES, DEEPEST):
+        if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
+            what = f" holds {error}, past which steward reads no further"
+            return (launch["gitdir"], what, f", so it cannot tell whether {by} would follow a link there")
         if link := next((entry for entry in entries if entry.is_symlink()), None):
-            return (Written(os.path.join(at, link.name)), f" is a link, which {by} would follow")
+            return (Written(os.path.join(at(), link.name)), f" is a link, which {by} would follow")
         if error and error.errno in OWN_LIMITS:
             return (
                 "steward could not read ",
-                Written(at),
+                Written(at()),
                 f" ({error.strerror}), so it cannot tell whether {by} would follow a link there",
             )
         if isinstance(error, Unclimbed):
@@ -740,9 +753,9 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
                 f" changed as steward read it, so the rest may hide a link, which {by} would follow",
             )
         if fd is None:
-            unlisted.append((at, error))
+            unlisted.append((at(), error))
         elif error:  # listed in part, or an entry that cannot be read
-            return (Written(at), f" cannot be read, so it may hide a link, which {by} would follow")
+            return (Written(at()), f" cannot be read, so it may hide a link, which {by} would follow")
     # Not one that is gone, or is no directory, nor one git cannot search: none hides a link git follows
     gone = (FileNotFoundError, NotADirectoryError)
     if hiding := [at for at, error in unlisted if not isinstance(error, gone) and os.access(at, os.X_OK)]:
@@ -750,18 +763,25 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     return None
 
 
+class Bounded(OSError):
+    """The walk's bound crossed (`directories`), as what lies past it, which stops the walk."""
+
+
 class Unclimbed(OSError):
     """The walk's own ESTALE (`directories`), naming the directory it could not climb back out of, so no
     filesystem's ESTALE, which names what the call was given (a bare name, a descriptor), passes for it."""
 
 
-def directories(top: str) -> Iterator[tuple[str, int | None, list[os.DirEntry[str]], OSError | None]]:
+def directories(
+    top: str, most: int | None = None, deepest: int | None = None
+) -> Iterator[tuple[Callable[[], str], int | None, list[os.DirEntry[str]], OSError | None]]:
     """Each directory at and below `top`, never through a link, bottom up, so each comes after all below it:
-    its path; a descriptor open on it until the next is asked for, or None when it cannot be opened; its
-    entries, each one's type read already, so asking it again never raises; and why it could not be opened,
-    or read to its end (listed in part, or an entry that cannot be read). A stack, not recursion, as
-    `os.walk`, `os.fwalk` and `shutil.rmtree` recurse per level on Python 3.11, past its recursion limit in a
-    chain of directories as deep as a lane may make one (#183, #196); and two descriptors held at a time (four
+    what gives its path, until the next is asked for; a descriptor open on it until then, or None when it
+    cannot be opened; its entries, each one's type read already, so asking it again never raises; and why it
+    could not be opened, or read to its end (listed in part, or an entry that cannot be read). A stack, not
+    recursion, as `os.walk`, `os.fwalk` and `shutil.rmtree` recurse per level on Python 3.11, past its
+    recursion limit in a chain of directories as deep as a lane may make one (#183, #196); a name per level,
+    not its path, so memory grows with the depth, not its square; and two descriptors held at a time (four
     while the next opens and is listed), not one per level, which the open-file limit cuts off (a soft limit
     of 1024 is common). Each directory is opened in the one above it, which stays open until one below opens
     in turn, so climbing out of one steward can list but not search (mode 644), which has none below it to
@@ -769,73 +789,100 @@ def directories(top: str) -> Iterator[tuple[str, int | None, list[os.DirEntry[st
     up from, only while it is still the directory it came from, which a lane may move meanwhile; else what is
     left above comes with no descriptor, its entries as they were read, the rest of it unwalked, and why:
     steward's limit, or that the one it came from changed while it was read (`Unclimbed`, naming it). Never
-    raises."""
+    raises. Past its bounds when given, more than `most` entries in all or a path longer than `deepest` below
+    `top`, it reads no further: what is left comes with its descriptor and its entries as they were read, the
+    first of it (where the bound was crossed) its error `Bounded`, the rest of it unwalked."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    read, bounded = 0, None
 
-    def opened(path: str, name: str, dir_fd: int | None) -> tuple[int | None, list]:
-        """A descriptor on `name` in `dir_fd`, and its frame: its path, what it is, its entries, why they stop
-        short or it cannot be opened, and the directories among them, to go down into."""
+    def opened(name: str, dir_fd: int | None, length: int) -> tuple[int | None, list]:
+        """A descriptor on `name` in `dir_fd`, and its frame: its name, what it is (its device and inode, all
+        `up` compares), its entries, why they stop short or it cannot be opened, the directories among them,
+        to go down into, and its path's length below `top`."""
+        nonlocal read, bounded
         entries: list[os.DirEntry[str]] = []
         itself, error = None, None
         try:
             fd = os.open(name, flags, dir_fd=dir_fd)
         except OSError as failed:
-            return None, [path, itself, entries, failed, iter(())]
+            return None, [name, itself, entries, failed, iter(()), length]
         try:
-            itself = os.fstat(fd)
+            itself = (st := os.fstat(fd)).st_dev, st.st_ino
             with os.scandir(fd) as listing:
                 for entry in listing:
+                    read += 1
+                    if most is not None and read > most:
+                        bounded = Bounded(f"more than {most:,} entries")
+                        raise bounded
                     entry.is_dir(follow_symlinks=False)
                     entries.append(entry)
         except OSError as failed:
             error = failed
         return fd, [
-            path,
+            name,
             itself,
             entries,
             error,
             iter([e.name for e in entries if e.is_dir(follow_symlinks=False)]),
+            length,
         ]
 
-    def up(fd: int, path: str, frame: list) -> int | None:
-        """A descriptor on the directory above `path`'s, open on `fd`, through its `..`, while that is
-        `frame`'s; else None, and `frame` and those above it say why."""
-        lost = Unclimbed(errno.ESTALE, "changed while it was read", path)
+    def path() -> str:
+        """The path of the directory atop the stack: the last one's, cut back to its frames still on the
+        stack, joined on from there, so each name is joined once while its frame stays, however many ask
+        (#197)."""
+        text, kept, length = joined
+        text = text[: len(text) - length + stack[kept - 1][5]] if kept > 1 else top
+        joined[:] = os.path.join(text, *(frame[0] for frame in stack[kept:])), len(stack), stack[-1][5]
+        return joined[0]
+
+    def up(fd: int, frame: list) -> int | None:
+        """A descriptor on the directory above the one atop the stack, open on `fd`, through its `..`, while
+        that is `frame`'s; else None, and `frame` and those above it say why."""
+        lost: OSError | None = None
         try:
             above = os.open("..", flags, dir_fd=fd)
         except OSError as failed:
-            lost = failed if failed.errno in OWN_LIMITS else lost
+            lost = failed if failed.errno in OWN_LIMITS else None
         else:
             with contextlib.suppress(OSError):
-                if frame[1] is not None and os.path.samestat(os.fstat(above), frame[1]):
+                if ((st := os.fstat(above)).st_dev, st.st_ino) == frame[1]:
                     return above
             os.close(above)
+        lost = lost or Unclimbed(errno.ESTALE, "changed while it was read", path())
         for each in stack:
             each[3] = each[3] or lost
         return None
 
-    fd, frame = opened(top, top, None)
+    fd, frame = opened(top, None, 0)
     stack, above = [frame], None  # `above`: one on the directory above `fd`'s, until one below `fd`'s opens
+    joined = [top, 1, 0]  # `path`'s last, how many frames from the bottom it still runs through, its length
     try:
         while stack:
-            path, _, entries, error, below = stack[-1]
-            if fd is not None and (name := next(below, None)) is not None:
-                child, frame = opened(os.path.join(path, name), name, fd)
+            _, _, entries, error, below, length = stack[-1]
+            if fd is not None and not bounded and (name := next(below, None)) is not None:
+                if deepest is not None and length + 1 + len(name) > deepest:
+                    stack[-1][3] = bounded = Bounded(f"a path more than {deepest:,} characters below it")
+                    continue
+                child, frame = opened(name, fd, length + 1 + len(name))
+                stack.append(frame)
                 if child is None:
-                    yield frame[0], None, frame[2], frame[3]
+                    yield path, None, frame[2], frame[3]
+                    stack.pop()
+                    joined[1] = min(joined[1], len(stack))
                     continue
                 if above is not None:  # `fd`'s is searchable, as `child` opened in it: its `..` leads up
                     os.close(above)
                 above, fd = fd, child
-                stack.append(frame)
                 continue
-            stack.pop()
             yield path, fd, entries, error
             if fd is not None:
                 done, fd, above = fd, above, None
-                if fd is None and stack:
-                    fd = up(done, path, stack[-1])
+                if fd is None and len(stack) > 1:
+                    fd = up(done, stack[-2])
                 os.close(done)
+            stack.pop()
+            joined[1] = min(joined[1], len(stack))
     finally:  # a caller that stopped early
         for each in (fd, above):
             if each is not None:

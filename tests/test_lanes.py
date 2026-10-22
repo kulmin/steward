@@ -2353,6 +2353,39 @@ def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tm
             deepest = deepest.parent
 
 
+@pytest.mark.parametrize(("past", "by"), [("entries", "retire"), ("depth", "resume")])
+def test_a_retire_or_resume_refuses_in_one_line_a_git_directory_past_the_walks_bound(lab, past, by):
+    # A lane may fill its git directory with more entries, or a deeper chain, than any real one holds, which
+    # the link check before every git of steward's there would read to its end, its memory growing with the
+    # square of the depth (#197): it stops at its bound, and the retire or resume refuses in one line,
+    # naming the bound, never a path of the lane's.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    filled = Path(lanes.owned(lab.root, lane)["gitdir"]) / "filled"
+    filled.mkdir()
+    try:
+        if past == "entries":
+            for name in range(10_001):
+                (filled / str(name)).touch()
+        else:  # a path longer than any lookup by name takes, so made one level at a time
+            fd = os.open(filled, os.O_RDONLY)
+            for _ in range(2100):
+                os.mkdir("a", dir_fd=fd)
+                fd, above = os.open("a", os.O_RDONLY, dir_fd=fd), fd
+                os.close(above)
+            os.close(fd)
+        if by == "retire":
+            kept = steward("lane", "retire", lane, cwd=lab.root)
+        else:
+            kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+    finally:  # `rm` walks as deep as a lane makes a chain
+        subprocess.run(["rm", "-rf", str(filled)], check=True)
+    bound = "more than 10,000 entries" if past == "entries" else "a path more than 4,096 characters below it"
+    assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
+    assert f"{filled.parent} holds {bound}, past which steward reads no further" in kept.stderr
+
+
 MODULES = '"$(git rev-parse --git-dir)/modules"'
 GOOGLE, AWS = "AIza" + "b" * 35, "AKIA" + "C" * 16
 # Shaped like keys the event log refuses, the second and third each guarded by the one before it
@@ -2589,7 +2622,7 @@ git -C src/r worktree add -q ../../t
 for path; do git -C t update-index --add --cacheinfo "160000,$(git -C src/r rev-parse HEAD),$path"; done
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
-tree = {"gitdir": Path("src/r/.git/worktrees/t").absolute(), "worktree": Path("t").absolute()}
+tree = {"gitdir": str(Path("src/r/.git/worktrees/t").absolute()), "worktree": Path("t").absolute()}
 lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
     checked = subprocess.run(
@@ -2621,7 +2654,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
         lanecmd._no_submodules(
-            repo, "lane_X", {"gitdir": repo / ".git" / "worktrees" / "tree", "worktree": tree}, "o/r"
+            repo, "lane_X", {"gitdir": str(repo / ".git" / "worktrees" / "tree"), "worktree": tree}, "o/r"
         )
     assert time.monotonic() - start < 5 * status + 1, status
 
@@ -3246,6 +3279,32 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
 
 
+@pytest.mark.parametrize("shape", ["a deep branch beside shallow ones", "a 2,100-level chain"])
+def test_a_trees_removal_deletes_all_of_it_however_deep(tmp_path, shape):
+    # A lane may nest directories in its tree deeper than any bound of the link check (#197): the removal
+    # deletes all of it, as `shutil.rmtree` does, the deep path and all beside it.
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    beside = shape == "a deep branch beside shallow ones"
+    name, levels = ("a" * 10, 410) if beside else ("a", 2100)
+    for sibling in "bcdefgh" if beside else "":
+        (tree / sibling / "src").mkdir(parents=True)
+        (tree / sibling / "src" / "f.py").write_text("x\n")
+    fd = os.open(tree, os.O_RDONLY)
+    try:
+        for _ in range(levels):  # one level at a time: the path grows longer than any lookup by name takes
+            os.mkdir(name, dir_fd=fd)
+            fd, above = os.open(name, os.O_RDONLY, dir_fd=fd), fd
+            os.close(above)
+    finally:
+        os.close(fd)
+    try:
+        dispatch.delete(tree)
+        assert not os.path.lexists(tree)
+    finally:  # `rm` walks as deep as a lane makes a chain
+        subprocess.run(["rm", "-rf", str(tree)], check=True)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches and reads any directory")
 @pytest.mark.parametrize("mode", [0o644, 0o000], ids=["644", "000"])
 def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_removal(tmp_path, mode):
@@ -3272,6 +3331,49 @@ def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_
                 each.chmod(0o700)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
+def test_the_link_check_joins_each_name_once_however_many_directories_it_cannot_open(tmp_path, monkeypatch):
+    # A lane may put thousands of directories nobody can open at the bottom of a deep chain in its git
+    # directory, within both of the walk's bounds: the link check, before every git of steward's there and so
+    # on every tick of the watcher, joins each name of the path to them once, not once per directory, which
+    # took seconds (#197).
+    real = Path(os.path.realpath(tmp_path))
+    gitdir = real / "gitdir"
+    levels, closed = 50, 50
+    bottom = gitdir.joinpath(*["a"] * levels)
+    bottom.mkdir(parents=True)
+    for name in range(closed):
+        (bottom / f"c{name}").mkdir(0o000)
+    launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}
+    join, names = os.path.join, []
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os.path, "join", lambda *parts: names.append(len(parts)) or join(*parts))
+            assert dispatch.followed(launch) is None
+    finally:
+        for name in range(closed):
+            (bottom / f"c{name}").chmod(0o700)
+    assert sum(names) < 4 * (levels + closed), sum(names)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
+def test_the_walk_gives_each_directory_it_cannot_open_its_own_path(tmp_path):
+    # The link check asks of each directory in a git directory steward cannot open whether git could search
+    # it, by its path, so one git can search (mode 100) beside others nobody can open is refused, as it may
+    # hide a link (#183): the walk gives each its own path, whatever the listing's order.
+    gitdir = tmp_path / "gitdir"
+    gitdir.mkdir()
+    closed = [gitdir / name for name in ["x0", "x1", "x2", "y0"]]
+    for each in closed:
+        each.mkdir(0o100 if each.name == "y0" else 0o000)
+    try:
+        failed = [at() for at, fd, _, _ in dispatch.directories(str(gitdir)) if fd is None]
+    finally:
+        for each in closed:
+            each.chmod(0o700)
+    assert sorted(failed) == sorted(map(str, closed))
+
+
 @pytest.mark.parametrize("by", ["the removal", "the link check"])
 def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_path, monkeypatch, by):
     # The walk holds few descriptors, so it climbs out of some directories through their `..` (here `a`'s); a
@@ -3286,10 +3388,10 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
     monkeypatch.chdir(outside)
     walk = dispatch.directories
 
-    def moving(top):
-        for step in walk(top):
+    def moving(top, *bound):
+        for step in walk(top, *bound):
             yield step
-            if step[0] == str(tree / "a" / "b"):
+            if step[0]() == str(tree / "a" / "b"):
                 (tree / "a").rename(outside / "a")
 
     monkeypatch.setattr(dispatch, "directories", moving)

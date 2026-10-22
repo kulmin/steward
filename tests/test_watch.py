@@ -859,7 +859,10 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
 
     monkeypatch.setattr(subprocess, "Popen", flipping)
     written = []
-    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data))
+    with contextlib.suppress(watch.Refused):  # a commit only the fake repo has, which steward never reads
+        watch._unpushed(
+            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data)
+        )
     assert not marker.exists()
 
 
@@ -882,8 +885,39 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
 
     monkeypatch.setattr(subprocess, "Popen", recorded)
     written = []
-    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data))
+    with pytest.raises(watch.Refused, match="is a link"):
+        watch._unpushed(
+            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind)
+        )
     assert ran == [] and written == []
+
+
+def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_lanes(plain, capsys):
+    # A live lane may fill its git directory past the bound of the link check that runs before every git of
+    # steward's there (#197): each tick stops reading it there, says once that it cannot check that lane,
+    # naming the bound, and checks the other lanes as ever.
+    lab = plain
+    lab.set_behaviour(
+        "git commit --quiet --allow-empty -m local && steward lane done --outcome succeeded --body ok"
+    )
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    filled, other = (
+        lab.started("--kind", "author", "--branch", f"steward/{name}", env=old)
+        for name in ("filled", "other")
+    )
+    for lane in (filled, other):
+        lab.wait_kind(lane, "lane.exited")
+    gitdir = Path(lanes.record(lab.root, filled)["gitdir"])
+    (gitdir / "filled").mkdir()
+    for name in range(10_001):
+        (gitdir / "filled" / str(name)).touch()
+    capsys.readouterr()
+    for _ in range(2):
+        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"steward watch lanes: {filled}: "), line
+    assert f"{gitdir} holds more than 10,000 entries, past which steward reads no further" in line
+    assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{other}"]
 
 
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):

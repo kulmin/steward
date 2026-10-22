@@ -34,6 +34,7 @@ STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
+_UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
 
 
 @dataclass(frozen=True)
@@ -321,7 +322,16 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
                 phase = current.phase or "-"
                 write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
     if record is not None:
-        _unpushed(root, now, record, rows, write)
+        # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
+        # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
+        try:
+            _unpushed(root, now, record, rows, write)
+        except Refused:
+            if state.id in _UNCHECKED:
+                return
+            _UNCHECKED.add(state.id)
+            raise
+        _UNCHECKED.discard(state.id)
 
 
 def _life(rows: list) -> tuple[int, set[str]]:
@@ -376,11 +386,7 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     if not worktree.is_dir():
         return
     revisions = [*dispatch.unpushed(record), "--not", "--remotes"]
-    try:
-        source = root / "src" / record["repo"]
-        log = dispatch.lane_git(source, record, "log", "--format=%H %ct", *revisions)
-    except Refused:
-        return  # a git directory git cannot read, or a lane's link (`followed`); `lane retire` names it
+    log = dispatch.lane_git(root / "src" / record["repo"], record, "log", "--format=%H %ct", *revisions)
     commits = [line.split() for line in log.splitlines()]
     if not commits:
         return

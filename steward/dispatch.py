@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import tempfile
 import unicodedata
@@ -23,7 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import process
+from steward import events, process
 from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
 
@@ -393,24 +392,17 @@ def _common(source: Path) -> str:
     directory, or the git directory a `.git` file names (`gitdir: `), relative to `source` or not, and the one
     that one's `commondir` names, relative to it or not, if it has one (a linked worktree's). Raises
     OSError."""
-    dot = os.path.join(source, ".git")
+    dot = source / ".git"
     if os.path.isdir(dot):  # not `Path.is_dir`, which raises on Python 3.11 on a path it cannot search
         return os.path.realpath(dot)
-    named = os.fsdecode(regular(dot)).rstrip("\r\n")
+    named = os.fsdecode(events.contents(dot)).rstrip("\r\n")
     if not named.startswith("gitdir: "):
         raise OSError(errno.EINVAL, "it names no git directory")
     gitdir = os.path.join(source, named.removeprefix("gitdir: "))
     with contextlib.suppress(FileNotFoundError):
-        gitdir = os.path.join(gitdir, os.fsdecode(regular(os.path.join(gitdir, "commondir"))).rstrip("\r\n"))
+        commondir = events.contents(Path(gitdir, "commondir"), follow=True)
+        gitdir = os.path.join(gitdir, os.fsdecode(commondir).rstrip("\r\n"))
     return os.path.realpath(gitdir)
-
-
-def regular(path: str | Path) -> bytes:
-    """What the regular file at `path` holds, never waiting on a FIFO a lane made there. Raises OSError."""
-    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-            raise OSError(errno.EINVAL, "it is no regular file")
-        return file.read()
 
 
 def source_git(
@@ -726,7 +718,7 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     if gitdir is None or not gitdir.is_dir():
         return []
     try:  # the tree's `.git`, as git records it, relative to the git directory or not
-        recorded = os.fsdecode(regular(gitdir / "gitdir").strip())
+        recorded = os.fsdecode(events.contents(gitdir / "gitdir").strip())
     except OSError:
         recorded = ""
     # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched

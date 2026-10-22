@@ -92,6 +92,42 @@ def test_a_local_file_steward_cannot_use_reads_as_one_steward_did_not_write(proj
         connection.close()
 
 
+@pytest.mark.parametrize("unusable", ["fifo", "link to /dev/zero"])
+def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_finishes(project, unusable):
+    # A lane can make one under `local/`: main read a FIFO blocking, so every refresh and command hung, and a
+    # link to `/dev/zero` without end (#206). The launch record reads as none, the watcher file gives no row,
+    # and the lock holds no watcher.
+    monitors = cache.monitors_dir(project)
+    for path in (lanes.record_path(project, "lane_1"), monitors / "x.json", monitors / "inbox.lock"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(path) if unusable == "fifo" else path.symlink_to("/dev/zero")
+    shown = steward("now", cwd=project, timeout=30)
+    assert shown.returncode == 0, shown.stderr
+    assert lanes.record(project, "lane_1") is None
+    connection = cache.refresh(project)
+    try:
+        assert connection.execute("SELECT * FROM monitors").fetchall() == []
+    finally:
+        connection.close()
+
+
+def test_a_local_file_over_the_bound_reads_as_one_steward_did_not_write(project, monkeypatch):
+    # No file under `local/` is read past the bound, so none exhausts memory (#206).
+    text = '{"backend": "plain", "host": "h"}'
+    for path in (lanes.record_path(project, "lane_1"), cache.monitors_dir(project) / "x.json"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.setattr(events, "MAX_FILE", len(text))
+    assert lanes.record(project, "lane_1") == json.loads(text)
+    monkeypatch.setattr(events, "MAX_FILE", len(text) - 1)
+    assert lanes.record(project, "lane_1") is None
+    connection = cache.refresh(project)
+    try:
+        assert connection.execute("SELECT * FROM monitors").fetchall() == []
+    finally:
+        connection.close()
+
+
 def test_a_line_still_being_written_is_skipped_until_it_is_complete(project):
     line = foreign_line("01A", "1792097240990-0000")
     file = other_host_file(project)

@@ -121,7 +121,7 @@ def held(path: Path) -> bool:
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
     before it refuses."""
     try:
-        descriptor = os.open(path, os.O_RDONLY)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO there opens at once too
     except FileNotFoundError:  # nothing ever took it
         return False
     try:

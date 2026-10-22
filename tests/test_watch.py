@@ -351,7 +351,7 @@ def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching
     assert watcher.process.stderr.read() == b""
 
 
-@pytest.mark.parametrize("unusable", ["undecodable", "directory", "nul", "too long"])
+@pytest.mark.parametrize("unusable", ["undecodable", "directory", "fifo", "nul", "too long"])
 def test_a_check_steward_cannot_run_fails_its_expectation_alone(project, watching, unusable):
     # A hand or a lane may write it: its expectation is not met, in one line, the tick going on to the next.
     bad = expect(project, "--what", "bad", "--due", "1d", "--check", "true")
@@ -360,6 +360,9 @@ def test_a_check_steward_cannot_run_fails_its_expectation_alone(project, watchin
     if unusable == "directory":
         check.unlink()
         check.mkdir()
+    elif unusable == "fifo":  # which main read blocking, so the tick hung (#206)
+        check.unlink()
+        os.mkfifo(check)
     else:  # past the 128 KiB Linux takes for one argument
         check.write_bytes(
             {"undecodable": b"\xff", "nul": b"true\0", "too long": b"true " + b"#" * 2**17}[unusable]

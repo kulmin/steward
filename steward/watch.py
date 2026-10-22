@@ -351,13 +351,8 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
     What runs, what is stopped and which session resumes are this host's launch record's, never the log's.
     True also while another holds the lane's lock, so the lane is left, unjudged, to a later tick."""
-
-    def running(record: dict) -> bool:
-        started = record.get("supervisor") or {}
-        return process.alive(started.get("pid"), started.get("pid_start"))
-
     record = lanes.record(root, state.id)
-    if record is None or record.get("backend") != "plain" or not state.deliverable() or running(record):
+    if record is None or record.get("backend") != "plain" or not state.deliverable() or plain.running(record):
         return False
     with lanes.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
         if not free:
@@ -367,7 +362,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             state.status in lanes.TERMINAL
             or not plain.resumable(record.get("session"))
             or not state.deliverable()
-            or running(record)
+            or plain.running(record)
         ):
             return False
         started = record.get("supervisor") or {}

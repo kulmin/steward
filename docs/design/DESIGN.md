@@ -974,7 +974,9 @@ and never repeats an unchanged state:
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
-  orphaned never writes beside the relaunched one.
+  orphaned never writes beside the relaunched one. A supervisor that recorded its exit runs the lane no
+  more, though its process may not have ended yet: `DEAD` and the relaunch read it alike, so such a lane
+  is relaunched, never judged `DEAD` first.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 

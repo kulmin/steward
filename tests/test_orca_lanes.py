@@ -1273,12 +1273,14 @@ def test_a_report_logged_once_its_lane_retired_is_the_lanes_outcome(lab):
     assert (shown["status"], shown["outcome"], shown["summary"]) == ("retired", "succeeded", "late")
 
 
-@pytest.mark.parametrize("text", ["", "5"], ids=["empty", "number"])
+@pytest.mark.parametrize("text", ["", "5", '["\\ud800"]'], ids=["empty", "number", "surrogate"])
 def test_a_kept_file_steward_cannot_read_keeps_no_run(lab, text):
     # A crash between its staging write and its rename can leave it empty: a drain and doctor read it as
-    # keeping no Run, as they read any other file under `local/` they cannot (#140).
+    # keeping no Run, as they read any other file under `local/` they cannot (#140), and a Run UTF-8 cannot
+    # take never reaches Orca's argv (#203).
     cache.monitors_dir(lab.root).mkdir(parents=True, exist_ok=True)
     (cache.monitors_dir(lab.root) / inbox.KEPT).write_text(text)
+    assert inbox.kept(lab.root) == set()
     drained = steward("inbox", "drain", cwd=lab.root)
     assert (drained.returncode, drained.stderr) == (0, "") and inbox_line(lab) == PLAIN
 

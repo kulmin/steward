@@ -328,6 +328,53 @@ def test_a_watcher_started_under_nohup_runs_on_through_a_hangup(project, watchin
     watcher.stop()
 
 
+@pytest.mark.parametrize(
+    ("earlier", "mode"),
+    [
+        pytest.param('{"last_event": "\\ud800"}', 0o600, id="surrogate"),
+        pytest.param('{"cursor": [1]}', 0o600, id="cursor"),
+        pytest.param('{"cursor": ["\\ud800", "", ""]}', 0o600, id="cursor-surrogate"),
+        pytest.param(
+            "{}", 0, id="unreadable", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads it")
+        ),
+    ],
+)
+def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching, earlier, mode):
+    # A hand or a lane may write it: the watcher starts as with none, and every tick runs (#202, #203).
+    cache.monitors_dir(project).mkdir(parents=True)
+    (cache.monitors_dir(project) / "expectations.json").write_text(earlier)
+    (cache.monitors_dir(project) / "expectations.json").chmod(mode)
+    watcher = watching("expectations", project)
+    assert watcher.line() == "START expectations -"
+    watcher.quiet(0.5)
+    watcher.stop()
+    assert watcher.process.stderr.read() == b""
+
+
+@pytest.mark.parametrize("unusable", ["undecodable", "directory", "nul", "too long"])
+def test_a_check_steward_cannot_run_fails_its_expectation_alone(project, watching, unusable):
+    # A hand or a lane may write it: its expectation is not met, in one line, the tick going on to the next.
+    bad = expect(project, "--what", "bad", "--due", "1d", "--check", "true")
+    good = expect(project, "--what", "good", "--due", "1d", "--check", "true", clock=LATER["STEWARD_CLOCK"])
+    check = cache.monitors_dir(project) / "checks" / bad
+    if unusable == "directory":
+        check.unlink()
+        check.mkdir()
+    else:  # past the 128 KiB Linux takes for one argument
+        check.write_bytes(
+            {"undecodable": b"\xff", "nul": b"true\0", "too long": b"true " + b"#" * 2**17}[unusable]
+        )
+    watcher = watching("expectations", project, LATER)
+    assert watcher.line() == "START expectations -"
+    assert watcher.line() == f'MET {good} "good": its check passed'
+    watcher.quiet(0.5)
+    watcher.stop()
+    said = watcher.process.stderr.read().decode().splitlines()
+    assert said and all(
+        line.startswith(f"steward watch expectations: {bad}: its check cannot run: ") for line in said
+    )
+
+
 def test_a_watcher_killed_mid_tick_and_rearmed_loses_no_line_and_repeats_none_it_printed(project, watching):
     # The kill lands while a tick is held in a check, after an earlier tick printed an OVERDUE and once this
     # tick has written a MET it has not printed: `held` holds only once `unprinted`'s check has passed, and a
@@ -394,6 +441,21 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
 
     rearmed = watching("expectations", project, LATER)
     assert rearmed.line().startswith("START expectations ")
+    assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
+
+
+def test_a_watcher_file_whose_cursor_id_holds_a_nul_resumes_from_it(project, watching):
+    # The cache takes any id, one holding a NUL too, and the watcher copies the id it printed into its file.
+    expect(project, "--what", "printed", "--due", "1m")
+    lost = expect(project, "--what", "lost", "--due", "1m", clock="2026-10-16T10:00:01Z")
+    expectations_tick(project, {**os.environ, **LATER})  # one tick writes both OVERDUEs
+    listed = steward("log", "--json", "--kind", "expect.overdue", cwd=project).stdout.splitlines()
+    printed = json.loads(listed[0])
+    after = printed["id"] + "\0"  # sorts right after the printed one
+    monitor = {"last_event": after, "cursor": [printed["hlc"], printed["host"], after]}
+    (cache.monitors_dir(project) / "expectations.json").write_text(json.dumps(monitor))
+    rearmed = watching("expectations", project, LATER)
+    assert rearmed.line() == f"START expectations {printed['id']}\\x00"
     assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
 
 
@@ -918,6 +980,26 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
     assert line.startswith(f"steward watch lanes: {filled}: "), line
     assert f"{gitdir} holds more than 10,000 entries, past which steward reads no further" in line
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{other}"]
+
+
+def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once(plain, capsys):
+    # A launch record main wrote may hold a NUL in its argv, which spawn refuses: each refused relaunch counts
+    # toward the limit as one that died, so the lane is DEAD once it is reached, and the refusal is said once.
+    lab = plain
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    written = lanes.record_path(lab.root, lane)
+    found = json.loads(written.read_text())
+    written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for _ in range(lanes.MAX_DELIVERIES):
+        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    (line,) = capsys.readouterr().err.splitlines()
+    said = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
+    assert line == f"steward watch lanes: {lane}: {said}"
+    assert [event["subject"] for event in logged(lab.root, "lane.dead")] == [f"lane:{lane}"]
 
 
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):

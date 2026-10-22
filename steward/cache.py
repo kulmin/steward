@@ -50,6 +50,15 @@ SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # a moment, waiting on neither the disk nor a reader of its stderr, so a lock held past this is stuck.
 WAIT = 30.0
 INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+# What a watcher's file holds (`watch._save`), each field also None: the `monitors` row read from it.
+MONITOR = {
+    "host": str,
+    "pid": int,
+    "started_at": str,
+    "last_beat": str,
+    "last_event": str,
+    "cursor": (str, str, str),
+}
 
 # Event kind → the function that projects it into the tables above. Later slices register their kinds; every
 # other kind, including one a newer steward wrote, stays in `events` only.
@@ -158,11 +167,8 @@ def _read_monitors(connection: sqlite3.Connection, directory: Path) -> None:
     """The `monitors` table: one row per watcher file of this host (DESIGN §2)."""
     connection.execute("DELETE FROM monitors")
     for file in sorted(directory.glob("*.json")):
-        try:
-            monitor = events.parsed(file.read_bytes())
-        except OSError:
-            continue  # removed since the listing: no row, as for one written by hand that is no object
-        if isinstance(monitor, dict):
+        monitor = events.stored(file, MONITOR)
+        if monitor is not None:  # else removed since the listing, or written by hand: no row
             connection.execute(
                 "INSERT OR REPLACE INTO monitors VALUES (?,?,?,?,?,?,?)",
                 (
@@ -264,20 +270,7 @@ def _row(line: bytes) -> tuple | None:
         stored,
         line.decode(errors="replace"),
     )
-    return row if all(map(_bindable, row)) else None
-
-
-def _bindable(value: object) -> bool:
-    """Whether SQLite can store `value`: not an object or array, an int past 64 bits or a lone surrogate."""
-    if isinstance(value, int):
-        return -(2**63) <= value < 2**63
-    if isinstance(value, str):
-        try:
-            value.encode()
-        except UnicodeEncodeError:
-            return False
-        return True
-    return value is None or isinstance(value, float)
+    return row if all(map(events.bindable, row)) else None
 
 
 def query(

@@ -35,6 +35,7 @@ UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
+_UNSPAWNED: set[str] = set()  # and those whose relaunch spawn last refused, which it said once
 
 
 @dataclass(frozen=True)
@@ -148,11 +149,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
-        try:
-            earlier = events.parsed(file.read_bytes())
-        except FileNotFoundError:
-            earlier = None
-        earlier = earlier if isinstance(earlier, dict) else {}  # none yet, or one written by hand
+        earlier = events.stored(file, cache.MONITOR) or {}  # none yet, or one written by hand
         beat = clock.iso(clock.now(environ))
         monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
@@ -274,16 +271,17 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
-        except Exception as error:  # a refusal as it reads, any other error with its type
-            if isinstance(error, ERRORS):
-                said = dispatch.parts(error)
-            else:  # its type is steward's to name; only its arguments are what the error said
-                said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
-            print(
-                log.shown(f"steward watch lanes: {lane}: {lanecmd.recordable(*said)}"),
-                file=sys.stderr,
-                flush=True,
-            )
+        except Exception as error:
+            _say(lane, error)
+
+
+def _say(lane: str, error: Exception) -> None:
+    """One line on stderr for what a lane's tick met: a refusal as it reads, any other error with its type."""
+    if isinstance(error, ERRORS):
+        said = dispatch.parts(error)
+    else:  # its type is steward's to name; only its arguments are what the error said
+        said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
+    print(log.shown(f"steward watch lanes: {lane}: {lanecmd.recordable(*said)}"), file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:
@@ -374,7 +372,20 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             return False
         started = record.get("supervisor") or {}
         process.stop_group(started.get("pid"), started.get("pid_start"), runs=plain.supervisor(state.id))
-        plain.spawn(root, state.id, environ, relaunch=True)
+        try:
+            plain.spawn(root, state.id, environ, relaunch=True)
+        except Refused as error:
+            # What spawn refuses (a NUL in the argv of a record main wrote) is a relaunch that died: it counts
+            # toward MAX_DELIVERIES, the lane being judged once none is left, and is said once per lane.
+            delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]
+            reason = lanecmd.recordable(*dispatch.parts(error))
+            data = {"code": None, "reason": reason, "delivered": delivered}
+            lanes.append(root, state.id, "lane.exited", data, environ, by="monitor:lanes")
+            if state.id not in _UNSPAWNED:
+                _UNSPAWNED.add(state.id)
+                _say(state.id, error)
+            return bool(lanes.read(root, state.id).deliverable())
+        _UNSPAWNED.discard(state.id)
     return True
 
 

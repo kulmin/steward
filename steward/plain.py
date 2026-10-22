@@ -243,7 +243,10 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         "supervise",
     ]
     supervise += [lane, "--relaunch"] if relaunch else [lane]
-    worktree = Path(lanes.owned(root, lane)["worktree"])
+    record = lanes.owned(root, lane)
+    if any("\0" in part for part in record.get("argv") or ()):  # project.toml escapes one; Popen takes none
+        raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
+    worktree = Path(record["worktree"])
     log = log_path(root, lane)
     command = tmux(environ)
     if command:

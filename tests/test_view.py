@@ -14,7 +14,7 @@ import subprocess
 import threading
 
 import pytest
-from helpers import CHECKOUT
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD
 
 from steward import blobs, cache, events, lanes, watch
 from steward.view import Viewer
@@ -101,6 +101,19 @@ def test_brief_snippet_and_event_text_render_as_text(project, serve):
     assert "&lt;script&gt;rule&lt;/script&gt;" in pages["/lanes/lane_x"]
     assert "&lt;script&gt;ask&lt;/script&gt;" in pages["/"]
     assert "&lt;img src=x onerror=alert(1)&gt;" in pages["/log"]
+
+
+def test_a_cache_error_on_the_error_page_withholds_a_secret(serve, monkeypatch):
+    # The error may name a synced host's log directory, whose name another host chose (#169).
+    viewer = serve()
+
+    def unreadable():
+        raise OSError(f"cannot read local/logs/{GITHUB_TOKEN}/events.jsonl")
+
+    monkeypatch.setattr(viewer, "connect", unreadable)
+    status, _, body = fetch(viewer, "/")
+    assert status == 500 and GITHUB_TOKEN not in body
+    assert f"<p>The cache could not be read: {WITHHELD}withheld</p>" in body
 
 
 @pytest.fixture(params=["empty", "1000 events"])

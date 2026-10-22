@@ -277,3 +277,23 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
         f"path:{root / 'src' / 'app'}",
         f"path:{root / 'src' / 'lib'}",
     ]
+
+
+def test_init_prints_a_refusal_of_orcas_withheld_with_its_own_words(tmp_path, fake_bin, monkeypatch):
+    # What Orca said is its text, so a key in it is withheld and steward's words stay (#186).
+    root = tmp_path / "project"
+    for name, value in {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ORCA_WORKTREE_ID", f"repo::{root}")
+    key = "AIza" + "b" * 35
+    refused = json.dumps(
+        {"id": "x", "ok": False, "error": {"code": "internal_error", "message": f"no {key}"}}
+    )
+    fake = f"case \"$1 $2\" in 'repo add') echo '{refused}'; exit 1;; esac\n{ORCA_FAKES['stateful']}"
+    write_script(fake_bin / "orca-ide", fake)
+    monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
+    root.mkdir()
+    result = steward("init", str(root), cwd=root)
+    withheld = "steward withheld what it did not write, which holds a secret-shaped string (Google API key)"
+    assert result.returncode == 1 and key not in result.stdout + result.stderr
+    assert result.stderr.startswith(f"steward init: {withheld}: repo add"), result.stderr

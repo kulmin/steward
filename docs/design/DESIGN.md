@@ -296,7 +296,7 @@ belongs to a host, not a project. Everything that changes over time is an event 
 Each check prints `OK`, `WARN` or `FAIL`, and `doctor` exits 1 only when one fails. A missing or unreachable
 Orca fails only when the caller's own commands use it (below); an unknown role, a `project.toml` key this
 version does not know (a newer steward may have written it) and a root repository Orca cannot use warn, each
-with its fix (`steward init <root>`, `git config --remove-section remote.<name>`, or the `.stignore` line).
+with its fix (`steward init <root>`, the remote's section to remove by hand, or the `.stignore` line).
 
 **Two dispatch backends behind one interface.** `steward lane …` and the skills never call Orca directly.
 They go through `DispatchBackend`, which has the operations `start`, `send` (steer a live lane), `report` and
@@ -1010,12 +1010,15 @@ search USING fts5(kind, ref, text)
 - root's pins.
 
 Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
-reads `steward now`, not a summary. Every line steward prints from the log or a launch record, to stdout or
-stderr (`steward now`, `log`, `lane show` and `list`, `expect list`, `inbox drain`, the watchers' lines and
-their errors), prints through one routine, which also shows each other control character (Unicode Cc and
-Cf) as its escape (`\x1b`, `‮`), so no CSI, OSC 8 link, C1 control, bidi or zero-width mark reaches
-the terminal; the log keeps the raw text. `inbox drain` alone keeps a text's own lines, each indented, with
-their indentation and a tab raw: a tab only moves to a tab stop, and only an ESC sets one.
+reads `steward now`, not a summary. Every line steward prints from the log, a launch record or a message
+Orca or another lane wrote, to stdout or stderr (`steward now`, `log`, `lane show` and `list`, `expect list`,
+`inbox drain`, `lane check`, `lane ask`, the watchers' lines and their errors), prints through one routine,
+which also shows each other control character (Unicode Cc and Cf) as its escape (`\x1b`, `‮`), so no
+CSI, OSC 8 link, C1 control, bidi or zero-width mark reaches the terminal; the log keeps the raw text.
+`inbox drain`, `lane check` and `lane ask` keep a text's own lines, each inert, with their indentation and a
+tab raw (a tab only moves to a tab stop, and only an ESC sets one): `inbox drain` indents every line of a
+text under its delivery, `lane check` starts a message with its id and a reply with its ask, and `lane ask`
+prints a reply's first line as it is; both indent each line after the first.
 
 **When state is recorded:**
 
@@ -1350,8 +1353,14 @@ its CLI is installed on this host today. The current Secret Service provider is 
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
-  withhold. `doctor`'s remedy for the root repository's remote (`git config --remove-section`) still names
-  the remote as it reads it; #169 brings doctor's details under the rule.
+  withhold. `doctor`'s remedy for the root repository's remote is words only, never a command: git writes a
+  config through a link, a `.git` file or a `commondir`, which a lane may have made, and a name with a
+  control character prints no runnable command (#169). It names the remote as git said it, which the scrub
+  withholds with the rest of what git said.
+- **Every refusal and detail steward prints goes through the same rule** (`lanecmd.recordable`), in every
+  command: what git, Orca, tmux, a lane's environment or `project.toml` said is withheld when it holds a
+  secret-shaped string, and shown inert, and a byte that is not UTF-8 in what a command said is decoded with
+  a replacement, so it never escapes a refusal (#169, #186).
 
 ### 6.6 `steward handoff` and `steward resume`
 

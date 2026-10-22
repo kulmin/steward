@@ -128,7 +128,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    from steward.log import inert  # which imports this module
+    from steward.dispatch import parts
+    from steward.lanecmd import recordable  # which imports this module
+    from steward.log import inert
 
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
@@ -139,6 +141,6 @@ def run(args: argparse.Namespace) -> int:
             sys.stdout.buffer.write(get(root, args.ref))
             sys.stdout.buffer.flush()
     except (ProjectError, BlobError, SecretError, OSError) as error:
-        print(inert(f"steward blob {args.action}: {error}"), file=sys.stderr)
+        print(inert(f"steward blob {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
         return 1
     return 0

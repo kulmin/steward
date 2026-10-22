@@ -692,6 +692,12 @@ def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_or
     assert lab.events() == [] and commands(lab) == [] and not dispatch.worktrees_dir(lab.root).exists()
 
 
+def test_a_base_the_agents_input_cannot_carry_refuses_the_start_before_any_orca_call(lab):
+    result = lab.start("--kind", "author", "--base", "ma" + chr(0x202E) + "in", spec="Do the thing.\n")
+    assert result.returncode == 1 and "--base holds U+202E at line 1, column 3" in result.stderr
+    assert lab.events() == [] and commands(lab) == []
+
+
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
     error = FIXTURES / "orca" / "error.json"
     refuses = f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac'

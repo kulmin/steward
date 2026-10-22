@@ -273,6 +273,15 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             raise Refused(f"{reason}: remove it, or write its escape")
     if reason := _uncarried("the project root", str(project.root)):
         raise Refused(reason)
+    source = root / "src" / repo.name
+    if not (source / ".git").exists():
+        raise Refused(f"{source} is not a checkout of {repo.slug}")
+    # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
+    url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
+    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
+    # nothing. A gate checks out the PR's head detached.
+    pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
+    _check_names(source, repo, args, pr)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -285,15 +294,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
     backend = BACKENDS[chosen](root, environ)
-    source = root / "src" / repo.name
-    if not (source / ".git").exists():
-        raise Refused(f"{source} is not a checkout of {repo.slug}")
-    # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
-    url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
-    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
-    # nothing. A gate checks out the PR's head detached.
-    pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
-    _check_names(source, repo, args, pr)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
             orca.ensure_run(environ, root, f"steward {root.name}")

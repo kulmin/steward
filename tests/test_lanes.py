@@ -152,6 +152,14 @@ def test_a_control_character_in_the_agents_input_refuses_the_start_in_one_line_b
     assert lab.events() == [] and not dispatch.worktrees_dir(lab.root).exists() and lab.call(1) is None
 
 
+@pytest.mark.parametrize("project", ["pro" + chr(0x202E) + "ject"], indirect=True)
+def test_a_project_root_the_agents_input_cannot_carry_refuses_the_start(lab):
+    # The preamble names the root, which steward takes as any UTF-8 path.
+    result = lab.start("--kind", "author", spec="Do the thing.\n")
+    assert result.returncode == 1 and "the project root holds U+202E" in result.stderr
+    assert lab.events() == [] and lab.call(1) is None
+
+
 def test_a_body_on_stdin_is_read_as_utf8_under_any_locale(lab):
     # The C locale with UTF-8 mode off, where Python reads stdin as ASCII, as the brief is (above).
     go = lab.tmp / "go"

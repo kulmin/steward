@@ -176,18 +176,22 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
-def _opened(path: Path, *, follow: bool = False) -> BinaryIO:
-    """The file at `path` open for reading, one a hand or a lane may have made (under `local/` or a log
-    directory, in a lane's tree or its git directory): refused (OSError) for a link unless it may `follow`
-    one, or for anything but a regular file, so the open never blocks (a FIFO no writer holds) and no read
-    runs without end (`/dev/zero`). The check is on the descriptor, opened non-blocking, so what is read is
-    what was checked."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | (0 if follow else os.O_NOFOLLOW)
-    file = os.fdopen(os.open(path, flags), "rb")
-    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-        file.close()
+def _regular(path: Path, flags: int) -> int:
+    """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
+    directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
+    a regular file, so the open never blocks (a FIFO no writer or reader holds), no read runs without end
+    (`/dev/zero`) and no write lands where no reader looks. The check is on the descriptor, opened
+    non-blocking, so what is read or written is what was checked."""
+    descriptor = os.open(path, flags | os.O_NONBLOCK, 0o644)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
         raise OSError(errno.EINVAL, "not a regular file", str(path))
-    return file
+    return descriptor
+
+
+def _opened(path: Path, *, follow: bool = False) -> BinaryIO:
+    """The file at `path` open for reading (`_regular`), refused too for a link unless it may `follow` one."""
+    return os.fdopen(_regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
 
 
 def contents(path: Path, *, follow: bool = False) -> bytes:
@@ -287,8 +291,8 @@ def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
 
 
 def _write(path: Path, line: bytes) -> None:
-    # Non-blocking, so a FIFO a lane made there refuses (ENXIO) rather than wait for a reader
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o644)
+    # Refused for a link or anything else `_days` skips (`_regular`), so no line lands where none is read
+    descriptor = _regular(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
     try:
         view = memoryview(line)
         while view:

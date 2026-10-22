@@ -53,6 +53,32 @@ def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(projec
     assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["after"]
 
 
+@pytest.mark.parametrize("unusable", ["link", "fifo", "fifo a lane holds open"])
+def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(project, tmp_path, unusable):
+    # The readers skip such a day file, so a line written there is never read back: 1f4f751's append exited 0
+    # and wrote through a link to its target, or into a FIFO a lane holds open. One no reader holds must
+    # refuse at once, not wait for a reader (#206).
+    day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
+    day.parent.mkdir(parents=True, exist_ok=True)
+    target, reader, clock = tmp_path / "outside", None, {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    target.touch()
+    if unusable == "link":
+        day.symlink_to(target)
+    else:
+        os.mkfifo(day)
+        if unusable == "fifo a lane holds open":
+            reader = os.open(day, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        noted = steward("note", "lost", "--project", str(project), env=clock, timeout=30)
+        stray = target.read_bytes() if reader is None else os.read(reader, 4096)
+    finally:
+        if reader is not None:
+            os.close(reader)
+    assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
+    assert stray == b""
+    assert [event for event in log_lines(project) if event["kind"] == "note"] == []
+
+
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):
     ahead = host_env(isolated_env, "a", STEWARD_CLOCK="2026-10-16T00:30:00Z")
     behind = host_env(isolated_env, "b", STEWARD_CLOCK="2026-10-15T23:30:00Z")

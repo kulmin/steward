@@ -42,6 +42,17 @@ def test_concurrent_appenders_never_interleave_and_their_clock_only_rises(projec
     assert clocks == sorted(clocks) and len(set(clocks)) == 1600
 
 
+def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(project):
+    # A lane can make one in a log directory: main opened it blocking for the latest clock, so every append
+    # hung (#206). It is no day file: the note is written and read.
+    for host in (events.host_id(os.environ), "other-0000"):
+        (events.log_dir(project) / host).mkdir(parents=True, exist_ok=True)
+        os.mkfifo(events.log_dir(project) / host / "2099-01-01.jsonl")
+    noted = steward("note", "after", "--project", str(project), timeout=30)
+    assert noted.returncode == 0, noted.stderr
+    assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["after"]
+
+
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):
     ahead = host_env(isolated_env, "a", STEWARD_CLOCK="2026-10-16T00:30:00Z")
     behind = host_env(isolated_env, "b", STEWARD_CLOCK="2026-10-15T23:30:00Z")

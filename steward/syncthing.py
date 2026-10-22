@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from steward import events
+
 WILDCARDS = frozenset("*?[]{}\\")
 
 
@@ -23,7 +25,8 @@ def synced(path: Path) -> bool:
 
 def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     try:
-        lines = (folder / ".stignore").read_text(encoding="utf-8").splitlines()
+        # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
+        lines = events.contents(folder / ".stignore", follow=True).decode().splitlines()
     except (OSError, UnicodeDecodeError):
         return False
     excluded = False

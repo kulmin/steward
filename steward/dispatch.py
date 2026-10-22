@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import tempfile
 import unicodedata
@@ -23,7 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import process
+from steward import events, process
 from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
 
@@ -632,9 +631,7 @@ def remove_worktree(source: Path, path: Path, gitdir: Path | None) -> list[tuple
     if gitdir is None or not gitdir.is_dir():
         return []
     try:  # the tree's `.git`, as git records it, relative to the git directory or not
-        with open(os.open(gitdir / "gitdir", os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
-            regular = stat.S_ISREG(os.fstat(file.fileno()).st_mode)
-            recorded = os.fsdecode(file.read().strip()) if regular else ""
+        recorded = os.fsdecode(events.contents(gitdir / "gitdir").strip())
     except OSError:
         recorded = ""
     # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched

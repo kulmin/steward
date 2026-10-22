@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import lanes
+from steward import events, lanes
 from steward.dispatch import Written, worktrees_dir
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
@@ -61,8 +61,8 @@ def _linked(worktree: Path) -> bool:
     `src/` or `local/` lie (#136); a project root and each clone in its `src/` are main worktrees, whose
     `.git` is a directory or, with `--separate-git-dir`, a file naming none."""
     try:
-        text = (worktree / ".git").read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:  # no `.git`, or a directory
+        text = events.contents(worktree / ".git").decode(errors="surrogateescape")
+    except OSError:  # no `.git`, a directory, or not a file a worktree has (`events.contents`)
         return False
     return Path(text.removeprefix("gitdir:").strip()).parent.name == "worktrees"
 

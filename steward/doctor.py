@@ -312,7 +312,7 @@ def _git(version: str | None) -> tuple[str, ...]:
 
 def _heap() -> tuple[str, ...]:
     """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.git` sets
-    it, or, where the host refuses it, the link check's size bound alone (`dispatch.WHOLE`, #216)."""
+    it, or, where the host refuses it, none (#216, #229)."""
     limit, hard = dispatch.heap()
     try:
         subprocess.run(
@@ -323,9 +323,9 @@ def _heap() -> tuple[str, ...]:
     except subprocess.SubprocessError:  # as XNU refuses it
         return (
             "WARN",
-            "this host refuses steward's gits a heap bound, so they run without one: steward refuses a file "
-            f"of a lane's that git reads whole past {dispatch.WHOLE >> 20} MiB, but an object a lane wrote "
-            "that inflates past memory is read whole (#229)",
+            "this host refuses steward's gits a heap bound, so they run without one: a file of a lane's that "
+            "git reads whole, a sparse ref or a commit-graph chain, or an object a lane wrote that inflates "
+            "can take all of its memory (#229)",
         )
     return "OK", f"at most {limit >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
 

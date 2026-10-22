@@ -2517,7 +2517,6 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
     # every git that resolves each tree's HEAD, reads to its end (#216): that git fails at its heap bound, in
     # one line, never taking the host's memory.
     monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
-    monkeypatch.setattr(dispatch, "WHOLE", 1 << 40)  # the heap bound alone: the size bound refuses it first
     dispatch.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
     os.truncate(Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD", 256 << 20)
@@ -2536,28 +2535,6 @@ def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
     with pytest.raises(dispatch.Refused) as refused:
         dispatch.git("--version", cwd=Path("/"))
     assert str(refused.value) == "git --version could not be set up in /: Exception occurred in preexec_fn."
-
-
-@pytest.mark.parametrize("grown", ["a loose ref", "a registration's HEAD"])
-def test_no_git_of_stewards_reads_a_file_a_lane_made_past_its_size_bound(lab, heap, grown):
-    # Where the host refuses git's heap bound (macOS), a loose ref or a tree's HEAD a lane made a sparse file
-    # past 64 MiB, which every git that resolves each tree's HEAD reads whole, is refused in one line before
-    # that git runs, with its remedy (#216).
-    dispatch.own_common(lab.source)
-    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
-    common = Path(os.path.realpath(lab.source / ".git"))
-    at = common / "worktrees" / "another" / "HEAD"
-    if grown == "a loose ref":
-        at.write_text("ref: refs/heads/zz\n")
-        at = common / "refs" / "heads" / "zz"
-    at.write_text("0" * 40 + "\n")
-    os.truncate(at, (64 << 20) + 1)
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch._local(lab.source, "x", "main")
-    assert str(refused.value) == (
-        f"{at} is over 64 MiB, which steward's git would read whole: git writes none that large there; once "
-        "no lane is live, move it out of the repository, which keeps what it holds"
-    )
 
 
 @pytest.mark.parametrize(

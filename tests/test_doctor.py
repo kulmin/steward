@@ -95,7 +95,7 @@ def test_doctor_fails_on_a_git_older_than_steward_needs(project, fake_bin, versi
 def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkeypatch, host):
     # XNU refuses RLIMIT_DATA below the size of the whole address map, which macOS's shared region alone
     # passes, with EINVAL, which Python raises as this ValueError: there every git of steward's runs without
-    # the heap bound, never a traceback, and doctor says that only the size bound holds (#216, #229).
+    # the heap bound, never a traceback, and doctor says that none holds (#216, #229).
     if host == "refuses it":
         real = resource.setrlimit
 
@@ -114,9 +114,9 @@ def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkey
         if host == "sets it"
         else (
             "WARN",
-            "this host refuses steward's gits a heap bound, so they run without one: steward refuses a file "
-            "of a lane's that git reads whole past 64 MiB, but an object a lane wrote that inflates past "
-            "memory is read whole (#229)",
+            "this host refuses steward's gits a heap bound, so they run without one: a file of a lane's that "
+            "git reads whole, a sparse ref or a commit-graph chain, or an object a lane wrote that inflates "
+            "can take all of its memory (#229)",
         )
     )
 

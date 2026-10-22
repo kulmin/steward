@@ -210,8 +210,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
 - **git's heap** (`git.heap`): which bound holds the memory of steward's gits on this host (§6, #216): the heap
-  bound, OK, or, where the host refuses it, as macOS does, a WARN that only the size bound on what of a lane's
-  git reads whole holds, and that an object a lane wrote that inflates past memory is unbounded (#229).
+  bound, OK, or, where the host refuses it, as macOS does, a WARN that none holds, so a file of a lane's
+  git reads whole or an object a lane wrote that inflates can take all of the host's memory (§6, #229).
 - **Role:** a lane when `$STEWARD_LANE` is set, or `ORCA_WORKTREE_ID`'s path is a lane worktree
   (`<root>/local/worktrees/<lane>`), wherever the cwd is, or when the cwd is at or below the worktree that
   this host's launch record of a lane not yet retired names; the coordinator when the cwd is at or below the
@@ -510,11 +510,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   any registration, or a `commondir` there that leads, as git reads it (trailing line ends dropped, relative
   to the registration or absolute, as a libgit2 tool writes it), elsewhere than to the common directory or
   through a link, in whose refs that tree's HEAD would resolve, each walked within the bounds below
-  (`dispatch.planted`). In either walk, a file past 64 MiB (`WHOLE`) that git reads whole, such as a loose ref
-  or a tree's HEAD made sparse, is refused too, with the remedy in words: once no lane is live, move it out of
-  the repository, which keeps what it holds, as git writes none that large there; every file but those git
-  maps from their files (a reftable's tables, the objects, packs and indexes, a tree's index) counts.
-  What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
+  (`dispatch.planted`). What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
   steward. A registration's `gitdir` git only looks up, never opens or lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
@@ -676,9 +672,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   what it runs, takes at most 2 GiB of heap (`GIT_MEMORY`, RLIMIT_DATA, which no pack git maps from its file
   counts), or the owner's lower limit, and fails at once past it, in one line (#216). A host may refuse that
   bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's shared region
-  alone passes. There git runs without it, and the link check's size bound on what of a lane's git reads
-  whole (`WHOLE`, above) holds its heap, but for an object a lane wrote that inflates past memory, which no
-  file's size shows (#229); `doctor` says which holds (`git.heap`, §2). A git that cannot be set up, for
+  alone passes. There git runs without it, unbounded (known limits, #229); `doctor` says which holds
+  (`git.heap`, §2). A git that cannot be set up, for
   whatever reason, refuses in one line. The two
   gits that resolve a project from a checkout outside every project refuse once 60 s pass too, each in a
   session of its own (#141, #135). A bound that fires leaves nothing half-done on
@@ -861,9 +856,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
     from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as
     its refusal says.
-  - On a host that refuses git's heap bound (macOS), a loose object or pack entry a lane wrote whose content
-    inflates past memory, such as a commit a ref of its names, is inflated whole by the git that reaches it
-    (#229): no file's size bounds it, and `doctor` warns (`git.heap`).
+  - On a host that refuses git's heap bound (macOS), nothing bounds the memory of steward's gits (#229): a
+    file a lane wrote that git reads whole, such as a sparse loose ref or tree's HEAD, or a commit-graph or
+    multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,
+    such as a commit a ref of its names, can each take all of the host's memory in the git that reads it;
+    `doctor` warns (`git.heap`).
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes

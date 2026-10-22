@@ -1,4 +1,6 @@
 import errno
+import io
+import itertools
 import json
 import multiprocessing
 import os
@@ -8,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers import steward
 
-from steward import blobs, events, lanes
+from steward import events, lanes
 
 
 def host_env(home, name, **extra):
@@ -104,23 +106,35 @@ def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(proj
     assert {path.name for path in events.log_dir(project).iterdir()} == set(hosts)
 
 
-def test_an_appender_moves_a_dead_writers_fragment_to_a_blob(project):
-    assert steward("note", "first", "--project", str(project)).returncode == 0
+@pytest.mark.parametrize("whole", [False, True], ids=["partial", "an event but its newline"])
+def test_an_appender_ends_a_dead_writers_fragment_in_place(project, whole):
+    # Ended, never cut, so no failed append can lose it (#213); a whole event becomes a line, and the clocks
+    # after it rise past its own.
+    clock = {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    assert steward("note", "first", "--project", str(project), env=clock).returncode == 0
+    if whole:
+        assert steward("note", "dead", "--project", str(project), env=clock).returncode == 0
     (day,) = events.log_files(project)
-    fragment = (
-        b'{"v":1,"id":"01DEAD","kind":"note","data":{"text":"cut \\ud83d\\ude00'  # as an ASCII writer escapes
-    )
-    with day.open("ab") as file:
-        file.write(fragment)
+    if whole:
+        os.truncate(day, day.stat().st_size - 1)
+    else:
+        with day.open("ab") as file:
+            file.write(b'{"v":1,"id":"01DEAD","kind":"note","data":{"text":"cut')
+    before = day.read_bytes()
     assert [event["data"]["text"] for event in log_lines(project)] == ["first"]
 
-    assert steward("note", "second", "--project", str(project)).returncode == 0
+    assert steward("note", "second", "--project", str(project), env=clock).returncode == 0
     logged = log_lines(project)
-    assert [event["kind"] for event in logged] == ["note", "log.fragment", "note"]
-    repair = logged[1]["data"]
-    assert (repair["file"], repair["bytes"]) == (f"{day.parent.name}/{day.name}", len(fragment))
-    assert blobs.get(project, repair["blob"]) == fragment
-    assert all(json.loads(line) for line in day.read_bytes().splitlines())
+    assert [event["kind"] for event in logged] == [
+        "note",
+        *(["note"] if whole else []),
+        "log.fragment",
+        "note",
+    ]
+    assert logged[-2]["data"] == {"file": f"{day.parent.name}/{day.name}", "end": len(before)}
+    assert day.read_bytes().startswith(before + b"\n")
+    assert len({event["hlc"] for event in logged}) == len(logged)
+    assert not list((project / "state" / "blobs").rglob("*"))
 
     assert steward("cache", "rebuild", "--project", str(project)).returncode == 0
     assert log_lines(project) == logged
@@ -200,23 +214,6 @@ def test_a_symlink_loop_leaves_the_coordinator_its_role(project, looping):
     assert pinned.returncode == 0, pinned.stderr
 
 
-@pytest.mark.parametrize("escaped", ["a\\nghp_", "\\u0067hp_"], ids=["newline", "unicode"])
-def test_a_fragment_hiding_a_token_behind_a_json_escape_is_refused(project, escaped):
-    # Decoded, `\n` puts a newline before the token, and `\u0067` is its first letter; the raw text shows
-    # neither token, so only scrubbing the decoded strings sees them.
-    assert steward("note", "first", "--project", str(project)).returncode == 0
-    (day,) = events.log_files(project)
-    fragment = ('{"v":1,"id":"01DEAD","kind":"note","data":{"text":"' + escaped + "A" * 36).encode()
-    with day.open("ab") as file:
-        file.write(fragment)
-
-    assert steward("note", "second", "--project", str(project)).returncode == 0
-    repair = log_lines(project)[1]["data"]
-    assert "blob" not in repair
-    assert repair["refused"].endswith("(GitHub token)")
-    assert not list((project / "state" / "blobs").rglob("*"))
-
-
 @pytest.mark.parametrize("obstacle", ["symlink", "directory"])
 def test_a_write_refused_after_a_dead_writers_fragment_leaves_the_fragment_in_place(project, obstacle):
     # The repair and its record are one step (#213): today's file refuses, so yesterday's fragment stays.
@@ -234,57 +231,53 @@ def test_a_write_refused_after_a_dead_writers_fragment_leaves_the_fragment_in_pl
     assert not list((project / "state" / "blobs").rglob("*"))
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [OSError(errno.ENOSPC, "No space left on device"), KeyboardInterrupt()],
+    ids=["full disk", "interrupt"],
+)
 @pytest.mark.parametrize("day", ["2099-01-01", "2099-01-02"], ids=["same file", "next file"])
-def test_a_record_that_fails_to_write_puts_every_file_back(project, monkeypatch, day):
+def test_a_failed_append_leaves_every_reader_on_a_line_boundary(project, monkeypatch, day, failure):
+    # The event fails half written, after the record of a dead writer's fragment that a reader then passes:
+    # no file shrinks below it, no blob is left, and the next append ends what the failure left too.
     env = {**os.environ, "STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
     events.append(project, "note", actor="root", environ=env)
     (own,) = events.log_files(project)
     with own.open("ab") as file:
         file.write(b'{"partial')
-    before = own.read_bytes()
     later = {**env, "STEWARD_CLOCK": f"{day}T12:00:00Z"}
-    write = events._write
+    write, passed = events._write, {}
 
-    def full(descriptor, data):  # a disk that fills once the fragment is cut and its record half written
-        if b"log.fragment" in data:
-            write(descriptor, data[:10])
-            raise OSError(errno.ENOSPC, "No space left on device")
-        write(descriptor, data)
+    def failing(descriptor, data):
+        if b'"kind":"note"' not in data:
+            return write(descriptor, data)
+        write(descriptor, data[:10])
+        passed.update({file: file.read_bytes() for file in events.log_files(project)})
+        assert [event["kind"] for event in log_lines(project)] == ["note", "log.fragment"]
+        raise failure
 
     with monkeypatch.context() as patched:
-        patched.setattr(events, "_write", full)
-        with pytest.raises(OSError):
+        patched.setattr(events, "_write", failing)
+        with pytest.raises(type(failure)):
             events.append(project, "note", actor="root", environ=later)
-    assert own.read_bytes() == before
-    # The next append repairs that fragment, past the empty file the refused one may have left.
-    events.append(project, "note", actor="root", environ=later)
-    lines = b"".join(file.read_bytes() for file in events.log_files(project)).splitlines()
-    assert [json.loads(line)["kind"] for line in lines] == ["note", "log.fragment", "note"]
-
-
-def test_a_fragment_past_the_bound_is_ended_in_place_unread(project, monkeypatch):
-    # A reader may have passed it already (`complete_lines`), so the file never shrinks below it.
-    events.append(project, "note", actor="root", environ=os.environ)
-    (own,) = events.log_files(project)
-    monkeypatch.setattr(events, "MAX_READ", 64)
-    with own.open("ab") as file:
-        file.write(b"x" * 65)
-    before = own.read_bytes()
-    events.append(project, "note", actor="root", data={"text": "after"}, environ=os.environ)
-    ended, written = own.read_bytes().split(before + b"\n")
-    assert ended == b""
-    repair, after = (json.loads(line) for line in written.splitlines())
-    assert repair["kind"] == "log.fragment"
-    assert repair["data"]["refused"] == "over 64 bytes, so it is ended in place"
-    assert after["data"]["text"] == "after"
+    assert all(file.read_bytes().startswith(content) for file, content in passed.items())
     assert not list((project / "state" / "blobs").rglob("*"))
+    events.append(project, "note", actor="root", environ=later)
+    logged = [event["kind"] for event in log_lines(project)]
+    assert logged == ["note", "log.fragment", "log.fragment", "note"]
+    assert steward("cache", "rebuild", "--project", str(project)).returncode == 0
+    assert [event["kind"] for event in log_lines(project)] == logged
 
 
-def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project):
-    # The latest clock is read from each log's last 2 MiB, so no line's length slows an append (#211).
-    other = events.log_dir(project) / "other-0000"
-    other.mkdir(parents=True)
-    (other / "2026-10-16.jsonl").write_bytes(b'{"hlc":"1792097240990-0000"}\n' + b"x" * 16 * 2**20 + b"\n")
+@pytest.mark.parametrize("whose", ["another host's", "this host's"])
+def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project, whose):
+    # The latest clock is read from each log's last 2 MiB, and a dead writer's fragment from its last byte, so
+    # no line's length slows an append (#211).
+    host = "other-0000" if whose == "another host's" else events.host_id(os.environ)
+    directory = events.log_dir(project) / host
+    directory.mkdir(parents=True)
+    line = b'{"hlc":"1792097240990-0000"}\n' + b"x" * 16 * 2**20
+    (directory / "2026-10-16.jsonl").write_bytes(line + (b"\n" if host == "other-0000" else b""))
     tracemalloc.start()
     try:
         event = events.append(project, "note", actor="root", environ=os.environ)
@@ -292,8 +285,23 @@ def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project):
     finally:
         tracemalloc.stop()
     assert peak < 8 * 2**20
-    (own,) = (events.log_dir(project) / event["host"]).iterdir()
-    assert json.loads(own.read_bytes())["id"] == event["id"]
+    today = sorted((events.log_dir(project) / event["host"]).iterdir())[-1]
+    written = [json.loads(line) for line in today.read_bytes().splitlines()]
+    assert [entry["kind"] for entry in written] == [
+        *(["log.fragment"] if host != "other-0000" else []),
+        "note",
+    ]
+    assert written[-1]["id"] == event["id"]
+
+
+def test_a_line_past_the_bound_without_holes_is_passed_over_once(tmp_path, monkeypatch):
+    # Its blocks are read once, and the lines on both sides of it still are.
+    monkeypatch.setattr(events, "MAX_READ", 64)
+    file = tmp_path / "2099-01-01.jsonl"
+    file.write_bytes(b'{"a":1}\n' + b"x" * 4 * io.DEFAULT_BUFFER_SIZE + b'\n{"b":2}\n')
+    lines = list(itertools.islice(events.complete_lines(file, 0), 4))
+    assert [line for line, _ in lines] == [b'{"a":1}', None, b'{"b":2}']
+    assert [end for _, end in lines] == [8, file.stat().st_size - 8, file.stat().st_size]
 
 
 @pytest.mark.parametrize("moment", ["1969-12-31T23:59:59Z", "2286-11-21T00:00:00Z"], ids=["pre-epoch", "far"])

@@ -123,3 +123,12 @@ def test_a_blob_past_the_bound_is_refused_in_one_line(project):
     assert (result.returncode, result.stdout) == (1, "")
     assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused\n")
     assert result.stderr.count("\n") == 1
+
+
+def test_a_blob_past_the_bound_is_refused_before_it_is_stored(project, monkeypatch):
+    # `get` refuses such a blob, so a stored one would be a reference nothing reads back.
+    monkeypatch.setattr(blobs, "MAX_BLOB", 64)
+    with pytest.raises(blobs.BlobError, match="over the 64 a blob may hold"):
+        blobs.put(project, b"y" * 65)
+    assert stored(project) == {}
+    assert blobs.get(project, blobs.put(project, b"y" * 64)) == b"y" * 64

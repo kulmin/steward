@@ -30,17 +30,15 @@ HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 CHUNK = 8192
-# bytes: the longest line a reader takes from a day file (`complete_lines`, `_last_hlc`) or an appender moves
-# to a blob (`_tail`); a longer one is malformed, and its blocks are dropped as they are read. Far above any
-# line steward writes, which `_fit` keeps to MAX_LINE, so a host with a raised MAX_LINE still reads; small
-# enough that holding one costs nothing.
+# bytes: the longest line a reader takes from a day file (`complete_lines`, `_last_hlc`); a longer one is
+# malformed, and its blocks are dropped as they are read. Far above any line steward writes, which `_fit`
+# keeps to MAX_LINE, so a host with a raised MAX_LINE still reads; small enough that holding one costs
+# nothing.
 MAX_READ = 2**20
 # bytes: the most a file from outside steward's log may hold (`contents`). Far above any file steward writes:
 # the largest, a launch record, holds an agent's argv, which execve caps at 6 MiB, grown by JSON's escapes at
 # most sixfold; a check command is one argument, at most 128 KiB.
 MAX_FILE = 64 * 2**20
-JSON_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|(.))", re.DOTALL)
-JSON_UNESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
 class EventError(Exception):
@@ -128,52 +126,43 @@ def append(
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
         hlc = latest_hlc(root)
         own = _newest(directory)
-        tail = _tail(own) if own is not None else None
-        # Every clock and every file first (a repaired fragment's too), so a clock that cannot advance or a
-        # file that cannot be written refuses before the repair or any write changes anything.
+        end = _tail(own) if own is not None else None
+        # Every clock and every file first, so a clock that cannot advance or a file that cannot be written
+        # refuses before any write changes anything.
         clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
-        if tail is not None:
+        if end is not None:
             clocks.append(clocks[0].tick(physical))
         files = [directory / f"{hlc.date()}.jsonl" for hlc in clocks]
         descriptors = {}
         try:
-            for file in {*files, *([own] if tail else [])}:
+            for file in {*files, *([own] if end is not None else [])}:
                 # Refused for a link or anything else `_days` skips (`_regular`), so no line lands where none
                 # is read
                 descriptors[file] = _regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
-            pending = []
-            if tail is not None:
-                data = _fragment(root, own, tail[1])
+            pending, writes = [], []
+            if end is not None:
+                name = f"{own.parent.name}/{own.name}"
                 pending.append(
                     {
                         **event,
                         "id": ulid(clock.millis(wall)),
                         "kind": "log.fragment",
-                        "subject": f"log:{data['file']}",
-                        "data": data,
+                        "subject": f"log:{name}",
+                        "data": {"file": name, "end": end},
                     }
                 )
+                writes.append((descriptors[own], b"\n"))
             pending.append(event)
             for entry, hlc in zip(pending, clocks, strict=True):
                 entry["hlc"] = str(hlc)
-            lines = [(descriptors[file], _encode(entry)) for file, entry in zip(files, pending, strict=True)]
-            # The repair, its record and the event are one step: should a write fail, every file is put back
-            # as it was, the fragment too (a file this append created stays empty, and `_newest` passes it).
-            sizes = {file: os.fstat(descriptor).st_size for file, descriptor in descriptors.items()}
-            try:
-                if tail is not None and tail[1] is None:
-                    _write(descriptors[own], b"\n")  # past MAX_READ: ended in place
-                elif tail is not None:
-                    sizes[own] = tail[0]
-                    os.ftruncate(descriptors[own], tail[0])
-                for descriptor, line in lines:
-                    _write(descriptor, line)
-            except OSError:
-                for file, descriptor in descriptors.items():
-                    os.ftruncate(descriptor, sizes[file])
-                if tail is not None and tail[1] is not None:
-                    _write(descriptors[own], tail[1])
-                raise
+            writes += [
+                (descriptors[file], _encode(entry)) for file, entry in zip(files, pending, strict=True)
+            ]
+            # Appends alone, none undone: a write that fails, by any exception, leaves at most a line
+            # without its newline, a fragment the next append ends in place in turn. So no file shrinks
+            # below what a reader has passed, and no fragment goes to a blob no line may come to name (#213).
+            for descriptor, data in writes:
+                _write(descriptor, data)
         finally:
             for descriptor in descriptors.values():
                 os.close(descriptor)
@@ -327,45 +316,13 @@ def _write(descriptor: int, data: bytes) -> None:
         view = view[os.write(descriptor, view) :]
 
 
-def _tail(path: Path) -> tuple[int, bytes | None] | None:
-    """The file's unterminated last line, whose writer died, since the host's lock is held: the offset to cut
-    it at and its bytes; or, past MAX_READ, the file's size and None, as such a line is never read whole and
-    a reader may have passed it already (`complete_lines`), so it is ended in place. None for no such line."""
+def _tail(path: Path) -> int | None:
+    """Where the file's unterminated last line ends, whose writer died, since the host's lock is held, or None
+    when the file ends in a newline. Only the last byte is read, so no line's length slows an append; the
+    line is ended in place, never cut (`append`)."""
     with _opened(path) as file:
-        size = file.seek(0, os.SEEK_END)
-        start = file.seek(max(0, size - MAX_READ - 1))
-        fragment = file.read(size - start).rpartition(b"\n")[2]
-    if not fragment:
-        return None
-    return (size, None) if len(fragment) > MAX_READ else (size - len(fragment), fragment)
-
-
-def _fragment(root: Path, path: Path, fragment: bytes | None) -> dict:
-    """The `log.fragment` data of the file's unterminated last line (`_tail`), which goes to a blob."""
-    data = {"file": f"{path.parent.name}/{path.name}"}
-    if fragment is None:
-        data["refused"] = f"over {MAX_READ} bytes, so it is ended in place"
-        return data
-    data["bytes"] = len(fragment)
-    try:
-        scrub.check(_unescape(fragment.decode(errors="replace")))  # its raw strings, as `append` checks
-        data["blob"] = blobs.put(root, fragment)
-    except scrub.SecretError as error:
-        data["refused"] = str(error)
-    return data
-
-
-def _unescape(text: str) -> str:
-    """`text` with every JSON escape decoded, in strings or not: a partial line need not parse. A surrogate
-    escape becomes U+FFFD, which no token holds, as the character it was half of does not either."""
-
-    def decode(match: re.Match[str]) -> str:
-        if match[1] is None:
-            return JSON_UNESCAPED.get(match[2], match[0])
-        code = int(match[1], 16)
-        return "\ufffd" if 0xD800 <= code <= 0xDFFF else chr(code)
-
-    return JSON_ESCAPE.sub(decode, text)
+        end = file.seek(-1, os.SEEK_END) + 1
+        return None if file.read(1) == b"\n" else end
 
 
 def _newest(directory: Path) -> Path | None:
@@ -379,7 +336,7 @@ def _newest(directory: Path) -> Path | None:
 
 def latest_hlc(root: Path) -> Hlc | None:
     """The highest clock in the logs of every host. Each host's clock only rises and its day files follow
-    it, so the highest is the last complete line of the host's newest file that has one (`_last_hlc`)."""
+    it, so the highest is the last whole line of the host's newest file that has one (`_last_hlc`)."""
     best = None
     for host in host_dirs(root):
         for name in reversed(_days(host)):
@@ -391,14 +348,15 @@ def latest_hlc(root: Path) -> Hlc | None:
 
 
 def _last_hlc(path: Path) -> Hlc | None:
-    """The clock of the file's last complete line that has one within its last 2 * MAX_READ bytes, which
+    """The clock of the file's last whole line that has one within its last 2 * MAX_READ bytes, which
     hold a whole line of any length a reader takes: so no file's size, sparse or not, slows an append."""
     with _opened(path) as file:
         size = file.seek(0, os.SEEK_END)
         start = file.seek(max(0, size - 2 * MAX_READ))
         lines = file.read(size - start).split(b"\n")
-    # The last piece follows the last newline (a line still being written); the first, cut, is no line.
-    for line in reversed(lines[1 if start else 0 : -1]):
+    # The first piece, cut, is no line. The last follows the last newline, and counts once it is whole: a
+    # dead writer's event that lacks only its newline is ended in place (`append`), and so read.
+    for line in reversed(lines[1 if start else 0 :]):
         event = parsed(line)
         found = Hlc.parse(event.get("hlc")) if isinstance(event, dict) else None
         if found is not None:
@@ -433,10 +391,11 @@ def complete_lines(path: Path, offset: int) -> Iterator[tuple[bytes | None, int]
     """Each complete line from byte `offset` on, with the offset just past it: read in blocks, and None for a
     line past MAX_READ, which no writer of steward's makes, passing its holes unread. A last line without a
     newline is withheld (a write in progress), unless it is past MAX_READ already: then it is one such None
-    ending at the end of the file, since no write completes it and no repair cuts it (`_tail`). Read to the
-    end: the cache projects in clock order, so a bounded read would leave lines another host's later ones
-    pass."""
-    with _opened(path) as file:
+    ending at the end of the file, since no writer of steward's completes it, and its host's next append ends
+    it there (`append`), so a reader resumes on a line boundary. Read to the end: the cache projects in clock
+    order, so a bounded read would leave lines another host's later ones pass."""
+    # Unbuffered, so the file's position is the descriptor's, which the skip below moves.
+    with os.fdopen(_regular(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
         file.seek(offset)
         parts, length, end = [], 0, offset  # the line being read: its blocks, its length and where it starts
         while block := file.read(CHUNK):
@@ -454,11 +413,9 @@ def complete_lines(path: Path, offset: int) -> Iterator[tuple[bytes | None, int]
             # A line being skipped: a hole in a sparse file holds no newline.
             here = file.tell()
             try:
-                there = os.lseek(file.fileno(), here, os.SEEK_DATA)
-            except OSError as error:
-                if error.errno != errno.ENXIO:
-                    raise
-                there = os.lseek(file.fileno(), 0, os.SEEK_END)  # a hole to the end
-            length += file.seek(there) - here
+                there = file.seek(here, os.SEEK_DATA)
+            except OSError as error:  # ENXIO: a hole to the end; else a file system that reports no holes
+                there = file.seek(0, os.SEEK_END) if error.errno == errno.ENXIO else here
+            length += there - here
         if length > MAX_READ:
             yield None, end + length

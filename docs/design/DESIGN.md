@@ -941,15 +941,19 @@ merged. **So the database is never synced.**
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
   directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.
-  An appender that finds such a line while holding the lock knows its writer died: it moves the fragment to
-  a blob, cuts the file back to the last newline and logs a `log.fragment` event before its own. It opens
-  every file it writes first, and puts every file back should a write fail, so a refused append changes
-  nothing. A line past 1 MiB, far above any steward writes, is malformed: readers stream the
-  log and skip it as they read it, passing a sparse file's holes unread, and an appender ends such a
-  fragment in place unread. A read refuses a blob past 64 MiB. A lane can write `state/`, so no file there exhausts or stalls a reader.
+  An appender that finds such a line while holding the lock knows its writer died: it ends the fragment in
+  place with a newline, so readers skip it as one invalid line (or read it, a whole event that lacked only
+  its newline, whose clock the appender counts), and logs a `log.fragment` event naming the file and the
+  byte it ends at before its own. It reads only the file's last byte for this, and it never
+  cuts a file or moves a fragment to a blob: it opens every file it writes first, so a refused append
+  changes nothing, and it only appends, so a write that fails part-way leaves a fragment the next append
+  ends in turn, and no file shrinks below what a reader has passed. A line past 1 MiB, far above any steward
+  writes, is malformed: readers stream the log and skip it as they read it, passing a sparse file's holes
+  unread. `put` refuses and a read refuses a blob past 64 MiB. A lane can write `state/`, so no file there
+  exhausts or stalls a reader.
 - **Ordering.** Events sort by (hybrid logical clock, host, ulid). The clock is `<13-digit UTC ms>-<4-digit
   counter>`, so its text sorts as its value does. An appender takes it above the highest clock in every
-  host's logs (the last complete line of each host's newest day file, within its last 2 MiB), so a host whose wall clock is behind
+  host's logs (the last line of each host's newest day file, within its last 2 MiB), so a host whose wall clock is behind
   still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
   the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
   UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the

@@ -18,8 +18,9 @@ from steward.scrub import SecretError
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PREFIX = "blob:"
-# bytes: the most a blob may hold for `get` to read it. Far above any blob steward writes, for the reason of
-# `events.MAX_FILE`: the largest is a launch's argv as JSON, which execve caps at 6 MiB grown at most sixfold.
+# bytes: the most a blob may hold, for `put` to store it and `get` to read it. Far above any blob steward
+# writes, for the reason of `events.MAX_FILE`: the largest is a launch's argv as JSON, which execve caps at
+# 6 MiB grown at most sixfold.
 MAX_BLOB = 64 * 2**20
 
 
@@ -38,8 +39,10 @@ def put(root: Path, content: bytes) -> str:
     partial blob; content another host already stored is left as it is, since its bytes are the same. The
     blob tree is synced, so foreign input: a symlinked store or fan-out directory is refused, and so is a
     directory under the hash or a non-directory under the fan-out name; a file under the hash that is a
-    symlink or holds other bytes is replaced.
+    symlink or holds other bytes is replaced. Content over MAX_BLOB is refused before anything is written.
     """
+    if len(content) > MAX_BLOB:
+        raise BlobError(f"{len(content)} bytes is over the {MAX_BLOB} a blob may hold, so it is refused")
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
     store, target = root / "state" / "blobs", path(root, sha)

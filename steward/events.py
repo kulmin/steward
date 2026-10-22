@@ -302,7 +302,10 @@ def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
     for key in sorted(texts, key=lambda k: -len(texts[k])):
         if size <= MAX_LINE:
             return
-        data[key] = blobs.put(root, texts[key].encode())
+        try:
+            data[key] = blobs.put(root, texts[key].encode())
+        except blobs.BlobError as error:  # a lane can write state/: refused as append refuses any field
+            raise EventError(f"the {event['kind']} event's {key} cannot move to a blob: {error}") from None
         size = len(_encode(event))
     if size > MAX_LINE:
         raise EventError(

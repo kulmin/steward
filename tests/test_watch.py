@@ -988,17 +988,26 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once(plain, capsys):
     # A launch record main wrote may hold a NUL in its argv, which spawn refuses: each refused relaunch counts
     # toward the limit as one that died, so the lane is DEAD once it is reached, and the refusal is said once.
+    # Its supervisor recorded its exit but has not ended yet, as one just past its lane.exited (#210): the
+    # first tick relaunches over it, never judging the lane DEAD before any relaunch.
     lab = plain
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    written = lanes.record_path(lab.root, lane)
-    found = json.loads(written.read_text())
-    written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))
-    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
-    capsys.readouterr()
-    for _ in range(lanes.MAX_DELIVERIES):
-        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
+    ending = subprocess.Popen(sleeping, start_new_session=True)
+    try:
+        written = lanes.record_path(lab.root, lane)
+        found = json.loads(written.read_text())
+        supervisor = found["supervisor"] | {"pid": ending.pid, "pid_start": process.start_time(ending.pid)}
+        written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"], "supervisor": supervisor}))
+        lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+        capsys.readouterr()
+        for _ in range(lanes.MAX_DELIVERIES):
+            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    finally:
+        ending.kill()
+        ending.wait()
     (line,) = capsys.readouterr().err.splitlines()
     said = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
     assert line == f"steward watch lanes: {lane}: {said}"

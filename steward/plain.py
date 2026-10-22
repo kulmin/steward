@@ -110,6 +110,13 @@ def supervisor(lane: str) -> tuple[str, ...]:
     return ("lane supervise", lane)
 
 
+def running(record: dict) -> bool:
+    """Whether the launch record's supervisor still runs the lane. One that recorded its exit delivers
+    nothing more, though its process may take a moment to end: the watcher relaunches over it, never DEAD."""
+    started = record.get("supervisor") or {}
+    return not record.get("exited") and process.alive(started.get("pid"), started.get("pid_start"))
+
+
 def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
     """The launch arguments resumed in `session`: claude refuses `--session-id` with `--resume`, and
     `codex exec resume` takes no `-s` or `--add-dir`, so its flags stay before `resume`."""
@@ -219,9 +226,7 @@ class PlainBackend(DispatchBackend):
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
 
     def alive(self, lane: str) -> bool:
-        record = lanes.owned(self.root, lane)
-        started = record.get("supervisor") or {}
-        return not record.get("exited") and process.alive(started.get("pid"), started.get("pid_start"))
+        return running(lanes.owned(self.root, lane))
 
     def stop(self, lane: str, agent_stopped: bool) -> None:
         started = lanes.owned(self.root, lane).get("supervisor") or {}

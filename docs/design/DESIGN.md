@@ -484,7 +484,31 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
   there, on either backend, whatever command runs it: the check is made where every such git runs
   (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
-  remedy. The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
+  remedy. Nor does any git of steward's in `src/<repo>` or against its own common directory
+  (`local/git/<repo>`), which every git of steward's on the repo runs against: the start's fetch, `update-ref`
+  and `worktree add -b`, and the removal's `git worktree remove` and Orca's `worktree rm` (#187, #194). Before
+  each, steward refuses a link at `local/git`, `local/git/<repo>` or `src/<repo>/.git`, a `.git` it cannot read
+  as git does (a `gitdir:` or `commondir` that is empty or over 4,096 bytes), one of its links in
+  `local/git/<repo>` leading elsewhere than into the common directory that
+  `src/<repo>/.git` leads to (a `.git` file by its `gitdir:` and that directory's `commondir`), so neither is
+  judged by the other alone, and a link on the way to that directory's `config`, what steward's links lead
+  to, the directories of `objects` a fetch writes its loose objects, packs and commit-graphs into, or a ref
+  the git writes or its reflog, through which git would append its line out of the repository, and, before a
+  fetch, `worktree add` and the removal's `worktree remove` or Orca's `worktree rm`, which read every tree's
+  registration (its HEAD, gitdir, rebase and bisect state), a link in any registration, each walked within
+  the bounds below (`dispatch.planted`); and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
+  through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
+  or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
+  owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
+  words: check that no lane of the repo is live and that no directory above `local/git/<repo>`, from / down,
+  is a link, then delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to,
+  which the next start makes again. That steward checks these paths and then runs git, in two steps, a live
+  lane may race (#214). Neither check (`planted`, `followed`) raises, on any input and any Python: each one's
+  body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
+  3.11's `realpath` recurses through, a launch record's short path), is that check's one line of refusal,
+  naming the exception's class and message as not steward's, in the start, retire, resume and watcher alike;
+  only an interrupt or an exit passes through.
+  The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
   below it (#197): past either, it refuses, naming the bound. Each directory costs the check the same however
   deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a
   lane that fills its git directory costs a check 130 ms in the worst run measured (41 to 127 ms at a load

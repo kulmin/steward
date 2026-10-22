@@ -19,6 +19,7 @@ from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, skill, steward,
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
+from steward.events import fits
 from steward.project import ProjectError, remote_slug
 
 
@@ -2255,6 +2256,356 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         assert tree.parent.is_dir() and not tree.exists()
 
 
+@pytest.mark.parametrize("place", ["local/git", "local/git/app", "src/app, re-pointed"])
+def test_a_retire_runs_no_git_in_the_source_or_its_common_directory_through_a_lanes_link(lab, place):
+    # The removal's `git worktree remove`, as Orca's `worktree rm`, runs in src/app, and every git of
+    # steward's on the lane's repository against steward's own common directory local/git/app (#187): a link
+    # a lane made at local/git or local/git/app, or an owner's link at src/app it re-points, would lead that
+    # git into another repository. The retire refuses, naming where, and what it leads to is untouched.
+    if "re-pointed" in place:
+        (lab.tmp / "owners").mkdir()
+        lab.source.rename(lab.tmp / "owners" / "app")
+        lab.source.symlink_to(lab.tmp / "owners" / "app")
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    at, other = lab.root / place.partition(",")[0], lab.tmp / "other"
+    shutil.copytree(at, other, symlinks=True)
+    at.unlink() if at.is_symlink() else shutil.rmtree(at)
+    at.symlink_to(other)
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    told = (
+        f"{at} leads to {other}, not to " if "re-pointed" in place else f"{at} is a link, which its removal"
+    )
+    assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+    assert lab.status(lane) == "stopped"
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        "created",
+        "fast-forwarded",
+        "fetched",
+        "fetched, through refs/remotes",
+        "fetched, through objects/<xx>",
+        "fetched, through objects/pack",
+    ],
+)
+def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository(lab, place):
+    # A lane may make a link in the repository's common directory src/app/.git, whose objects, refs and
+    # reflogs a sandboxed lane writes (`git_dirs`): the start's git, as the owner, would append a reflog line
+    # through it (#194), to the branch `worktree add -b` creates or `update-ref` fast-forwards, or to origin's
+    # branch its fetch moves, or write that ref, or the objects it fetches, loose or packed, through a link on
+    # their way (#187). The start refuses in one line before that git runs, and what the link leads to is
+    # untouched, byte for byte, with nothing added.
+    common, other = Path(os.path.realpath(lab.source / ".git")), Path(os.path.realpath(lab.tmp)) / "other"
+    start = ("--kind", "author", "--branch", "steward/next")
+    if place == "fast-forwarded":  # a local branch behind origin's feature
+        git("branch", "steward/next", "origin/main", cwd=lab.source)
+        start += ("--base", "feature")
+    elif place.startswith("fetched"):  # so the fetch moves origin/main
+        moved = git("commit-tree", "-p", "origin/main", "-m", "moved", "origin/main^{tree}", cwd=lab.seed)
+        git("push", "--quiet", "origin", f"{moved}:refs/heads/main", cwd=lab.seed)
+    if "through" in place:  # a directory the fetch writes into: the moved commit's fanout one, or a pack's
+        at = common / place.partition("through ")[2].replace("<xx>", moved[:2])
+        at.mkdir(exist_ok=True)
+        shutil.copytree(at, other / at.name, symlinks=True)
+        shutil.rmtree(at)
+        at.symlink_to(other / at.name)
+    else:
+        branch = "remotes/origin/main" if place == "fetched" else "heads/steward/next"
+        at = common / "logs" / "refs" / branch
+        other.mkdir()
+        (other / "victim").write_text("victim\n")
+        at.parent.mkdir(parents=True, exist_ok=True)
+        at.unlink(missing_ok=True)
+        at.symlink_to(other / "victim")
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = lab.start(*start)
+    told = f"{at} is a link, which steward's git would follow"
+    assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
+@pytest.mark.parametrize("place", ["local/git/app/refs", "src/app", "src/app/.git"])
+def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_lead_to(lab, place):
+    # Steward's own common directory local/git/app links into the repository src/app/.git leads to
+    # (`own_common`): one of those links a lane re-points, an owner's link at src/app a lane re-points, or a
+    # `.git` file (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes refs and
+    # the branch's config, into another repository (#187). The start refuses in one line, naming what
+    # disagrees, each path a link or `.git` gave marked as not steward's, so a secret-shaped one is withheld
+    # alone; once the repository moved, as the owner may move it too, with the remedy in words. The other
+    # repository is untouched.
+    own, other = lab.root / "local" / "git" / "app", lab.tmp / GITHUB_TOKEN / "app"
+    if place == "src/app":
+        (lab.tmp / "owners").mkdir()
+        lab.source.rename(lab.tmp / "owners" / "app")
+        lab.source.symlink_to(lab.tmp / "owners" / "app")
+    elif place == "src/app/.git":
+        shutil.rmtree(lab.source)
+        clone = ["clone", "--quiet", f"--separate-git-dir={lab.tmp}/app-git", f"file://{lab.origin}"]
+        git(*clone, str(lab.source), cwd=lab.tmp)
+        git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    dispatch.own_common(lab.source)  # as a first start makes it
+    moved = f"{lab.source / '.git'} leads to withheld, not to the repository {own}'s links lead to: "
+    remedy = (
+        "if its owner moved it, check that no lane of app is live and that no directory above "
+        f"{own}, from / down, is a link, then delete {own} with all it holds, a link there alone, "
+        "never what it leads to; steward makes it again"
+    )
+    if place == "local/git/app/refs":
+        shutil.copytree(os.path.realpath(lab.source / ".git"), other, symlinks=True)
+        (own / "refs").unlink()
+        (own / "refs").symlink_to(other / "refs")
+        told = f"{own / 'refs'} leads to withheld, not to withheld, where {lab.source / '.git'} leads"
+    elif place == "src/app":
+        shutil.copytree(lab.tmp / "owners" / "app", other, symlinks=True)
+        lab.source.unlink()
+        lab.source.symlink_to(other)
+        told = moved + remedy
+    else:
+        shutil.copytree(lab.tmp / "app-git", other, symlinks=True)
+        (lab.source / ".git").write_text(f"gitdir: {other}\n")
+        told = moved + remedy
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = lab.start("--kind", "author")
+    assert kept.returncode == 1 and kept.stderr == f"steward lane start: {WITHHELD}{told}\n", kept.stderr
+    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
+def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(lab):
+    # The checkout makes the shared `worktrees` directory, which git deletes once no tree is left, through
+    # steward's own links (`add_worktree`): with local/git/app a link a lane made, to a directory whose
+    # `worktrees` link names one outside the repository, it refuses before making that directory (#187).
+    dispatch.own_common(lab.source)
+    own, crafted, outside = lab.root / "local" / "git" / "app", lab.tmp / "crafted", lab.tmp / "outside"
+    crafted.mkdir()
+    outside.mkdir()
+    (crafted / "worktrees").symlink_to(outside / "worktrees")
+    shutil.rmtree(own)
+    own.symlink_to(crafted)
+    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached")
+    with pytest.raises(dispatch.Refused, match="is a link, which steward's git would follow"):
+        dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
+    assert not (outside / "worktrees").exists()
+
+
+@pytest.mark.parametrize("at", ["config", "info", "HEAD"])
+def test_stewards_own_common_directory_is_refused_unless_as_steward_made_it(lab, at):
+    # local/git/app's `config` and `info` are steward's own, the rest its links into the repository
+    # (`own_common`): a link a lane made at either, or anything but steward's link in place of one, would
+    # lead steward's git elsewhere, and is refused (#187).
+    dispatch.own_common(lab.source)
+    path = lab.root / "local" / "git" / "app" / at
+    shutil.rmtree(path) if at == "info" else path.unlink()
+    if at == "HEAD":
+        path.write_text("ref: refs/heads/main\n")
+        told = f"{path} is not the link steward made (Invalid argument)"
+    else:
+        path.symlink_to(lab.tmp)
+        told = f"{path} is a link, which steward's git would follow"
+    assert dispatch.planted(lab.source) == (told,)
+
+
+@pytest.mark.parametrize("held", ["src/app/.git", "local/git"])
+def test_a_first_start_makes_no_common_directory_of_stewards_it_cannot_tie_to_the_repository(lab, held):
+    # A first start makes local/git/app (`own_common`) from the repository src/app/.git leads to: with that
+    # `.git` a link a lane made, it refuses before making anything there (#187); with local/git no directory,
+    # it says it could not make it. Each in one line.
+    own = lab.root / "local" / "git" / "app"
+    if held == "src/app/.git":
+        at = lab.source / ".git"
+        at.rename(lab.tmp / "elsewhere")
+        at.symlink_to(lab.tmp / "elsewhere")
+        told = f"{at} is a link, which steward's git would follow"
+    else:
+        own.parent.parent.mkdir(exist_ok=True)
+        own.parent.write_text("")
+        told = f"steward's git directory {own} could not be made: [Errno 17] File exists: '{own.parent}'"
+    kept = lab.start("--kind", "author")
+    assert kept.returncode == 1 and kept.stderr == f"steward lane start: {told}\n", kept.stderr
+    assert not os.path.lexists(own)
+
+
+@pytest.mark.parametrize(
+    "by, held",
+    [("start", "a link"), ("retire", "a link"), ("start", "a linked registration"), ("start", "unreadable")],
+)
+def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_in_one(lab, by, held):
+    # A fetch, `worktree add` and `worktree remove`, as Orca's `worktree rm`, read every tree's registration
+    # in the repository's common directory (its HEAD, gitdir, rebase and bisect state), and a sandboxed lane
+    # writes its own (`git_dirs`): through a link there, or a registration that is one, the start's or the
+    # retire's git would read out of the repository. Each refuses in one line, naming the link, before that
+    # git runs; and so for a `worktrees` directory steward cannot list, which may hide one.
+    if by == "retire":
+        lab.set_behaviour("steward lane done --outcome succeeded --body done")
+        lane = lab.started("--kind", "author")
+        lab.wait_kind(lane, "lane.exited")
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
+    worktrees = Path(os.path.realpath(lab.source / ".git")) / "worktrees"
+    if held == "a link":
+        at = worktrees / "another" / "HEAD"
+        (lab.tmp / "victim").write_text("ref: refs/heads/victim\n")
+        at.unlink()
+        at.symlink_to(lab.tmp / "victim")
+    elif held == "a linked registration":
+        at = worktrees / "another"
+        shutil.move(at, lab.tmp / "outside")
+        at.symlink_to(lab.tmp / "outside")
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root lists a mode-300 directory")
+        worktrees.chmod(0o300)
+    try:
+        retire = ("lane", "retire", lane) if by == "retire" else ()
+        kept = steward(*retire, cwd=lab.root) if retire else lab.start("--kind", "author")
+    finally:
+        worktrees.chmod(0o755)
+    by = "steward" + chr(39) + "s git" if by == "start" else "its removal"
+    told = (
+        f"{worktrees} cannot be read (Permission denied), so it may hide a link, which {by} would follow"
+        if held == "unreadable"
+        else f"{at} is a link, which {by} would follow"
+    )
+    assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
+    # Python 3.11's `Path.exists` and `Path.is_dir` raise on a path they cannot search: the start's own check
+    # of src/app, and the one before every git of steward's there, a retire's and a watcher's too
+    # (`followed`), each say why instead, and never raise (#187).
+    dispatch.own_common(lab.source)
+    lab.source.chmod(0o600)
+    try:
+        kept = lab.start("--kind", "author")
+        cause = dispatch.planted(lab.source)
+    finally:
+        lab.source.chmod(0o755)
+    assert kept.returncode == 1 and kept.stderr == (
+        f"steward lane start: {lab.source} is not a checkout of kulmin/app\n"
+    ), kept.stderr
+    assert cause == (f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)",)
+
+
+def chained(directory: Path, end: Path) -> Path:
+    """The first of a chain of links in `directory`, each to the next, past the recursion limit, the last to
+    `end`, which Python 3.11's `realpath` recurses through, one level per link."""
+    links = [directory / f"link{each}" for each in range(sys.getrecursionlimit() + 100)]
+    for link, to in zip(links, [*links[1:], end], strict=True):
+        link.symlink_to(to)
+    return links[0]
+
+
+UNREAD = "{dot} cannot be read as git reads it "
+UNCHECKED = "steward cannot tell whether steward" + chr(39) + "s git would follow a link in {source}: "
+
+
+@pytest.mark.parametrize(
+    "where, value, told",
+    [
+        (".git", b"gitdir: <it>" + bytes(1) + b"more\n", UNCHECKED + "ValueError: "),
+        (".git", b"gitdir: \n", UNREAD + "(the git directory it names is empty)"),
+        (".git", b"nothing\n", UNREAD + "(it names no git directory)"),
+        ("commondir", b"." + bytes(1) + b"more\n", UNCHECKED + "ValueError: "),
+        ("commondir", b"a/" * 2049, UNREAD + "(the commondir there is over 4,096 bytes)"),
+        ("commondir", b"<chain>\n", ""),
+    ],
+    ids=[
+        *("gitdir with a NUL", "gitdir empty", "no gitdir", "commondir with a NUL", "commondir over-long"),
+        "commondir through a chain of links",
+    ],
+)
+def test_a_git_file_steward_cannot_use_is_refused_in_one_line(lab, where, value, told):
+    # src/app/.git as a file (`--separate-git-dir`) names the git directory, and its `commondir` the common
+    # one (`_common`): either a lane may rewrite. A value git cannot use, empty or over PATH_MAX, is refused
+    # in one line, before any git of steward's runs there, and so is one that makes Python raise: a NUL
+    # byte, on which `os` raises ValueError, or a chain of links past the recursion limit, which Python
+    # 3.11's `realpath` recurses through, each said by `planted`'s own boundary; a retire's and a watcher's
+    # check never raises either (`followed`).
+    shutil.rmtree(lab.source)
+    gitdir = lab.tmp / "app-git"
+    clone = ["clone", "--quiet", f"--separate-git-dir={gitdir}", f"file://{lab.origin}"]
+    git(*clone, str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    dispatch.own_common(lab.source)  # as a first start makes it
+    if value == b"<chain>\n":
+        (lab.tmp / "chain").mkdir()
+        value = os.fsencode(chained(lab.tmp / "chain", lab.tmp)) + b"\n"
+    at = lab.source / ".git" if where == ".git" else gitdir / "commondir"
+    at.write_bytes(value.replace(b"<it>", os.fsencode(gitdir)))
+    told = told.format(dot=lab.source / ".git", source=lab.source)
+    kept = lab.start("--kind", "author")
+    assert kept.returncode == 1 and kept.stderr.startswith(f"steward lane start: {told}"), kept.stderr
+    assert kept.stderr.count("\n") == 1, kept.stderr
+    cause = dispatch.planted(lab.source)
+    assert "".join(cause).startswith(told) and "\n" not in "".join(cause), cause
+
+
+class Injected(Exception):
+    """Any exception a link check's body may raise, from any helper."""
+
+
+@pytest.mark.parametrize("raised", [Injected, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("check, helper", [("planted", "_common"), ("followed", "resolved")])
+def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypatch, check, helper, raised):
+    # `planted` and `followed`, before every git of steward's in a lane's repository and its tree, never
+    # raise on any input and any Python (#187): whatever their body raises is their one line of refusal, the
+    # exception's class and message as what steward did not write, so a start, retire, resume or watcher
+    # names it and never dies in a traceback; Ctrl-C and an exit still stop steward.
+    source = tmp_path / "src" / "app"
+    (source / ".git").mkdir(parents=True)
+    (tmp_path / "local" / "git" / "app").mkdir(parents=True)
+
+    def fail(*_):
+        raise raised("injected")
+
+    monkeypatch.setattr(dispatch, helper, fail)
+    run = (
+        (lambda: dispatch.planted(source))
+        if check == "planted"
+        else (lambda: dispatch.followed({"worktree": str(tmp_path / "local" / "worktrees" / "lane")}))
+    )
+    if raised is not Injected:
+        with pytest.raises(raised):
+            run()
+        return
+    said, why = run()
+    assert said == (
+        f"steward cannot tell whether steward{chr(39)}s git would follow a link in {source}: "
+        if check == "planted"
+        else "steward cannot tell whether its removal would follow a link: "
+    )
+    assert why == "Injected: injected" and isinstance(why, dispatch.Written)
+
+
+@pytest.mark.parametrize(
+    "record", ["a NUL byte in its repo", "a short worktree path", "a short worktree path alone", "a chain"]
+)
+def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record):
+    # A hand or a lane may write a launch record under `local/`, which steward reads once it fits `RECORD`
+    # (`events.stored`): on each such record that made Python raise inside `followed`, a retire, a resume
+    # and a watcher's check got a traceback; now each gets one line, or nothing to refuse (#187).
+    root = Path(os.path.realpath(tmp_path))
+    tree = root / "local" / "worktrees" / "lane"
+    tree.mkdir(parents=True)
+    launch = {"worktree": str(tree), "resolved": str(tree)}
+    if record == "a NUL byte in its repo":
+        launch |= {"repo": "app" + chr(0), "source": str(root / "src" / "app")}
+    elif record == "a short worktree path":
+        launch = {"worktree": "/lane", "resolved": "/lane", "repo": "app"}
+    elif record == "a short worktree path alone":
+        launch = {"worktree": "/lane"}
+    else:
+        launch["worktree"] = str(chained(root, tree))
+    assert fits(launch, lanes.RECORD)
+    cause = dispatch.followed(launch)
+    assert cause is None or ("\n" not in "".join(cause) and cause[0].startswith("steward cannot tell")), cause
+
+
 @pytest.mark.parametrize(
     "place",
     [
@@ -2305,9 +2656,12 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
         at.parent.chmod(0o700)
     link = f"{at.parent} cannot be listed" if place == "unlisted" else f"{at} is a link"
     assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
-    assert "the resume's git would follow" in kept.stderr
+    # A link at src/app/.git or in it, which the start's own git would follow first, before the stop
+    early = place in (".git", ".git/worktrees")
+    assert f"{'steward' if early else 'the resume'}'s git would follow" in kept.stderr
     assert held and {path: path.read_bytes() for path in held} == held
-    assert lab.status(paused) == "stopped" and not lanes.owned(lab.root, paused).get("resumed_by")
+    assert lab.status(paused) == ("done" if early else "stopped")
+    assert not lanes.owned(lab.root, paused).get("resumed_by")
 
 
 @pytest.mark.parametrize("gone", ["deleted", "a file"])
@@ -3202,20 +3556,29 @@ def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_onl
         assert kept.returncode == 1 and f"1 commits not pushed, at HEAD {commit}" in kept.stderr, kept.stderr
 
 
-@pytest.mark.parametrize("where", ["moved, the copy gone", "nowhere, its record empty", "the owner's tree"])
+@pytest.mark.parametrize(
+    "where", ["moved, the copy gone", "nowhere, its record empty", "the owner's tree", "undeletable"]
+)
 def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named(either_lab, where):
     # The lane moved its tree (`git worktree move`) and the copy is gone since, or emptied where git records
     # it, which git counts as none, or rewrote it to the path of a tree the owner added: git no longer lists
     # it at the launch path. A retire that succeeds leaves no registration of the lane's git directory, and
-    # one that git records at a tree that is there, another's, stays and is named, that tree untouched (#118).
+    # one that git records at a tree that is there, another's, stays and is named, that tree untouched (#118),
+    # as is one steward cannot delete.
     lab = either_lab
+    if where == "undeletable" and os.geteuid() == 0:
+        pytest.skip("root deletes a file in a mode-500 directory")
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanes.owned(lab.root, lane)["gitdir"])
-    if where == "moved, the copy gone":
+    if where in ("moved, the copy gone", "undeletable"):
         elsewhere = lab.tmp / "moved"
         git("worktree", "move", str(worktree), str(elsewhere), cwd=lab.source)
         shutil.rmtree(elsewhere)
+        if where == "undeletable":
+            (gitdir / "kept").mkdir()
+            (gitdir / "kept" / "file").write_text("")
+            (gitdir / "kept").chmod(0o500)
     elif where == "nowhere, its record empty":
         (gitdir / "gitdir").write_text("\n")
     else:
@@ -3223,15 +3586,23 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         git("worktree", "add", "--quiet", "--detach", str(elsewhere), cwd=lab.source)
         (gitdir / "gitdir").write_text(f"{elsewhere}/.git\n")
 
-    retired = steward("lane", "retire", lane, cwd=lab.root)
+    try:
+        retired = steward("lane", "retire", lane, cwd=lab.root)
+    finally:
+        if where == "undeletable":
+            (gitdir / "kept").chmod(0o700)
     assert not worktree.exists()
-    if where != "the owner's tree":
+    if where in ("moved, the copy gone", "nowhere, its record empty"):
         assert retired.returncode == 0 and not gitdir.exists(), retired.stderr  # the registration
     else:
-        named = (
-            f"the worktree {worktree}, its directory gone, git still lists it: at {elsewhere}, which is there"
+        gone = f"the worktree {worktree}, its directory gone, git still lists it: "
+        why = (
+            "its git directory could not be deleted"
+            if where == "undeletable"
+            else f"at {elsewhere}, which is there"
         )
-        assert retired.returncode == 1 and named in retired.stderr and gitdir.is_dir()
+        assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
+    if where == "the owner's tree":
         assert git("status", "--porcelain", cwd=elsewhere) == ""
 
 
@@ -3447,24 +3818,29 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
         )
 
 
-def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", [errno.ESTALE, errno.EMFILE])
+def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(tmp_path, monkeypatch, code):
     # A network filesystem (NFS, FUSE) may answer ESTALE as steward lists a directory removed on the server:
-    # the link check names that directory's path, as for any it cannot read, never what the call was given.
+    # the link check names that directory's path, as for any it cannot read, never what the call was given;
+    # steward's own limit (open files) stopping it is named as that, never as the lane's.
     real = Path(os.path.realpath(tmp_path))
     (real / "gitdir" / "sub").mkdir(parents=True)
     sub, scandir = os.stat(real / "gitdir" / "sub"), os.scandir
 
     def stale(path):
         if isinstance(path, int) and os.path.samestat(os.fstat(path), sub):
-            raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
+            raise OSError(code, os.strerror(code), path)
         return scandir(path)
 
     monkeypatch.setattr(os, "scandir", stale)
     launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(real / "gitdir")}
-    assert dispatch.followed(launch) == (
-        str(real / "gitdir" / "sub"),
-        " cannot be read, so it may hide a link, which its removal would follow",
-    )
+    at = str(real / "gitdir" / "sub")
+    if code == errno.EMFILE:
+        cannot = " (Too many open files), so it cannot tell whether its removal would follow a link there"
+        told = ("steward could not read ", at, cannot)
+    else:
+        told = (at, " cannot be read, so it may hide a link, which its removal would follow")
+    assert dispatch.followed(launch) == told
 
 
 @pytest.mark.parametrize("directory", ["there", "gone"])

@@ -277,7 +277,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if reason := _uncarried("the project root", str(project.root)):
         raise Refused(reason)
     source = root / "src" / repo.name
-    if not (source / ".git").exists():
+    # Not `Path.exists`, which raises on Python 3.11 on a path it cannot search
+    if not os.path.exists(source / ".git"):
         raise Refused(f"{source} is not a checkout of {repo.slug}")
     # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
     url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
@@ -333,7 +334,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
-    # `checked_out`: the commit the start checks out, which is no one's work while none has.
+    # `checked_out`: the commit the start checks out, which is no one's work while none has; `source`: the
+    # source checkout's real path, which every git of steward's on the lane's repository runs in or against
+    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed.
     launch = {
         "backend": chosen,
         "agent": agent,
@@ -343,6 +346,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "branch": target.branch,
         "checked_out": target.sha,
         "launched": False,
+        "source": os.path.realpath(source),
     }
     try:
         lanes.write_record(root, lane, launch)
@@ -377,6 +381,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
             own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
+            if cause := dispatch.planted(source):
+                raise Refusal(*cause)
             gitdir = Path(
                 dispatch.git(
                     "rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape"
@@ -959,7 +965,8 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    if cause := dispatch.followed(launch):  # before anything here reads through one, `dispatch.left` too
+    # Before anything here reads through one, `dispatch.left` too, and Orca's `worktree rm` every registration
+    if cause := dispatch.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cause, "; clear that, then retire the lane")]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]

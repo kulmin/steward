@@ -1,7 +1,10 @@
 import hashlib
+import os
+import resource
+import subprocess
 
 import pytest
-from helpers import steward
+from helpers import CHECKOUT, steward
 
 from steward import blobs
 
@@ -101,3 +104,31 @@ def test_a_blob_whose_content_is_not_its_hashs_is_refused(project):
     with pytest.raises(blobs.BlobError, match="other content"):
         blobs.get(project, ref)
     assert blobs.put(project, b"the brief") == ref and blobs.get(project, ref) == b"the brief"
+
+
+def test_a_blob_past_the_bound_is_refused_in_one_line(project):
+    # A 1 GiB blob, sparse, under a 512 MiB address space: refused before more than the bound is read (#211).
+    sha = hashlib.sha256(b"the brief").hexdigest()
+    target = blobs.path(project, sha)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"the brief")
+    os.truncate(target, 2**30)
+    result = subprocess.run(
+        [CHECKOUT / "bin" / "steward", "blob", "cat", sha],
+        capture_output=True,
+        text=True,
+        cwd=project,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (2**29, 2**29)),
+    )
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused\n")
+    assert result.stderr.count("\n") == 1
+
+
+def test_a_blob_past_the_bound_is_refused_before_it_is_stored(project, monkeypatch):
+    # `get` refuses such a blob, so a stored one would be a reference nothing reads back.
+    monkeypatch.setattr(blobs, "MAX_BLOB", 64)
+    with pytest.raises(blobs.BlobError, match="over the 64 a blob may hold"):
+        blobs.put(project, b"y" * 65)
+    assert stored(project) == {}
+    assert blobs.get(project, blobs.put(project, b"y" * 64)) == b"y" * 64

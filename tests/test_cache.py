@@ -13,7 +13,7 @@ import threading
 import pytest
 from helpers import CHECKOUT, steward
 
-from steward import cache, clock, events
+from steward import cache, clock, events, lanes
 from steward.clock import Hlc
 
 
@@ -45,6 +45,21 @@ def cached(root):
 
 def ids(root):
     return [row["id"] for row in cached(root)]
+
+
+def test_a_local_file_holding_a_byte_no_utf8_decodes_reads_as_one_steward_did_not_write(project):
+    # A lane can write under `local/`: its launch record reads as none, a watcher file gives no row (#200).
+    garbled = b"\xff{}"
+    lanes.record_path(project, "lane_1").parent.mkdir(parents=True, exist_ok=True)
+    lanes.record_path(project, "lane_1").write_bytes(garbled)
+    cache.monitors_dir(project).mkdir(parents=True, exist_ok=True)
+    (cache.monitors_dir(project) / "inbox.json").write_bytes(garbled)
+    assert lanes.record(project, "lane_1") is None
+    connection = cache.refresh(project)
+    try:
+        assert connection.execute("SELECT * FROM monitors").fetchall() == []
+    finally:
+        connection.close()
 
 
 def test_a_line_still_being_written_is_skipped_until_it_is_complete(project):

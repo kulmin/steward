@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -45,7 +46,7 @@ class OrcaError(Parted):
 
 
 class Unanswered(OrcaError):
-    """Orca gave no answer steward can read (none in time, or no JSON object), so what it did is unknown."""
+    """Orca gave no answer steward can read (none in time, or not JSON), so what the call did is unknown."""
 
 
 class ContractError(Unanswered):
@@ -216,11 +217,12 @@ def call(
 
 
 def _result(verb: str, code: int, out: str, err: str) -> dict:
-    document = events.parsed(out)
-    if not isinstance(document, dict):  # not JSON, nested too deep to read, or no object
-        said = err.strip() or out.strip()  # a blank stderr hides no reason on stdout
-        said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
-        raise Unanswered(f"{verb} exited {code}: ", Written(said) if said else "no output")
+    try:
+        document = json.loads(out)  # not `events.parsed`, whose None is also the answer `null`
+    except (ValueError, RecursionError):  # not JSON, or nested deeper than the decoder reads
+        raise Unanswered(f"{verb} exited {code}: ", _said(out, err)) from None
+    if not isinstance(document, dict):
+        raise ContractError(f"{verb}: the output is not a JSON object: ", _said(out, err))
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
         said = f"{error.get('code', 'error')}: {error.get('message', 'no message')}"
@@ -229,6 +231,14 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     if not isinstance(result, dict):
         raise ContractError(f"{verb}: result is missing or not an object")
     return result
+
+
+def _said(out: str, err: str) -> Written | str:
+    """What Orca said, for a refusal: its stderr, or its stdout when that is blank, cut to its tail or
+    withheld whole when it holds a secret (#185)."""
+    said = err.strip() or out.strip()
+    said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
+    return Written(said) if said else "no output"
 
 
 def _get(value: object, path: str, kind: type | tuple, verb: str, optional: bool = False):

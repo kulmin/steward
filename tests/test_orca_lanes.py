@@ -320,9 +320,11 @@ KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
         ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1: withheld"),
         ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
-        ('["orca-ide"]', "", 'worker-start exited 1: ["orca-ide"]'),  # JSON, but no object (#200)
+        # JSON, but no object: a shape steward does not read, which doctor names as such (#200).
+        ('["orca-ide"]', "", 'worker-start: the output is not a JSON object: ["orca-ide"]'),
+        ("null", "", "worker-start: the output is not a JSON object: null"),
     ],
-    ids=["text", "json", "straddled", "blank stderr", "no object"],
+    ids=["text", "json", "straddled", "blank stderr", "no object", "null"],
 )
 def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, said):
     # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).

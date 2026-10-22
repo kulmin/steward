@@ -365,7 +365,7 @@ def record(root: Path, lane: str) -> dict | None:
     """The lane's launch record on this host, or None when it has none (or only an older steward's, which
     named the agent, argv and worktree alone)."""
     try:
-        found = events.parsed(record_path(root, lane).read_text(encoding="utf-8"))
+        found = events.parsed(record_path(root, lane).read_bytes())
     except OSError:
         return None
     return found if isinstance(found, dict) and found.get("backend") in ("plain", "orca") else None

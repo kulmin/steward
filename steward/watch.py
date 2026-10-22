@@ -148,7 +148,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
         try:
-            earlier = events.parsed(file.read_text(encoding="utf-8"))
+            earlier = events.parsed(file.read_bytes())
         except FileNotFoundError:
             earlier = None
         earlier = earlier if isinstance(earlier, dict) else {}  # none yet, or one written by hand

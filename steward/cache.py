@@ -159,7 +159,7 @@ def _read_monitors(connection: sqlite3.Connection, directory: Path) -> None:
     connection.execute("DELETE FROM monitors")
     for file in sorted(directory.glob("*.json")):
         try:
-            monitor = events.parsed(file.read_text(encoding="utf-8"))
+            monitor = events.parsed(file.read_bytes())
         except OSError:
             continue  # removed since the listing: no row, as for one written by hand that is no object
         if isinstance(monitor, dict):

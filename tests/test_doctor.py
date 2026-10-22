@@ -604,15 +604,18 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
         ({"run": None}, "OK", "`lane start` creates and binds one"),
         # Never read as unbound, which would create a Run every start; nor fixed by binding one.
         ({}, "FAIL", "result.run is missing: this Orca answers in a shape steward does not read"),
+        ("[]", "FAIL", "not a JSON object: []: this Orca answers in a shape steward does not read"),
         (None, "FAIL", "stable_pane_required: The caller has no stable pane.; `lane start` refuses too: run"),
     ],
-    ids=["bound", "unbound", "malformed", "refused"],
+    ids=["bound", "unbound", "malformed", "no object", "refused"],
 )
 def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, run, status, detail):
     answer, workers = tmp_path / "run-current.json", FIXTURES / "orca" / "worker-list.json"
     error = {"code": "stable_pane_required", "message": "The caller has no stable pane."}
     answer.write_text(
-        json.dumps({"ok": True, "result": run} if run is not None else {"ok": False, "error": error})
+        run
+        if isinstance(run, str)  # Orca's whole answer
+        else json.dumps({"ok": True, "result": run} if run is not None else {"ok": False, "error": error})
     )
     write_script(
         fake_bin / "orca-ide", f'case "$*" in *run-current*) cat "{answer}";; *) cat "{workers}";; esac'

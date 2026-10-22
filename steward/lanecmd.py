@@ -757,7 +757,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = dict(row) if row else {"id": ident}
     if args.json:
         print(
-            json.dumps({"lane": lane, "events": [json.loads(event["line"]) for event in history]}, indent=2)
+            json.dumps(
+                {"lane": lane, "events": [events.parsed(event["line"]) for event in history]}, indent=2
+            )
         )
         return 0
     for key, value in lane.items():

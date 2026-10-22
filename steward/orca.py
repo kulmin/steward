@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import environment, lanes, log, process
+from steward import environment, events, lanes, log, process
 from steward.dispatch import Parted, Written
 
 REACH_TIMEOUT = 5.0
@@ -218,13 +218,11 @@ def call(
 
 def _result(verb: str, code: int, out: str, err: str) -> dict:
     try:
-        document = json.loads(out)
-    except ValueError:
-        said = err.strip() or out.strip()  # a blank stderr hides no reason on stdout
-        said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
-        raise Unanswered(f"{verb} exited {code}: ", Written(said) if said else "no output") from None
+        document = json.loads(out)  # not `events.parsed`, whose None is also the answer `null`
+    except (ValueError, RecursionError):  # not JSON, or nested deeper than the decoder reads
+        raise Unanswered(f"{verb} exited {code}: ", _said(out, err)) from None
     if not isinstance(document, dict):
-        raise ContractError(f"{verb}: the output is not a JSON object")
+        raise ContractError(f"{verb}: the output is not a JSON object: ", _said(out, err))
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
         said = f"{error.get('code', 'error')}: {error.get('message', 'no message')}"
@@ -233,6 +231,14 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     if not isinstance(result, dict):
         raise ContractError(f"{verb}: result is missing or not an object")
     return result
+
+
+def _said(out: str, err: str) -> Written | str:
+    """What Orca said, for a refusal: its stderr, or its stdout when that is blank, cut to its tail or
+    withheld whole when it holds a secret (#185)."""
+    said = err.strip() or out.strip()
+    said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
+    return Written(said) if said else "no output"
 
 
 def _get(value: object, path: str, kind: type | tuple, verb: str, optional: bool = False):
@@ -285,10 +291,7 @@ def read_messages(result: dict, verb: str = "check") -> list[Message]:
         where = f"{verb}: messages[{index}]"
         payload = _get(row, "payload", (str, dict), where, optional=True) or {}
         if isinstance(payload, str):
-            try:
-                payload = json.loads(payload)
-            except (ValueError, RecursionError):  # not JSON, or nested too deep to read: none steward reads
-                payload = {}
+            payload = events.parsed(payload)
         messages.append(
             Message(
                 _get(row, "id", str, where),

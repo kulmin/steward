@@ -149,6 +149,17 @@ def test_long_text_moves_to_a_blob_so_the_line_stays_short(project):
     assert steward("blob", "cat", ref, "--project", str(project)).stdout == text
 
 
+def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_path):
+    # A lane can write state/, so the store may be a link: 96071b9's note let BlobError out as a traceback.
+    (tmp_path / "elsewhere").mkdir()
+    (project / "state" / "blobs").rmdir()
+    (project / "state" / "blobs").symlink_to(tmp_path / "elsewhere")
+    noted = steward("note", "the brief " * 1000, "--project", str(project))
+    assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
+    assert "is a symlink or not a regular file" in noted.stderr
+    assert events.log_files(project) == []
+
+
 def test_a_lane_notes_as_itself(project):
     lanes.write_record(project, "lane_01X", {"backend": "plain", "kind": "author"})
     assert (

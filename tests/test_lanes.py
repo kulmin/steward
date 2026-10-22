@@ -2144,7 +2144,7 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     # tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
     launch = lanes.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
@@ -2199,7 +2199,7 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         linked.symlink_to(owners / linked.name)
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row copies (#190)
     tree = Path(os.path.realpath(lanes.owned(lab.root, lane)["worktree"]))
     if "legacy" in layout:
         lanes.update_record(lab.root, lane, resolved=None)
@@ -2225,6 +2225,104 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
     else:
         assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
         assert tree.parent.is_dir() and not tree.exists()
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        *("local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"),
+        *("logs", "logs/HEAD", "owner:local", "owner:src/app"),
+        pytest.param(
+            "unlisted", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-300 directory")
+        ),
+    ],
+)
+def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):
+    # `git status` may write the stopped lane's index and its checkout the tree and HEAD, through a link a
+    # lane made on the way to either, into another repository (#183), and the checkout its reflog line
+    # through one inside the git directory, at `logs` or `logs/HEAD`, or behind a directory there steward
+    # cannot list: the resume refuses before any git, naming the link, and what it leads to is untouched,
+    # byte for byte. An owner's link there at the lane's start is trusted, as a retire trusts it, and the
+    # resume takes the lane over.
+    if "owner" in place:
+        linked, owners = lab.root / place.partition(":")[2], lab.tmp / "owners"
+        (owners / linked.name).mkdir(parents=True)
+        with contextlib.suppress(FileNotFoundError):  # local/, made at the first start
+            linked.rename(owners / linked.name)
+        linked.symlink_to(owners / linked.name)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    resume = ("--kind", "author", "--pr", "7", "--resume", paused)
+    if "owner" in place:
+        lab.started(*resume)
+        assert lab.status(paused) == "stopped" and lanes.owned(lab.root, paused).get("resumed_by")
+        return
+    launch = lanes.owned(lab.root, paused)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
+    named |= {"logs": gitdir / "logs", "logs/HEAD": gitdir / "logs/HEAD", "unlisted": gitdir / "logs/HEAD"}
+    at, other = named.get(place, lab.root / place), lab.tmp / "other"
+    copied = lab.source / ".git" if at.is_relative_to(lab.source / ".git") and place != ".git" else at
+    shutil.copytree(copied, other, symlinks=True)
+    shutil.rmtree(at) if at.is_dir() else at.unlink()
+    at.symlink_to(other / at.relative_to(copied))
+    led = [Path(os.path.realpath(path)) for path in (worktree, gitdir, gitdir / "logs", lab.source / ".git")]
+    files = (Path(os.path.realpath(path)) for base in led for path in base.rglob("*") if path.is_file())
+    held = {path: path.read_bytes() for path in files if path.is_relative_to(other)}
+    if place == "unlisted":  # searchable, as git needs it to open `logs/HEAD`, but not readable
+        at.parent.chmod(0o300)
+    kept = lab.start(*resume)
+    if place == "unlisted":
+        at.parent.chmod(0o700)
+    link = f"{at.parent} cannot be listed" if place == "unlisted" else f"{at} is a link"
+    assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert "the resume's git would follow" in kept.stderr
+    assert held and {path: path.read_bytes() for path in held} == held
+    assert lab.status(paused) == "stopped" and not lanes.owned(lab.root, paused).get("resumed_by")
+
+
+@pytest.mark.parametrize("gone", ["deleted", "a file"])
+def test_a_resume_refuses_a_lane_whose_git_directory_is_gone_naming_that(lab, gone):
+    # The owner deleted the stopped lane's git directory by hand, or a file is in its place: no chmod brings
+    # back its commits, and the refusal says why rather than ask for a readable directory (#183).
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    gitdir = Path(lanes.owned(lab.root, paused)["gitdir"])
+    shutil.rmtree(gitdir)
+    if gone == "a file":
+        gitdir.write_text("a file\n")
+    kept = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert kept.returncode == 1 and f"{gitdir} is gone or is not a directory" in kept.stderr, kept.stderr
+    assert not lanes.owned(lab.root, paused).get("resumed_by")
+
+
+def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tmp_path):
+    # A lane may nest directories in its git directory deeper than Python's recursion limit, which a walk
+    # that recurses per level (`os.walk` on 3.11) raises on, out of every retire, resume and watch tick
+    # (#183): the check reads to the bottom, finding no link there, then the one a lane put there.
+    real = Path(os.path.realpath(tmp_path))
+    worktree, gitdir = real / "local/worktrees/lane_deep", real / "gitdir"
+    worktree.mkdir(parents=True)
+    deepest = gitdir
+    gitdir.mkdir()
+    try:
+        for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
+            deepest /= "a"
+            deepest.mkdir()
+        launch = {"worktree": str(worktree), "resolved": str(worktree), "gitdir": str(gitdir)}
+        assert dispatch.followed(launch) is None
+        (deepest / "HEAD").symlink_to(tmp_path)
+        assert dispatch.followed(launch) == (
+            str(deepest / "HEAD"),
+            " is a link, which its removal would follow",
+        )
+    finally:  # bottom up, as pytest's own cleanup recurses on 3.11
+        (deepest / "HEAD").unlink(missing_ok=True)
+        while deepest != gitdir:
+            deepest.rmdir()
+            deepest = deepest.parent
 
 
 MODULES = '"$(git rev-parse --git-dir)/modules"'
@@ -2275,9 +2373,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "retire",
             "lib",
             True,
-            # a link where git keeps them, out of the tree: never followed, only removed
+            # a link where git keeps them, out of the tree: no git runs while there (#183), deleted alone
             f'git submodule --quiet deinit --force lib; rm -rf {MODULES}; ln -s "$OUT" {MODULES}',
-            "/modules, which is not a directory",
+            "/modules is a link, which its removal would follow; clear that, then retire the lane",
         ),
         (
             "retire",
@@ -2412,7 +2510,10 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
         assert not os.path.lexists(modules) or all(str(modules) in text for text in [kept.stderr, *stopped])
         # The owner kept what they need, then takes the step, and only that, as its words say
-        assert removed_as_told(kept.stderr)
+        if f"{modules} is a link" in kept.stderr:  # no git runs while it is there (#183): deleted alone
+            modules.unlink()
+        else:
+            assert removed_as_told(kept.stderr)
         if "retire or resume" in kept.stderr and stop == "resume":
             lab.set_behaviour("exec sleep 60")
             lab.started(*resume)

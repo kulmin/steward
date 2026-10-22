@@ -369,8 +369,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   worktree). `--resume <lane>` resumes a fix round whose author stopped with unpushed commits (a paused
   round): under that lane's lock, and from this host's launch record of it (never a local branch alone), it
   refuses a lane whose start has not launched its agent (that start launches under the same lock, so it
-  never launches after this), stops the lane's agent as `lane retire` does (`--agent-stopped` when nothing
-  on record names it), refuses unless the lane is an author of the repo whose worktree is clean and at the
+  never launches after this) or whose git directory on record is gone or no directory, stops the lane's agent as `lane retire` does (`--agent-stopped` when nothing
+  on record names it), refuses a tree a lane made a link on the way to, before any git runs there, by the
+  walk `lane retire` makes (below; `git status` would write the index and the checkout the tree and HEAD
+  through it, #183) or a link anywhere inside its git directory, which a sandboxed lane writes (the checkout
+  appends its reflog line to `logs/HEAD` through it), or a directory there it cannot list, which may hide
+  one, refuses unless the lane is an author of the repo whose worktree is clean and at the
   tip of its branch, and detaches that worktree there. Whatever follows the stop, the lane is recorded
   stopped (`lane.stopped`, with why), so neither `lane send`, a relaunch nor `watch lanes` ever runs or
   judges it again beside the new lane, and its expectations are closed, as `lane retire` closes them. The new lane then checks the branch out at that tip, once it is the
@@ -465,7 +469,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and one whose link went any other way, or was never on record, is refused, as git cannot check it.
   A tree a lane made a link on the way to, which git's, Orca's and steward's removal would each follow out of
   the repository and the tree, into another repository too, stays, all of it, and the refusal names the link
-  (#176). Steward trusts what the owner set up and checks only what a lane could change since its start: the
+  (#176). So does a tree with a link anywhere inside its git directory, which a sandboxed lane writes, or a
+  directory there steward cannot list, which may hide one: the Orca removal first detaches the tree from its
+  branch, and that checkout, or `update-ref` once the tree's directory is gone, appends its reflog line to
+  `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
+  there, on either backend, whatever command runs it: the check is made where every such git runs
+  (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
+  remedy. Steward trusts what the owner set up and checks only what a lane could change since its start: the
   launch record holds the tree's real path and its git directory's, as they were before any agent ran, so an
   owner's link at the root, `local/`, `src/<repo>` or its git directory (`--separate-git-dir`), there then,
   is on neither. A link at either, or at any directory above either, looked for a component at a time from /

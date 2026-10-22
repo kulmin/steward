@@ -847,7 +847,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
 
-    (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, worktree, gitdir)
+    (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
     late = f"the worktree {worktree}, its git link whole: Orca was still removing it 0.2 s after its "
     assert "".join(left).startswith(late)
     lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
@@ -864,7 +864,7 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monk
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     (worktree / ".git").unlink()
 
-    assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, worktree, gitdir) == []
+    assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
     assert not worktree.exists() and not gitdir.exists()
 
 
@@ -1253,6 +1253,29 @@ def test_a_kept_file_steward_cannot_read_keeps_no_run(lab, text):
     (cache.monitors_dir(lab.root) / inbox.KEPT).write_text(text)
     drained = steward("inbox", "drain", cwd=lab.root)
     assert (drained.returncode, drained.stderr) == (0, "") and inbox_line(lab) == PLAIN
+
+
+@pytest.mark.parametrize("place", ["logs", "logs/HEAD"])
+def test_an_orca_retire_runs_no_git_through_a_link_inside_the_lane_git_directory(lab, place):
+    # Before `worktree rm`, the Orca removal detaches the tree from its branch, a checkout that appends its
+    # reflog line to the git directory's `logs/HEAD`, through a link a sandboxed lane made there or at `logs`,
+    # into another repository (#183). The retire refuses before any git, naming the link, and what it leads
+    # to is untouched, byte for byte.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+    lab.wait_kind(lane, "lane.done")
+    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    at, other = gitdir / place, lab.tmp / "other"
+    shutil.copytree(gitdir, other, symlinks=True)
+    shutil.rmtree(at) if at.is_dir() else at.unlink()
+    at.symlink_to(other / place)
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and f"{at} is a link, which its removal would follow" in kept.stderr, (
+        kept.stderr
+    )
+    assert held and {path: path.read_bytes() for path in held} == held
+    assert lab.status(lane) == "stopped"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")

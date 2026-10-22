@@ -3332,46 +3332,41 @@ def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
-def test_the_link_check_joins_each_name_once_however_many_directories_it_cannot_open(tmp_path, monkeypatch):
+def test_the_link_check_resolves_no_path_per_directory_it_cannot_open(tmp_path, monkeypatch):
     # A lane may put thousands of directories nobody can open at the bottom of a deep chain in its git
     # directory, within both of the walk's bounds: the link check, before every git of steward's there and so
-    # on every tick of the watcher, joins each name of the path to them once, not once per directory, which
-    # took seconds (#197).
+    # on every tick of the watcher, still finds the one among them git can search (mode 100), which may hide
+    # a link (#183), and names it, but never looks one up by its path, nor joins it, a cost that grows with
+    # the depth, which took seconds (#197).
     real = Path(os.path.realpath(tmp_path))
     gitdir = real / "gitdir"
     levels, closed = 50, 50
     bottom = gitdir.joinpath(*["a"] * levels)
     bottom.mkdir(parents=True)
     for name in range(closed):
-        (bottom / f"c{name}").mkdir(0o000)
+        (bottom / f"c{name}").mkdir(0o100 if name == closed // 2 else 0o000)
     launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}
-    join, names = os.path.join, []
+    join, names, below = os.path.join, [], []
+
+    def by_name(call):
+        def counted(path, *args, **kwargs):
+            if kwargs.get("dir_fd") is None and str(path).startswith(f"{gitdir}{os.sep}"):
+                below.append(path)
+            return call(path, *args, **kwargs)
+
+        return counted
+
     try:
         with monkeypatch.context() as patch:
             patch.setattr(os.path, "join", lambda *parts: names.append(len(parts)) or join(*parts))
-            assert dispatch.followed(launch) is None
+            for name in ("access", "lstat", "open", "scandir", "stat"):
+                patch.setattr(os, name, by_name(getattr(os, name)))
+            cause = dispatch.followed(launch)
     finally:
         for name in range(closed):
             (bottom / f"c{name}").chmod(0o700)
-    assert sum(names) < 4 * (levels + closed), sum(names)
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
-def test_the_walk_gives_each_directory_it_cannot_open_its_own_path(tmp_path):
-    # The link check asks of each directory in a git directory steward cannot open whether git could search
-    # it, by its path, so one git can search (mode 100) beside others nobody can open is refused, as it may
-    # hide a link (#183): the walk gives each its own path, whatever the listing's order.
-    gitdir = tmp_path / "gitdir"
-    gitdir.mkdir()
-    closed = [gitdir / name for name in ["x0", "x1", "x2", "y0"]]
-    for each in closed:
-        each.mkdir(0o100 if each.name == "y0" else 0o000)
-    try:
-        failed = [at() for at, fd, _, _ in dispatch.directories(str(gitdir)) if fd is None]
-    finally:
-        for each in closed:
-            each.chmod(0o700)
-    assert sorted(failed) == sorted(map(str, closed))
+    assert cause and cause[0] == str(bottom / f"c{closed // 2}") and "cannot be listed" in cause[1], cause
+    assert below == [] and sum(names) < 2 * (levels + closed), (below[:3], sum(names))
 
 
 @pytest.mark.parametrize("by", ["the removal", "the link check"])

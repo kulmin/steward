@@ -59,7 +59,9 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
         """
     )
     orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1", "CLAUDECODE": "1"}
-    spec = "Build\tthe thing, naïvely.\n"  # a tab and letters past ASCII reach the agent as they are
+    spec = (
+        "Build\tthe thing,\r\nnaïvely.\r\n"  # a tab, CRLF and letters past ASCII reach the agent as they are
+    )
     lane = lab.started("--kind", "author", "--issue", "4", spec=spec, env=orca)
     assert lane.startswith("lane_")
     assert lab.status(lane) == "starting"
@@ -147,9 +149,7 @@ def test_a_control_character_in_the_agents_input_refuses_the_start_in_one_line_b
     lab.configure(setup=setup)
     result = lab.start("--kind", "author", spec=spec)
     assert result.returncode == 1 and result.stderr.count("\n") == 1 and refused in result.stderr
-    [event] = lab.events()
-    assert event["kind"] == "lane.refused" and refused in event["data"]["reason"]
-    assert not dispatch.worktrees_dir(lab.root).exists() and lab.call(1) is None
+    assert lab.events() == [] and not dispatch.worktrees_dir(lab.root).exists() and lab.call(1) is None
 
 
 def test_a_body_on_stdin_is_read_as_utf8_under_any_locale(lab):
@@ -889,7 +889,7 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
     def cut_off(*args, **kwargs):
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
 
-    monkeypatch.setattr(dispatch, "compose", cut_off)
+    monkeypatch.setattr(dispatch, "preamble", cut_off)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):
@@ -1146,6 +1146,10 @@ def names_lab(lab):
         # A base or PR branch git rewrites or refuses, or an empty base.
         pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
         pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
+        # One git takes but the agent's input cannot carry, which the preamble would name (#193).
+        pytest.param(
+            ("--base", "ma" + chr(0x202E) + "in"), "--base holds U+202E at line 1, column 3", id="bidi-base"
+        ),
         # Scrubbed as its bytes, before the escape's last digit could hide the token from its pattern (#110).
         pytest.param(
             ("--base", "\udce9" + GITHUB_TOKEN),
@@ -2551,6 +2555,14 @@ def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_besid
     lab.wait(stray.exists, what="the stray file")
     supervisor = lanes.record(lab.root, paused)["supervisor"]
     assert paused in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
+    # A resume refused before its hand-over leaves the lane running: a setup the agent cannot be given (#193).
+    lab.configure(setup="make" + chr(0x7))
+    kept = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    assert kept.returncode == 1 and "repo app's setup holds U+0007" in kept.stderr
+    assert process.alive(supervisor["pid"], supervisor["pid_start"]) and "lane.stopped" not in lab.kinds(
+        paused
+    )
+    lab.configure()
     # The owner's word that the agent is stopped never skips the stop its record makes possible.
     dirty = lab.start("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
     assert dirty.returncode == 1 and "uncommitted changes" in dirty.stderr

@@ -249,6 +249,30 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     except ValueError as error:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
+    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
+    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
+        errors="surrogateescape"
+    )
+    if not spec.strip():
+        raise Refused("the brief (--spec) is empty")
+    rules = dispatch.snippets(project, args.kind)
+    for text in [spec, *(text for _, text in rules)]:
+        scrub.check(text)
+    # What the agent is given holds no control character, which Orca's worker start fails on with no word of
+    # why (#193): checked before the start calls Orca, changes anything or stops a resumed lane. Here the
+    # brief, the snippets, and the setup and root the preamble names; the base and branch it names in
+    # `_check_names`. Steward makes the rest, or config's patterns bound it; the lane contract is tracked
+    # text, which CI's scan checks.
+    texts = [
+        ("the brief (--spec)", spec),
+        *((f"the {args.kind} rule snippet {name}", text) for name, text in rules),
+        (f"repo {repo.name}'s setup", repo.setup),
+    ]
+    for what, text in texts:
+        if reason := _uncarried(what, text):
+            raise Refused(f"{reason}: remove it, or write its escape")
+    if reason := _uncarried("the project root", str(project.root)):
+        raise Refused(reason)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -261,15 +285,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
     backend = BACKENDS[chosen](root, environ)
-    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
-    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
-        errors="surrogateescape"
-    )
-    if not spec.strip():
-        raise Refused("the brief (--spec) is empty")
-    rules = dispatch.snippets(project, args.kind)
-    for text in [spec, *(text for _, text in rules)]:
-        scrub.check(text)
     source = root / "src" / repo.name
     if not (source / ".git").exists():
         raise Refused(f"{source} is not a checkout of {repo.slug}")
@@ -284,6 +299,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *dispatch.parts(error)) from None
+    resumed = lanes.resolve(root, args.resume) if args.resume else None
+    adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
@@ -296,19 +313,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
         return Refused(f"{lane}: {reason}")
 
-    # What goes into the agent's input is checked before the start stops a resumed lane, makes anything or
-    # calls tmux, and calls Orca only for its Run (#193): the preamble once the checkout it names is known.
-    # The lane contract is steward's own, which CI's scan checks.
-    texts = [
-        ("the brief (--spec)", spec),
-        *((f"the {args.kind} rule snippet {name}", text) for name, text in rules),
-    ]
-    for what, text in texts:
-        if reason := _uncarried(what, text):
-            raise refuse(reason)
     try:
-        resumed = lanes.resolve(root, args.resume) if args.resume else None
-        adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
         target = dispatch.resolve_target(
             source,
             repo,
@@ -322,20 +327,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         )
     except Refused as error:
         raise refuse(*dispatch.parts(error)) from None
-    worktree = dispatch.worktrees_dir(root) / lane
-    preamble = dispatch.preamble(
-        project,
-        lane,
-        args.kind,
-        repo,
-        worktree,
-        target,
-        issue=args.issue,
-        pr=args.pr,
-        sandboxed=chosen == "plain" and agent == "codex",
-    )
-    if reason := _uncarried("the preamble", preamble):
-        raise refuse(reason)
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -379,7 +370,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if lanes.owned(root, lane).get("retired"):  # by a retire that took the lock first: nothing is made
             raise Refused(f"{lane}: retired before its start")
         try:
-            backend.prepare(lane, source, worktree, target)
+            worktree = backend.prepare(lane, source, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
             own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
@@ -403,6 +394,17 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),
                 )
+            preamble = dispatch.preamble(
+                project,
+                lane,
+                args.kind,
+                repo,
+                worktree,
+                target,
+                issue=args.issue,
+                pr=args.pr,
+                sandboxed=chosen == "plain" and agent == "codex",
+            )
             parts = (preamble, dispatch.contract(args.kind), spec, *(text for _, text in rules))
             brief = blobs.put(root, dispatch.compose(*parts).encode())
             lanes.update_record(
@@ -520,7 +522,7 @@ def _uncarried(what: str, text: str) -> str | None:
     for line, column, char in log.controls(text):
         return (
             f"{what} holds U+{ord(char):04X} at line {line}, column {column}, a control character the "
-            "agent's input cannot carry: remove it, or write its escape"
+            "agent's input cannot carry"
         )
     return None
 
@@ -670,6 +672,8 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`run`)
             raise Refusal(f"{option} ", Written(name), " is not UTF-8")
+        if reason := _uncarried(option, name):  # the preamble names the branch, and a new one's base
+            raise Refused(reason)
         read = dispatch.source_git(
             source, "check-ref-format", "--branch", Written(name), errors="surrogateescape"
         )

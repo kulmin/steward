@@ -114,9 +114,9 @@ class DispatchBackend(abc.ABC):
     name: str
 
     @abc.abstractmethod
-    def prepare(self, lane: str, source: Path, worktree: Path, target: Target) -> None:
-        """Make the lane's `worktree` with `target` checked out. The worktree goes into the lane's launch
-        record before anything can refuse, so a refusal leaves it for `remove`."""
+    def prepare(self, lane: str, source: Path, target: Target) -> Path:
+        """Make the lane's worktree with `target` checked out and return it. The worktree goes into the lane's
+        launch record before anything can refuse, so a refusal leaves it for `remove`."""
 
     @abc.abstractmethod
     def remove(self, source: Path, worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:

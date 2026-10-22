@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import re
 import sqlite3
 import sys
 import unicodedata
@@ -98,9 +99,10 @@ def control(char: str) -> bool:
 
 
 def controls(text: str) -> Iterator[tuple[int, int, str]]:
-    """Each `control` character of `text` but its line breaks (`\\n`), with its line and column from 1: what
-    no tracked text file holds (CI's scan) and `lane start` refuses to give an agent."""
-    for number, line in enumerate(text.split("\n"), 1):
+    """Each `control` character of `text` but its line breaks (LF, or Windows' CRLF, never a lone CR), with
+    its line and column from 1: what no tracked text file holds (CI's scan) and `lane start` refuses to give
+    an agent."""
+    for number, line in enumerate(re.split("\r?\n", text), 1):
         for column, char in enumerate(line, 1):
             if control(char):
                 yield number, column, char

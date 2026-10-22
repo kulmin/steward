@@ -681,23 +681,15 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
 
 
 @pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
-def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_task_worker_or_worktree(
+def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_orca_call(
     lab, spec, rule, setup, refused
 ):
-    # Orca's worker start failed on one with only an outcome_unknown: now no task or worker is made.
+    # Orca's worker start failed on one with only an outcome_unknown: now Orca is not called at all.
     (lab.root / "rules" / "touch-it-move-it.md").write_text(rule)
     lab.configure(setup=setup)
     result = lab.start("--kind", "author", spec=spec)
     assert result.returncode == 1 and result.stderr.count("\n") == 1 and refused in result.stderr
-    [event] = lab.events()
-    assert event["kind"] == "lane.refused" and refused in event["data"]["reason"]
-    # Only the probe that chooses the backend and the Run the start binds before it names a lane.
-    assert commands(lab) == [
-        "orchestration worker-list",
-        "orchestration run-current",
-        "orchestration run-create",
-    ]
-    assert not dispatch.worktrees_dir(lab.root).exists()
+    assert lab.events() == [] and commands(lab) == [] and not dispatch.worktrees_dir(lab.root).exists()
 
 
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):

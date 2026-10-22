@@ -3670,6 +3670,38 @@ def test_a_supervisor_pid_a_lane_forged_is_never_signalled_by_the_relaunch_or_re
             os.kill(orphan, signal.SIGKILL)
 
 
+@pytest.mark.parametrize("plant", ["link", "directory"])
+@pytest.mark.parametrize("launch", ["background", "tmux"])
+def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_either_backend(
+    lab, monkeypatch, capsys, launch, plant
+):
+    # A supervisor in tmux opened the log only itself, so its failure recorded nothing and the watcher
+    # started a new session every tick (#234): on both backends each relaunch is refused, counted as one that
+    # died, and said once, and none follows the limit.
+    if launch == "tmux":
+        use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    log = dispatch.worktrees_dir(lab.root) / f"{lane}.log"
+    log.unlink()
+    log.symlink_to(lab.tmp / "outside") if plant == "link" else log.mkdir()
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for _ in range(lanes.MAX_DELIVERIES + 1):
+        watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    rows = lanes.history(lab.root, lane)
+    exits = [row for row in rows if row["kind"] == "lane.exited" and row["actor"] == "monitor:lanes"]
+    assert len(exits) == lanes.MAX_DELIVERIES and not lanes.read(lab.root, lane).deliverable()
+    assert [row["kind"] for row in rows].count("lane.supervisor") == 1  # only the start's
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == (
+        f"steward watch lanes: {lane}: the lane's supervisor could not start: {log} is a link, a FIFO or "
+        "another file steward did not make: remove it, and steward makes it anew"
+    )
+    assert not (lab.tmp / "outside").exists()
+
+
 def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
     first, second = lab.started("--kind", "author"), lab.started("--kind", "author")
     for lane in (first, second):

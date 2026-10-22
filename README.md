@@ -34,5 +34,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ```
 
 CI runs these three checks in one job on Python 3.11, and two more that the local command does not: its
-`ruff check` step also fails when a tracked text file holds a raw Unicode format character (Cf), and the
-`folding` tests, which skip on a filesystem that folds no case, run on a casefold ext4.
+`ruff check` step also fails when a tracked text file holds a raw control character other than a tab or a
+line break, LF or CRLF (a Unicode Cc or Cf, a lone CR among them, a lone surrogate, or a line or paragraph
+separator, as `lane start` refuses in a brief), and the `folding` tests, which skip on a filesystem that
+folds no case, run on a casefold ext4.

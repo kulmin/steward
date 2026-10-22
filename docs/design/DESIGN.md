@@ -424,6 +424,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   messages in the old one. That check and create, like `repo list` and `repo add`, run under one host-wide
   lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run and add a
   repo once.
+- **The agent's input holds no control character.** Before it calls Orca or tmux, changes anything or stops
+  a resumed lane, and before it names a lane, so nothing is recorded, `lane start` refuses in one line a
+  brief, a rule snippet, or of what the preamble names the repo's setup, the project root, the base or the
+  branch, that holds a control character other than a tab or a line break, LF or CRLF (`log.controls`:
+  Unicode Cc and Cf, so a C0, a lone CR among them, a C1, a bidi control or a zero-width mark, a lone
+  surrogate, or a line or paragraph separator), naming the first by its code point, line and column: Orca's
+  `worker-start` failed on a raw U+202E with only `outcome_unknown` (#193). The rest of the preamble steward
+  makes or config's patterns bound. CI's scan of tracked text files, the lane contract among them, reads the
+  same class.
 - **Nothing a start makes is orphaned, and no lane's branch is deleted.** Once the fetch passes, the start
   writes the lane's launch record (below) before it makes anything, and adds the worktree to it as it is made.
   Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup

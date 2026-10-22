@@ -828,8 +828,13 @@ def directories(
         ]
 
     def path() -> str:
-        """The path of the directory atop the stack."""
-        return os.path.join(*(frame[0] for frame in stack))
+        """The path of the directory atop the stack: the last one's, cut back to its frames still on the
+        stack, joined on from there, so each name is joined once while its frame stays, however many ask
+        (#197)."""
+        text, kept, length = joined
+        text = text[: len(text) - length + stack[kept - 1][5]] if kept > 1 else top
+        joined[:] = os.path.join(text, *(frame[0] for frame in stack[kept:])), len(stack), stack[-1][5]
+        return joined[0]
 
     def up(fd: int, frame: list) -> int | None:
         """A descriptor on the directory above the one atop the stack, open on `fd`, through its `..`, while
@@ -851,6 +856,7 @@ def directories(
 
     fd, frame = opened(top, None, 0)
     stack, above = [frame], None  # `above`: one on the directory above `fd`'s, until one below `fd`'s opens
+    joined = [top, 1, 0]  # `path`'s last, how many frames from the bottom it still runs through, its length
     try:
         while stack:
             _, _, entries, error, below, length = stack[-1]
@@ -863,6 +869,7 @@ def directories(
                 if child is None:
                     yield path, None, frame[2], frame[3]
                     stack.pop()
+                    joined[1] = min(joined[1], len(stack))
                     continue
                 if above is not None:  # `fd`'s is searchable, as `child` opened in it: its `..` leads up
                     os.close(above)
@@ -875,6 +882,7 @@ def directories(
                     fd = up(done, stack[-2])
                 os.close(done)
             stack.pop()
+            joined[1] = min(joined[1], len(stack))
     finally:  # a caller that stopped early
         for each in (fd, above):
             if each is not None:

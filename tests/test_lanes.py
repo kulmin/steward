@@ -3331,6 +3331,38 @@ def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_
                 each.chmod(0o700)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
+def test_the_link_check_joins_each_name_once_however_many_directories_it_cannot_open(tmp_path, monkeypatch):
+    # A lane may put thousands of directories nobody can open at the bottom of a deep chain in its git
+    # directory, within both of the walk's bounds: the link check, before every git of steward's there and so
+    # on every tick of the watcher, joins each name of the path to them once, not once per directory, which
+    # took seconds (#197).
+    real = Path(os.path.realpath(tmp_path))
+    gitdir = real / "gitdir"
+    gitdir.mkdir()
+    levels, closed = 2000, 7900
+    fd = os.open(gitdir, os.O_RDONLY)
+    try:
+        for _ in range(levels):  # one level at a time: the path grows longer than any lookup by name takes
+            os.mkdir("a", dir_fd=fd)
+            fd, above = os.open("a", os.O_RDONLY, dir_fd=fd), fd
+            os.close(above)
+        for name in range(closed):
+            os.mkdir(f"c{name}", 0o000, dir_fd=fd)
+    finally:
+        os.close(fd)
+    launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}
+    join, names = os.path.join, []
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os.path, "join", lambda *parts: names.append(len(parts)) or join(*parts))
+            assert dispatch.followed(launch) is None
+    finally:  # `chmod` and `rm` walk as deep as a lane makes a chain
+        subprocess.run(["chmod", "-R", "u+rwx", str(gitdir)], check=True)
+        subprocess.run(["rm", "-rf", str(gitdir)], check=True)
+    assert sum(names) < 4 * (levels + closed), sum(names)
+
+
 @pytest.mark.parametrize("by", ["the removal", "the link check"])
 def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_path, monkeypatch, by):
     # The walk holds few descriptors, so it climbs out of some directories through their `..` (here `a`'s); a

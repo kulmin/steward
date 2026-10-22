@@ -9,9 +9,10 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
-from helpers import CHECKOUT, steward
+from helpers import CHECKOUT, fed_after, steward
 
 from steward import cache, clock, events, lanes
 from steward.clock import Hlc
@@ -109,6 +110,24 @@ def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_f
         assert connection.execute("SELECT * FROM monitors").fetchall() == []
     finally:
         connection.close()
+
+
+@pytest.mark.parametrize("reader", ["a command's refresh", "the viewer's connection"])
+def test_a_fifo_a_lane_planted_at_the_caches_journal_blocks_no_refresh_nor_the_viewer(project, reader):
+    # Once the cache exists, SQLite opens a journal it finds beside it without O_NONBLOCK: on main a FIFO
+    # there blocked every refresh, so every command and the watcher, and each page of the viewer (#208).
+    cache.refresh(project).close()
+    journal = cache.path(project).with_name("steward.db-journal")
+    os.mkfifo(journal)
+    began = time.monotonic()
+    with fed_after(journal, 10):
+        if reader == "a command's refresh":
+            shown = steward("now", cwd=project, timeout=60)
+            assert shown.returncode == 1 and len(shown.stderr.splitlines()) == 1, shown.stderr
+        else:
+            with pytest.raises(OSError):
+                cache.connect(project, readonly=True).execute("SELECT 1 FROM files")
+    assert time.monotonic() - began < 10
 
 
 def test_a_local_file_over_the_bound_reads_as_one_steward_did_not_write(project, monkeypatch):

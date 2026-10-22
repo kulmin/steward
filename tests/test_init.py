@@ -5,9 +5,10 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 
 import pytest
-from helpers import ORCA_FAKES, steward, write_script
+from helpers import ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, init, plain, project, syncthing
@@ -81,6 +82,23 @@ def test_a_link_a_lane_planted_at_inits_staging_name_refuses_the_init_in_one_lin
     result = steward("init", str(root), timeout=30)
     assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
     assert not os.path.lexists(root / ".git") and not outside.exists()
+
+
+@pytest.mark.parametrize(
+    "planted", [".gitignore", ".gitattributes", "rules/.gitignore", "rules/shared/.git/HEAD"]
+)
+def test_a_fifo_a_lane_planted_where_inits_git_add_reads_refuses_the_init_in_one_line(tmp_path, planted):
+    # git add reads the ignore and attributes files of each directory it adds, and a repository's inside one:
+    # on main it waited on a FIFO there until its bound passed (#208).
+    root = tmp_path / "project"
+    (root / planted).parent.mkdir(parents=True)
+    os.mkfifo(root / planted)
+    began = time.monotonic()
+    with fed_after(root / planted, 10):
+        result = steward("init", str(root), timeout=120)
+    assert time.monotonic() - began < 10
+    assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
+    assert not os.path.lexists(root / ".git")
 
 
 def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(

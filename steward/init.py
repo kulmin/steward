@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -133,6 +135,19 @@ def _repository(root: Path) -> None:
             file.write(GITIGNORE)
     except FileExistsError:
         pass
+    # git add reads the ignore and attributes files of each directory it walks, and the files of a repository
+    # inside one, without O_NONBLOCK: a FIFO a lane planted at one would hang it, and a link lead it (#208).
+    # It adds a link at rules/ as a link, so neither walks the directory one names.
+    rules = [] if (root / "rules").is_symlink() else os.walk(root / "rules")
+    for directory in [root, *(Path(top) for top, _, _ in rules)]:
+        for name in (".gitignore", ".gitattributes", ".git"):
+            entry = directory / name
+            if not os.path.lexists(entry):
+                continue
+            if name == ".git":  # of any kind, a link to nothing too: git reads the repository it makes
+                raise ProjectError(f"{directory} holds a .git of its own, which git add would read")
+            if not stat.S_ISREG(entry.lstat().st_mode):
+                raise OSError(errno.EINVAL, "not a regular file", str(entry))
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity

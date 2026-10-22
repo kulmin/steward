@@ -311,8 +311,8 @@ def _git(version: str | None) -> tuple[str, ...]:
 
 
 def _heap() -> tuple[str, ...]:
-    """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.git` sets
-    it, or, where the host refuses it, none (#216, #229)."""
+    """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.bounded`
+    sets it, or, where the host refuses it, none (#216, #229)."""
     limit, hard = dispatch.heap()
     try:
         subprocess.run(
@@ -333,5 +333,14 @@ def _heap() -> tuple[str, ...]:
 def _git_version() -> str | None:
     if not shutil.which("git"):
         return None
-    result = subprocess.run(["git", "--version"], capture_output=True, text=True, errors="replace")
+    try:
+        result = subprocess.run(
+            ["git", "--version"],
+            preexec_fn=dispatch.bounded,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except subprocess.SubprocessError as error:  # its setup in the child failed
+        return f"git could not be set up: {error}"
     return result.stdout.strip() or None

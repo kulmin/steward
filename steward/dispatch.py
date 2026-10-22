@@ -273,11 +273,6 @@ def git(
     # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name).
     words = [(arg,) if isinstance(arg, str) else arg for arg in args]
     command = [part for word in words for part in (" ", *word)][1:]
-    limits = heap()
-
-    def bounded() -> None:  # in the child, before git runs
-        with contextlib.suppress(ValueError, OSError):  # a host that refuses it, as XNU does (`heap`)
-            resource.setrlimit(resource.RLIMIT_DATA, limits)
 
     try:  # its group too: the ssh or credential helper it started, which would outlive it
         with process.group(
@@ -304,8 +299,15 @@ def git(
     return stdout.decode(errors=errors).removesuffix("\n")
 
 
+def bounded() -> None:
+    """Every git of steward's, in its child before git runs (`preexec_fn`): its heap bound (`heap`), save on a
+    host that refuses it, as XNU does."""
+    with contextlib.suppress(ValueError, OSError):
+        resource.setrlimit(resource.RLIMIT_DATA, heap())
+
+
 def heap() -> tuple[int, int]:
-    """The heap bound each git of steward's runs with (`git`), RLIMIT_DATA's soft and hard limits:
+    """The heap bound each git of steward's runs with (`bounded`), RLIMIT_DATA's soft and hard limits:
     `GIT_MEMORY`, or the owner's lower limit. XNU refuses it, as any RLIMIT_DATA below the size of the whole
     address map, which macOS's shared region alone passes, so there git runs without it (`doctor`)."""
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)  # the owner's own, when lower, stays

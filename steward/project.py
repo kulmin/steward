@@ -159,12 +159,20 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
     `surrogateescape`), or None where git cannot run or fails. It refuses once `GIT_WAIT` seconds pass, so no
     file a lane made (a FIFO a lane-written `include.path` names, in a clone under a project's `src/`) blocks
     a command (#141), and runs in a process group of its own, which never outlives the call
-    (`process.group`)."""
-    from steward.dispatch import GIT_WAIT  # which imports this module
+    (`process.group`). Nor does it read such a file endless to its end: it takes at most the heap of every
+    git of steward's (`dispatch.bounded`), past which it fails at once (#216). A git that cannot be set up
+    refuses in one line too."""
+    from steward.dispatch import GIT_WAIT, bounded  # which imports this module
 
     try:
         with process.group(
-            ["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors=errors
+            ["git", *args],
+            preexec_fn=bounded,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors=errors,
         ) as child:
             try:
                 out, _ = child.communicate(timeout=GIT_WAIT)
@@ -172,4 +180,6 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
                 raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
     except OSError:
         return None
+    except subprocess.SubprocessError as error:  # its setup in the child failed
+        raise ProjectError(f"git {' '.join(args)} could not be set up in {cwd}: {error}") from None
     return out if child.returncode == 0 else None

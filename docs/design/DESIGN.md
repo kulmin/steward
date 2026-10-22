@@ -1006,12 +1006,15 @@ search USING fts5(kind, ref, text)
 - root's pins.
 
 Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
-reads `steward now`, not a summary. Every line steward prints from the log or a launch record, to stdout or
-stderr (`steward now`, `log`, `lane show` and `list`, `expect list`, `inbox drain`, the watchers' lines and
-their errors), prints through one routine, which also shows each other control character (Unicode Cc and
-Cf) as its escape (`\x1b`, `‮`), so no CSI, OSC 8 link, C1 control, bidi or zero-width mark reaches
-the terminal; the log keeps the raw text. `inbox drain` alone keeps a text's own lines, each indented, with
-their indentation and a tab raw: a tab only moves to a tab stop, and only an ESC sets one.
+reads `steward now`, not a summary. Every line steward prints from the log, a launch record or a message
+Orca or another lane wrote, to stdout or stderr (`steward now`, `log`, `lane show` and `list`, `expect list`,
+`inbox drain`, `lane check`, `lane ask`, the watchers' lines and their errors), prints through one routine,
+which also shows each other control character (Unicode Cc and Cf) as its escape (`\x1b`, `‮`), so no
+CSI, OSC 8 link, C1 control, bidi or zero-width mark reaches the terminal; the log keeps the raw text.
+`inbox drain`, `lane check` and `lane ask` keep a text's own lines, each inert, with their indentation and a
+tab raw (a tab only moves to a tab stop, and only an ESC sets one): `inbox drain` indents every line of a
+text under its delivery, `lane check` starts a message with its id and a reply with its ask, and `lane ask`
+prints a reply's first line as it is; both indent each line after the first.
 
 **When state is recorded:**
 

@@ -340,7 +340,7 @@ RECORD = {
     "worktree": {str, Path},
     **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
-    **dict.fromkeys(("model", "effort", "resolved", "gitdir"), Path),
+    **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     **dict.fromkeys(("launched", "retired", "exited"), bool),
     "argv": [events.ARGUMENT],
     "supervisor": {"pid": range(1, 2**31), "pid_start": str, "via": str, "tmux": str},  # a pid, as a C int

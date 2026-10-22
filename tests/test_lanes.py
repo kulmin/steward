@@ -2255,6 +2255,68 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         assert tree.parent.is_dir() and not tree.exists()
 
 
+@pytest.mark.parametrize("place", ["local/git", "local/git/app", "src/app, re-pointed"])
+def test_a_retire_runs_no_git_in_the_source_or_its_common_directory_through_a_lanes_link(lab, place):
+    # The removal's `git worktree remove`, as Orca's `worktree rm`, runs in src/app, and every git of
+    # steward's on the lane's repository against steward's own common directory local/git/app (#187): a link
+    # a lane made at local/git or local/git/app, or an owner's link at src/app it re-points, would lead that
+    # git into another repository. The retire refuses, naming where, and what it leads to is untouched.
+    if "re-pointed" in place:
+        (lab.tmp / "owners").mkdir()
+        lab.source.rename(lab.tmp / "owners" / "app")
+        lab.source.symlink_to(lab.tmp / "owners" / "app")
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    at, other = lab.root / place.partition(",")[0], lab.tmp / "other"
+    shutil.copytree(at, other, symlinks=True)
+    at.unlink() if at.is_symlink() else shutil.rmtree(at)
+    at.symlink_to(other)
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    told = (
+        f"{at} leads to {other}, not to " if "re-pointed" in place else f"{at} is a link, which its removal"
+    )
+    assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+    assert lab.status(lane) == "stopped"
+
+
+@pytest.mark.parametrize("place", ["created", "fast-forwarded", "fetched", "fetched, through refs/remotes"])
+def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository(lab, place):
+    # A lane may make a link in the repository's common directory src/app/.git, whose refs and reflogs a
+    # sandboxed lane writes (`git_dirs`): the start's git, as the owner, would append a reflog line through it
+    # (#194), to the branch `worktree add -b` creates or `update-ref` fast-forwards, or to origin's branch
+    # its fetch moves, or write that ref through a link on its way (#187). The start refuses in one line
+    # before that git runs, and what the link leads to is untouched, byte for byte, with nothing added.
+    common, other = Path(os.path.realpath(lab.source / ".git")), Path(os.path.realpath(lab.tmp)) / "other"
+    start = ("--kind", "author", "--branch", "steward/next")
+    if place == "fast-forwarded":  # a local branch behind origin's feature
+        git("branch", "steward/next", "origin/main", cwd=lab.source)
+        start += ("--base", "feature")
+    elif place.startswith("fetched"):  # so the fetch moves origin/main
+        moved = git("commit-tree", "-p", "origin/main", "-m", "moved", "origin/main^{tree}", cwd=lab.seed)
+        git("push", "--quiet", "origin", f"{moved}:refs/heads/main", cwd=lab.seed)
+    if place.endswith("refs/remotes"):
+        at = common / "refs" / "remotes"
+        shutil.copytree(at, other / "remotes", symlinks=True)
+        shutil.rmtree(at)
+        at.symlink_to(other / "remotes")
+    else:
+        branch = "remotes/origin/main" if place == "fetched" else "heads/steward/next"
+        at = common / "logs" / "refs" / branch
+        other.mkdir()
+        (other / "victim").write_text("victim\n")
+        at.parent.mkdir(parents=True, exist_ok=True)
+        at.unlink(missing_ok=True)
+        at.symlink_to(other / "victim")
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    kept = lab.start(*start)
+    told = f"{at} is a link, which steward's git would follow"
+    assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
 @pytest.mark.parametrize(
     "place",
     [
@@ -2305,9 +2367,12 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
         at.parent.chmod(0o700)
     link = f"{at.parent} cannot be listed" if place == "unlisted" else f"{at} is a link"
     assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
-    assert "the resume's git would follow" in kept.stderr
+    # A link at src/app/.git or in it, which the start's own git would follow first, before the stop
+    early = place in (".git", ".git/worktrees")
+    assert f"{'steward' if early else 'the resume'}'s git would follow" in kept.stderr
     assert held and {path: path.read_bytes() for path in held} == held
-    assert lab.status(paused) == "stopped" and not lanes.owned(lab.root, paused).get("resumed_by")
+    assert lab.status(paused) == ("done" if early else "stopped")
+    assert not lanes.owned(lab.root, paused).get("resumed_by")
 
 
 @pytest.mark.parametrize("gone", ["deleted", "a file"])

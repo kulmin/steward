@@ -281,7 +281,10 @@ def git(
 def common_dir(source: Path) -> Path:
     """The git common directory of the checkout `source`: its `.git`, or the directory a `.git` file names
     (`--separate-git-dir`). Read by a git that runs nothing (`git`) and reads the repository's config, as no
-    other git of steward's on a lane's repository does (`own_common`)."""
+    other git of steward's on a lane's repository does (`own_common`), and never through a link a lane made
+    (`planted`)."""
+    if cause := planted(source):
+        raise Refusal(*cause)
     return Path(
         git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source, errors="surrogateescape")
     )
@@ -330,15 +333,57 @@ def own_common(source: Path) -> Path:
     return own
 
 
+def planted(source: Path, *refs: tuple[str, ...], by: str = "steward's git") -> tuple[str, ...] | None:
+    """Why a git of steward's in the source checkout `source` (`<root>/src/<repo>`), or against steward's own
+    common directory for it (`own_common`), would write or read through a link a lane made (#187, #194), as a
+    refusal's parts, or None. Below the owner's `local/` and `src/<repo>`, trusted as they resolve now (a
+    retire holds the source to its start's, `followed`): a link at `local/git`, `local/git/<repo>`, its
+    `config` or `info`, or at the source's `.git`; one of steward's links there (`LINKED`) leading elsewhere
+    than to the repository's common directory as git gave it when steward made them, real; a `.git`
+    directory other than that one; or a link, looked for from / down, on the way to or at what of it steward's
+    links lead to, its `config`, or each of `refs` (each as its parts, which the git writes) or its reflog
+    (`logs/<ref>`), which git appends to through one. Before steward's links are made, only the first. Never
+    raises."""
+    own = source.parent.parent / "local" / "git" / source.name
+    for path in (own.parent, own, own / "config", own / "info", source / ".git"):
+        if os.path.islink(path):
+            return (f"{path} is a link, which {by} would follow",)
+    if not os.path.lexists(own):
+        return None
+    try:
+        common = Path(os.readlink(own / "refs")).parent
+        led = {name: os.readlink(own / name) for name in LINKED.split()}
+    except OSError as error:
+        return (f"{error.filename} is not the link steward made ({error.strerror})",)
+    if wrong := next((name for name, to in led.items() if to != str(common / name)), None):
+        return (
+            f"{own / wrong} leads to ",
+            Written(led[wrong]),
+            f", not to {common / wrong} as steward made it",
+        )
+    if (source / ".git").is_dir() and (now := os.path.realpath(source / ".git")) != str(common):
+        return (f"{source / '.git'} leads to ", Written(now), f", not to {common}, as {own}'s links do")
+    paths = [common / name for name in (*LINKED.split(), "config")]
+    paths += [common / logs / "".join(ref) for ref in refs for logs in ("", "logs")]
+    on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
+    if link := next((up for up in on if os.path.islink(up)), None):
+        return (Written(str(link)), f" is a link, which {by} would follow")
+    return None
+
+
 def source_git(
     source: Path,
     *args: str | tuple[str, ...],
     check: bool = True,
     errors: str = "replace",
     remote: str | None = None,
+    writes: Iterable[tuple[str, ...]] = (),
 ) -> str:
-    """git in the source checkout `source`, against steward's own common directory for it (`own_common`)."""
+    """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
+    never through a link a lane made there, nor on the way to a ref of `writes` or its reflog (`planted`)."""
     own = {"GIT_COMMON_DIR": str(own_common(source))}
+    if cause := planted(source, *writes):
+        raise Refusal(*cause)
     return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote)
 
 
@@ -387,14 +432,14 @@ def resolve_target(
     in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
-        _fetch(source, url, f"refs/pull/{pr}/head:{ref}")
+        _fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
             raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return Target(sha, None, None, "detached")
     if pr is not None:
         name = Written(branch)
-        _fetch(source, url, "refs/heads/", name, ":refs/remotes/origin/", name)
+        _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         remote = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         if adopt is None:
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
@@ -414,20 +459,21 @@ def resolve_target(
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
     name = Written(base)
-    _fetch(source, url, "refs/heads/", name, ":refs/remotes/origin/", name)
+    _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
     sha = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
     return Target(sha, branch, base, "new-branch", _local(source, branch, base))
 
 
-def _fetch(source: Path, url: str, *refspec: str) -> None:
-    """The `refspec` of origin, at `url`, given as its parts, forced: the one ref this writes, no tag it would
+def _fetch(source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...]) -> None:
+    """Origin's ref `remote`, at `url`, as the ref `ref`, each given as its parts, forced: the one ref this
+    writes, never through a link a lane made on its way or its reflog's (`planted`), no tag it would
     follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and walk
     (`unfolded`). As every git of steward's in the source, against steward's own common directory
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
     gets what its boundary needs."""
     fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-    source_git(source, *fetch, url, ("+", *refspec), remote=url)
+    source_git(source, *fetch, url, ("+", *remote, ":", *ref), remote=url, writes=[ref])
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:
@@ -570,7 +616,8 @@ def _at(source: Path, target: Target) -> tuple[list[str], str]:
     branch = Written(target.branch)
     if target.local is None:
         return ["-b", branch], target.sha
-    source_git(source, "update-ref", ("refs/heads/", branch), target.sha, target.local)
+    ref = ("refs/heads/", branch)
+    source_git(source, "update-ref", ref, target.sha, target.local, writes=[ref])
     # A branch name, which checkout and worktree add read as refs/heads/<branch> before a tag or any ref of
     # that short name; refs/heads/<branch> itself would detach.
     return [], branch
@@ -592,8 +639,12 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     (own / "worktrees").readlink().mkdir(exist_ok=True)  # git deletes it once no tree is left
     registration = own / "worktrees" / path.name  # git names it by the tree, while no other has that name
     made = not os.path.lexists(registration)
+    # The branch, and its reflog, which `-b` appends to (`planted`)
+    writes = [("refs/heads/", Written(target.branch))] if target.branch else []
     try:
-        source_git(source, "worktree", "add", "--quiet", "--no-checkout", *options, str(path), start)
+        source_git(
+            source, "worktree", "add", "--quiet", "--no-checkout", *options, str(path), start, writes=writes
+        )
         # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote.
         checkout = ("reset", "--hard", "--no-recurse-submodules", "--quiet")
         git(*checkout, cwd=path, env={"GIT_COMMON_DIR": str(own)}, wait=CHECKOUT_WAIT)
@@ -725,13 +776,20 @@ def followed(launch: dict, by: str = "its removal") -> tuple[str, ...] | None:
     bounds (`GIT_DIR_ENTRIES`, `DEEPEST`), by the bound alone. A git directory that is gone, or is no
     directory, holds none. Only what a lane could change since its start is checked: its real paths then
     (`resolved`), so an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory,
-    is trusted. Never raises."""
+    is trusted. And what leads the git in `src/<repo>`, against steward's own common directory, through a
+    link (#187): `src/<repo>` leading elsewhere than at the start, through an owner's link there then, or a
+    link a lane made below it or in `local/git` (`planted`). Never raises."""
     paths = resolved(launch)
     above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
     if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
         return (f"{link} is a link, which {by} would follow",)
     if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
         return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
+    source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
+    if source and launch.get("source") and (now := os.path.realpath(source)) != launch["source"]:
+        return (f"{source} leads to ", Written(now), f", not to {launch['source']} as at its start")
+    if source and (cause := planted(source, by=by)):
+        return cause
     if not launch.get("gitdir"):
         return None
     hiding, gone = None, (FileNotFoundError, NotADirectoryError)

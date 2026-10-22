@@ -484,7 +484,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is
   there, on either backend, whatever command runs it: the check is made where every such git runs
   (`lane_git`); retire, resume and the removal make it first too, so their refusal names the link and its
-  remedy. The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
+  remedy. Nor does any git of steward's in `src/<repo>` or against its own common directory
+  (`local/git/<repo>`), which every git of steward's on the repo runs against: the start's fetch, `update-ref`
+  and `worktree add -b`, and the removal's `git worktree remove` and Orca's `worktree rm` (#187, #194). Before
+  each, steward refuses a link at `local/git` or `local/git/<repo>`, one of its links there leading elsewhere
+  than to the repo's common directory as git gave it, a `src/<repo>/.git` that is a link or another directory,
+  and a link on the way to that directory's `config`, what steward's links lead to, or a ref the git writes or
+  its reflog, through which git would append its line out of the repository (`dispatch.planted`); and a retire
+  refuses once `src/<repo>` leads elsewhere than at the lane's start, through an owner's link there a lane
+  re-pointed (`source` on the launch record).
+  The check reads at most 10,000 entries of the git directory, and no path more than 4,096 characters
   below it (#197): past either, it refuses, naming the bound. Each directory costs the check the same however
   deep it lies, as it is opened, or searched when it cannot be, in the one above it, never by its path, so a
   lane that fills its git directory costs a check 130 ms in the worst run measured (41 to 127 ms at a load

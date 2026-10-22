@@ -333,7 +333,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
-    # `checked_out`: the commit the start checks out, which is no one's work while none has.
+    # `checked_out`: the commit the start checks out, which is no one's work while none has; `source`: the
+    # source checkout's real path, which every git of steward's on the lane's repository runs in or against
+    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed.
     launch = {
         "backend": chosen,
         "agent": agent,
@@ -343,6 +345,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "branch": target.branch,
         "checked_out": target.sha,
         "launched": False,
+        "source": os.path.realpath(source),
     }
     try:
         lanes.write_record(root, lane, launch)
@@ -377,6 +380,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
             own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
+            if cause := dispatch.planted(source):
+                raise Refusal(*cause)
             gitdir = Path(
                 dispatch.git(
                     "rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape"

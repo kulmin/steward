@@ -78,9 +78,9 @@ CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktr
 CHECKOUT = Path(__file__).resolve().parent.parent
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
 # The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
-# steward's there, a watcher tick's too: a tenth of a second's reading at most (DESIGN). A tree's git
-# directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's state, some dozens of
-# entries, and no submodule's git directory (`lanecmd._no_submodules`).
+# steward's there, a watcher tick's too: 130 ms of reading in the worst run measured, on a loaded host
+# (DESIGN). A tree's git directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's
+# state, some dozens of entries, and no submodule's git directory (`lanecmd._no_submodules`).
 GIT_DIR_ENTRIES = 10_000
 # The link check's bound on depth (`followed`), as a path's length below the git directory: so at most 2,048
 # levels. No path git opens is that long (PATH_MAX, 4,096 bytes, is the longest any lookup by name takes),

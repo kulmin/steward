@@ -3337,7 +3337,7 @@ def test_the_link_check_resolves_no_path_per_directory_it_cannot_open(tmp_path, 
     # directory, within both of the walk's bounds: the link check, before every git of steward's there and so
     # on every tick of the watcher, still finds the one among them git can search (mode 100), which may hide
     # a link (#183), and names it, but never looks one up by its path, nor joins it, a cost that grows with
-    # the depth, which took seconds (#197).
+    # the depth, which took seconds (#197). The git directory itself at mode 100 is named as well.
     real = Path(os.path.realpath(tmp_path))
     gitdir = real / "gitdir"
     levels, closed = 50, 50
@@ -3367,6 +3367,12 @@ def test_the_link_check_resolves_no_path_per_directory_it_cannot_open(tmp_path, 
             (bottom / f"c{name}").chmod(0o700)
     assert cause and cause[0] == str(bottom / f"c{closed // 2}") and "cannot be listed" in cause[1], cause
     assert below == [] and sum(names) < 2 * (levels + closed), (below[:3], sum(names))
+    gitdir.chmod(0o100)
+    try:
+        cause = dispatch.followed(launch)
+    finally:
+        gitdir.chmod(0o700)
+    assert cause and cause[0] == str(gitdir) and "cannot be listed" in cause[1], cause
 
 
 @pytest.mark.parametrize("by", ["the removal", "the link check"])

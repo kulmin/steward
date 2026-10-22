@@ -24,6 +24,7 @@ import time
 import traceback
 from collections.abc import Mapping
 from pathlib import Path
+from typing import BinaryIO
 
 from steward import blobs, cache, events, lanes, process, scrub
 from steward.config import Config
@@ -127,8 +128,11 @@ def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
     return [*argv, "resume", session, "-"]
 
 
-def log_path(root: Path, lane: str) -> Path:
-    return worktrees_dir(root) / f"{lane}.log"
+def open_log(root: Path, lane: str) -> BinaryIO:
+    """The lane's log, open to append; refused (OSError) for a FIFO, a link or anything but a regular file
+    that the lane planted at its name, so it neither hangs a launch nor sends steward's output elsewhere."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+    return os.fdopen(events.own_file(worktrees_dir(root) / f"{lane}.log", flags), "ab")
 
 
 def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, str]:
@@ -253,7 +257,6 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     if any("\0" in part for part in record.get("argv") or ()):  # project.toml escapes one; Popen takes none
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])
-    log = log_path(root, lane)
     command = tmux(environ)
     if command:
         session = f"steward-{lane}"
@@ -281,7 +284,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
     else:
         try:
-            with log.open("ab") as stderr:
+            with open_log(root, lane) as stderr:
                 child = subprocess.Popen(
                     supervise,
                     cwd=worktree,
@@ -301,8 +304,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:
     """Run the lane's agent until nothing unread is left for it (DESIGN §2): `steward lane supervise`."""
-    log = log_path(root, lane)
-    with log.open("ab") as output:
+    with open_log(root, lane) as output:
         try:
             return _supervise(root, lane, environ, relaunch, output)
         except BaseException:

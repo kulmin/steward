@@ -98,7 +98,7 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
     """Hold an exclusive lock on `path`; with a `timeout`, yields False when another still holds it after
     that many seconds."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    descriptor = events.own_file(path, os.O_RDWR | os.O_CREAT)
     try:
         deadline = time.monotonic() + (timeout or 0)
         while True:
@@ -240,9 +240,7 @@ def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -
 
 
 def _save(file: Path, monitor: dict) -> None:
-    staging = file.with_name(f".{file.name}.{os.getpid()}")
-    staging.write_text(json.dumps(monitor), encoding="utf-8")
-    os.replace(staging, file)
+    events.replace(file, json.dumps(monitor))
 
 
 # `steward watch lanes`: STALL, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.

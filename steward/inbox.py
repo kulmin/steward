@@ -212,9 +212,7 @@ def keep(root: Path, run: str, mark: bool) -> None:
         runs = kept(root)
         if (run in runs) != mark:
             runs = runs | {run} if mark else runs - {run}
-            staging = path.with_name(f".{path.name}.{os.getpid()}")
-            staging.write_text(json.dumps(sorted(runs)), encoding="utf-8")
-            os.replace(staging, path)
+            events.replace(path, json.dumps(sorted(runs)))
 
 
 def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> tuple[str, ...]:

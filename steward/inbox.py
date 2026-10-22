@@ -310,10 +310,7 @@ def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
     line is a blob of its JSON (BlobError or OSError until that blob syncs)."""
     value = lanes.event_data(row).get(key)
     if isinstance(value, str):
-        try:
-            value = json.loads(plain.text_of(root, value))
-        except (ValueError, RecursionError):
-            return []
+        value = events.parsed(plain.text_of(root, value))
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 

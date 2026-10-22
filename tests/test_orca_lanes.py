@@ -320,8 +320,9 @@ KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
         ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1: withheld"),
         ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
+        ('["orca-ide"]', "", 'worker-start exited 1: ["orca-ide"]'),  # JSON, but no object (#200)
     ],
-    ids=["text", "json", "straddled", "blank stderr"],
+    ids=["text", "json", "straddled", "blank stderr", "no object"],
 )
 def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, said):
     # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).
@@ -1514,11 +1515,15 @@ def test_a_start_cut_off_in_worker_start_refuses_to_retire_until_its_agent_is_st
     assert (worktree / "notes.txt").exists() and "orchestration worker-stop" not in commands(lab)
 
 
-def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent_is_stopped(lab, monkeypatch):
+@pytest.mark.parametrize("unreadable", ["text", "nested"])  # nested: a RecursionError, no ValueError (#200)
+def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent_is_stopped(
+    lab, monkeypatch, unreadable
+):
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_UNREADABLE", "1")  # the worker runs, but no answer names it
+    monkeypatch.setenv("FAKE_ORCA_START_UNREADABLE", unreadable)  # the worker runs, but no answer names it
     result = lab.start("--kind", "investigate")
     assert result.returncode == 1 and "no dispatch names a worker" in result.stderr
+    assert "Traceback" not in result.stderr and len(result.stderr.splitlines()) == 1, result.stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.status(lane) == "failed"
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])

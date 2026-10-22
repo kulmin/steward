@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import json
 import os
 import shutil
 import subprocess
@@ -20,7 +19,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import environment, lanes, log, process
+from steward import environment, events, lanes, log, process
 from steward.dispatch import Parted, Written
 
 REACH_TIMEOUT = 5.0
@@ -46,7 +45,7 @@ class OrcaError(Parted):
 
 
 class Unanswered(OrcaError):
-    """Orca gave no answer steward can read (none in time, or not JSON), so what the call did is unknown."""
+    """Orca gave no answer steward can read (none in time, or no JSON object), so what it did is unknown."""
 
 
 class ContractError(Unanswered):
@@ -217,14 +216,11 @@ def call(
 
 
 def _result(verb: str, code: int, out: str, err: str) -> dict:
-    try:
-        document = json.loads(out)
-    except ValueError:
+    document = events.parsed(out)
+    if not isinstance(document, dict):  # not JSON, nested too deep to read, or no object
         said = err.strip() or out.strip()  # a blank stderr hides no reason on stdout
         said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
-        raise Unanswered(f"{verb} exited {code}: ", Written(said) if said else "no output") from None
-    if not isinstance(document, dict):
-        raise ContractError(f"{verb}: the output is not a JSON object")
+        raise Unanswered(f"{verb} exited {code}: ", Written(said) if said else "no output")
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
         said = f"{error.get('code', 'error')}: {error.get('message', 'no message')}"
@@ -285,10 +281,7 @@ def read_messages(result: dict, verb: str = "check") -> list[Message]:
         where = f"{verb}: messages[{index}]"
         payload = _get(row, "payload", (str, dict), where, optional=True) or {}
         if isinstance(payload, str):
-            try:
-                payload = json.loads(payload)
-            except (ValueError, RecursionError):  # not JSON, or nested too deep to read: none steward reads
-                payload = {}
+            payload = events.parsed(payload)
         messages.append(
             Message(
                 _get(row, "id", str, where),

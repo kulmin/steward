@@ -159,9 +159,9 @@ def _read_monitors(connection: sqlite3.Connection, directory: Path) -> None:
     connection.execute("DELETE FROM monitors")
     for file in sorted(directory.glob("*.json")):
         try:
-            monitor = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue  # removed since the listing, or written by hand: it has no row
+            monitor = events.parsed(file.read_text(encoding="utf-8"))
+        except OSError:
+            continue  # removed since the listing: no row, as for one written by hand that is no object
         if isinstance(monitor, dict):
             connection.execute(
                 "INSERT OR REPLACE INTO monitors VALUES (?,?,?,?,?,?,?)",
@@ -239,10 +239,7 @@ def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
 
 def _row(line: bytes) -> tuple | None:
     """The `events` row for a log line, or None when it is not one. Other hosts' lines are foreign input."""
-    try:
-        event = json.loads(line)
-    except (ValueError, RecursionError):
-        return None
+    event = events.parsed(line)
     if not isinstance(event, dict) or not all(
         isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind")
     ):

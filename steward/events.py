@@ -160,6 +160,15 @@ def strings(value: object) -> Iterator[str]:
             yield from strings(item)
 
 
+def parsed(text: str | bytes | None) -> object:
+    """The JSON value `text` holds, or None when it holds none steward reads: no text, not JSON, or nested
+    deeper than the decoder reads (a RecursionError, which is no ValueError). For all text from outside."""
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def _encode(event: dict) -> bytes:
     try:
         text = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

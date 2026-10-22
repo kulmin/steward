@@ -308,20 +308,26 @@ def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
     assert (yes, escaped) == ("yes", "n\\xe9") and "withheld" in withheld and token not in withheld
 
 
+KEY = "AIza" + "b" * 35
+WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (Google API key): "
+
+
 @pytest.mark.parametrize(
-    "out, said",
+    "out, err, said",
     [
-        ("orca-ide: lost the connection to the app with KEY", "worker-start exited 1: withheld"),
-        ('{"ok": false, "error": {"code": "internal_error", "message": "KEY"}}', "worker-start: withheld"),
+        (f"orca-ide: lost the app with {KEY}", "", WITHHELD + "worker-start exited 1: withheld"),
+        (json.dumps({"ok": False, "error": {"message": KEY}}), "", WITHHELD + "worker-start: withheld"),
+        # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
+        ("", "e" * 94 + f" {KEY} " + "e" * 465, WITHHELD + "worker-start exited 1: withheld"),
+        ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
     ],
+    ids=["text", "json", "straddled", "blank stderr"],
 )
-def test_an_orca_refusal_withholds_only_what_orca_said(out, said):
+def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, said):
     # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).
     with pytest.raises(orca.OrcaError) as refused:
-        orca._result("worker-start", 1, out.replace("KEY", "AIza" + "b" * 35), "")
-    assert lanecmd.recordable(*dispatch.parts(refused.value)) == (
-        f"steward withheld what it did not write, which holds a secret-shaped string (Google API key): {said}"
-    )
+        orca._result("worker-start", 1, out, err)
+    assert lanecmd.recordable(*dispatch.parts(refused.value)) == said
 
 
 def mailbox(lab, handle):

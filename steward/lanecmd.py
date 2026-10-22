@@ -547,29 +547,16 @@ def recordable(*parts: str) -> str:
     start`, `lane retire` and `lane start --resume` record, and of each text of a message read from Orca
     (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash
     escapes. When it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may
-    hold one), which no record can, every part steward did not write (`Written`) is withheld, whole: what is
-    left of a text once a secret is cut out can complete another. Steward's own parts stay in place, so the
-    owner still reads the reason and the remedy the caller wrote. Only when those hold one too, a fixed reason
-    that holds nothing of it, and so no caller's remedy. The scrub reads the bytes, since an escape's last
-    digit, right before a secret, would hide it from the patterns' left guard, and the text as a terminal
-    prints it, since joining its lines (`log.shown`) can complete a key header and a line break's escape
-    (`log.inert`, as `run` prints) the `n` of an npm token."""
-
-    def unrecordable(reason: str) -> str | None:
-        try:
-            raw = os.fsencode(reason)
-        except UnicodeEncodeError:
-            return "a surrogate that stands for no byte"
-        shown = dispatch.escaped(reason)
-        name = scrub.found(raw) or scrub.found(log.shown(shown)) or scrub.found(log.inert(shown))
-        return name and f"a secret-shaped string ({name})"
-
+    hold one), which no record can (`log.unrecordable`), every part steward did not write (`Written`) is
+    withheld, whole: what is left of a text once a secret is cut out can complete another. Steward's own parts
+    stay in place, so the owner still reads the reason and the remedy the caller wrote. Only when those hold
+    one too, a fixed reason that holds nothing of it, and so no caller's remedy."""
     reason = "".join(parts)
-    if not (what := unrecordable(reason)):
+    if not (what := log.unrecordable(reason)):
         return dispatch.escaped(reason)
     kept = "".join("withheld" if isinstance(part, Written) else part for part in parts)
     kept = f"steward withheld what it did not write, which holds {what}: {kept}"
-    if not unrecordable(kept):
+    if not log.unrecordable(kept):
         return dispatch.escaped(kept)
     return f"steward withheld the reason, which holds {what}"
 

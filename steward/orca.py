@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import environment, lanes, process
+from steward import environment, lanes, log, process
 from steward.dispatch import Parted, Written
 
 REACH_TIMEOUT = 5.0
@@ -220,7 +220,8 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     try:
         document = json.loads(out)
     except ValueError:
-        said = (err or out).strip()[-500:]
+        said = err.strip() or out.strip()  # a blank stderr hides no reason on stdout
+        said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
         raise Unanswered(f"{verb} exited {code}: ", Written(said) if said else "no output") from None
     if not isinstance(document, dict):
         raise ContractError(f"{verb}: the output is not a JSON object")

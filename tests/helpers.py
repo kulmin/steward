@@ -35,6 +35,15 @@ def write_script(path, body):
     return path
 
 
+def chained(directory: Path, end: Path) -> Path:
+    """The first of a chain of links in `directory`, each to the next, past the recursion limit, the last to
+    `end`, which Python 3.11's `realpath` recurses through, one level per link."""
+    links = [directory / f"link{each}" for each in range(sys.getrecursionlimit() + 100)]
+    for link, to in zip(links, [*links[1:], end], strict=True):
+        link.symlink_to(to)
+    return links[0]
+
+
 def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=None):
     """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment."""
     return subprocess.run(

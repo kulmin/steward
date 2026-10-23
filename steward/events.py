@@ -197,6 +197,18 @@ def parsed(text: str | bytes | None) -> object:
         return None
 
 
+def real(path: Path | str) -> str:
+    """The real path of `path` (`os.path.realpath`), or `path` made absolute past a chain of links longer
+    than the recursion limit, which Python 3.11's `realpath` recurses through, one level per link (#222): the
+    kernel follows at most 40 links, so no lookup reaches through such a path, no physical path lies under
+    it and it equals no real path. For every path a record, the environment or a flag names, none of which
+    holds a NUL; a symlink loop resolves, as `realpath` resolves it."""
+    try:
+        return os.path.realpath(path)
+    except RecursionError:
+        return os.path.abspath(path)
+
+
 def regular(path: Path, flags: int, mode: int = 0o644) -> int:
     """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
     directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but

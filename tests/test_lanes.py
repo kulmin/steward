@@ -3702,6 +3702,39 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
     assert not (lab.tmp / "outside").exists()
 
 
+@pytest.mark.parametrize(
+    ("launch", "gone"), [("tmux", "worktree"), ("background", "agent"), ("tmux", "agent")]
+)
+def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either_backend(
+    lab, monkeypatch, capsys, launch, gone
+):
+    # A supervisor whose agent could not start wrote only its traceback to the log (#237): tmux starts it in
+    # HOME when the worktree is gone, and neither backend checks the agent's executable at a relaunch. Each
+    # relaunch is one exit, counted toward the limit and said once, as a refused spawn's.
+    if launch == "tmux":
+        use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    record = lanes.owned(lab.root, lane)
+    missing = record["worktree"] if gone == "worktree" else record["argv"][0]
+    Path(missing).rename(lab.tmp / "moved")
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for attempt in range(lanes.MAX_DELIVERIES):
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lab.wait_kind(lane, "lane.exited", count=attempt + 2)
+    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    error = f"the agent could not start: [Errno 2] No such file or directory: '{missing}'"
+    kinds = [event["kind"] for event in lab.events(lane)]
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
+    assert exits == [{"code": None, "error": error, "delivered": []}] * lanes.MAX_DELIVERIES
+    assert kinds.count("lane.supervisor") == 1 + lanes.MAX_DELIVERIES
+    assert not lanes.read(lab.root, lane).deliverable()
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == f"steward watch lanes: {lane}: {error}"
+
+
 def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
     first, second = lab.started("--kind", "author"), lab.started("--kind", "author")
     for lane in (first, second):

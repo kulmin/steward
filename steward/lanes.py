@@ -74,6 +74,7 @@ class Lane:
     run: str | None = None
     terminal: str | None = None
     exited: str | None = None  # why, while the lane is `exited`: nothing runs the agent now
+    unstarted: str | None = None  # why the last exit's agent could not start (`plain.unstarted`)
     phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
@@ -147,6 +148,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         elif kind == "lane.exited":  # the agent's own error, else why the supervisor did not relaunch it
             detail = as_text(data.get("error")) or as_text(data.get("reason")) or "-"
             code = as_int(data.get("code"))
+            lane.unstarted = as_text(data.get("error")) if code is None else None
             if code is None:  # a relaunch that ran no agent: the last agent's exit still holds
                 lane.exited = "; ".join(filter(None, (ran, f"not relaunched: {detail}")))
             else:

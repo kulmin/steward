@@ -35,7 +35,7 @@ UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
-_UNSPAWNED: set[str] = set()  # and those whose relaunch spawn last refused, which it said once
+_UNSTARTED: set[str] = set()  # and those whose agent last could not start, which it said once
 
 
 @dataclass(frozen=True)
@@ -350,7 +350,10 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     What runs, what is stopped and which session resumes are this host's launch record's, never the log's.
     True also while another holds the lane's lock, so the lane is left, unjudged, to a later tick."""
     record = lanes.record(root, state.id)
-    if record is None or record.get("backend") != "plain" or not state.deliverable() or plain.running(record):
+    if record is None or record.get("backend") != "plain":
+        return False
+    _say_unstarted(state)
+    if not state.deliverable() or plain.running(record):
         return False
     with lanes.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
         if not free:
@@ -368,18 +371,26 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
         except Refused as error:
-            # What spawn refuses (a NUL in the argv of a record main wrote) is a relaunch that died: it counts
-            # toward MAX_DELIVERIES, the lane being judged once none is left, and is said once per lane.
+            # What spawn refuses (a NUL in the argv of a record main wrote) is a relaunch whose agent could
+            # not start, as one whose supervisor could not start it: it counts toward MAX_DELIVERIES, the lane
+            # being judged once none is left, and is said once.
             delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]
-            reason = lanecmd.recordable(*dispatch.parts(error))
-            data = {"code": None, "reason": reason, "delivered": delivered}
-            lanes.append(root, state.id, "lane.exited", data, environ, by="monitor:lanes")
-            if state.id not in _UNSPAWNED:
-                _UNSPAWNED.add(state.id)
-                _say(state.id, error)
-            return bool(lanes.read(root, state.id).deliverable())
-        _UNSPAWNED.discard(state.id)
+            said = lanecmd.recordable(*dispatch.parts(error))
+            plain.unstarted(root, state.id, said, environ, by="monitor:lanes", delivered=delivered)
+            state = lanes.read(root, state.id)
+            _say_unstarted(state)
+            return bool(state.deliverable())
     return True
+
+
+def _say_unstarted(state: Lane) -> None:
+    """Say once, while it lasts, that the lane's agent could not start: on a spawn the watcher's relaunch
+    refused, or in a supervisor either backend started (`plain.unstarted`)."""
+    if state.unstarted is None:
+        _UNSTARTED.discard(state.id)
+    elif state.id not in _UNSTARTED:
+        _UNSTARTED.add(state.id)
+        _say(state.id, Refused(state.unstarted))  # as the lane's events hold it: `Written`
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:

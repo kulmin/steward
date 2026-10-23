@@ -30,7 +30,8 @@ FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it 
 leaving it out until then. FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
 the terminal, as Orca does `retained` for one it counts as taken over: `terminal show` answers it as live
 until `terminal close` closes it, and then as exited, as Orca shows one the operator closed; with
-FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot.
+FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot. FAKE_ORCA_CLOSE_FAILS
+fails `terminal close` as Orca does one that cannot confirm the process stopped, and leaves the terminal.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
 them.
@@ -500,15 +501,22 @@ def terminal_show(args):
         dispatch = data["dispatches"].get(lane_dispatch(data, args["terminal"]))
     if dispatch is None or (dispatch.get("closed") and os.environ.get("FAKE_ORCA_FORGETS_CLOSED")):
         emit(fixture("terminal-show-stale"), 1)
-    result = fixture("terminal-show-exited" if dispatch.get("closed") else "terminal-show")["result"]
+    if dispatch.get("closed"):
+        result = fixture("terminal-show-exited")["result"]
+    else:
+        result = fixture("terminal-show")["result"]
+        result["terminal"]["worktreePath"] = dispatch["worktree"]
     result["terminal"]["handle"] = args["terminal"]
     ok(result)
 
 
 def terminal_close(args):
+    if os.environ.get("FAKE_ORCA_CLOSE_FAILS"):
+        said = f"Terminal {args['terminal']} close failed to confirm the PTY stopped (live). The PTY is live."
+        emit({"id": "fake", "ok": False, "error": {"code": "terminal_stop_live", "message": said}}, 1)
     with state() as data:
         close(data["dispatches"][lane_dispatch(data, args["terminal"])])
-    ok({"handle": args["terminal"]})  # steward never closes a terminal, so reads no field of this
+    ok({"close": {"handle": args["terminal"], "ptyKilled": True}})  # steward reads no field of this
 
 
 def send(args):

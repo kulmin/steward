@@ -360,7 +360,9 @@ def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_pa
     assert pinned.returncode == 0, pinned.stderr
 
 
-@pytest.mark.parametrize("reader", ["role", "in_terminal", "coordinator", "STEWARD_PROJECT", "registry"])
+@pytest.mark.parametrize(
+    "reader", ["role", "in_terminal", "coordinator", "STEWARD_PROJECT", ".. past a chain", "registry"]
+)
 def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project, tmp_path, reader):
     # Each path the environment or the registry names resolves past a chain of links that Python 3.11's
     # `realpath` recurses through and raises on (#222): such a chain names no lane, terminal, coordinator or
@@ -380,6 +382,17 @@ def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project,
     elif reader == "STEWARD_PROJECT":
         with pytest.raises(ProjectError, match=r"which has no project\.toml"):
             resolve(None, {"STEWARD_PROJECT": str(chain)}, project)
+    elif reader == ".. past a chain":  # names nothing either, never the root its `..` spells as text
+        beside = tmp_path / "beside"
+        (beside / ".git").mkdir(parents=True)
+        (beside / "project.toml").touch()
+        (tmp_path / "file").touch()  # where Python 3.14's `realpath`, which follows the chain, ends: no root
+        past = chained(beside, tmp_path / "file" / "end") / ".."
+        initialised = steward("init", str(past.relative_to(tmp_path)), cwd=tmp_path)
+        assert initialised.returncode == 1, initialised.stderr
+        assert initialised.stderr.startswith("steward init: ") and initialised.stderr.count("\n") == 1
+        root, why = orca.coordinator({**named, "ORCA_WORKTREE_ID": f"repo::{past}"})
+        assert root is None and why[-1] == ", which is no project root", why
     else:
         assert Resolution(chain, "git remote").root == chain
 

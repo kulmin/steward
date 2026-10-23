@@ -198,15 +198,16 @@ def parsed(text: str | bytes | None) -> object:
 
 
 def real(path: Path | str) -> str:
-    """The real path of `path` (`os.path.realpath`), or `path` made absolute past a chain of links longer
-    than the recursion limit, which Python 3.11's `realpath` recurses through, one level per link (#222): the
-    kernel follows at most 40 links, so no lookup reaches through such a path, no physical path lies under
-    it and it equals no real path. For every path a record, the environment or a flag names, none of which
+    """The real path of `path` (`os.path.realpath`), or `path` joined onto the cwd past a chain of links
+    longer than the recursion limit, which Python 3.11's `realpath` recurses through, one level per link
+    (#222): the kernel follows at most 40 links, so no lookup reaches through such a path, no physical path
+    lies under it and it equals no real path. Its `..` stay, so a `..` past the chain names nothing either,
+    never the chain's own directory. For every path a record, the environment or a flag names, none of which
     holds a NUL; a symlink loop resolves, as `realpath` resolves it."""
     try:
         return os.path.realpath(path)
     except RecursionError:
-        return os.path.abspath(path)
+        return os.path.join(os.getcwd(), path)
 
 
 def regular(path: Path, flags: int, mode: int = 0o644) -> int:

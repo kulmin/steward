@@ -1719,7 +1719,9 @@ def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_fi
     ]
 
 
-@pytest.mark.parametrize("case", ["its close fails", "the record names another lane's"])
+@pytest.mark.parametrize(
+    "case", ["its close fails", "its close leaves it live", "the record names another lane's"]
+)
 def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as_its_lanes(
     lab, monkeypatch, case
 ):
@@ -1728,8 +1730,9 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.done")
-    if case == "its close fails":
-        monkeypatch.setenv("FAKE_ORCA_CLOSE_FAILS", "1")
+    if case != "the record names another lane's":
+        knob = "FAKE_ORCA_CLOSE_FAILS" if case == "its close fails" else "FAKE_ORCA_CLOSE_LEAVES"
+        monkeypatch.setenv(knob, "1")
         terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
     else:
         terminal = data_of(lab, lab.started("--kind", "investigate"), "lane.dispatched")["terminal"]
@@ -1744,7 +1747,7 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     assert lab.status(lane) == "stopped" and "worktree rm" not in commands(lab)
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     assert not any(entry.get("closed") for entry in dispatches if entry["terminal"] == terminal)
-    if case != "its close fails":
+    if case == "the record names another lane's":
         assert "terminal close" not in commands(lab)[before:]
 
 

@@ -671,8 +671,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   one read a file a lane made endless to its end, a sparse HEAD of any size as much as a device: each, with
   what it runs, takes at most 2 GiB of heap (`GIT_MEMORY`, RLIMIT_DATA, which no pack git maps from its file
   counts), or the owner's lower limit, and fails at once past it, in one line (#216). Orca's own reads of
-  those files, by its process and by the git it runs for its rescans and its `worktree rm`, have no such
-  bound (known limits, #233). A host may
+  those files, by its process and by the git it runs, have no such bound (known limits, #233). A host may
   refuse steward's bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's
   shared region alone passes. There git runs without it, unbounded (known limits, #229); `doctor` says
   which holds (`git.heap`, §2). A git that cannot be set up, for
@@ -863,21 +862,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,
     such as a commit a ref of its names, can each take all of the host's memory in the git that reads it;
     `doctor` warns (`git.heap`).
-  - Under Orca, nothing steward controls bounds Orca's reads of the files a lane wrote (#233), neither in
-    Orca's own process nor in the git it runs. Each time Orca rescans a repo's worktrees (as Orca's UI,
-    `worktree show`, `terminal show` and `worker-start` ask), its own process first reads each registration's
-    HEAD, the loose ref that HEAD names and its `gitdir`, eight registrations at a time, each file whole into
-    memory, up to 2 GiB a file, to tell whether anything changed. It then runs `git worktree list`, which
-    reads the same files, only when that check finds a change or cannot finish, or once its last git scan is
-    5 min old. Its `worktree rm`, which a retire and a refused start's cleanup ask for, runs `git worktree
-    list` and `git worktree remove`. A lane can plant these files: its own registration's and any loose ref a
-    HEAD names, and a Claude lane, which has no sandbox, those of any registration. Made a sparse file of any
-    size, with no link, such a file takes the host's memory in Orca's process or its git. Made a FIFO, it
-    blocks Orca's own read with no timeout, holding one of the threads that Orca process reads files on (four
-    by default) until something opens the FIFO to write, so a few such FIFOs stall all its file reads. So a
-    heap bound on Orca's git, upstream or anywhere, would not close this limit: Orca's own reads come first.
-    Steward refuses a link in a registration before `worktree rm` (above), but checks nothing before a rescan,
-    and cannot bound a process it does not run. All this is read in orca-ide 1.4.235's bundle, not run.
+  - Under Orca, nothing steward controls bounds Orca's reads of the files lanes write in the repo's git
+    directory and trees (#233). Orca's own process and the git it runs read them (the registrations, the
+    trees' `.git` files, the refs a HEAD names, and more) without steward's bounds, and a lane can plant them:
+    every lane its own tree's `.git` file, its own registration's files and any loose ref, and a Claude lane,
+    which has no sandbox, those of any registration. Made a sparse file of any size, such a file can take the
+    host's memory in Orca's process or its git. Made a FIFO, it can block Orca's read forever, and while Orca
+    is blocked it may not see new trees, so lane starts in that repo, which wait for Orca to find their tree,
+    can refuse. Steward refuses a link in a registration before it asks Orca's `worktree rm` (above), but Orca
+    reads these files at other times too, and steward cannot bound a process it does not run. #233 records
+    what one Orca version was read to do.
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes

@@ -723,7 +723,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   again, at most three times. A launch whose agent cannot start, on either backend, counts as one that
   died: `spawn` refuses its supervisor, or the supervisor cannot start the agent (a worktree that is gone,
   which tmux replaces with HOME, or an executable no longer there). Either writes `lane.exited` with no code
-  and the error, said once while it lasts by `watch lanes`, which judges the lane DEAD past the limit. A
+  and the error, said once per failed launch by `watch lanes`, which judges the lane DEAD past the limit. A
   lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`<root>/local/lanes/<lane>.lock`); the lane's own commands never take it, so it

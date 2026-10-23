@@ -35,7 +35,7 @@ UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
-_UNSTARTED: set[str] = set()  # and those whose agent last could not start, which it said once
+_UNSTARTED: dict[str, str] = {}  # and the failed launch of each whose agent it last said could not start
 
 
 @dataclass(frozen=True)
@@ -384,13 +384,11 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
 
 
 def _say_unstarted(state: Lane) -> None:
-    """Say once, while it lasts, that the lane's agent could not start: on a spawn the watcher's relaunch
-    refused, or in a supervisor either backend started (`plain.unstarted`)."""
-    if state.unstarted is None:
-        _UNSTARTED.discard(state.id)
-    elif state.id not in _UNSTARTED:
-        _UNSTARTED.add(state.id)
-        _say(state.id, Refused(state.unstarted))  # as the lane's events hold it: `Written`
+    """Say once per failed launch, until the lane's next launch, that its agent could not start: on a spawn
+    the watcher's relaunch refused, or in a supervisor either backend started (`plain.unstarted`)."""
+    if state.unstarted and _UNSTARTED.get(state.id) != state.unstarted[0]:
+        _UNSTARTED[state.id], error = state.unstarted
+        _say(state.id, Refused(error))  # as the lane's events hold it: `Written`
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:

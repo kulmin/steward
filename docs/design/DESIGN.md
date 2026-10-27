@@ -722,11 +722,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a relaunch's stdin delivered it and the agent then ran a lane command of its own (`heartbeat`, `ask`,
   `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
   again, at most three times. A launch whose agent cannot start, on either backend, counts as one that
-  died: `spawn` refuses its supervisor, or the supervisor cannot start the agent (a worktree that is gone,
-  which tmux replaces with HOME, or an executable no longer there). Either writes `lane.exited` with no code
-  and the error. `watch lanes` says a failed launch once, unless a later launch (`lane send`'s or `lane
-  reply`'s, or a relaunch) replaced it before the watcher's next tick, so the latest launch's failure is
-  always said; it judges the lane DEAD past the limit. A
+  died: the supervisor cannot start the agent (a worktree that is gone, which tmux replaces with HOME, or an
+  executable no longer there), or `spawn` refuses the supervisor of the watcher's relaunch (a NUL in the
+  record's argv, a log it cannot open, a failed `tmux new-session`). Either writes `lane.exited` with no code
+  and the error. A spawn that `lane start`, `lane send` or `lane reply` asked for and that refuses is that
+  command's refusal and writes no `lane.exited`: a send's or reply's message stays appended and the record
+  `exited`, so the watcher's next relaunch is refused in turn and writes that exit. `watch lanes` says a
+  failed launch once, unless a later launch (`lane send`'s or `lane reply`'s, or a relaunch) replaced it
+  before the watcher's next tick, so the latest launch's failure is always said; it judges the lane DEAD
+  once no relaunch is left: past the limit, or at once when it has no message to deliver or no session to
+  resume, as after a failed first launch that no message reached since. A
   lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`<root>/local/lanes/<lane>.lock`); the lane's own commands never take it, so it

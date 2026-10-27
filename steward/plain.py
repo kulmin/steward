@@ -394,19 +394,19 @@ def _resume(
         return None, None
     unread = deliverable[: lanes.BATCH]  # the rest follow on the next relaunch
     delivered = [message["id"] for message in unread]
+    parts = []
     try:
-        texts = [text_of(root, message["data"].get("text")) for message in unread]
+        for message in unread:
+            text = text_of(root, message["data"].get("text"))
+            if message["kind"] == "lane.reply":
+                parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
+            else:
+                parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
     except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store (#245): a failed relaunch
         said = _recordable(f"the agent could not start: a message to it cannot be read: {error}")
         unstarted(root, state.id, said, environ, by=by, delivered=delivered)
         return None, None
     lanes.append(root, state.id, "lane.resumed", {"session": session, "delivered": delivered}, environ, by=by)
-    parts = []
-    for message, text in zip(unread, texts, strict=True):
-        if message["kind"] == "lane.reply":
-            parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
-        else:
-            parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
     return ("\n\n".join(parts) + "\n").encode(), session
 
 

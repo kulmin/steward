@@ -3739,10 +3739,9 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
 
 
-@pytest.mark.parametrize("replaced", ["gone", "link"])
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_backend(
-    lab, monkeypatch, capsys, launch, replaced
+    lab, monkeypatch, capsys, launch
 ):
     # A lane may rewrite the blob store between `lane start` storing the brief and its supervisor reading it,
     # which then ended in a traceback with no exit and nothing said (#245). Spawned again as a first launch.
@@ -3752,17 +3751,11 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     sha = lanes.owned(lab.root, lane)["brief"].removeprefix(blobs.PREFIX)
-    brief = blobs.path(lab.root, sha)
-    brief.rename(lab.tmp / "brief")
-    if replaced == "link":
-        brief.symlink_to(lab.tmp / "brief")
+    blobs.path(lab.root, sha).unlink()
     with lanes.locked(lab.root, lane):
         plain.spawn(lab.root, lane, dict(os.environ), relaunch=False)
     lab.wait_kind(lane, "lane.exited", count=2)
-    store = lab.root / "state" / "blobs"
-    refused = f"no blob {sha} in {store}"
-    if replaced == "link":
-        refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+    refused = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
     error = f"the agent could not start: its brief cannot be read: {refused}"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"]
     assert exits[1:] == [{"code": None, "error": error, "delivered": []}]

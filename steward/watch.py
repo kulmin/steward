@@ -371,9 +371,11 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
         except Refused as error:
-            # What spawn refuses (a NUL in the argv of a record main wrote) is a relaunch whose agent could
-            # not start, as one whose supervisor could not start it: it counts toward MAX_DELIVERIES, the lane
-            # being judged once none is left, and is said once.
+            # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
+            # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a
+            # worktree that is gone) is a relaunch whose agent could not start, as one whose supervisor could
+            # not start it: it counts toward MAX_DELIVERIES, the lane being judged once none is left, and is
+            # said once.
             delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]
             said = lanecmd.recordable(*dispatch.parts(error))
             plain.unstarted(root, state.id, said, environ, by="monitor:lanes", delivered=delivered)

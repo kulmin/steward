@@ -3739,6 +3739,39 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
 
 
+@pytest.mark.parametrize(
+    ("launch", "moved"), [("tmux", "executable"), ("background", "checkout"), ("tmux", "checkout")]
+)
+def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_said_once_on_either_backend(
+    lab, monkeypatch, capsys, launch, moved
+):
+    # `tmux new-session` exits 0 though its pane cannot exec the supervisor, as for a steward venv that moved,
+    # and on either backend a steward whose checkout moved exits before its supervisor records anything: the
+    # watcher relaunched such a lane every tick, counting nothing and saying nothing (#251). Each relaunch is
+    # one exit, counted toward the limit and said once, and none follows the limit.
+    if launch == "tmux":
+        use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    if moved == "executable":
+        monkeypatch.setattr(plain.sys, "executable", str(lab.tmp / "moved" / "python"))
+    else:
+        monkeypatch.setattr(plain, "CHECKOUT", lab.tmp / "moved")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for _attempt in range(lanes.MAX_DELIVERIES):
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
+    assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES
+    assert lab.kinds(lane).count("lane.supervisor") == 1 + lanes.MAX_DELIVERIES
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
+
+
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_backend(
     lab, monkeypatch, capsys, launch

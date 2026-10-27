@@ -302,7 +302,8 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         pid, via = child.pid, {"via": "background"}
     data = {"pid": pid, "pid_start": process.start_time(pid), **via}
     lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
-    lanes.append(root, lane, "lane.supervisor", data, environ, by="root")
+    # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
+    lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:
@@ -361,8 +362,9 @@ def unstarted(
 ) -> None:
     """Under the lane lock: write the `lane.exited` of a launch whose agent could not start, on either backend
     (#237): its supervisor's, which could not read its log, brief or a message (#245) or `_run` the agent, or
-    its spawn (`watch._relaunch`); a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error`
-    with no `code` is what the watcher says once (`Lane.unstarted`)."""
+    its spawn's, or a supervisor's that ended before it recorded anything (#251), both `watch._relaunch`;
+    a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error` with no `code` is what the
+    watcher says once (`Lane.unstarted`)."""
     lanes.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
     data = {"code": None, "error": error, "delivered": delivered}
     lanes.append(root, lane, "lane.exited", data, environ, by=by)

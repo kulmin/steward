@@ -76,6 +76,9 @@ class Lane:
     exited: str | None = None  # why, while the lane is `exited`: nothing runs the agent now
     # The latest launch's exit, its event id and why, when its agent could not start (`plain.unstarted`).
     unstarted: tuple[str, str] | None = None
+    # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
+    # `lane.exited` yet: one that ended so counts as one whose agent could not start (`watch._relaunch`).
+    relaunching: bool = False
     phase: str | None = None  # the last heartbeat's
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
@@ -146,7 +149,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.outcome = data.get("outcome")
         elif kind == "lane.supervisor":  # a launch, so an earlier one's agent that could not start is past
             lane.pid, lane.pid_start, lane.tmux = data.get("pid"), data.get("pid_start"), data.get("tmux")
-            lane.unstarted = None
+            lane.unstarted, lane.relaunching = None, data.get("relaunch") is True
         elif kind == "lane.exited":  # the agent's own error, else why the supervisor did not relaunch it
             error = as_text(data.get("error"))
             detail = error or as_text(data.get("reason")) or "-"
@@ -174,6 +177,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
             pending = delivered if kind == "lane.resumed" else pending
+            lane.relaunching = False
         if lane.status != "exited":  # so the exit shown is always the exited status's own
             lane.exited = ran = None
         if kind == "lane.read":

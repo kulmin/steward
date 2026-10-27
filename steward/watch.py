@@ -366,6 +366,13 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             or plain.running(record)
         ):
             return False
+        if state.relaunching:
+            # The last relaunch's supervisor ended before it recorded anything (#251): a tmux pane that could
+            # not exec it, as for a steward venv or checkout that moved, or a steward that exited or raised
+            # first, on either backend. It counts as a relaunch whose spawn refused.
+            said = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
+            if not (state := _unstarted(root, environ, state, said)).deliverable():
+                return False
         started = record.get("supervisor") or {}
         process.stop_group(started.get("pid"), started.get("pid_start"), runs=plain.supervisor(state.id))
         try:
@@ -374,15 +381,20 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
             # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a
             # worktree that is gone) is a relaunch whose agent could not start, as one whose supervisor could
-            # not start it: it counts toward MAX_DELIVERIES, the lane being judged once none is left, and is
-            # said once.
-            delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]
+            # not start it.
             said = lanecmd.recordable(*dispatch.parts(error))
-            plain.unstarted(root, state.id, said, environ, by="monitor:lanes", delivered=delivered)
-            state = lanes.read(root, state.id)
-            _say_unstarted(state)
-            return bool(state.deliverable())
+            return bool(_unstarted(root, environ, state, said).deliverable())
     return True
+
+
+def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: str) -> Lane:
+    """Under the lane lock: write the exit of a relaunch whose agent could not start, which counts toward
+    MAX_DELIVERIES, the lane being judged once none is left, and say it once. The lane as it is then."""
+    delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]
+    plain.unstarted(root, state.id, said, environ, by="monitor:lanes", delivered=delivered)
+    state = lanes.read(root, state.id)
+    _say_unstarted(state)
+    return state
 
 
 def _say_unstarted(state: Lane) -> None:

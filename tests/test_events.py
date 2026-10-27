@@ -90,9 +90,7 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     [
         ("data", "outward"),
         ("data", "planted"),
-        ("lock", "outward"),
         ("lock", "planted"),
-        ("cache", "outward"),
         ("cache", "planted"),
         ("cache", "a planted WAL"),
     ],

@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import hashlib
+import html
 import http.client
 import json
 import os
@@ -114,6 +115,16 @@ def test_a_cache_error_on_the_error_page_withholds_a_secret(serve, monkeypatch):
     status, _, body = fetch(viewer, "/")
     assert status == 500 and GITHUB_TOKEN not in body
     assert f"<p>The cache could not be read: {WITHHELD}withheld</p>" in body
+
+
+def test_a_cache_sqlite_reads_as_no_database_shows_its_remedy(project, serve):
+    # The viewer's read-only connection showed SQLite's words alone, with no path and no remedy (#253).
+    viewer = serve()
+    cache.path(project).write_text("the owner's notes\n")
+    status, _, body = fetch(viewer, "/")
+    assert status == 500
+    said = f"{cache.path(project)} is no database SQLite can read (file is not a database)"
+    assert html.escape(said) in body and html.escape(events.CACHE_REMEDY) in body
 
 
 @pytest.fixture(params=["empty", "1000 events"])

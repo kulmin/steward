@@ -1,7 +1,8 @@
 """The cache (DESIGN §3): a disposable SQLite projection of the event logs at `<root>/local/cache/steward.db`.
 
 It ingests each day file incrementally from the byte offset it reached, and it rebuilds from scratch when its
-schema version differs, when a file shrank or vanished, or on `steward cache rebuild`. It is never synced.
+schema version or its schema is not the one steward makes, when a file shrank or vanished, when an event
+arrives that sorts before one already projected, or on `steward cache rebuild`. It is never synced.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from steward import events
-from steward.dispatch import Written
+from steward.dispatch import Parted, Written
 from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
@@ -70,6 +71,69 @@ class Busy(sqlite3.OperationalError):
     """Another process held a lock on the cache past WAIT, the bound this one waits for it."""
 
 
+class Unusable(Parted, OSError):
+    """The refusal of a cache steward cannot use (#253), with the one remedy, which only the owner can take:
+    removing the database and the three files beside it is not atomic, and only the owner can make sure that
+    no steward process or lane opens the cache while they go. What SQLite or CPython `said` of it is
+    `Written`, so a secret-shaped text in it withholds that alone (`lanecmd.recordable`), never the path or
+    the remedy."""
+
+    def __init__(self, root: Path, problem: str, said: str):
+        super().__init__()
+        # Set here, as OSError's own init keeps only the first two of three or more arguments.
+        self.args = (
+            f"{path(root)} {problem} (",
+            Written(said),
+            f"), so steward does not use it: while no steward process or lane runs, {events.CACHE_REMEDY}",
+        )
+
+
+class _Connection(sqlite3.Connection):
+    """The cache open, whose statements run on `_Cursor`s."""
+
+    root: Path
+
+    def execute(self, *args) -> _Cursor:
+        return self.cursor(_Cursor).execute(*args)
+
+    def executemany(self, *args) -> _Cursor:
+        return self.cursor(_Cursor).executemany(*args)
+
+
+class _Cursor(sqlite3.Cursor):
+    """A statement on the cache, each step of which refuses a cache SQLite reads as no database (#253): a file
+    that is none, a cut one, one SQLite replayed a WAL of another database into, as a lane's copy makes, or
+    one whose damage left text that is not UTF-8 (`Unusable`). SQLite reads a page only when a step needs it,
+    so a refresh may pass and a later read meet it."""
+
+    connection: _Connection
+
+    def execute(self, *args) -> _Cursor:
+        return self._step(super().execute, *args)
+
+    def executemany(self, *args) -> _Cursor:
+        return self._step(super().executemany, *args)
+
+    def fetchone(self):
+        return self._step(super().fetchone)
+
+    def fetchall(self) -> list:
+        return self._step(super().fetchall)
+
+    def __next__(self):
+        return self._step(super().__next__)
+
+    def _step(self, step, *args):
+        try:
+            return step(*args)
+        except sqlite3.DatabaseError as error:
+            # CPython raises the decode error itself, with no SQLite code.
+            undecodable = str(error).startswith("Could not decode to UTF-8 column")
+            if _code(error) not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) and not undecodable:
+                raise
+            raise Unusable(self.connection.root, "is no database SQLite can read", str(error)) from None
+
+
 def path(root: Path) -> Path:
     """In a directory of its own, the one under `local/` a Codex lane may write (`plain.launch_args`)."""
     return root / "local" / "cache" / "steward.db"
@@ -85,7 +149,9 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     (OSError) when anything but a regular file is at the database's name or one SQLite opens beside it (its
     rollback journal, its WAL and the WAL's index), as a lane may plant there (#208): SQLite follows a link,
     and opens a journal it finds without O_NONBLOCK, so a FIFO hangs it. So is a file with another name at any
-    of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238)."""
+    of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238), and so is a
+    cache SQLite reads as no database, wherever a statement meets it (`_Cursor`), or that holds what steward
+    cannot clear (`refresh`)."""
     for name in (f"{path(root)}", f"{path(root)}-journal", f"{path(root)}-wal", f"{path(root)}-shm"):
         with contextlib.suppress(FileNotFoundError):
             found = os.lstat(name)
@@ -95,14 +161,17 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
                 raise events.linked(name, "cache")
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
-    connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)
-    connection.row_factory = sqlite3.Row
+    connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)
+    connection.root, connection.row_factory = root, sqlite3.Row
     return connection
 
 
 def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     """Bring the cache up to date with the logs and return it open; `rebuild` starts it from scratch. Busy
-    when another process holds a lock it needs."""
+    when another process holds a lock it needs; Unusable when the cache holds a database steward cannot clear:
+    another app's, as a lane's copy leaves, with a view named like one of steward's tables, a name `_reset`
+    cannot quote, a virtual table of a module this SQLite lacks or the table SQLite keeps for AUTOINCREMENT,
+    which steward does not chase one by one."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
     from steward import expect, lanes, now  # noqa: F401
@@ -119,7 +188,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
                 connection.execute("PRAGMA journal_mode=WAL")
                 break
             except sqlite3.OperationalError as error:
-                if not _busy(error) or time.monotonic() - started >= WAIT:
+                if _code(error) != sqlite3.SQLITE_BUSY or time.monotonic() - started >= WAIT:
                     raise
                 time.sleep(0.01)
         # A commit then waits for no disk flush with the write lock held: the cache is disposable, and WAL
@@ -127,39 +196,65 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("BEGIN IMMEDIATE")
         try:
-            current = connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            # Another app's database at steward's version, as a lane's copy leaves, may lack steward's tables
+            # or add a trigger or an index steward's writes fail on (#253): only a schema identical to the one
+            # `_reset` makes in memory with this SQLite, whatever its objects are named, is current.
+            with contextlib.closing(sqlite3.connect(":memory:")) as memory:
+                _reset(memory)
+                made = _schema(memory)
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            current = version == SCHEMA_VERSION and _schema(connection) == made
             if rebuild or not current or not _ingest(connection, root, warnings):
                 warnings.clear()  # the replay reads every line again, the skipped ones too
-                _reset(connection)
+                try:
+                    _reset(connection)
+                    # What dropping every table leaves (a view, its triggers) each refresh would clear again.
+                    why = ", ".join(
+                        f"it keeps the {kind} {name}" for kind, name, *_ in _schema(connection) - made
+                    )
+                except sqlite3.Error as error:
+                    # What a database steward did not make raises (a view named like its table, a name it
+                    # cannot quote, a module this SQLite lacks); a full disk, an I/O error, any other code is
+                    # the host's, and a cache SQLite cannot read refuses as such (`_Cursor`).
+                    if _code(error) != sqlite3.SQLITE_ERROR:
+                        raise
+                    why = str(error)
+                if why:
+                    raise Unusable(root, "holds a database steward cannot clear", why)
                 _ingest(connection, root, warnings)
             _read_monitors(connection, monitors_dir(root))
             connection.execute("COMMIT")
         except BaseException:
-            # SQLite may have rolled back already (a full disk): the error to report is the first.
-            with contextlib.suppress(sqlite3.Error):
+            # SQLite may have rolled back already (a full disk): the error to report is the first, also when
+            # the rollback meets a cache SQLite reads as no database (`_Cursor`).
+            with contextlib.suppress(sqlite3.Error, OSError):
                 connection.execute("ROLLBACK")
             raise
         for warning in warnings:  # after the commit: a reader slow to take stderr never holds the write lock
             print(shown(recordable(*warning)), file=sys.stderr)
     except BaseException as error:  # a warning that cannot be printed too
         connection.close()
-        if _busy(error):
+        if _code(error) == sqlite3.SQLITE_BUSY:
             waited = time.monotonic() - started
             raise Busy(f"the cache was locked by another process; gave up after {waited:.1f} s") from None
         raise
     return connection
 
 
-def _busy(error: BaseException) -> bool:
-    # An error CPython raises itself (a column that is not UTF-8) has no SQLite code.
-    return getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
+def _code(error: BaseException) -> int:
+    """The primary SQLite code of `error`; 0 for one CPython raises itself (a column that is not UTF-8)."""
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF
+
+
+def _schema(connection: sqlite3.Connection) -> set[tuple[str, str, str, str | None]]:
+    """Every row of the `sqlite_master` of the database open on `connection`, SQLite's own included, but where
+    its pages are."""
+    return set(map(tuple, connection.execute("SELECT type, name, tbl_name, sql FROM sqlite_master")))
 
 
 def _reset(connection: sqlite3.Connection) -> None:
     def tables() -> list[tuple[str, str]]:
-        return connection.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchall()
+        return connection.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall()
 
     # A virtual table first: dropping it drops its shadow tables, which cannot be dropped on their own.
     for name, sql in tables():
@@ -169,9 +264,12 @@ def _reset(connection: sqlite3.Connection) -> None:
         connection.execute(f'DROP TABLE "{name}"')
     for statement in filter(str.strip, SCHEMA.split(";")):
         connection.execute(statement)
-    # A SQLite build without FTS5 has no search table; nothing else changes.
-    with contextlib.suppress(sqlite3.OperationalError):
+    # A SQLite build without FTS5 has no search table (`no such module`); nothing else changes.
+    try:
         connection.execute(SEARCH)
+    except sqlite3.OperationalError as error:
+        if _code(error) != sqlite3.SQLITE_ERROR:
+            raise
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -336,11 +434,11 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         connection = refresh(root, rebuild=True)
+        count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
+        files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
     except (ProjectError, OSError, sqlite3.Error) as error:
         print(inert(f"steward cache {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
         return 1
-    count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
-    files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
     elapsed = time.perf_counter() - started
     print(inert(f"rebuilt {path(root)}: {count} events from {files} files in {elapsed:.2f}s"))
     return 0

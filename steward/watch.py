@@ -98,7 +98,7 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
     """Hold an exclusive lock on `path`; with a `timeout`, yields False when another still holds it after
     that many seconds."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = events.own_file(path, os.O_RDWR | os.O_CREAT)
+    descriptor = events.own_file(path, "lock")
     try:
         deadline = time.monotonic() + (timeout or 0)
         while True:

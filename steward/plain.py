@@ -130,9 +130,9 @@ def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
 
 def open_log(root: Path, lane: str) -> BinaryIO:
     """The lane's log, open to append; refused (OSError) for a FIFO, a link or anything but a regular file
-    that the lane planted at its name, so it neither hangs a launch nor sends steward's output elsewhere."""
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-    return os.fdopen(events.own_file(worktrees_dir(root) / f"{lane}.log", flags), "ab")
+    that the lane planted at its name, or for a file with a second name, so it neither hangs a launch nor
+    sends steward's output elsewhere."""
+    return os.fdopen(events.own_file(worktrees_dir(root) / f"{lane}.log", "data"), "ab")
 
 
 def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, str]:

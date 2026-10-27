@@ -18,7 +18,7 @@ import stat
 import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 from steward import blobs, clock, scrub
 from steward.clock import Hlc
@@ -137,9 +137,9 @@ def append(
         descriptors = {}
         try:
             for file in {*files, *([own] if end is not None else [])}:
-                # Refused for a link or anything else `_days` skips (`regular`), so no line lands where none
-                # is read
-                descriptors[file] = regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
+                # Refused for a link or anything else `_days` skips, so no line lands where none is read, and
+                # for a file with another name, so none lands under that name too (`own_file`)
+                descriptors[file] = own_file(file, "data")
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
@@ -229,16 +229,23 @@ def regular(path: Path, flags: int, mode: int = 0o644) -> int:
     return descriptor
 
 
-def own_file(path: Path, flags: int, mode: int = 0o644) -> int:
-    """A descriptor of `path`, a file steward makes and opens again where a lane can reach it (a lock, a
-    lane's log, the cache), opened with `flags`, never through a link and never blocking (`regular`): a link,
-    a FIFO or any other file a lane planted at its name refuses (`planted`)."""
+def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> int:
+    """A descriptor of `path`, a file steward makes and opens again where a lane can reach it, of its `kind`
+    (`linked`): a day file of the event log or a lane's log, open to append, or a lock, open to lock. It is
+    opened never through a link and never blocking (`regular`): a link, a FIFO or any other file a lane
+    planted at its name refuses (`planted`), and a regular file with another name too refuses as well
+    (`linked`). The cache's files `cache.connect` guards, as SQLite opens them."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT if kind == "data" else os.O_RDWR | os.O_CREAT
     try:
-        return regular(path, flags | os.O_NOFOLLOW, mode)
+        descriptor = regular(path, flags | os.O_NOFOLLOW, mode)
     except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
         if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
             raise planted(path) from None
         raise
+    if os.fstat(descriptor).st_nlink != 1:
+        os.close(descriptor)
+        raise linked(path, kind)
+    return descriptor
 
 
 def planted(path: Path | str) -> OSError:
@@ -246,6 +253,31 @@ def planted(path: Path | str) -> OSError:
     plant one (#208), with its remedy: once it is removed, steward makes its own again."""
     return OSError(
         f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it anew"
+    )
+
+
+def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
+    """The refusal of a regular file with another name too at `path` where steward makes its own (#238), with
+    the remedy of its `kind`, which recovers steward in both cases: a lane linked a file of the owner's there,
+    through which steward would write it, or steward's own was given a second name elsewhere (a lane's `ln`,
+    the owner's `cp -al` snapshot). Each waits until nothing runs that may write or lock the file, so nothing
+    lands on the one this name then leaves:
+    - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together, as
+      it is disposable and never synced, whereas SQLite parses what a copy keeps there, and replays a WAL of
+      another database into the cache;
+    - data, a day file of the event log or a lane's log: copied, so both names keep its lines, as removing
+      steward's own would lose them (a day's events, on every host it syncs to);
+    - a lock, which holds nothing: removed, so steward makes it anew."""
+    remedy = {
+        "cache": "remove steward.db, steward.db-journal, steward.db-wal and steward.db-shm beside it, and"
+        " steward rebuilds the cache from the event log; the other name keeps its contents",
+        "data": "copy it to a new file beside it and rename the copy over this name; both names keep its"
+        " contents, and this one is steward's alone",
+        "lock": "remove it, and steward makes it anew; the other name keeps its contents",
+    }[kind]
+    return OSError(
+        f"{path} has another name too, so steward does not use it: while no steward process or lane runs,"
+        f" {remedy}"
     )
 
 

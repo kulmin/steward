@@ -376,7 +376,7 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
         raise Refused(f"lane {lane}'s launch record cannot hold its {wrong} {changes[wrong]!r}")
     path = record_path(root, lane)
-    descriptor = events.own_file(path.with_name(f"{lane}.launch.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    descriptor = events.own_file(path.with_name(f"{lane}.launch.lock"), "lock", 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         updated = {**owned(root, lane), **changes}

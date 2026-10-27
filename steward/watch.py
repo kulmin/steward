@@ -349,11 +349,17 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
     What runs, what is stopped and which session resumes are this host's launch record's, never the log's.
-    True also while another holds the lane's lock, or while the first message to deliver names a blob not
-    here yet, so the lane is left, unjudged, to a later tick."""
+    True also while another holds the lane's lock, while the first message to deliver names a blob not here
+    yet, or on the tick that finds out whether a supervisor whose new-session timed out runs
+    (`plain.resolve`), so the lane is left, unjudged, to a later tick."""
     record = lanes.record(root, state.id)
     if record is None or record.get("backend") != "plain":
         return False
+    if plain.unresolved(record):  # a timed-out new-session's supervisor may run: found out first (#231)
+        with lanes.locked(root, state.id, wait=0) as free:
+            if free:
+                plain.resolve(root, state.id, environ)
+        return True
     _say_unstarted(state)
     if not state.deliverable() or plain.running(record):
         return False
@@ -390,6 +396,8 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         process.stop_group(started.get("pid"), started.get("pid_start"), runs=plain.supervisor(state.id))
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
+        except plain.Unanswered:  # it may still start the supervisor: counted as nothing, found out next tick
+            raise
         except Refused as error:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
             # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a

@@ -8,10 +8,10 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import steward
+from helpers import chained, steward
 
-from steward import cache, dispatch, events, inbox, init, lanes, orca, plain, watch
-from steward.project import ProjectError, register, registered, registry_path
+from steward import cache, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
+from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
 
 
 def host_env(home, name, **extra):
@@ -338,15 +338,19 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
     assert noters == ([actor] if actor else []), noted.stderr
 
 
-@pytest.mark.parametrize("looping", ["local", "worktree"])
-def test_a_symlink_loop_leaves_the_coordinator_its_role(project, looping):
-    # Python 3.11's Path.resolve() raises on a loop, which killed doctor and refused every coordinator write.
+@pytest.mark.parametrize("looping", ["local", "worktree", "local chain", "worktree chain"])
+def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_path, looping):
+    # Python 3.11's Path.resolve() raises on a loop, and its `realpath` on a chain of links past the recursion
+    # limit (#222), which killed doctor and refused every coordinator write.
+    (tmp_path / "elsewhere").mkdir()
     if looping == "local":
         (project / "local").symlink_to("local")
+    elif looping == "local chain":
+        (project / "local").symlink_to(chained(tmp_path, tmp_path / "elsewhere"))
     else:
         worktree = project / "local" / "worktrees" / "lane_01W"
         worktree.parent.mkdir(parents=True)
-        worktree.symlink_to(worktree)
+        worktree.symlink_to(chained(tmp_path, tmp_path / "elsewhere") if "chain" in looping else worktree)
         lanes.write_record(
             project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
         )
@@ -354,6 +358,43 @@ def test_a_symlink_loop_leaves_the_coordinator_its_role(project, looping):
     assert json.loads(doctor.stdout)["role"] == "coordinator", doctor.stderr
     pinned = steward("pin", "x", cwd=project)
     assert pinned.returncode == 0, pinned.stderr
+
+
+@pytest.mark.parametrize(
+    "reader", ["role", "in_terminal", "coordinator", "STEWARD_PROJECT", ".. past a chain", "registry"]
+)
+def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project, tmp_path, reader):
+    # Each path the environment or the registry names resolves past a chain of links that Python 3.11's
+    # `realpath` recurses through and raises on (#222): such a chain names no lane, terminal, coordinator or
+    # project, and every command goes on, or refuses in one line.
+    (tmp_path / "elsewhere").mkdir()
+    chain = chained(tmp_path, tmp_path / "elsewhere")
+    named = {"ORCA_TERMINAL_HANDLE": "term", "ORCA_PANE_KEY": "pane", "ORCA_WORKTREE_ID": f"repo::{chain}"}
+    if reader == "role":
+        lane = {"ORCA_WORKTREE_ID": f"repo::{chain / 'lane_01W'}"}
+        assert environment.role(lane, project, project, {})[0] == "coordinator"
+    elif reader == "in_terminal":
+        terminal, why = orca.in_terminal(named, project)
+        assert not terminal and why[0] == f"ORCA_* are not for {project}; they name ", why
+    elif reader == "coordinator":
+        root, why = orca.coordinator(named)
+        assert root is None and why[-1] == ", which is no project root", why
+    elif reader == "STEWARD_PROJECT":
+        with pytest.raises(ProjectError, match=r"which has no project\.toml"):
+            resolve(None, {"STEWARD_PROJECT": str(chain)}, project)
+    elif reader == ".. past a chain":  # names nothing either, never the root its `..` spells as text
+        beside = tmp_path / "beside"
+        (beside / ".git").mkdir(parents=True)
+        (beside / "project.toml").touch()
+        (tmp_path / "file").touch()  # where Python 3.14's `realpath`, which follows the chain, ends: no root
+        past = chained(beside, tmp_path / "file" / "end") / ".."
+        initialised = steward("init", str(past.relative_to(tmp_path)), cwd=tmp_path)
+        assert initialised.returncode == 1, initialised.stderr
+        assert initialised.stderr.startswith("steward init: ") and initialised.stderr.count("\n") == 1
+        root, why = orca.coordinator({**named, "ORCA_WORKTREE_ID": f"repo::{past}"})
+        assert root is None and why[-1] == ", which is no project root", why
+    else:
+        assert Resolution(chain, "git remote").root == chain
 
 
 @pytest.mark.parametrize("obstacle", ["symlink", "directory"])

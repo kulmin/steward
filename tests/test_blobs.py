@@ -1,6 +1,7 @@
 import hashlib
 import os
 import resource
+import shutil
 import subprocess
 
 import pytest
@@ -63,11 +64,43 @@ def test_a_symlinked_store_is_refused_for_reads_and_writes(project, tmp_path, li
         fan_out.symlink_to(blobs.path(outside, hashlib.sha256(b"the brief").hexdigest()).parent)
     sha = hashlib.sha256(b"the brief").hexdigest()
     if link == "store":
-        with pytest.raises(blobs.BlobError, match="refused"):
+        with pytest.raises(blobs.BlobError, match="remove it, and steward makes it anew"):
             blobs.get(project, sha)
-    with pytest.raises(blobs.BlobError, match="refused"):
+    with pytest.raises(blobs.BlobError, match="remove it, and steward makes it anew"):
         blobs.put(project, b"the plan")
     assert len(stored(outside)) == 1
+
+
+@pytest.mark.parametrize("link", ["store", "fan-out"])
+def test_a_store_swapped_for_a_link_after_steward_opened_it_takes_no_blob(
+    project, tmp_path, monkeypatch, link
+):
+    # A lane can write state/ (#220): a store or fan-out it swaps for a link just before the staging file is
+    # made, after every check, must not take the write elsewhere.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    outside = tmp_path / "outside"
+    (outside / sha[:2]).mkdir(parents=True)
+    swapped, target = (
+        (project / "state" / "blobs", outside)
+        if link == "store"
+        else (blobs.path(project, sha).parent, outside / sha[:2])
+    )
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL and not swapped.is_symlink():
+            shutil.rmtree(swapped)
+            swapped.symlink_to(target)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with pytest.raises(blobs.BlobError) as refused:
+        blobs.put(project, b"the plan")
+    assert str(refused.value) == (
+        f"{blobs.path(project, sha).parent} was removed while blob {sha} was written to it, so the blob is"
+        " not stored: run the command again"
+    )
+    assert list(outside.rglob("*")) == [outside / sha[:2]]
 
 
 def test_cat_of_an_unknown_or_malformed_ref_fails(project):
@@ -94,7 +127,7 @@ def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
         target.parent.symlink_to(outside)
     result = steward("blob", "cat", sha, "--project", str(project))
     assert (result.returncode, result.stdout) == (1, "")
-    assert "refused" in result.stderr
+    assert ("refused" if link == "blob" else "remove it, and steward makes it anew") in result.stderr
 
 
 def test_a_blob_whose_content_is_not_its_hashs_is_refused(project):

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import hashlib
 import os
 import re
+import secrets
 import stat
 import sys
-import tempfile
 from pathlib import Path
 
 from steward import scrub
@@ -41,78 +42,122 @@ def put(root: Path, content: bytes) -> str:
 
     The file is written to a temporary name and renamed into place, so a reader (or Syncthing) never sees a
     partial blob; content another host already stored is left as it is, since its bytes are the same. The
-    blob tree is synced, so foreign input: a symlinked store or fan-out directory is refused, and so is a
-    directory under the hash or a non-directory under the fan-out name; a file under the hash that is a
-    symlink or holds other bytes is replaced. Content over MAX_BLOB is refused before anything is written.
+    blob tree is synced, so foreign input: a store or fan-out directory that is a link or not a directory is
+    refused (`_directory`), and so is a directory under the hash; a file under the hash that is a symlink or
+    holds other bytes is replaced. The staging file is made, written and renamed relative to the fan-out
+    directory steward opened, so a lane that swaps either directory for a link afterwards redirects nothing
+    (#220). Content over MAX_BLOB is refused before anything is written.
     """
     if len(content) > MAX_BLOB:
         raise BlobError(f"{len(content)} bytes is over the {MAX_BLOB} a blob may hold, so it is refused")
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
-    store, target = root / "state" / "blobs", path(root, sha)
-    if store.is_symlink() or target.parent.is_symlink():
-        raise _refused(store, sha)
-    if (target.parent.exists() and not target.parent.is_dir()) or (
-        target.is_dir() and not target.is_symlink()
-    ):
-        raise _refused(store, sha)
+    store = root / "state" / "blobs"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    descriptors = []
     try:
-        stored = get(root, sha) == content
-    except (BlobError, OSError):  # missing, refused or unreadable: write the right bytes over it
-        stored = False
-    if not stored:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, staging = tempfile.mkstemp(dir=target.parent, prefix=f".{sha[:12]}.", suffix=".tmp")
+        descriptors.append(_directory(store, make=True))
+        descriptors.append(_directory(store / sha[:2], descriptors[-1], make=True))
+        fan_out = descriptors[-1]
         try:
-            with os.fdopen(descriptor, "wb") as file:
-                file.write(content)
-                file.flush()
-                os.fsync(file.fileno())
-            os.chmod(staging, 0o644)
-            os.replace(staging, target)
-        except BaseException:
-            Path(staging).unlink(missing_ok=True)
-            raise
+            if _read(fan_out, store, sha) == content:
+                return PREFIX + sha
+        except (BlobError, OSError):  # missing, refused or unreadable: write the right bytes over it
+            pass
+        # A new name (O_EXCL) no lane can predict, so no FIFO or link a lane plants there takes the write.
+        staging = f".{sha[:12]}.{secrets.token_hex(8)}.tmp"
+        try:
+            descriptor = os.open(
+                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, dir_fd=fan_out
+            )
+            try:
+                with os.fdopen(descriptor, "wb") as file:
+                    file.write(content)
+                    file.flush()
+                    os.fsync(file.fileno())
+                    os.fchmod(file.fileno(), 0o644)
+                os.replace(staging, sha, src_dir_fd=fan_out, dst_dir_fd=fan_out)
+            except BaseException:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(staging, dir_fd=fan_out)
+                raise
+        except IsADirectoryError:  # the rename, onto a directory under the hash
+            raise _planted(store / sha[:2] / sha) from None
+        except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
+            raise BlobError(
+                f"{store / sha[:2]} was removed while blob {sha} was written to it, so the blob is not"
+                " stored: run the command again"
+            ) from None
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
     return PREFIX + sha
 
 
 def get(root: Path, ref: str) -> bytes:
     """The content of a stored blob, by `blob:<sha256>` or the bare hash.
 
-    The blob tree is synced, so foreign input: a symlink in it (the store, its fan-out directory or the blob
-    itself) is refused rather than followed, and so is anything but a regular file, so a read never leaves
-    the store. A Codex lane may write the store, so content that is not its hash's is refused too, and so is
-    content over MAX_BLOB, before more of it is read.
+    The blob tree is synced, so foreign input: a store or fan-out directory that is a link or not a directory
+    is refused (`_directory`), and so is a blob that is a link or anything but a regular file, so a read never
+    leaves the store. A Codex lane may write the store, so content that is not its hash's is refused too, and
+    so is content over MAX_BLOB, before more of it is read.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
         raise BlobError(f"not a blob reference: {ref!r} (expected blob:<sha256> or a sha256)")
     store = root / "state" / "blobs"
-    refused = _refused(store, sha)
-    nofollow = os.O_RDONLY | os.O_NOFOLLOW
     descriptors = []
     try:
-        descriptors.append(os.open(store, nofollow | os.O_DIRECTORY))
-        descriptors.append(os.open(sha[:2], nofollow | os.O_DIRECTORY, dir_fd=descriptors[-1]))
-        descriptors.append(os.open(sha, nofollow | os.O_NONBLOCK, dir_fd=descriptors[-1]))
-        if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
-            raise refused
-        with os.fdopen(descriptors.pop(), "rb") as file:
-            content = file.read(MAX_BLOB + 1)
-        if len(content) > MAX_BLOB:
-            raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused")
-        if hashlib.sha256(content).hexdigest() != sha:
-            raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
-        return content
+        descriptors.append(_directory(store))
+        descriptors.append(_directory(store / sha[:2], descriptors[-1]))
+        return _read(descriptors[-1], store, sha)
     except FileNotFoundError:
         raise Missing(f"no blob {sha} in {store}") from None
-    except OSError as error:
-        if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise refused from None
-        raise
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
+
+
+def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> int:
+    """A descriptor of the directory at `path` (by its name in `dir_fd` when given), made first when `make`
+    and it is missing. It is opened never through a link, so what steward then does relative to it stays in
+    it whatever a lane swaps at its name later; a link or anything but a directory there refuses with the
+    remedy of a planted file (`events.planted`)."""
+    name = path if dir_fd is None else path.name
+    if make:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(name, dir_fd=dir_fd)
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _planted(path) from None
+        raise
+
+
+def _read(fan_out: int, store: Path, sha: str) -> bytes:
+    """The content of blob `sha` in the opened fan-out directory `fan_out` of `store`, as `get` refuses it."""
+    try:
+        descriptor = os.open(sha, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fan_out)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise _refused(store, sha) from None
+        raise
+    with os.fdopen(descriptor, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise _refused(store, sha)
+        content = file.read(MAX_BLOB + 1)
+    if len(content) > MAX_BLOB:
+        raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused")
+    if hashlib.sha256(content).hexdigest() != sha:
+        raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
+    return content
+
+
+def _planted(path: Path) -> BlobError:
+    from steward.events import planted  # which imports this module
+
+    return BlobError(str(planted(path)))
 
 
 def _refused(store: Path, sha: str) -> BlobError:

@@ -385,7 +385,7 @@ def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_
     (project / "state" / "blobs").symlink_to(tmp_path / "elsewhere")
     noted = steward("note", "the brief " * 1000, "--project", str(project))
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
-    assert "is a symlink or not a regular file" in noted.stderr
+    assert "is a link, a FIFO or another file steward did not make: remove it" in noted.stderr
     assert events.log_files(project) == []
 
 

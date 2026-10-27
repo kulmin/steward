@@ -29,7 +29,9 @@ class Resolution:
     source: str  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
 
     def __post_init__(self) -> None:
-        utf8(self.root.resolve())  # whatever the source, a registered root that links to such a path too
+        from steward.events import real  # which imports this module
+
+        utf8(Path(real(self.root)))  # whatever the source, a registered root that links to such a path too
 
 
 def utf8(root: Path) -> Path:
@@ -98,9 +100,11 @@ def _string(text: str) -> str:
 
 def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resolution:
     """The first source that is present decides; a present source that names no project is an error."""
+    from steward.events import real  # which imports this module
+
     for source, value in (("--project", flag), ("STEWARD_PROJECT", environ.get("STEWARD_PROJECT"))):
         if value:
-            root = (cwd / os.path.expanduser(value)).resolve()
+            root = Path(real(cwd / os.path.expanduser(value)))
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
             return Resolution(root, source)

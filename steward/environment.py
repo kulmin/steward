@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -41,7 +40,7 @@ def role(
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
     if lanes.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
-        or (root is not None and os.path.realpath(path.parent) == os.path.realpath(worktrees_dir(root)))
+        or (root is not None and events.real(path.parent) == events.real(worktrees_dir(root)))
         or _linked(path)
     ):
         return "lane", path.name, ("ORCA_WORKTREE_ID names the lane worktree ", Written(str(path)))
@@ -68,9 +67,9 @@ def _linked(worktree: Path) -> bool:
 
 
 def in_local(cwd: Path, root: Path) -> bool:
-    """Whether the (physical) cwd is under the root's real `local/`: only a lane process is there. `realpath`
-    never raises on a symlink loop."""
-    return cwd.is_relative_to(os.path.realpath(root / "local"))
+    """Whether the (physical) cwd is under the root's real `local/` (`events.real`): only a lane process is
+    there."""
+    return cwd.is_relative_to(events.real(root / "local"))
 
 
 def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[str, tuple[str, ...]]:

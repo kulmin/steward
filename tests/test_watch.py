@@ -985,9 +985,9 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{other}"]
 
 
-def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once(plain, capsys):
+def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):
     # A launch record main wrote may hold a NUL in its argv, which spawn refuses: each refused relaunch counts
-    # toward the limit as one that died, so the lane is DEAD once it is reached, and the refusal is said once.
+    # toward the limit as one that died, so the lane is DEAD once it is reached, and each is said once.
     # Its supervisor recorded its exit but has not ended yet, as one just past its lane.exited (#210): the
     # first tick relaunches over it, never judging the lane DEAD before any relaunch.
     lab = plain
@@ -1008,9 +1008,9 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once(plain
     finally:
         ending.kill()
         ending.wait()
-    (line,) = capsys.readouterr().err.splitlines()
     said = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
-    assert line == f"steward watch lanes: {lane}: {said}"
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [f"steward watch lanes: {lane}: {said}"] * lanes.MAX_DELIVERIES
     assert [event["subject"] for event in logged(lab.root, "lane.dead")] == [f"lane:{lane}"]
     judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
     assert judged.index("lane.exited") < judged.index("lane.dead"), judged

@@ -109,6 +109,24 @@ def test_a_day_file_with_another_name_refuses_in_one_line_with_a_remedy_that_kee
     assert other.read_bytes() == held
 
 
+def test_a_cache_a_lane_linked_to_another_file_refuses_with_a_remedy_that_rebuilds_it(project, tmp_path):
+    # 2d6e36c's remedy, a copy renamed over the name, left the owner's file at the cache's name, and every
+    # refresh then failed as "file is not a database", with no remedy (#238).
+    assert steward("note", "kept", "--project", str(project)).returncode == 0
+    assert steward("log", "--project", str(project)).returncode == 0
+    other = tmp_path / "other"
+    other.write_text("the owner's notes\n")
+    cache.path(project).unlink()
+    os.link(other, cache.path(project))
+    refused = steward("log", "--project", str(project), timeout=30)
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert str(events.linked(cache.path(project), disposable=True)) in refused.stderr
+    cache.path(project).unlink()  # the remedy
+    after = steward("log", "--project", str(project))
+    assert after.returncode == 0 and "kept" in after.stdout, after.stderr
+    assert other.read_text() == "the owner's notes\n"
+
+
 @pytest.mark.parametrize("planted", ["fifo", "link"])
 @pytest.mark.parametrize("writer", ["watcher cursor", "kept runs", "launch record", "registry"])
 def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hangs_nor_redirects_it(
@@ -175,7 +193,6 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
         ("launch record lock", "hard link"),
         ("kept runs lock", "hard link"),
         ("orca lock", "hard link"),
-        ("cache", "hard link"),
         ("cache's shared memory", "hard link"),
     ],
 )

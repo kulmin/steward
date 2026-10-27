@@ -229,11 +229,11 @@ def regular(path: Path, flags: int, mode: int = 0o644) -> int:
     return descriptor
 
 
-def own_file(path: Path, flags: int, mode: int = 0o644) -> int:
+def own_file(path: Path, flags: int, mode: int = 0o644, *, disposable: bool = False) -> int:
     """A descriptor of `path`, a file steward makes and opens again where a lane can reach it (a lock, a
     lane's log, the cache, a day file of the event log), opened with `flags`, never through a link and never
     blocking (`regular`): a link, a FIFO or any other file a lane planted at its name refuses (`planted`), and
-    a regular file with another name too refuses as well (`linked`)."""
+    a regular file with another name too refuses as well (`linked`, `disposable` for the cache)."""
     try:
         descriptor = regular(path, flags | os.O_NOFOLLOW, mode)
     except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
@@ -242,7 +242,7 @@ def own_file(path: Path, flags: int, mode: int = 0o644) -> int:
         raise
     if os.fstat(descriptor).st_nlink != 1:
         os.close(descriptor)
-        raise linked(path)
+        raise linked(path, disposable=disposable)
     return descriptor
 
 
@@ -254,17 +254,23 @@ def planted(path: Path | str) -> OSError:
     )
 
 
-def linked(path: Path | str) -> OSError:
+def linked(path: Path | str, *, disposable: bool = False) -> OSError:
     """The refusal of a regular file with another name too at `path` where steward makes its own (#238): a
     lane may link any file of the owner's there, and through it steward would write that file, and steward's
     own file may have been given a second name elsewhere (a lane's `ln`, the owner's `cp -al` snapshot),
     whose contents removing it would lose (a day file's events, on every host it syncs to). Its remedy keeps
     the contents under both names either way, and waits until nothing runs that may write or lock the file,
-    so nothing lands on the one this name then leaves."""
+    so nothing lands on the one this name then leaves. A `disposable` file, the cache, is removed instead:
+    the other name keeps the contents, and a copy would keep the owner's file there, which is no database."""
+    remedy = (
+        "remove it, and steward makes it anew from the event log; the other name keeps its contents"
+        if disposable
+        else "copy it to a new file beside it and rename the copy over this name; both names keep its"
+        " contents, and this one is steward's alone"
+    )
     return OSError(
         f"{path} has another name too, so steward does not use it: while no steward process or lane runs,"
-        " copy it to a new file beside it and rename the copy over this name; both names keep its contents,"
-        " and this one is steward's alone"
+        f" {remedy}"
     )
 
 

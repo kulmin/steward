@@ -3739,6 +3739,74 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
 
 
+@pytest.mark.parametrize("launch", ["background", "tmux"])
+def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_backend(
+    lab, monkeypatch, capsys, launch
+):
+    # A lane may rewrite the blob store between `lane start` storing the brief and its supervisor reading it,
+    # which then ended in a traceback with no exit and nothing said (#245). Spawned again as a first launch.
+    if launch == "tmux":
+        use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    sha = lanes.owned(lab.root, lane)["brief"].removeprefix(blobs.PREFIX)
+    blobs.path(lab.root, sha).unlink()
+    with lanes.locked(lab.root, lane):
+        plain.spawn(lab.root, lane, dict(os.environ), relaunch=False)
+    lab.wait_kind(lane, "lane.exited", count=2)
+    refused = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
+    error = f"the agent could not start: its brief cannot be read: {refused}"
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"]
+    assert exits[1:] == [{"code": None, "error": error, "delivered": []}]
+    capsys.readouterr()
+    for _tick in range(2):
+        watch._tick_lanes(lab.root, dict(os.environ))
+    assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: {error}"]
+
+
+def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_once(lab, capsys):
+    # A long message's text is a blob, which a lane may rewrite before a relaunch delivers it (#245): each
+    # relaunch is one exit, counted toward the limit and said once, and none delivers it.
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
+    sha = message["data"]["text"].removeprefix(blobs.PREFIX)
+    blobs.path(lab.root, sha).unlink()
+    capsys.readouterr()
+    for attempt in range(lanes.MAX_DELIVERIES):
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lab.wait_kind(lane, "lane.exited", count=attempt + 2)
+    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    refused = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
+    error = f"the agent could not start: a message to it cannot be read: {refused}"
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
+    assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES
+    assert "lane.resumed" not in lab.kinds(lane)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
+
+
+def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab):
+    # spawn opens the log first (#234), but a lane may replace it before the supervisor opens it again.
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    log = dispatch.worktrees_dir(lab.root) / f"{lane}.log"
+    log.unlink()
+    log.symlink_to(lab.tmp / "outside")
+    assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
+    error = (
+        f"the lane's supervisor could not start: {log} is a link, a FIFO or another file steward did not "
+        "make: remove it, and steward makes it anew"
+    )
+    exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
+    assert exited == {"code": None, "error": error, "delivered": [message["id"]]}
+    assert not (lab.tmp / "outside").exists()
+
+
 def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_next(monkeypatch, capsys):
     # What the watcher says follows the latest launch: a later failure is said again, after an agent that ran
     # or with another cause, and a launch since a failure, or an agent's own coded exit, says nothing.

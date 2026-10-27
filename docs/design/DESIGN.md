@@ -727,7 +727,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `tmux new-session`; in the background, a supervisor that `Popen` cannot start, as in a worktree that is
   gone. The supervisor cannot start the agent when its executable is no longer there, or when its worktree is
   gone: in tmux whenever it went, since tmux then starts the supervisor in HOME, and in the background when it
-  went after the spawn. Either writes `lane.exited` with no code and the error. A spawn that `lane start`,
+  went after the spawn, nor when it cannot read its log, its brief or a message a lane replaced since steward
+  wrote it. Either writes `lane.exited` with no code and the error. A spawn that `lane start`,
   `lane send` or `lane reply` asked for and that refuses is that command's refusal and writes no
   `lane.exited`: a send's or reply's message stays appended and the record `exited`, so the watcher retries
   its delivery with a relaunch of its own. `watch lanes` says a failed launch once, unless a later launch

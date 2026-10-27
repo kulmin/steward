@@ -307,7 +307,16 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:
     """Run the lane's agent until nothing unread is left for it (DESIGN §2): `steward lane supervise`."""
-    with open_log(root, lane) as output:
+    try:
+        output = open_log(root, lane)
+    except OSError as error:  # a lane replaced it since spawn opened it (#234), so nothing else says why
+        with lanes.locked(root, lane):
+            unread = lanes.read(root, lane).deliverable()[: lanes.BATCH] if relaunch else []
+            delivered = [message["id"] for message in unread]
+            said = _recordable(f"the lane's supervisor could not start: {error}")
+            unstarted(root, lane, said, environ, by=lanes.actor(lane), delivered=delivered)
+        return 1
+    with output:
         try:
             return _supervise(root, lane, environ, relaunch, output)
         except BaseException:
@@ -326,7 +335,13 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
             return 0
         argv = relaunch_args(agent, argv, session)
     else:
-        stdin = blobs.get(root, record["brief"])
+        try:
+            stdin = blobs.get(root, record["brief"])
+        except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store after `lane start` (#245)
+            with lanes.locked(root, lane):
+                said = _recordable(f"the agent could not start: its brief cannot be read: {error}")
+                unstarted(root, lane, said, environ, by=by, delivered=[])
+            return 1
         if agent == "claude":
             lanes.append(root, lane, "lane.session", {"session": record["session"]}, environ, by=by)
     while True:
@@ -345,8 +360,9 @@ def unstarted(
     root: Path, lane: str, error: str, environ: Mapping[str, str], *, by: str, delivered: list[str]
 ) -> None:
     """Under the lane lock: write the `lane.exited` of a launch whose agent could not start, on either backend
-    (#237): its supervisor's `_run`, or its spawn (`watch._relaunch`), which counts the `delivered` ids toward
-    MAX_DELIVERIES. Its `error` with no `code` is what the watcher says once (`Lane.unstarted`)."""
+    (#237): its supervisor's, which could not read its log, brief or a message (#245) or `_run` the agent, or
+    its spawn (`watch._relaunch`); a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error`
+    with no `code` is what the watcher says once (`Lane.unstarted`)."""
     lanes.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
     data = {"code": None, "error": error, "delivered": delivered}
     lanes.append(root, lane, "lane.exited", data, environ, by=by)
@@ -357,7 +373,8 @@ def _resume(
 ) -> tuple[bytes | None, str | None]:
     """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch and the session it
     resumes (the launch record's), or write `lane.exited` and return None when there is nothing to deliver
-    (or the lane is settled). The exit of an agent that failed carries its `error`."""
+    (or the lane is settled), or `plain.unstarted`'s when a message it delivers cannot be read. The exit of an
+    agent that failed carries its `error`."""
     by = lanes.actor(state.id)
     session = lanes.owned(root, state.id).get("session")
     unread, deliverable = state.unread(), state.deliverable()
@@ -377,14 +394,19 @@ def _resume(
         return None, None
     unread = deliverable[: lanes.BATCH]  # the rest follow on the next relaunch
     delivered = [message["id"] for message in unread]
-    lanes.append(root, state.id, "lane.resumed", {"session": session, "delivered": delivered}, environ, by=by)
     parts = []
-    for message in unread:
-        text = text_of(root, message["data"].get("text"))
-        if message["kind"] == "lane.reply":
-            parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
-        else:
-            parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
+    try:
+        for message in unread:
+            text = text_of(root, message["data"].get("text"))
+            if message["kind"] == "lane.reply":
+                parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
+            else:
+                parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
+    except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store (#245): a failed relaunch
+        said = _recordable(f"the agent could not start: a message to it cannot be read: {error}")
+        unstarted(root, state.id, said, environ, by=by, delivered=delivered)
+        return None, None
+    lanes.append(root, state.id, "lane.resumed", {"session": session, "delivered": delivered}, environ, by=by)
     return ("\n\n".join(parts) + "\n").encode(), session
 
 

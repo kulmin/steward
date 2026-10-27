@@ -45,14 +45,14 @@ def run(args: argparse.Namespace) -> int:
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
         since = parse_since(args.since, clock.now(os.environ), zone) if args.since else None
         connection = cache.refresh(root)
+        rows = cache.query(
+            connection, kind=args.kind, subject=args.subject, host=args.host, actor=args.actor, since=since
+        )
     except (ProjectError, ConfigError, ValueError, OSError, sqlite3.Error) as error:
         from steward.lanecmd import recordable  # which imports this module
 
         print(inert(f"steward log: {recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, UsageError) else 1
-    rows = cache.query(
-        connection, kind=args.kind, subject=args.subject, host=args.host, actor=args.actor, since=since
-    )
     for row in rows:
         if args.json:
             print(row["line"])

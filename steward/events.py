@@ -40,6 +40,12 @@ MAX_READ = 2**20
 # the largest, a launch record, holds an agent's argv, which execve caps at 6 MiB, grown by JSON's escapes at
 # most sixfold; a check command is one argument, at most 128 KiB.
 MAX_FILE = 64 * 2**20
+# The cache's remedy (`linked`, `cache._Cursor`): every file SQLite opens as the cache is removed together, as
+# the cache is disposable and never synced, whereas SQLite parses what a copy keeps and replays a foreign WAL.
+CACHE_REMEDY = (
+    "remove steward.db, steward.db-journal, steward.db-wal and steward.db-shm beside it, and steward rebuilds"
+    " the cache from the event log"
+)
 
 
 class EventError(Exception):
@@ -262,15 +268,13 @@ def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
     through which steward would write it, or steward's own was given a second name elsewhere (a lane's `ln`,
     the owner's `cp -al` snapshot). Each waits until nothing runs that may write or lock the file, so nothing
     lands on the one this name then leaves:
-    - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together, as
-      it is disposable and never synced, whereas SQLite parses what a copy keeps there, and replays a WAL of
-      another database into the cache;
+    - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together
+      (CACHE_REMEDY);
     - data, a day file of the event log or a lane's log: copied, so both names keep its lines, as removing
       steward's own would lose them (a day's events, on every host it syncs to);
     - a lock, which holds nothing: removed, so steward makes it anew."""
     remedy = {
-        "cache": "remove steward.db, steward.db-journal, steward.db-wal and steward.db-shm beside it, and"
-        " steward rebuilds the cache from the event log; the other name keeps its contents",
+        "cache": f"{CACHE_REMEDY}; the other name keeps its contents",
         "data": "copy it to a new file beside it and rename the copy over this name; both names keep its"
         " contents, and this one is steward's alone",
         "lock": "remove it, and steward makes it anew; the other name keeps its contents",

@@ -20,7 +20,7 @@ from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, chained, fed_after, skill,
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
-from steward.events import fits
+from steward.events import CACHE_REMEDY, fits
 from steward.project import ProjectError, remote_slug
 
 
@@ -375,7 +375,9 @@ def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
         assert checks["orca.in_terminal"].startswith("yes"), checks["orca.in_terminal"]  # its lane's worktree
     beat = steward("lane", "heartbeat", "--phase", "testing", cwd=worktree / "src")
     if tamper == "unreadable cache":  # the heartbeat folds the lane from the cache: one line, no traceback
-        assert beat.stderr == "steward lane heartbeat: file is not a database\n"
+        said = f"{cache.path(lab.root)} is no database SQLite can read (file is not a database)"
+        remedy = f"while no steward process or lane runs, {CACHE_REMEDY}"
+        assert beat.stderr == f"steward lane heartbeat: {said}, so steward does not use it: {remedy}\n"
         cache.path(lab.root).unlink()  # derived, so the lab's own reads rebuild it from the log
     else:
         assert beat.returncode == 0, beat.stderr

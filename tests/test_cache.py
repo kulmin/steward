@@ -10,11 +10,12 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, fed_after, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, steward
 
-from steward import cache, clock, events, lanes
+from steward import cache, clock, dispatch, events, lanecmd, lanes
 from steward.clock import Hlc
 
 
@@ -251,6 +252,56 @@ def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env)
     assert [tuple(row) for row in matches] == [(before[2]["id"],)]
 
 
+@pytest.mark.parametrize(
+    "state", ["not a database", "cut short", "a copied WAL of another database", "a zeroed page"]
+)
+def test_a_cache_sqlite_reads_as_no_database_refuses_in_one_line_with_a_remedy_that_recovers_it(
+    project, tmp_path, state
+):
+    # On d4b996e every command that refreshes the cache, `cache rebuild` too, raised SQLite's DatabaseError
+    # with no path and no remedy, so none ran until the owner worked out that the cache is disposable (#253).
+    note(project, "one")
+    note(project, "two")
+    if state == "a zeroed page":  # rows on many pages of `events`
+        for number in range(40):
+            note(project, f"{number:0>500}")
+    shown = steward("log", cwd=project).stdout  # which leaves the cache whole, its WAL checkpointed
+    database = cache.path(project)
+    if state == "not a database":  # a lane's copy of any other file
+        database.write_text("the owner's notes\n")
+    elif state == "cut short":
+        os.truncate(database, database.stat().st_size // 2)
+    elif state == "a copied WAL of another database":
+        # One a crash left: frames of the pages an update changed, none of page 1, so SQLite replays them.
+        with contextlib.closing(sqlite3.connect(tmp_path / "other.db", isolation_level=None)) as other:
+            other.execute("PRAGMA journal_mode=WAL")
+            other.execute("CREATE TABLE t (x)")
+            other.executemany("INSERT INTO t VALUES (?)", [("a" * 1000,)] * 100)
+            other.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            other.execute("PRAGMA wal_autocheckpoint=0")
+            other.execute("UPDATE t SET x = ?", ("b" * 1000,))
+            Path(f"{database}-wal").write_bytes((tmp_path / "other.db-wal").read_bytes())
+    else:  # the last rows' page, which `steward log` meets past its query's first step, as it fetches them
+        with contextlib.closing(sqlite3.connect(database)) as reader:
+            (top,) = reader.execute("SELECT rootpage FROM sqlite_master WHERE name = 'events'").fetchone()
+            (size,) = reader.execute("PRAGMA page_size").fetchone()
+        with database.open("r+b") as file:
+            file.seek((top - 1) * size)
+            header = file.read(12)
+            assert header[0] == 5  # an interior page, whose right-most child holds the last rows
+            file.seek((int.from_bytes(header[8:], "big") - 1) * size)
+            file.write(bytes(size))
+    for command in (["log"], ["cache", "rebuild"]):
+        refused = steward(*command, cwd=project, timeout=30)
+        assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+        assert f"{database} is no database SQLite can read (" in refused.stderr
+        assert events.CACHE_REMEDY in refused.stderr
+    for suffix in ("", "-journal", "-wal", "-shm"):  # the remedy
+        Path(f"{database}{suffix}").unlink(missing_ok=True)
+    after = steward("log", cwd=project)
+    assert (after.returncode, after.stdout) == (0, shown), after.stderr
+
+
 @pytest.mark.parametrize("change", ["shrank", "vanished"])
 def test_a_file_that_shrank_or_vanished_rebuilds_the_cache(project, change):
     note(project, "kept")
@@ -265,12 +316,57 @@ def test_a_file_that_shrank_or_vanished_rebuilds_the_cache(project, change):
         assert len(ids(project)) == 1
 
 
-def test_a_cache_from_another_schema_version_is_rebuilt(project):
+@pytest.mark.parametrize("version", [0, cache.SCHEMA_VERSION])
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "DROP TABLE events",
+        "CREATE TRIGGER sqlitet BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END",
+        "CREATE UNIQUE INDEX sqlitei ON events(kind)",
+        "CREATE TABLE sqlitet(x)",
+    ],
+)
+def test_a_cache_from_another_schema_version_or_with_another_schema_is_rebuilt(project, version, foreign):
+    # At steward's own version, another app's database (a lane's copy) raised `no such table`, what its
+    # trigger raised on steward's next write, or dropped the new note on its unique index (#253); one named
+    # `sqlite` and a character passed a `NOT LIKE 'sqlite_%'` the schema check had, and the clear kept such a
+    # table.
     note(project, "kept")
     cached(project)
     with sqlite3.connect(cache.path(project)) as connection:
-        connection.execute("DROP TABLE events")
-        connection.execute("PRAGMA user_version = 0")
+        connection.execute(foreign)
+        connection.execute(f"PRAGMA user_version = {version}")
+    note(project, "new")
+    assert [row["text"] for row in cached(project)] == ["kept", "new"]
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "DROP TABLE files; CREATE VIEW files AS SELECT 1",
+        'CREATE TABLE "a""b"(x)',
+        "PRAGMA writable_schema = ON; INSERT INTO sqlite_master VALUES"
+        " ('table', 'v', 'v', 0, 'CREATE VIRTUAL TABLE v USING lacking(x)')",
+        "CREATE VIEW v AS SELECT 1",
+    ],
+    ids=["a view named like a table", "a name with a quote", "a module this SQLite lacks", "a view"],
+)
+def test_a_cache_steward_cannot_clear_refuses_with_a_remedy_that_recovers_it(project, foreign):
+    # A view named like steward's table, a name `_reset` cannot quote and a virtual table of a module this
+    # SQLite lacks each stopped refresh and rebuild with SQLite's words alone; a view `_reset` keeps would be
+    # cleared again on every refresh (#253).
+    note(project, "kept")
+    cached(project)
+    with contextlib.closing(sqlite3.connect(cache.path(project))) as connection:
+        connection.executescript(foreign)
+    for rebuild in (False, True):
+        with pytest.raises(cache.Unusable) as caught:
+            cache.refresh(project, rebuild=rebuild)
+        said = str(caught.value)
+        assert said.startswith(f"{cache.path(project)} holds a database steward cannot clear (")
+        assert said.endswith(events.CACHE_REMEDY)
+    for suffix in ("", "-journal", "-wal", "-shm"):  # the remedy
+        Path(f"{cache.path(project)}{suffix}").unlink(missing_ok=True)
     assert [row["text"] for row in cached(project)] == ["kept"]
 
 
@@ -388,19 +484,23 @@ def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project,
     assert capsys.readouterr().err.count("skipped an invalid line") == 1
 
 
-def test_a_refresh_that_runs_out_of_disk_reports_that_error(project):
+@pytest.mark.parametrize("command", [["log"], ["cache", "rebuild"]])
+def test_a_refresh_that_runs_out_of_disk_reports_that_error(project, command):
     # A full disk fails the commit, and SQLite has then rolled back on its own; the file size limit
-    # stands in for the full disk.
+    # stands in for the full disk. Clearing a cache already past it fails before that, and was told to remove
+    # the cache (#253).
     file = other_host_file(project)
     file.write_bytes(b"".join(foreign_line(f"01{n:04}", f"{1792097240990 + n}-0000") for n in range(500)))
+    if command != ["log"]:
+        cached(project)
     result = subprocess.run(
-        [CHECKOUT / "bin" / "steward", "log"],
+        [CHECKOUT / "bin" / "steward", *command],
         capture_output=True,
         text=True,
         cwd=project,
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
     )
-    assert (result.returncode, result.stderr) == (1, "steward log: disk I/O error\n")
+    assert (result.returncode, result.stderr) == (1, f"steward {' '.join(command)}: disk I/O error\n")
 
 
 def test_a_switch_to_wal_mode_that_meets_a_lock_waits_for_it_up_to_the_bound(project, monkeypatch):
@@ -426,13 +526,20 @@ def test_a_switch_to_wal_mode_that_meets_a_lock_waits_for_it_up_to_the_bound(pro
             release.join()
 
 
-def test_an_error_without_a_sqlite_code_is_reported_as_it_is(project):
-    # CPython raises this one itself, so it carries no SQLite error code; only a foreign writer makes it.
+def test_a_cache_column_that_is_not_utf8_refuses_with_the_remedy(project):
+    # CPython raises this one itself, so it carries no SQLite code; random damage makes it in about a quarter
+    # of cases (#253), and a foreign writer makes it too. Its words quote the column's text, whose secret
+    # withheld the path and the remedy too.
     cached(project)
     with contextlib.closing(sqlite3.connect(cache.path(project))) as foreign, foreign:
-        foreign.execute("INSERT INTO files VALUES (CAST(x'ff' AS TEXT), 0, 0)")
-    with pytest.raises(sqlite3.OperationalError, match=r"^Could not decode to UTF-8 column 'path'"):
+        foreign.execute("INSERT INTO files VALUES (CAST(x'ff' || ? AS TEXT), 0, 0)", (GITHUB_TOKEN,))
+    with pytest.raises(OSError, match=r"\(Could not decode to UTF-8 column 'path'") as caught:
         cached(project)
+    said = lanecmd.recordable(*dispatch.parts(caught.value))
+    assert said == (
+        f"{WITHHELD}{cache.path(project)} is no database SQLite can read (withheld), so steward does not use"
+        f" it: while no steward process or lane runs, {events.CACHE_REMEDY}"
+    )
 
 
 def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(project, monkeypatch):

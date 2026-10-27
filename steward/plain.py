@@ -332,10 +332,24 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
     while True:
         code, error = _run(root, lane, agent, argv, worktree, stdin, environ, output)
         with lanes.locked(root, lane):
+            if code is None:  # `lane.resumed` counted its delivery: the watcher relaunches while one is left
+                unstarted(root, lane, error, environ, by=by, delivered=[])
+                return 1
             stdin, session = _resume(root, lanes.read(root, lane), environ, code=code, error=error)
         if stdin is None:
             return 0
         argv = relaunch_args(agent, record["argv"], session)
+
+
+def unstarted(
+    root: Path, lane: str, error: str, environ: Mapping[str, str], *, by: str, delivered: list[str]
+) -> None:
+    """Under the lane lock: write the `lane.exited` of a launch whose agent could not start, on either backend
+    (#237): its supervisor's `_run`, or its spawn (`watch._relaunch`), which counts the `delivered` ids toward
+    MAX_DELIVERIES. Its `error` with no `code` is what the watcher says once (`Lane.unstarted`)."""
+    lanes.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
+    data = {"code": None, "error": error, "delivered": delivered}
+    lanes.append(root, lane, "lane.exited", data, environ, by=by)
 
 
 def _resume(
@@ -374,19 +388,25 @@ def _resume(
     return ("\n\n".join(parts) + "\n").encode(), session
 
 
-def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) -> tuple[int, str | None]:
+def _run(
+    root, lane, agent, argv, worktree: str, stdin: bytes, environ, output
+) -> tuple[int | None, str | None]:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
     a Codex session from its `thread.started` line. Returns its exit code and its last line of output, the
     error should it have failed: `claude -p`'s final result's message (`Not logged in · Please run /login`)
-    or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19)."""
-    child = subprocess.Popen(
-        argv,
-        cwd=worktree,
-        env=agent_env(root, lane, environ),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
+    or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19). An agent that could not start
+    has no code, only the error."""
+    try:
+        child = subprocess.Popen(
+            argv,
+            cwd=worktree,
+            env=agent_env(root, lane, environ),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+    except OSError as error:  # its worktree is gone (tmux starts the supervisor in HOME) or its executable
+        return None, _recordable(f"the agent could not start: {error}")
 
     def feed() -> None:
         try:
@@ -413,14 +433,18 @@ def _run(root, lane, agent, argv, worktree: str, stdin: bytes, environ, output) 
                 lanes.update_record(root, lane, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
-    error = last.decode(errors="replace").strip()
+    return child.wait(), _recordable(last.decode(errors="replace").strip()) or None
+
+
+def _recordable(error: str) -> str:
+    """The error as `lane.exited` records it: cut to ERROR_CHARS, and without a secret."""
     try:
         scrub.check(error)  # before the cut, which could leave a secret too short for its pattern
         error = error[:ERROR_CHARS]
         scrub.check(error)  # and after it, which could end a run where a pattern's right guard then holds
     except scrub.SecretError as refused:  # the exit is still recorded, without the secret
         error = str(refused)
-    return child.wait(), error or None
+    return error
 
 
 def _thread_started(line: bytes) -> str | None:

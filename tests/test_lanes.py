@@ -3698,12 +3698,80 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
     exits = [row for row in rows if row["kind"] == "lane.exited" and row["actor"] == "monitor:lanes"]
     assert len(exits) == lanes.MAX_DELIVERIES and not lanes.read(lab.root, lane).deliverable()
     assert [row["kind"] for row in rows].count("lane.supervisor") == 1  # only the start's
-    (line,) = capsys.readouterr().err.splitlines()
-    assert line == (
+    line = (
         f"steward watch lanes: {lane}: the lane's supervisor could not start: {log} is a link, a FIFO or "
         "another file steward did not make: remove it, and steward makes it anew"
     )
+    assert capsys.readouterr().err.splitlines() == [line] * lanes.MAX_DELIVERIES
     assert not (lab.tmp / "outside").exists()
+
+
+@pytest.mark.parametrize(
+    ("launch", "gone"), [("tmux", "worktree"), ("background", "agent"), ("tmux", "agent")]
+)
+def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either_backend(
+    lab, monkeypatch, capsys, launch, gone
+):
+    # A supervisor whose agent could not start wrote only its traceback to the log (#237): tmux starts it in
+    # HOME when the worktree is gone, and neither backend checks the agent's executable at a relaunch. Each
+    # relaunch is one exit, counted toward the limit and said once, as a refused spawn's: one line each.
+    if launch == "tmux":
+        use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    record = lanes.owned(lab.root, lane)
+    missing = record["worktree"] if gone == "worktree" else record["argv"][0]
+    Path(missing).rename(lab.tmp / "moved")
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for attempt in range(lanes.MAX_DELIVERIES):
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lab.wait_kind(lane, "lane.exited", count=attempt + 2)
+    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    error = f"the agent could not start: [Errno 2] No such file or directory: '{missing}'"
+    kinds = [event["kind"] for event in lab.events(lane)]
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
+    assert exits == [{"code": None, "error": error, "delivered": []}] * lanes.MAX_DELIVERIES
+    assert kinds.count("lane.supervisor") == 1 + lanes.MAX_DELIVERIES
+    assert not lanes.read(lab.root, lane).deliverable()
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
+
+
+def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_next(monkeypatch, capsys):
+    # What the watcher says follows the latest launch: a later failure is said again, after an agent that ran
+    # or with another cause, and a launch since a failure, or an agent's own coded exit, says nothing.
+    unstarted = {"code": None, "error": "the agent could not start: gone", "delivered": []}
+    events = [
+        ("lane.started", {}),
+        ("lane.supervisor", {}),
+        ("lane.exited", unstarted),
+        ("lane.supervisor", {}),
+        ("lane.resumed", {"delivered": []}),
+        ("lane.heartbeat", {}),
+        ("lane.resumed", {"delivered": []}),  # the agent ran and exited, with more to read
+        ("lane.exited", unstarted),
+        ("lane.exited", {**unstarted, "error": "tmux new-session failed: no server"}),  # a refused spawn
+        ("lane.supervisor", {}),
+        ("lane.exited", {"code": 1, "error": "Not logged in", "reason": "nothing unread"}),
+    ]
+    rows = [
+        {"id": f"e{index}", "kind": kind, "subject": "lane:lane_1", "data": json.dumps(data)}
+        for index, (kind, data) in enumerate(events)
+    ]
+    monkeypatch.setattr(watch, "_UNSTARTED", {})
+    said = []
+    for end in range(1, len(rows) + 1):
+        for _tick in range(2):
+            watch._say_unstarted(lanes.fold(rows[:end]))
+        said.append(capsys.readouterr().err)
+    line = "steward watch lanes: lane_1: {}\n".format
+    gone, refused = line(unstarted["error"]), line("tmux new-session failed: no server")
+    assert said == ["", "", gone, "", "", "", "", gone, refused, "", ""]
+    monkeypatch.setattr(watch, "_UNSTARTED", {})  # a watcher started while the relaunched agent runs
+    watch._say_unstarted(lanes.fold(rows[:6]))
+    assert capsys.readouterr().err == ""
 
 
 def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):

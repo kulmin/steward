@@ -203,9 +203,10 @@ def real(path: Path | str) -> str:
     (#222): the kernel follows at most 40 links, so no lookup reaches through such a path, no physical path
     lies under it and it equals no real path. Its `..` stay, so a `..` past the chain names nothing either,
     never the chain's own directory. Under a cwd with no name, as a removed one, `path` as it is (#247): an
-    absolute one needs no cwd, as `realpath` reads none for it, and a relative one names nothing under a
-    removed directory. For every path a record, the environment or a flag names, none of which holds a NUL;
-    a symlink loop resolves, as `realpath` resolves it."""
+    absolute one needs no cwd, as `realpath` reads none for it, and a relative one still runs through the
+    chain, so it names nothing for the same reason. The removed directory is not that reason: a `..` from
+    it still reaches its old parent. For every path a record, the environment or a flag names, none of which
+    holds a NUL; a symlink loop resolves, as `realpath` resolves it."""
     try:
         return os.path.realpath(path)
     except RecursionError:

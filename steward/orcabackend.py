@@ -411,16 +411,16 @@ class OrcaBackend(DispatchBackend):
 
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. A
-        failed `worker-stop` refuses; once it stopped, a terminal Orca kept is the reason the retire keeps
-        the tree, and the lane is stopped."""
+        failed `worker-stop` refuses; once it stopped, a terminal still running that steward cannot close is
+        the reason the retire keeps the tree, and the lane is stopped."""
         record = lanes.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if dispatch:
             self._orca(orca.stop_worker, dispatch)
             # A settled worker's agent still idles in its terminal, which only the release closes. Orca keeps
-            # one it does not close (retained, pending) as such even once it is gone, so the retire keeps the
-            # tree only while that terminal still runs, as its agent could still write; with no terminal on
-            # record (an older failed start's, or one Orca's answer did not name), until the owner closed it.
+            # one it does not close (retained, pending) as such even once it is gone, so the retire closes
+            # that terminal itself while it still runs (`_close`); with no terminal on record (an older failed
+            # start's, or one Orca's answer did not name), it keeps the tree until the owner closed it.
             released = self._orca(orca.release_worker, dispatch)
             if released in RELEASED:
                 return None
@@ -433,15 +433,42 @@ class OrcaBackend(DispatchBackend):
                     "), and no terminal of it is on record here; close it yourself, then retire or resume "
                     f"{lane} again with `--agent-stopped`",
                 )
-            if terminal is not None and self._orca(orca.terminal_live, terminal):
-                return (
-                    "Orca did not close the worker's terminal ",
-                    Written(terminal),
-                    f" of lane {lane} (worker-release: ",
-                    Written(released),
-                    f"); close it, then retire or resume {lane} again",
-                )
+            if terminal is not None and (at := self._orca(orca.terminal_worktree, terminal)) is not None:
+                return self._close(lane, record, terminal, released, at)
         return None
+
+    def _close(
+        self, lane: str, record: dict, terminal: str, released: str, at: str
+    ) -> tuple[str, ...] | None:
+        """Close the worker's terminal that Orca kept and that still runs `at` a worktree (#241), as its owner
+        would: only the one on the lane's launch record, and only while Orca shows it at the lane's recorded
+        worktree, so a retire never closes another terminal. None once it is gone, else why it stays, as a
+        refusal's parts."""
+        kept = (
+            "Orca did not close the worker's terminal ",
+            Written(terminal),
+            f" of lane {lane} (worker-release: ",
+            Written(released),
+            ")",
+        )
+        remedy = f"; close it, then retire or resume {lane} again"
+        if at not in (record.get("worktree"), record.get("resolved")):
+            where = Written(at) if at else "no worktree"
+            return (
+                *kept,
+                ", and it runs at ",
+                where,
+                ", not the lane's worktree, so steward leaves it",
+                remedy,
+            )
+        try:
+            orca.close_terminal(self.environ, terminal)
+            if orca.terminal_worktree(self.environ, terminal) is None:
+                return None
+            why: tuple[str, ...] = ("it still runs after `terminal close`",)
+        except orca.OrcaError as error:
+            why = parts(error)
+        return (*kept, ", and closing it failed (", *why, ")", remedy)
 
     # The lane's side, run in the worker's terminal: messages go out as that terminal (`--from`).
 

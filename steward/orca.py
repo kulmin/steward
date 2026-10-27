@@ -4,7 +4,8 @@ Every call runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `
 envelope `{"ok": …, "result": …, "error": …}`. The readers below take only the fields steward uses and name
 the one that is missing, so `doctor` can check the installed CLI's real output against them (the contract).
 The shapes were recorded from orca-ide 1.4.223 (`tests/fixtures/orca/`), but for `run-current` and
-`run-create`, read from its source, as recording them would bind a Run.
+`run-create`, read from its source, as recording them would bind a Run, and `terminal close`, whose answer
+steward does not read.
 """
 
 from __future__ import annotations
@@ -509,18 +510,26 @@ def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
     return _get(result, "state", str, "worker-release")
 
 
-def terminal_live(environ: Mapping[str, str], terminal: str) -> bool:
-    """Whether the terminal still runs: Orca answers a handle it forgot `terminal_handle_stale` (recorded:
-    `terminal-show-stale.json`), and still shows one the operator closed, with its `exitCause`
-    (`terminal-show-exited.json`); a live one may be `orphaned` too (`terminal-show.json`). Any other failure
-    is OrcaError, as it tells nothing."""
+def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
+    """The worktree path the terminal runs at (blank when Orca names none), or None once it no longer runs:
+    Orca answers a handle it forgot `terminal_handle_stale` (recorded: `terminal-show-stale.json`), and still
+    shows one the operator closed, with its `exitCause` (`terminal-show-exited.json`); a live one may be
+    `orphaned` too (`terminal-show.json`). Any other failure is OrcaError, as it tells nothing."""
     try:
         shown = call(environ, "terminal", "show", "--terminal", terminal)
     except OrcaError as error:
         if error.code == "terminal_handle_stale":
-            return False
+            return None
         raise
-    return _get(shown, "terminal.exitCause", dict, "terminal show", optional=True) is None
+    if _get(shown, "terminal.exitCause", dict, "terminal show", optional=True) is not None:
+        return None
+    return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
+
+
+def close_terminal(environ: Mapping[str, str], terminal: str) -> None:
+    """Close that one terminal and stop its process; Orca fails a close whose process it cannot confirm
+    stopped (`terminal_stop_live`, `terminal_stop_unverifiable`)."""
+    call(environ, "terminal", "close", "--terminal", terminal)
 
 
 # Messages.

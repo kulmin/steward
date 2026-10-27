@@ -783,7 +783,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   process group of that number exists; stopping signals the supervisor's
   process group.
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
-  CLI call, an expectation's check) runs as the leader of a process group of its own (`process.group`).
+  CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
+  (`process.group`). A tmux call (a lane's `new-session`, a stop's `kill-session`) refuses in one line once
+  30 s pass (`TMUX_WAIT`), naming tmux's socket, which a lane that can write `/tmp` may replace with one
+  that accepts and never answers, and deleting it as the remedy (#231).
   However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
   SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
   `setsid` child may hold; the signal handler does this itself before steward goes on as without it, and a

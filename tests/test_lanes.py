@@ -1062,6 +1062,79 @@ def test_a_fifo_a_lane_names_in_the_repositorys_config_blocks_no_command(lab, mo
     assert code == 1 and "gave no answer in 1 s" in refusal
 
 
+@contextlib.contextmanager
+def unanswered(path, seconds):
+    """A listener at `path`, tmux's socket, that accepts every connection and answers none, as a lane that can
+    write /tmp may plant (#231); once `seconds` pass it closes them, so a test of a bound fails on its clock
+    then, rather than hang."""
+    listener, held, stop = socket.socket(socket.AF_UNIX), [], threading.Event()
+    listener.bind(str(path))
+    listener.listen()
+    listener.settimeout(0.05)
+    began = time.monotonic()
+
+    def serve():
+        while not stop.is_set():
+            with contextlib.suppress(TimeoutError):
+                held.append(listener.accept()[0])
+            while held and time.monotonic() - began > seconds:
+                held.pop().close()
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        server.join()
+        for connection in held:
+            connection.close()
+        listener.close()
+        path.unlink()
+
+
+@pytest.mark.parametrize("call", ["new-session", "kill-session"])
+def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, capsys, call):
+    # A lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at tmux's path that
+    # accepts and never answers: `lane start`'s new-session and `lane retire`'s kill-session each refuse in
+    # one line once their bound passes, leaving the lane's lock free, and deleting the socket is the remedy
+    # (#231).
+    lab.configure(backend="plain")
+    monkeypatch.chdir(lab.root)
+    if call == "new-session":
+        if not HAS_TMUX:
+            pytest.skip("tmux is not on PATH")
+        monkeypatch.delenv("STEWARD_TMUX")
+        lab.tmux_socket.parent.mkdir(mode=0o700)
+        (lab.tmp / "spec.md").write_text("Do the thing.")
+        command = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+    else:
+        use_tmux(monkeypatch, lab)
+        lab.set_behaviour("sleep 600")
+        lane = lab.started("--kind", "author")
+        command = ["lane", "retire", lane]
+        # The test's server goes on at another name, so the planted socket is all a tmux of steward's reaches.
+        moved = lab.tmux_socket.with_name("moved")
+        lab.tmux_socket.rename(moved)
+    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    try:
+        began = time.monotonic()
+        with unanswered(lab.tmux_socket, 10):
+            code = cli.main(command)
+        assert time.monotonic() - began < 10
+        (refusal,) = capsys.readouterr().err.splitlines()
+        assert code == 1 and refusal.endswith(f"tmux {call} gave no answer in 1 s{plain.TMUX_FIX}")
+        if call == "new-session":
+            lane = lab.events()[-1]["subject"].removeprefix("lane:")
+        with lanes.locked(lab.root, lane, wait=0) as free:
+            assert free
+        if call == "kill-session":
+            assert cli.main(command) == 0 and lab.status(lane) == "retired"
+    finally:
+        if call == "kill-session":
+            moved.rename(lab.tmux_socket)  # for the lab's own teardown to kill
+
+
 def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_branch(lab, monkeypatch, capsys):
     # A blob the checkout reads is a FIFO, as a lane may make one in the shared objects: the checkout is cut
     # off once its bound passes, and the refused start deletes the registration git left locked, so the

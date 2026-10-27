@@ -5,9 +5,9 @@ every liveness check and every signal; a reused PID is treated as gone and never
 also checks the command line, so even a PID and start time that match are signalled only while they still run
 what steward started.
 
-Each child steward waits on that may block (a git on a repository, an Orca CLI call, an expectation's
-check) runs in a process group of its own (`group`), which ends with the call however steward leaves it: an
-exception, a signal (`leave`), a watcher's stop (`cancel`).
+Each child steward waits on that may block (a git on a repository, an Orca CLI call, a tmux call, an
+expectation's check) runs in a process group of its own (`group`), which ends with the call however steward
+leaves it: an exception, a signal (`leave`), a watcher's stop (`cancel`).
 """
 
 from __future__ import annotations

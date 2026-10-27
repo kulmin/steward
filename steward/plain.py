@@ -44,6 +44,14 @@ from steward.lanes import Lane
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
+TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
+# And its remedy, in words: a lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at
+# tmux's path that accepts and never answers (#231).
+TMUX_FIX = (
+    f": nothing answers at its socket (the one $TMUX names, else tmux-{os.getuid()}/default in $TMUX_TMPDIR "
+    "or /tmp), as at one a lane planted there; delete that socket, then try again: the next tmux starts a "
+    "server anew"
+)
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
 ERROR_CHARS = 1000  # of the agent's last line, which `lane.exited` records as its error
 
@@ -146,6 +154,23 @@ def tmux(environ: Mapping[str, str]) -> str | None:
     return shutil.which(environ.get("STEWARD_TMUX") or "tmux", path=environ.get("PATH"))
 
 
+def _run_tmux(argv: list[str], environ: Mapping[str, str]) -> tuple[int, bytes, bytes]:
+    """Run tmux's `argv` (its path, then its command) as `dispatch.git` runs git: in a process group of its
+    own that ends with the call (`process.group`), refused in one line once TMUX_WAIT seconds pass or when it
+    cannot run. Returns its exit code, stdout and stderr."""
+    try:
+        with process.group(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(environ)
+        ) as child:
+            try:
+                out, err = child.communicate(timeout=TMUX_WAIT)
+            except subprocess.TimeoutExpired:
+                raise Refused(f"tmux {argv[1]} gave no answer in {TMUX_WAIT} s{TMUX_FIX}") from None
+    except OSError as error:  # tmux cannot run, so nothing started
+        raise Refused(f"tmux {argv[1]} failed: {error}") from None
+    return child.returncode, out, err
+
+
 def text_of(root: Path, value: object) -> str:
     """A message's text; long text was moved to a blob when its event was written."""
     text = value if isinstance(value, str) else ""
@@ -238,7 +263,7 @@ class PlainBackend(DispatchBackend):
         process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
         command = tmux(self.environ)
         if started.get("tmux") and command:
-            subprocess.run([command, "kill-session", "-t", f"={started['tmux']}"], capture_output=True)
+            _run_tmux([command, "kill-session", "-t", f"={started['tmux']}"], self.environ)
 
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
@@ -285,19 +310,14 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         argv += ["--", *supervise]
         deadline = time.monotonic() + SESSION_RETRY
         while True:
-            try:
-                result = subprocess.run(argv, capture_output=True, env=dict(environ))
-            except OSError as error:  # nothing started: a refusal, so the lane is never left starting
-                raise Refused(f"tmux new-session failed: {error}") from None
-            if result.returncode == 0 or time.monotonic() > deadline:
+            code, out, err = _run_tmux(argv, environ)
+            if code == 0 or time.monotonic() > deadline:
                 break
             time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
-        if result.returncode != 0:
+        if code != 0:
             # Decoded with replacements, as git's refusals are: tmux's stderr may be any bytes.
-            raise Refusal(
-                "tmux new-session failed: ", Written(result.stderr.strip().decode(errors="replace"))
-            )
-        pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
+            raise Refusal("tmux new-session failed: ", Written(err.strip().decode(errors="replace")))
+        pid, via = int(out.split()[0]), {"via": "tmux", "tmux": session}
     else:
         pid, via = child.pid, {"via": "background"}
     data = {"pid": pid, "pid_start": process.start_time(pid), **via}

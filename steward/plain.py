@@ -375,11 +375,13 @@ def _resume(
 ) -> tuple[bytes | None, str | None]:
     """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch and the session it
     resumes (the launch record's), or write `lane.exited` and return None when there is nothing to deliver
-    (or the lane is settled), or `plain.unstarted`'s when a message it delivers cannot be read. The exit of an
-    agent that failed carries its `error`."""
+    (or the lane is settled), or `plain.unstarted`'s when a message it delivers cannot be read. A message
+    whose blob is not here yet ends the batch before it: one syncs apart from its event (DESIGN §2), so it
+    counts no delivery. The exit of an agent that failed carries its `error`."""
     by = lanes.actor(state.id)
     session = lanes.owned(root, state.id).get("session")
     unread, deliverable = state.unread(), state.deliverable()
+    batch, parts = deliverable[: lanes.BATCH], []  # the rest follow on the next relaunch
     reason = None
     if state.status in lanes.TERMINAL:
         reason = f"the lane is {state.status}"
@@ -389,25 +391,28 @@ def _resume(
         reason = f"the agent did not act on its unread messages after {lanes.MAX_DELIVERIES} relaunches"
     elif not resumable(session):
         reason = "no session to resume"
+    else:
+        try:
+            for message in batch:
+                text = text_of(root, message["data"].get("text"))
+                if message["kind"] == "lane.reply":
+                    parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
+                else:
+                    parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
+        except blobs.Missing:
+            batch = batch[: len(parts)]
+        except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store (#245): a failed relaunch
+            said = _recordable(f"the agent could not start: a message to it cannot be read: {error}")
+            unstarted(root, state.id, said, environ, by=by, delivered=[message["id"] for message in batch])
+            return None, None
+        if not batch:  # `watch._relaunch` relaunches the lane once that blob is here
+            reason = "its next message's blob has not synced here yet"
     if reason:
         lanes.update_record(root, state.id, exited=True)  # so a reply starts a new supervisor
         data = {"code": code, "reason": reason} | ({"error": error} if code and error else {})
         lanes.append(root, state.id, "lane.exited", data, environ, by=by)
         return None, None
-    unread = deliverable[: lanes.BATCH]  # the rest follow on the next relaunch
-    delivered = [message["id"] for message in unread]
-    parts = []
-    try:
-        for message in unread:
-            text = text_of(root, message["data"].get("text"))
-            if message["kind"] == "lane.reply":
-                parts.append(f"The coordinator's reply to your ask {message['data'].get('ask')}:\n{text}")
-            else:
-                parts.append(f"A message from the coordinator ({message['id']}):\n{text}")
-    except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store (#245): a failed relaunch
-        said = _recordable(f"the agent could not start: a message to it cannot be read: {error}")
-        unstarted(root, state.id, said, environ, by=by, delivered=delivered)
-        return None, None
+    delivered = [message["id"] for message in batch]
     lanes.append(root, state.id, "lane.resumed", {"session": session, "delivered": delivered}, environ, by=by)
     return ("\n\n".join(parts) + "\n").encode(), session
 

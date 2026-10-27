@@ -28,6 +28,10 @@ class BlobError(Exception):
     """A blob reference is malformed or names no stored blob."""
 
 
+class Missing(BlobError):
+    """No blob is stored under the hash: one syncs apart from the event that names it (DESIGN §2)."""
+
+
 def path(root: Path, sha: str) -> Path:
     return root / "state" / "blobs" / sha[:2] / sha
 
@@ -101,7 +105,7 @@ def get(root: Path, ref: str) -> bytes:
             raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
         return content
     except FileNotFoundError:
-        raise BlobError(f"no blob {sha} in {store}") from None
+        raise Missing(f"no blob {sha} in {store}") from None
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
             raise refused from None

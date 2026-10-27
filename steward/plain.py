@@ -427,7 +427,8 @@ def _run(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
-    except OSError as error:  # its worktree is gone (tmux starts the supervisor in HOME) or its executable
+    except OSError as error:  # its executable is gone, or its worktree: in tmux, which then starts the
+        # supervisor in HOME, or since a background spawn, whose Popen refuses a worktree already gone
         return None, _recordable(f"the agent could not start: {error}")
 
     def feed() -> None:

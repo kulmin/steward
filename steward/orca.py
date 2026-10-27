@@ -527,8 +527,10 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
 
 
 def close_terminal(environ: Mapping[str, str], terminal: str) -> None:
-    """Close that one terminal and stop its process; Orca fails a close whose process it cannot confirm
-    stopped (`terminal_stop_live`, `terminal_stop_unverifiable`)."""
+    """Ask Orca to close that one terminal and stop its process. Orca fails a close whose process it cannot
+    confirm stopped (`terminal_stop_live`, `terminal_stop_unverifiable`), but also answers ok on `ptyKilled:
+    false` with no `ptyStopVerdict`, while the process may still run: a caller confirms with
+    `terminal_worktree`."""
     call(environ, "terminal", "close", "--terminal", terminal)
 
 

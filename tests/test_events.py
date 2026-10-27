@@ -267,10 +267,16 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             os.close(reader)
     assert not hung
     assert all(isinstance(error, (OSError, dispatch.Refused, ProjectError)) for error in raised), raised
+    said = [str(error) for error in raised]
+    if writer == "lane log, supervise":  # which records its refusal as the lane's exit (#245)
+        connection = cache.refresh(root)
+        rows = cache.query(connection, kind="lane.exited", subject=lanes.subject("lane_b"))
+        said += [json.loads(row["line"])["data"]["error"] for row in rows]
+        connection.close()
     remedy = str(events.linked(target)) if planted == "hard link" else "remove it"
-    assert all(remedy in str(error) for error in raised), raised
+    assert all(remedy in refusal for refusal in said), said
     assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
-    assert raised or planted != "hard link"
+    assert said or planted != "hard link"
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

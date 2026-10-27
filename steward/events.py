@@ -137,9 +137,9 @@ def append(
         descriptors = {}
         try:
             for file in {*files, *([own] if end is not None else [])}:
-                # Refused for a link or anything else `_days` skips (`regular`), so no line lands where none
-                # is read
-                descriptors[file] = regular(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW)
+                # Refused for a link or anything else `_days` skips, so no line lands where none is read, and
+                # for a hard link, so none lands in another file (`own_file`)
+                descriptors[file] = own_file(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
@@ -231,14 +231,20 @@ def regular(path: Path, flags: int, mode: int = 0o644) -> int:
 
 def own_file(path: Path, flags: int, mode: int = 0o644) -> int:
     """A descriptor of `path`, a file steward makes and opens again where a lane can reach it (a lock, a
-    lane's log, the cache), opened with `flags`, never through a link and never blocking (`regular`): a link,
-    a FIFO or any other file a lane planted at its name refuses (`planted`)."""
+    lane's log, the cache, a day file of the event log), opened with `flags`, never through a link and never
+    blocking (`regular`): a link, a FIFO or any other file a lane planted at its name refuses (`planted`), and
+    so does a hard link, a regular file with another name too, which a lane may make to any file of the
+    owner's (#238)."""
     try:
-        return regular(path, flags | os.O_NOFOLLOW, mode)
+        descriptor = regular(path, flags | os.O_NOFOLLOW, mode)
     except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
         if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
             raise planted(path) from None
         raise
+    if os.fstat(descriptor).st_nlink != 1:
+        os.close(descriptor)
+        raise planted(path)
+    return descriptor
 
 
 def planted(path: Path | str) -> OSError:

@@ -58,17 +58,19 @@ def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(projec
     assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["after"]
 
 
-@pytest.mark.parametrize("unusable", ["link", "fifo", "fifo a lane holds open"])
+@pytest.mark.parametrize("unusable", ["link", "hard link", "fifo", "fifo a lane holds open"])
 def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(project, tmp_path, unusable):
     # The readers skip such a day file, so a line written there is never read back: 1f4f751's append exited 0
     # and wrote through a link to its target, or into a FIFO a lane holds open. One no reader holds must
-    # refuse at once, not wait for a reader (#206).
+    # refuse at once, not wait for a reader (#206). Through a hard link, b0f5b3a wrote the other file (#238).
     day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     target, reader, clock = tmp_path / "outside", None, {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
     target.touch()
     if unusable == "link":
         day.symlink_to(target)
+    elif unusable == "hard link":
+        os.link(target, day)
     else:
         os.mkfifo(day)
         if unusable == "fifo a lane holds open":
@@ -145,14 +147,21 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
         ("kept runs lock", "link"),
         ("orca lock", "link"),
         ("cache", "link"),
+        ("lane log, spawn", "hard link"),
+        ("lane log, supervise", "hard link"),
+        ("launch record lock", "hard link"),
+        ("kept runs lock", "hard link"),
+        ("orca lock", "hard link"),
+        ("cache", "hard link"),
+        ("cache's shared memory", "hard link"),
     ],
 )
 def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_nor_redirects_it(
     tmp_path, writer, planted
 ):
     # Main opened each at its own name, following a link and blocking on a FIFO: a FIFO hung the open, and
-    # through a link it created or wrote the link's target (#208). Each is refused with its remedy, or
-    # replaced, or kept.
+    # through a link it created or wrote the link's target (#208), and through a hard link it wrote or locked
+    # the other file (#238). Each is refused with its remedy, or replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
     lanes.write_record(root, "lane_a", {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
@@ -186,11 +195,17 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ),
         "orca lock": (root / "local" / "orca.lock", alone),
         "cache": (cache.path(root), lambda: cache.refresh(root).close()),
+        "cache's shared memory": (Path(f"{cache.path(root)}-shm"), lambda: cache.refresh(root).close()),
     }[writer]
     target.parent.mkdir(parents=True, exist_ok=True)
     outside.mkdir()
-    # A link to a file that is not there yet: nothing steward writes may appear in `outside`.
-    os.mkfifo(target) if planted == "fifo" else target.symlink_to(outside / "x")
+    # A link to a file that is not there yet: nothing steward writes may appear in `outside`. A hard link to
+    # an empty one there: nothing may be written to it.
+    if planted == "hard link":
+        (outside / "x").touch()
+        os.link(outside / "x", target)
+    else:
+        os.mkfifo(target) if planted == "fifo" else target.symlink_to(outside / "x")
     raised = []
 
     def run():
@@ -211,7 +226,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     assert not hung
     assert all(isinstance(error, (OSError, dispatch.Refused, ProjectError)) for error in raised), raised
     assert all("remove it" in str(error) for error in raised), raised
-    assert list(outside.iterdir()) == []
+    assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
+    assert raised or planted != "hard link"
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

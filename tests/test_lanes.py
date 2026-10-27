@@ -3772,6 +3772,25 @@ def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_sa
     assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
 
 
+@pytest.mark.parametrize("marker", [{"relaunch": False}, {}], ids=["start", "older"])
+def test_a_start_whose_supervisor_records_nothing_is_never_charged_by_the_next_relaunch(lab, capsys, marker):
+    # The last launch is a start whose supervisor recorded nothing (`relaunch: false`), or one an older
+    # steward recorded without the key: no relaunch of the watcher's ended silently (#251), so the next
+    # relaunch charges the message no exit and says nothing.
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    launched = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
+    supervisor = {key: value for key, value in launched.items() if key != "relaunch"} | marker
+    lanes.append(lab.root, lane, "lane.supervisor", supervisor, os.environ, by="root")
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the relaunch's end")
+    assert [event["data"]["code"] for event in lab.events(lane) if event["kind"] == "lane.exited"] == [0, 0]
+    assert capsys.readouterr().err == ""
+
+
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_backend(
     lab, monkeypatch, capsys, launch

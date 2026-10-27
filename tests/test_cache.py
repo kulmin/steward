@@ -319,11 +319,18 @@ def test_a_file_that_shrank_or_vanished_rebuilds_the_cache(project, change):
 @pytest.mark.parametrize("version", [0, cache.SCHEMA_VERSION])
 @pytest.mark.parametrize(
     "foreign",
-    ["DROP TABLE events", "CREATE TRIGGER t BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END"],
+    [
+        "DROP TABLE events",
+        "CREATE TRIGGER sqlitet BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END",
+        "CREATE UNIQUE INDEX sqlitei ON events(kind)",
+        "CREATE TABLE sqlitet(x)",
+    ],
 )
 def test_a_cache_from_another_schema_version_or_with_another_schema_is_rebuilt(project, version, foreign):
-    # At steward's own version, another app's database (a lane's copy) raised `no such table`, or what its
-    # trigger raised on steward's next write (#253).
+    # At steward's own version, another app's database (a lane's copy) raised `no such table`, what its
+    # trigger raised on steward's next write, or dropped the new note on its unique index (#253); one named
+    # `sqlite` and a character passed a `NOT LIKE 'sqlite_%'` the schema check had, and the clear kept such a
+    # table.
     note(project, "kept")
     cached(project)
     with sqlite3.connect(cache.path(project)) as connection:
@@ -477,19 +484,23 @@ def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project,
     assert capsys.readouterr().err.count("skipped an invalid line") == 1
 
 
-def test_a_refresh_that_runs_out_of_disk_reports_that_error(project):
+@pytest.mark.parametrize("command", [["log"], ["cache", "rebuild"]])
+def test_a_refresh_that_runs_out_of_disk_reports_that_error(project, command):
     # A full disk fails the commit, and SQLite has then rolled back on its own; the file size limit
-    # stands in for the full disk.
+    # stands in for the full disk. Clearing a cache already past it fails before that, and was told to remove
+    # the cache (#253).
     file = other_host_file(project)
     file.write_bytes(b"".join(foreign_line(f"01{n:04}", f"{1792097240990 + n}-0000") for n in range(500)))
+    if command != ["log"]:
+        cached(project)
     result = subprocess.run(
-        [CHECKOUT / "bin" / "steward", "log"],
+        [CHECKOUT / "bin" / "steward", *command],
         capture_output=True,
         text=True,
         cwd=project,
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
     )
-    assert (result.returncode, result.stderr) == (1, "steward log: disk I/O error\n")
+    assert (result.returncode, result.stderr) == (1, f"steward {' '.join(command)}: disk I/O error\n")
 
 
 def test_a_switch_to_wal_mode_that_meets_a_lock_waits_for_it_up_to_the_bound(project, monkeypatch):

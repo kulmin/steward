@@ -13,9 +13,9 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, fed_after, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, steward
 
-from steward import cache, clock, events, lanes
+from steward import cache, clock, dispatch, events, lanecmd, lanes
 from steward.clock import Hlc
 
 
@@ -317,13 +317,49 @@ def test_a_file_that_shrank_or_vanished_rebuilds_the_cache(project, change):
 
 
 @pytest.mark.parametrize("version", [0, cache.SCHEMA_VERSION])
-def test_a_cache_from_another_schema_version_or_without_its_tables_is_rebuilt(project, version):
-    # At steward's own version, another app's database (a lane's copy) raised `no such table` (#253).
+@pytest.mark.parametrize(
+    "foreign",
+    ["DROP TABLE events", "CREATE TRIGGER t BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END"],
+)
+def test_a_cache_from_another_schema_version_or_with_another_schema_is_rebuilt(project, version, foreign):
+    # At steward's own version, another app's database (a lane's copy) raised `no such table`, or what its
+    # trigger raised on steward's next write (#253).
     note(project, "kept")
     cached(project)
     with sqlite3.connect(cache.path(project)) as connection:
-        connection.execute("DROP TABLE events")
+        connection.execute(foreign)
         connection.execute(f"PRAGMA user_version = {version}")
+    note(project, "new")
+    assert [row["text"] for row in cached(project)] == ["kept", "new"]
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "DROP TABLE files; CREATE VIEW files AS SELECT 1",
+        'CREATE TABLE "a""b"(x)',
+        "PRAGMA writable_schema = ON; INSERT INTO sqlite_master VALUES"
+        " ('table', 'v', 'v', 0, 'CREATE VIRTUAL TABLE v USING lacking(x)')",
+        "CREATE VIEW v AS SELECT 1",
+    ],
+    ids=["a view named like a table", "a name with a quote", "a module this SQLite lacks", "a view"],
+)
+def test_a_cache_steward_cannot_clear_refuses_with_a_remedy_that_recovers_it(project, foreign):
+    # A view named like steward's table, a name `_reset` cannot quote and a virtual table of a module this
+    # SQLite lacks each stopped refresh and rebuild with SQLite's words alone; a view `_reset` keeps would be
+    # cleared again on every refresh (#253).
+    note(project, "kept")
+    cached(project)
+    with contextlib.closing(sqlite3.connect(cache.path(project))) as connection:
+        connection.executescript(foreign)
+    for rebuild in (False, True):
+        with pytest.raises(cache.Unusable) as caught:
+            cache.refresh(project, rebuild=rebuild)
+        said = str(caught.value)
+        assert said.startswith(f"{cache.path(project)} holds a database steward cannot clear (")
+        assert said.endswith(events.CACHE_REMEDY)
+    for suffix in ("", "-journal", "-wal", "-shm"):  # the remedy
+        Path(f"{cache.path(project)}{suffix}").unlink(missing_ok=True)
     assert [row["text"] for row in cached(project)] == ["kept"]
 
 
@@ -481,13 +517,18 @@ def test_a_switch_to_wal_mode_that_meets_a_lock_waits_for_it_up_to_the_bound(pro
 
 def test_a_cache_column_that_is_not_utf8_refuses_with_the_remedy(project):
     # CPython raises this one itself, so it carries no SQLite code; random damage makes it in about a quarter
-    # of cases (#253), and a foreign writer makes it too.
+    # of cases (#253), and a foreign writer makes it too. Its words quote the column's text, whose secret
+    # withheld the path and the remedy too.
     cached(project)
     with contextlib.closing(sqlite3.connect(cache.path(project))) as foreign, foreign:
-        foreign.execute("INSERT INTO files VALUES (CAST(x'ff' AS TEXT), 0, 0)")
+        foreign.execute("INSERT INTO files VALUES (CAST(x'ff' || ? AS TEXT), 0, 0)", (GITHUB_TOKEN,))
     with pytest.raises(OSError, match=r"\(Could not decode to UTF-8 column 'path'") as caught:
         cached(project)
-    assert events.CACHE_REMEDY in str(caught.value)
+    said = lanecmd.recordable(*dispatch.parts(caught.value))
+    assert said == (
+        f"{WITHHELD}{cache.path(project)} is no database SQLite can read (withheld), so steward does not use"
+        f" it: while no steward process or lane runs, {events.CACHE_REMEDY}"
+    )
 
 
 def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(project, monkeypatch):

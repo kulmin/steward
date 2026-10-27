@@ -1053,8 +1053,11 @@ merged. **So the database is never synced.**
   call and watcher tick, in a write transaction that waits on neither the disk (`synchronous=NORMAL`: the
   cache is disposable) nor a reader of its warnings. A command or tick that finds it locked waits up to 30 s,
   and past that says in one line that the cache was locked and how long it waited; a switch to WAL mode, which
-  SQLite does not wait for, is tried again until then. It is rebuilt from scratch when the
-  schema version changes, when a file shrank or vanished, or when `steward cache rebuild` runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
+  SQLite does not wait for, is tried again until then. It is rebuilt from scratch when its schema version or
+  its schema is not the one steward makes, when a file shrank or vanished, when an event arrives that sorts
+  before one already projected, or when `steward cache rebuild` runs; a cache SQLite cannot read, or one
+  holding what steward cannot clear, refuses in one line with its path and the remedy of removing its four
+  files while nothing runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
   JSONL; phase 1 measured 100,000 events (about 100 days) at under 4 s. The viewer and every query read the cache.
 - **Three kinds of data, treated differently:**
   1. *Authored facts* are logged: lanes, briefs, expectations, gates, findings, reports, receipts,

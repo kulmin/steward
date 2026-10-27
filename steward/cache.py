@@ -46,6 +46,8 @@ CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at 
     last_event TEXT, cursor TEXT);
 CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
 """
+# Each statement as `sqlite_master` records it, from its CREATE on.
+STATEMENTS = [statement[statement.index("CREATE") :] for statement in filter(str.strip, SCHEMA.split(";"))]
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for
 # a moment, waiting on neither the disk nor a reader of its stderr, so a lock held past this is stuck.
@@ -84,10 +86,11 @@ class _Connection(sqlite3.Connection):
 
 class _Cursor(sqlite3.Cursor):
     """A statement on the cache, each step of which refuses a cache SQLite reads as no database (#253): a file
-    that is none, a cut one, or one SQLite replayed a WAL of another database into, as a lane's copy makes.
-    SQLite reads a page only when a step needs it, so a refresh may pass and a later read meet it. The refusal
-    names the remedy, which only the owner can take: SQLite removes a WAL and its index by name as it closes
-    the last connection, so a process that still had the old cache open would remove a rebuilt one's."""
+    that is none, a cut one, one SQLite replayed a WAL of another database into, as a lane's copy makes, or
+    one whose damage left text that is not UTF-8. SQLite reads a page only when a step needs it, so a refresh
+    may pass and a later read meet it. The refusal names the remedy, which only the owner can take: removing
+    the database and the three files beside it is not atomic, and only the owner can make sure that no steward
+    process or lane opens the cache while they go."""
 
     connection: _Connection
 
@@ -110,8 +113,10 @@ class _Cursor(sqlite3.Cursor):
         try:
             return step(*args)
         except sqlite3.DatabaseError as error:
-            code = getattr(error, "sqlite_errorcode", 0) & 0xFF  # none on an error CPython raises itself
-            if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            # CPython raises the decode error itself, with no SQLite code.
+            undecodable = str(error).startswith("Could not decode to UTF-8 column")
+            if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) and not undecodable:
                 raise
             raise OSError(
                 f"{path(self.connection.root)} is no database SQLite can read ({error}), so steward does not"
@@ -177,7 +182,10 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("BEGIN IMMEDIATE")
         try:
-            current = connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            # Another app's database at steward's version, as a lane's copy leaves, lacks its tables (#253).
+            schema = {row[0] for row in connection.execute("SELECT sql FROM sqlite_master")}
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            current = version == SCHEMA_VERSION and schema.issuperset(STATEMENTS)
             if rebuild or not current or not _ingest(connection, root, warnings):
                 warnings.clear()  # the replay reads every line again, the skipped ones too
                 _reset(connection)
@@ -218,7 +226,7 @@ def _reset(connection: sqlite3.Connection) -> None:
             connection.execute(f'DROP TABLE "{name}"')
     for name, _ in tables():
         connection.execute(f'DROP TABLE "{name}"')
-    for statement in filter(str.strip, SCHEMA.split(";")):
+    for statement in STATEMENTS:
         connection.execute(statement)
     # A SQLite build without FTS5 has no search table; nothing else changes.
     with contextlib.suppress(sqlite3.OperationalError):

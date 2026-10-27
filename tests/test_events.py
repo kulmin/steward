@@ -3,6 +3,7 @@ import itertools
 import json
 import multiprocessing
 import os
+import sqlite3
 import threading
 import tracemalloc
 from pathlib import Path
@@ -84,6 +85,79 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     assert [event for event in log_lines(project) if event["kind"] == "note"] == []
 
 
+@pytest.mark.parametrize(
+    ("kind", "case"),
+    [
+        ("data", "outward"),
+        ("data", "planted"),
+        ("lock", "planted"),
+        ("cache", "planted"),
+        ("cache", "a planted WAL"),
+    ],
+)
+def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recovers_it_with_nothing_lost(
+    project, tmp_path, kind, case
+):
+    # b0f5b3a wrote through a second name, to whatever file it named (#238), and each later remedy failed in
+    # one case: removing a day file whose second name a lane's `ln` or the owner's `cp -al` made lost its
+    # events on every host it syncs to (429d6a6), and a copy kept the owner's file at the cache's name
+    # (2d6e36c), or a WAL of the owner's database beside it, which SQLite replayed (bab8641), so no command
+    # opened the cache again, and none named a remedy.
+    day = "2099-01-02" if (kind, case) == ("data", "planted") else "2099-01-01"  # a day file not there yet
+    clock = {"STEWARD_CLOCK": f"{day}T12:00:00Z"}
+    assert steward("note", "kept", cwd=project, env={"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}).returncode == 0
+    if kind == "data":
+        name, command = (
+            events.log_dir(project) / events.host_id(os.environ) / f"{day}.jsonl",
+            ["note", "after"],
+        )
+    elif kind == "lock":
+        closed, open_ = (
+            steward("expect", "add", "--what", what, "--due", "1d", cwd=project).stdout.strip()
+            for what in "ab"
+        )
+        assert steward("expect", "close", closed, cwd=project).returncode == 0  # which makes the lock
+        name, command = cache.monitors_dir(project) / "expectations.state.lock", ["expect", "close", open_]
+    else:
+        name, command = Path(f"{cache.path(project)}{'-wal' if case == 'a planted WAL' else ''}"), ["log"]
+    noted = [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"]  # a cache too
+    other = tmp_path / "other"
+    if case == "outward":  # steward's own file, given a second name
+        os.link(name, other)
+    else:  # a file of the owner's, linked at the name
+        if case == "a planted WAL":  # one a crash left: frames of the pages an update changed, none of page 1
+            owner = sqlite3.connect(tmp_path / "owner.db", isolation_level=None)
+            owner.execute("PRAGMA journal_mode=WAL")
+            owner.execute("CREATE TABLE t (x)")
+            owner.executemany("INSERT INTO t VALUES (?)", [("a" * 1000,)] * 100)
+            owner.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            owner.execute("PRAGMA wal_autocheckpoint=0")
+            owner.execute("UPDATE t SET x = ?", ("b" * 1000,))
+            other.write_bytes((tmp_path / "owner.db-wal").read_bytes())
+            owner.close()
+        else:
+            other.write_text("the owner's notes\n")
+        name.unlink(missing_ok=True)
+        os.link(other, name)
+    held = other.read_bytes()
+    refused = steward(*command, cwd=project, env=clock, timeout=30)
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert str(events.linked(name, kind)) in refused.stderr
+    if kind == "data":  # the remedy
+        copy = name.with_name("copy")
+        copy.write_bytes(name.read_bytes())
+        os.replace(copy, name)
+    else:  # the lock, or every file of the cache
+        family = [Path(f"{cache.path(project)}{suffix}") for suffix in ("", "-journal", "-wal", "-shm")]
+        for file in family if kind == "cache" else [name]:
+            file.unlink(missing_ok=True)
+    after = steward(*command, cwd=project, env=clock)
+    assert after.returncode == 0, after.stderr
+    now = [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"]
+    assert now == noted + (["after"] if kind == "data" else [])
+    assert other.read_bytes() == held
+
+
 @pytest.mark.parametrize("planted", ["fifo", "link"])
 @pytest.mark.parametrize("writer", ["watcher cursor", "kept runs", "launch record", "registry"])
 def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hangs_nor_redirects_it(
@@ -145,14 +219,21 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
         ("kept runs lock", "link"),
         ("orca lock", "link"),
         ("cache", "link"),
+        ("lane log, spawn", "hard link"),
+        ("lane log, supervise", "hard link"),
+        ("launch record lock", "hard link"),
+        ("kept runs lock", "hard link"),
+        ("orca lock", "hard link"),
+        ("cache's shared memory", "hard link"),
     ],
 )
 def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_nor_redirects_it(
     tmp_path, writer, planted
 ):
     # Main opened each at its own name, following a link and blocking on a FIFO: a FIFO hung the open, and
-    # through a link it created or wrote the link's target (#208). Each is refused with its remedy, or
-    # replaced, or kept.
+    # through a link it created or wrote the link's target (#208), and through a second name it wrote or
+    # locked the other file (#238). Each is refused with its remedy (for a second name, its kind's remedy,
+    # `events.linked`), or replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
     for lane in ("lane_a", "lane_b"):
@@ -187,11 +268,17 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ),
         "orca lock": (root / "local" / "orca.lock", alone),
         "cache": (cache.path(root), lambda: cache.refresh(root).close()),
+        "cache's shared memory": (Path(f"{cache.path(root)}-shm"), lambda: cache.refresh(root).close()),
     }[writer]
     target.parent.mkdir(parents=True, exist_ok=True)
     outside.mkdir()
-    # A link to a file that is not there yet: nothing steward writes may appear in `outside`.
-    os.mkfifo(target) if planted == "fifo" else target.symlink_to(outside / "x")
+    # A link to a file that is not there yet: nothing steward writes may appear in `outside`. A hard link to
+    # an empty one there: nothing may be written to it.
+    if planted == "hard link":
+        (outside / "x").touch()
+        os.link(outside / "x", target)
+    else:
+        os.mkfifo(target) if planted == "fifo" else target.symlink_to(outside / "x")
     raised = []
 
     def run():
@@ -211,8 +298,17 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             os.close(reader)
     assert not hung
     assert all(isinstance(error, (OSError, dispatch.Refused, ProjectError)) for error in raised), raised
-    assert all("remove it" in str(error) for error in raised), raised
-    assert list(outside.iterdir()) == []
+    said = [str(error) for error in raised]
+    if writer == "lane log, supervise":  # which records its refusal as the lane's exit (#245)
+        connection = cache.refresh(root)
+        rows = cache.query(connection, kind="lane.exited", subject=lanes.subject("lane_b"))
+        said += [json.loads(row["line"])["data"]["error"] for row in rows]
+        connection.close()
+    kind = "cache" if writer.startswith("cache") else "data" if writer.startswith("lane log") else "lock"
+    remedy = str(events.linked(target, kind)) if planted == "hard link" else "remove it"
+    assert all(remedy in refusal for refusal in said), said
+    assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
+    assert said or planted != "hard link"
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

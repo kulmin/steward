@@ -321,7 +321,7 @@ def _alone(root: Path) -> Iterator[None]:
     to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too."""
     path = root / "local" / "orca.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = events.own_file(path, os.O_RDWR | os.O_CREAT)
+    descriptor = events.own_file(path, "lock")
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield

@@ -670,10 +670,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`CHECKOUT_WAIT`), apart from the `worktree add --no-checkout` that reads every registration. Nor does
   one read a file a lane made endless to its end, a sparse HEAD of any size as much as a device: each, with
   what it runs, takes at most 2 GiB of heap (`GIT_MEMORY`, RLIMIT_DATA, which no pack git maps from its file
-  counts), or the owner's lower limit, and fails at once past it, in one line (#216). A host may refuse that
-  bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's shared region
-  alone passes. There git runs without it, unbounded (known limits, #229); `doctor` says which holds
-  (`git.heap`, §2). A git that cannot be set up, for
+  counts), or the owner's lower limit, and fails at once past it, in one line (#216). Orca's own reads of
+  those files, by its process and by the git it runs, have no such bound (known limits, #233). A host may
+  refuse steward's bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's
+  shared region alone passes. There git runs without it, unbounded (known limits, #229); `doctor` says
+  which holds (`git.heap`, §2). A git that cannot be set up, for
   whatever reason, refuses in one line. The two
   gits that resolve a project from a checkout outside every project refuse once 60 s pass too, each in a
   session of its own (#141, #135). A bound that fires leaves nothing half-done on
@@ -865,6 +866,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,
     such as a commit a ref of its names, can each take all of the host's memory in the git that reads it;
     `doctor` warns (`git.heap`).
+  - Under Orca, nothing steward controls bounds Orca's reads of the files lanes write in the repo's git
+    directory and trees (#233). Orca's own process and the git it runs read them (the registrations, the
+    trees' `.git` files, the refs a HEAD names, and more) without steward's bounds, and a lane can plant them:
+    every lane its own tree's `.git` file, its own registration's files and any loose ref, and a Claude lane,
+    which has no sandbox, those of any registration. Made a sparse file of any size, such a file can take the
+    host's memory in Orca's process or its git. Made a FIFO, it can block Orca's read forever, and while Orca
+    is blocked it may not see new trees, so lane starts in that repo, which wait for Orca to find their tree,
+    can refuse. Steward refuses a link in a registration before it asks Orca's `worktree rm` (above), but Orca
+    reads these files at other times too, and steward cannot bound a process it does not run. #233 records
+    what one Orca version was read to do.
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes

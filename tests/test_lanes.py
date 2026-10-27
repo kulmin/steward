@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, skill, steward, write_script
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, chained, fed_after, skill, steward, write_script
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
@@ -2662,15 +2662,6 @@ def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
     assert cause == (f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)",)
 
 
-def chained(directory: Path, end: Path) -> Path:
-    """The first of a chain of links in `directory`, each to the next, past the recursion limit, the last to
-    `end`, which Python 3.11's `realpath` recurses through, one level per link."""
-    links = [directory / f"link{each}" for each in range(sys.getrecursionlimit() + 100)]
-    for link, to in zip(links, [*links[1:], end], strict=True):
-        link.symlink_to(to)
-    return links[0]
-
-
 UNREAD = "{dot} cannot be read as git reads it "
 UNCHECKED = "steward cannot tell whether steward" + chr(39) + "s git would follow a link in {source}: "
 
@@ -2754,12 +2745,18 @@ def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    "record", ["a NUL byte in its repo", "a short worktree path", "a short worktree path alone", "a chain"]
+    "record",
+    [
+        *("a NUL byte in its repo", "a short worktree path", "a short worktree path alone", "a chain"),
+        "an older record's chain to local",
+    ],
 )
 def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record):
     # A hand or a lane may write a launch record under `local/`, which steward reads once it fits `RECORD`
     # (`events.stored`): on each such record that made Python raise inside `followed`, a retire, a resume
-    # and a watcher's check got a traceback; now each gets one line, or nothing to refuse (#187).
+    # and a watcher's check got a traceback; now each gets one line, or nothing to refuse (#187). An older
+    # record's tree, with no `resolved`, resolves past a chain of links Python 3.11 raises on (#222), as
+    # `_by_hand` names it too, so the link on its way is named.
     root = Path(os.path.realpath(tmp_path))
     tree = root / "local" / "worktrees" / "lane"
     tree.mkdir(parents=True)
@@ -2770,11 +2767,18 @@ def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record
         launch = {"worktree": "/lane", "resolved": "/lane", "repo": "app"}
     elif record == "a short worktree path alone":
         launch = {"worktree": "/lane"}
-    else:
+    elif record == "a chain":
         launch["worktree"] = str(chained(root, tree))
+    else:
+        launch = {"worktree": str(chained(root, root / "local") / "worktrees" / "lane")}
     assert fits(launch, lanes.RECORD)
     cause = dispatch.followed(launch)
-    assert cause is None or ("\n" not in "".join(cause) and cause[0].startswith("steward cannot tell")), cause
+    if record == "an older record's chain to local":  # Python 3.14 resolves it to the tree, which holds none
+        assert cause in (None, (f"{root / 'link0'} is a link, which its removal would follow",)), cause
+    else:
+        assert cause is None or ("\n" not in "".join(cause) and cause[0].startswith("steward cannot tell")), (
+            cause
+        )
 
 
 @pytest.mark.parametrize(

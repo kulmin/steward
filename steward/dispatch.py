@@ -1133,7 +1133,7 @@ def resolved(launch: dict) -> list[Path]:
     steward's record has only the tree's `worktree`: its `local/` is taken as it resolves now, an owner's link
     there or above it trusted, and `local/worktrees` and the tree itself are still checked."""
     worktree = Path(launch["worktree"])
-    tree = Path(launch.get("resolved") or Path(os.path.realpath(worktree.parents[1]), *worktree.parts[-2:]))
+    tree = Path(launch.get("resolved") or Path(events.real(worktree.parents[1]), *worktree.parts[-2:]))
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 

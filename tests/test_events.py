@@ -205,7 +205,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     # second name, as removing steward's own would lose it), or replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
-    lanes.write_record(root, "lane_a", {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
+    for lane in ("lane_a", "lane_b"):
+        lanes.write_record(root, lane, {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
     (root / "project.toml").write_text("")
 
     def popen(*args, **kwargs):  # main's spawn reached it: start nothing
@@ -221,7 +222,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             lambda: plain.spawn(root, "lane_a", environ, relaunch=True),
         ),
         "lane log, supervise": (
-            worktree.with_name("lane_b.log"),  # a lane with no record, so main's supervisor runs nothing
+            worktree.with_name("lane_b.log"),  # a record with no agent: no supervisor runs one
             lambda: plain.supervise(root, "lane_b", environ, relaunch=False),
         ),
         "mcp config": (worktree.with_name("lane_a.mcp.json"), lambda: dispatch.write_mcp_config(worktree)),

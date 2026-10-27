@@ -723,7 +723,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
   again, at most three times. A launch whose agent cannot start, on either backend, counts as one that
   died: `spawn` refuses its supervisor, or the supervisor cannot start the agent (a worktree that is gone,
-  which tmux replaces with HOME, or an executable no longer there). Either writes `lane.exited` with no code
+  which tmux replaces with HOME, an executable no longer there, or a log, brief or message a lane replaced
+  since steward wrote it). Either writes `lane.exited` with no code
   and the error. `watch lanes` says a failed launch once, unless a later launch (`lane send`'s or `lane
   reply`'s, or a relaunch) replaced it before the watcher's next tick, so the latest launch's failure is
   always said; it judges the lane DEAD past the limit. A

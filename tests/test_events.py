@@ -58,19 +58,17 @@ def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(projec
     assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["after"]
 
 
-@pytest.mark.parametrize("unusable", ["link", "hard link", "fifo", "fifo a lane holds open"])
+@pytest.mark.parametrize("unusable", ["link", "fifo", "fifo a lane holds open"])
 def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(project, tmp_path, unusable):
     # The readers skip such a day file, so a line written there is never read back: 1f4f751's append exited 0
     # and wrote through a link to its target, or into a FIFO a lane holds open. One no reader holds must
-    # refuse at once, not wait for a reader (#206). Through a hard link, b0f5b3a wrote the other file (#238).
+    # refuse at once, not wait for a reader (#206).
     day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     target, reader, clock = tmp_path / "outside", None, {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
     target.touch()
     if unusable == "link":
         day.symlink_to(target)
-    elif unusable == "hard link":
-        os.link(target, day)
     else:
         os.mkfifo(day)
         if unusable == "fifo a lane holds open":
@@ -84,6 +82,31 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
     assert stray == b""
     assert [event for event in log_lines(project) if event["kind"] == "note"] == []
+
+
+def test_a_day_file_with_another_name_refuses_in_one_line_with_a_remedy_that_keeps_its_events(
+    project, tmp_path
+):
+    # b0f5b3a appended through a second name, to whatever file it named (#238), and 429d6a6 refused one as a
+    # file steward did not make, to be removed: when the second name was made to steward's own day file (a
+    # lane's `ln`, the owner's `cp -al`), that removed the day's events on every host it syncs to.
+    clock = {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    assert steward("note", "kept", "--project", str(project), env=clock).returncode == 0
+    day, other = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl", tmp_path / "other"
+    os.link(day, other)
+    held = day.read_bytes()
+    refused = steward("note", "refused", "--project", str(project), env=clock, timeout=30)
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert str(events.linked(day)) in refused.stderr
+    copy = day.with_name("copy")  # the remedy
+    copy.write_bytes(day.read_bytes())
+    os.replace(copy, day)
+    assert steward("note", "after", "--project", str(project), env=clock).returncode == 0
+    assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == [
+        "kept",
+        "after",
+    ]
+    assert other.read_bytes() == held
 
 
 @pytest.mark.parametrize("planted", ["fifo", "link"])
@@ -160,8 +183,9 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     tmp_path, writer, planted
 ):
     # Main opened each at its own name, following a link and blocking on a FIFO: a FIFO hung the open, and
-    # through a link it created or wrote the link's target (#208), and through a hard link it wrote or locked
-    # the other file (#238). Each is refused with its remedy, or replaced, or kept.
+    # through a link it created or wrote the link's target (#208), and through a second name it wrote or
+    # locked the other file (#238). Each is refused with its remedy (one that keeps the file when it has a
+    # second name, as removing steward's own would lose it), or replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
     lanes.write_record(root, "lane_a", {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
@@ -225,7 +249,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             os.close(reader)
     assert not hung
     assert all(isinstance(error, (OSError, dispatch.Refused, ProjectError)) for error in raised), raised
-    assert all("remove it" in str(error) for error in raised), raised
+    remedy = str(events.linked(target)) if planted == "hard link" else "remove it"
+    assert all(remedy in str(error) for error in raised), raised
     assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
     assert raised or planted != "hard link"
 

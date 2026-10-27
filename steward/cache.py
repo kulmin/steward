@@ -84,13 +84,15 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     """The one way into the cache, rows by name: it waits up to WAIT seconds for a lock another holds. Refused
     (OSError) when anything but a regular file is at a name SQLite opens beside the database (its rollback
     journal, its WAL and the WAL's index), as a lane may plant there (#208): SQLite opens a journal it finds
-    without O_NONBLOCK, so a FIFO hangs it, and may follow a link. So is a hard link there, which SQLite
-    writes through (#238)."""
+    without O_NONBLOCK, so a FIFO hangs it, and may follow a link. So is a file with another name there,
+    which SQLite writes through (`events.linked`, #238)."""
     for companion in (f"{path(root)}-journal", f"{path(root)}-wal", f"{path(root)}-shm"):
         with contextlib.suppress(FileNotFoundError):
             found = os.lstat(companion)
-            if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+            if not stat.S_ISREG(found.st_mode):
                 raise events.planted(companion)
+            if found.st_nlink != 1:
+                raise events.linked(companion)
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)

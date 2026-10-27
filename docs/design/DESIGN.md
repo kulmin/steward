@@ -728,7 +728,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   gone. The supervisor cannot start the agent when its executable is no longer there, or when its worktree is
   gone: in tmux whenever it went, since tmux then starts the supervisor in HOME, and in the background when it
   went after the spawn, nor when it cannot read its log, its brief or a message a lane replaced since steward
-  wrote it. Either writes `lane.exited` with no code and the error. A spawn that `lane start`,
+  wrote it: a blob that is there but refused (a link, other content than its hash names, over 64 MiB, or
+  unreadable). A message whose blob is not here yet is no such failure, since a blob syncs apart from its
+  event: a relaunch's batch stops before it, and with nothing before it the supervisor writes `lane.exited`
+  (`its next message's blob has not synced here yet`) and counts no delivery. Either failure writes
+  `lane.exited` with no code and the error. So does the watcher, before its next
+  relaunch, for a relaunch whose supervisor ended before it recorded anything: a tmux pane that could not
+  exec it, as for a steward venv or checkout that moved (`tmux new-session` still exits 0), or a steward
+  that exited or raised first, on either backend. A spawn that `lane start`,
   `lane send` or `lane reply` asked for and that refuses is that command's refusal and writes no
   `lane.exited`: a send's or reply's message stays appended and the record `exited`, so the watcher retries
   its delivery with a relaunch of its own. `watch lanes` says a failed launch once, unless a later launch
@@ -1000,7 +1007,12 @@ and never repeats an unchanged state:
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
   orphaned never writes beside the relaunched one. A supervisor that recorded its exit runs the lane no
   more, though its process may not have ended yet: `DEAD` and the relaunch read it alike, so such a lane
-  is relaunched, never judged `DEAD` first.
+  is relaunched, never judged `DEAD` first. A lane whose next message names a blob not here yet it holds
+  back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
+  unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds
+  the wait, as nothing bounds the inbox's: a blob may reach a host that was offline days later, and a message
+  is never lost for arriving late. One that never arrives holds the lane until it is retired, which the line
+  says.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 

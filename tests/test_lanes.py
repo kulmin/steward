@@ -3741,6 +3741,58 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
 
 
+@pytest.mark.parametrize(
+    ("launch", "moved"), [("tmux", "executable"), ("background", "checkout"), ("tmux", "checkout")]
+)
+def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_said_once_on_either_backend(
+    lab, monkeypatch, capsys, launch, moved
+):
+    # `tmux new-session` exits 0 though its pane cannot exec the supervisor, as for a steward venv that moved,
+    # and on either backend a steward whose checkout moved exits before its supervisor records anything: the
+    # watcher relaunched such a lane every tick, counting nothing and saying nothing (#251). Each relaunch is
+    # one exit, counted toward the limit and said once, and none follows the limit.
+    if launch == "tmux":
+        use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    if moved == "executable":
+        monkeypatch.setattr(plain.sys, "executable", str(lab.tmp / "moved" / "python"))
+    else:
+        monkeypatch.setattr(plain, "CHECKOUT", lab.tmp / "moved")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    for _attempt in range(lanes.MAX_DELIVERIES):
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
+    assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES
+    assert lab.kinds(lane).count("lane.supervisor") == 1 + lanes.MAX_DELIVERIES
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
+
+
+@pytest.mark.parametrize("marker", [{"relaunch": False}, {}], ids=["start", "older"])
+def test_a_start_whose_supervisor_records_nothing_is_never_charged_by_the_next_relaunch(lab, capsys, marker):
+    # The last launch is a start whose supervisor recorded nothing (`relaunch: false`), or one an older
+    # steward recorded without the key: no relaunch of the watcher's ended silently (#251), so the next
+    # relaunch charges the message no exit and says nothing.
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    launched = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
+    supervisor = {key: value for key, value in launched.items() if key != "relaunch"} | marker
+    lanes.append(lab.root, lane, "lane.supervisor", supervisor, os.environ, by="root")
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    capsys.readouterr()
+    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the relaunch's end")
+    assert [event["data"]["code"] for event in lab.events(lane) if event["kind"] == "lane.exited"] == [0, 0]
+    assert capsys.readouterr().err == ""
+
+
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_backend(
     lab, monkeypatch, capsys, launch
@@ -3769,25 +3821,65 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
 
 def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_once(lab, capsys):
     # A long message's text is a blob, which a lane may rewrite before a relaunch delivers it (#245): each
-    # relaunch is one exit, counted toward the limit and said once, and none delivers it.
+    # relaunch is one exit, counted toward the limit and said once, and none delivers it. A link left at its
+    # name is there, so refused, never waited for as a blob still syncing (#254).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
     sha = message["data"]["text"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
+    blobs.path(lab.root, sha).symlink_to(lab.tmp / "elsewhere")
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
         assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         lab.wait_kind(lane, "lane.exited", count=attempt + 2)
     assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-    refused = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
+    store = lab.root / "state" / "blobs"
+    refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
     error = f"the agent could not start: a message to it cannot be read: {refused}"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES
     assert "lane.resumed" not in lab.kinds(lane)
     lines = capsys.readouterr().err.splitlines()
     assert lines == [f"steward watch lanes: {lane}: {error}"] * lanes.MAX_DELIVERIES
+
+
+def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delivery(lab, capsys):
+    # A long message's text is a blob, which syncs apart from its event (#254): a relaunch's batch stops
+    # before it, the watcher holds the next relaunch back, saying so once and counting nothing, and delivers
+    # it on the tick after it arrived.
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.set_behaviour("steward lane heartbeat --phase reading")
+    first = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    text = "and then " * 1000
+    message = lanes.append(lab.root, lane, "lane.message", {"text": text}, os.environ, by="root")
+    sha = message["data"]["text"].removeprefix(blobs.PREFIX)
+    blobs.path(lab.root, sha).unlink()
+    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    lab.wait_kind(lane, "lane.exited", count=2)
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the relaunch's end")
+    held = {"code": 0, "reason": "its next message's blob has not synced here yet"}
+    assert [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:] == [held]
+    capsys.readouterr()
+    for _tick in range(2):
+        watch._tick_lanes(lab.root, dict(os.environ))
+    assert lab.kinds(lane).count("lane.supervisor") == 2
+    assert lanes.read(lab.root, lane).deliveries == {first["id"]: 1}
+    waits = f"its relaunch waits, however long, for message {message['id']}'s blob to sync here"
+    missing = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
+    said = f"{waits} (retire the lane should it never arrive): {missing}"
+    assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: {said}"]
+    blobs.put(lab.root, text.encode())
+    watch._tick_lanes(lab.root, dict(os.environ))
+    lab.wait_kind(lane, "lane.resumed", count=2)
+    resumed = [event["data"]["delivered"] for event in lab.events(lane) if event["kind"] == "lane.resumed"]
+    assert resumed == [[first["id"]], [message["id"]]]
+    lab.wait(lambda: lab.call(3), what="the relaunched agent")
+    assert text in lab.call(3)["stdin"]
 
 
 def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab):

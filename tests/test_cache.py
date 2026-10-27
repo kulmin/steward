@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, fed_after, steward
@@ -249,6 +250,40 @@ def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env)
     assert connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall() == search
     matches = connection.execute("SELECT ref FROM search WHERE search MATCH 'three'").fetchall()
     assert [tuple(row) for row in matches] == [(before[2]["id"],)]
+
+
+@pytest.mark.parametrize("state", ["not a database", "cut short", "a copied WAL of another database"])
+def test_a_cache_sqlite_reads_as_no_database_refuses_in_one_line_with_a_remedy_that_recovers_it(
+    project, tmp_path, state
+):
+    # On d4b996e every command that refreshes the cache, `cache rebuild` too, raised SQLite's DatabaseError
+    # with no path and no remedy, so none ran until the owner worked out that the cache is disposable (#253).
+    note(project, "one")
+    note(project, "two")
+    shown = steward("log", cwd=project).stdout  # which leaves the cache whole, its WAL checkpointed
+    database = cache.path(project)
+    if state == "not a database":  # a lane's copy of any other file
+        database.write_text("the owner's notes\n")
+    elif state == "cut short":
+        os.truncate(database, database.stat().st_size // 2)
+    else:  # one a crash left: frames of the pages an update changed, none of page 1, so SQLite replays them
+        with contextlib.closing(sqlite3.connect(tmp_path / "other.db", isolation_level=None)) as other:
+            other.execute("PRAGMA journal_mode=WAL")
+            other.execute("CREATE TABLE t (x)")
+            other.executemany("INSERT INTO t VALUES (?)", [("a" * 1000,)] * 100)
+            other.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            other.execute("PRAGMA wal_autocheckpoint=0")
+            other.execute("UPDATE t SET x = ?", ("b" * 1000,))
+            Path(f"{database}-wal").write_bytes((tmp_path / "other.db-wal").read_bytes())
+    for command in (["log"], ["cache", "rebuild"]):
+        refused = steward(*command, cwd=project, timeout=30)
+        assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+        assert f"{database} is no database SQLite can read (" in refused.stderr
+        assert events.CACHE_REMEDY in refused.stderr
+    for suffix in ("", "-journal", "-wal", "-shm"):  # the remedy
+        Path(f"{database}{suffix}").unlink(missing_ok=True)
+    after = steward("log", cwd=project)
+    assert (after.returncode, after.stdout) == (0, shown), after.stderr
 
 
 @pytest.mark.parametrize("change", ["shrank", "vanished"])

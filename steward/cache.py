@@ -70,6 +70,55 @@ class Busy(sqlite3.OperationalError):
     """Another process held a lock on the cache past WAIT, the bound this one waits for it."""
 
 
+class _Connection(sqlite3.Connection):
+    """The cache open, whose statements run on `_Cursor`s."""
+
+    root: Path
+
+    def execute(self, *args) -> _Cursor:
+        return self.cursor(_Cursor).execute(*args)
+
+    def executemany(self, *args) -> _Cursor:
+        return self.cursor(_Cursor).executemany(*args)
+
+
+class _Cursor(sqlite3.Cursor):
+    """A statement on the cache, each step of which refuses a cache SQLite reads as no database (#253): a file
+    that is none, a cut one, or one SQLite replayed a WAL of another database into, as a lane's copy makes.
+    SQLite reads a page only when a step needs it, so a refresh may pass and a later read meet it. The refusal
+    names the remedy, which only the owner can take: SQLite removes a WAL and its index by name as it closes
+    the last connection, so a process that still had the old cache open would remove a rebuilt one's."""
+
+    connection: _Connection
+
+    def execute(self, *args) -> _Cursor:
+        return self._step(super().execute, *args)
+
+    def executemany(self, *args) -> _Cursor:
+        return self._step(super().executemany, *args)
+
+    def fetchone(self):
+        return self._step(super().fetchone)
+
+    def fetchall(self) -> list:
+        return self._step(super().fetchall)
+
+    def __next__(self):
+        return self._step(super().__next__)
+
+    def _step(self, step, *args):
+        try:
+            return step(*args)
+        except sqlite3.DatabaseError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF  # none on an error CPython raises itself
+            if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+            raise OSError(
+                f"{path(self.connection.root)} is no database SQLite can read ({error}), so steward does not"
+                f" use it: while no steward process or lane runs, {events.CACHE_REMEDY}"
+            ) from None
+
+
 def path(root: Path) -> Path:
     """In a directory of its own, the one under `local/` a Codex lane may write (`plain.launch_args`)."""
     return root / "local" / "cache" / "steward.db"
@@ -85,7 +134,8 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     (OSError) when anything but a regular file is at the database's name or one SQLite opens beside it (its
     rollback journal, its WAL and the WAL's index), as a lane may plant there (#208): SQLite follows a link,
     and opens a journal it finds without O_NONBLOCK, so a FIFO hangs it. So is a file with another name at any
-    of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238)."""
+    of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238), and so is a
+    cache SQLite reads as no database, wherever a statement meets it (`_Cursor`)."""
     for name in (f"{path(root)}", f"{path(root)}-journal", f"{path(root)}-wal", f"{path(root)}-shm"):
         with contextlib.suppress(FileNotFoundError):
             found = os.lstat(name)
@@ -95,8 +145,8 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
                 raise events.linked(name, "cache")
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
-    connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT)
-    connection.row_factory = sqlite3.Row
+    connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)
+    connection.root, connection.row_factory = root, sqlite3.Row
     return connection
 
 
@@ -135,8 +185,9 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
             _read_monitors(connection, monitors_dir(root))
             connection.execute("COMMIT")
         except BaseException:
-            # SQLite may have rolled back already (a full disk): the error to report is the first.
-            with contextlib.suppress(sqlite3.Error):
+            # SQLite may have rolled back already (a full disk): the error to report is the first, also when
+            # the rollback meets a cache SQLite reads as no database (`_Cursor`).
+            with contextlib.suppress(sqlite3.Error, OSError):
                 connection.execute("ROLLBACK")
             raise
         for warning in warnings:  # after the commit: a reader slow to take stderr never holds the write lock
@@ -336,11 +387,11 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         connection = refresh(root, rebuild=True)
+        count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
+        files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
     except (ProjectError, OSError, sqlite3.Error) as error:
         print(inert(f"steward cache {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
         return 1
-    count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
-    files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
     elapsed = time.perf_counter() - started
     print(inert(f"rebuilt {path(root)}: {count} events from {files} files in {elapsed:.2f}s"))
     return 0

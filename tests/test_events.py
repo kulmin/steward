@@ -397,6 +397,22 @@ def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project,
         assert Resolution(chain, "git remote").root == chain
 
 
+@pytest.mark.parametrize("path", ["/abs/path", "rel/path"])
+def test_a_path_past_a_chain_from_a_removed_cwd_names_nothing_and_never_raises(tmp_path, monkeypatch, path):
+    # Python 3.11's `realpath` past a chain of links (#222), from a cwd that was removed (#247): an absolute
+    # path comes back as it is, as `realpath`, which reads no cwd for it, gives it; a relative one names
+    # nothing. On `orca.coordinator`'s and `in_terminal`'s every call, so none dies in a traceback.
+    def recursing(_):
+        raise RecursionError
+
+    monkeypatch.setattr(os.path, "realpath", recursing)
+    (tmp_path / "gone").mkdir()
+    monkeypatch.chdir(tmp_path / "gone")
+    (tmp_path / "gone").rmdir()
+    real = events.real(path)
+    assert real == path and not os.path.lexists(real)
+
+
 @pytest.mark.parametrize("obstacle", ["symlink", "directory"])
 def test_a_write_refused_after_a_dead_writers_fragment_leaves_the_fragment_in_place(project, obstacle):
     # Every file is opened before any write (#213): today's file refuses, so yesterday's fragment stays.

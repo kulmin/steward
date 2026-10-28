@@ -800,8 +800,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   answer replaces it with the pid, and its refusal undoes it. Until then the start stays `launched` and keeps
   the worktree, a relaunch counts nothing, and the lane is taken to run, neither relaunched nor judged DEAD,
   until the watcher's next tick, or a stop, asks tmux for the session's pane: its pid is then recorded, or,
-  with a server that answers, started before the call was sent, and has no such session, none runs and the
-  lane may be launched again. While no server answers at the socket, or
+  with a server that answers, started before the call was sent, and has no such session, none runs, and a
+  relaunch's counts as one whose supervisor ended before it recorded anything. While no server answers at the socket, or
   the one that answers started since (another start made it at a deleted socket), the session may still run on
   one whose socket was deleted, so it stays unknown; the refusal names tmux's remedy (SIGUSR1 makes the socket
   anew) and `--agent-stopped` once the owner stopped the agent, and the watcher says it once while it lasts

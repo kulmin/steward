@@ -1295,6 +1295,29 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
     assert plain.unresolved(lanes.owned(lab.root, lane))
 
 
+def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch(lab, monkeypatch):
+    # A relaunch whose new-session timed out, and whose supervisor ended before it recorded anything or never
+    # ran, counts toward the limit as any relaunch's does once a server older than the send answers without
+    # its session, so the watcher never relaunches it uncounted (#251; Codex on PR #260).
+    use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    shown = subprocess.run(
+        ["tmux", "-S", lab.tmux_socket, "display", "-p", "#{start_time}"], capture_output=True
+    )
+    lab.wait(lambda: time.time() >= int(shown.stdout) + 1, what="a second past the server's start")
+    script = '[ "$3" = new-session ] && exec sleep 30\nexec tmux "$@"'
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-never-runs", script).name)
+    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    for _tick in range(3):  # the relaunch, cut off; the tick that finds no session; the tick that counts it
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
+    exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
+    assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}]
+
+
 def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(lab, monkeypatch):
     # A SIGTERM, as a coordinator's tool time limit sends, ends `lane start` with nothing recorded after it:
     # the record written before the new-session was sent says the launch is unknown, so the same start again

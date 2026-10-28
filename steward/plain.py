@@ -215,9 +215,10 @@ def unresolved(record: dict) -> bool:
 def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Under the lane lock: settle an `unresolved` supervisor once steward's tmux server answers. Its
     session's pane is the supervisor, recorded as `spawn` records one; a server that started before the call
-    was sent and has no such session runs none, so the lane may be launched again. Refused, leaving it
-    unresolved, while the server gives no answer, none answers at its socket, or the one that answers started
-    since: an earlier one whose socket was deleted may still run the session."""
+    was sent and has no such session runs none, and a relaunch's then counts as one that ended before it
+    recorded anything (`watch._relaunch`). Refused, leaving it unresolved, while the server gives no answer,
+    none answers at its socket, or the one that answers started since: an earlier one whose socket was
+    deleted may still run the session."""
     record = lanes.owned(root, lane)
     if not unresolved(record):
         return
@@ -244,6 +245,9 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
         )
     found = {"pid": pid, "pid_start": process.start_time(pid), "tmux": session} if pid else {}
     lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
+    # As spawn's: a relaunch's counts should its supervisor have ended before it recorded anything (#251).
+    relaunch = {"relaunch": record["supervisor"].get("relaunch") is True}
+    lanes.append(root, lane, "lane.supervisor", {"via": "tmux", **found, **relaunch}, environ, by="root")
 
 
 def text_of(root: Path, value: object) -> str:
@@ -410,7 +414,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         # Written ahead (#231): cut off by its bound or however steward ends, the new-session may still start
         # the supervisor (`unresolved`) until tmux answers, but on no server started since `sent` (`resolve`).
         before = {"supervisor": record.get("supervisor"), "exited": record.get("exited")}
-        sent = {"via": "tmux", "tmux": session, "sent": int(time.time())}
+        sent = {"via": "tmux", "tmux": session, "sent": int(time.time()), "relaunch": relaunch}
         lanes.update_record(root, lane, supervisor=sent, exited=False)
         deadline = time.monotonic() + SESSION_RETRY
         try:

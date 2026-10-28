@@ -1112,19 +1112,17 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     deadline = time.monotonic() + wait
     while True:
         reply = backend.answer(lane, ask_id, max(0.0, deadline - time.monotonic()))
-        if reply is not None:
+        if reply is not None and "held" not in reply:
             print(_said(reply["text"]), flush=True)
             backend.mark_read(lane, [reply["id"]], "ask")  # only once printed: a kill before keeps it unread
             return 0
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            print(
-                log.inert(
-                    f"steward lane ask: no reply yet; get it with `steward lane ask --resume {ask_id}` "
-                    "or `steward lane check`"
-                ),
-                file=sys.stderr,
-            )
+            get = f"get it with `steward lane ask --resume {ask_id}` or `steward lane check`"
+            said = f"no reply yet; {get}"
+            if reply is not None:  # here, but its text is in a blob that syncs apart from it (DESIGN §2)
+                said = f"reply {reply['id']} waits for its blob to sync here; {get}: {reply['held']}"
+            print(log.inert(f"steward lane ask: {recordable(said)}"), file=sys.stderr)
             return NO_REPLY
         time.sleep(min(0.2, remaining))
 
@@ -1133,14 +1131,19 @@ def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
     backend = _backend(root, lane, environ)
     unread = backend.check(lane)
-    for message in unread:  # what Orca or another lane wrote
+    shown = [message for message in unread if "held" not in message]
+    for message in shown:  # what Orca or another lane wrote
         if message["kind"] == "lane.reply":
             said = f"reply to {message['data'].get('ask')}: {message['text']}"
         else:
             said = f"message {message['id']}: {message['text']}"
         print(_said(said))
     sys.stdout.flush()
-    backend.mark_read(lane, [message["id"] for message in unread], "check")  # only once printed
+    backend.mark_read(lane, [message["id"] for message in shown], "check")  # only once printed
+    if held := unread[len(shown) :]:
+        waits = f"{held[0]['kind'].removeprefix('lane.')} {held[0]['id']} waits for its blob to sync here"
+        said = f"{waits}, and every later one with it (check again): {held[0]['held']}"
+        print(log.inert(f"steward lane check: {recordable(said)}"), file=sys.stderr)
     return 0
 
 

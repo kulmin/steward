@@ -603,6 +603,16 @@ def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pat
     assert lab.status(lane) == "exited"
 
 
+@pytest.mark.parametrize(
+    "error",
+    # The cut makes the match right after a byte that is not UTF-8, whose escape's last digit would hide it.
+    [os.fsdecode(b"a" * (plain.ERROR_CHARS - 24) + b"\xffAKIA" + b"ABCDEFGHIJKLMNOPQ")],
+    ids=["cut-makes-after-an-escape"],
+)
+def test_an_error_cut_to_its_escape_is_recorded_without_a_secret_the_cut_makes(error):
+    assert plain._recordable(error) == "refused: the content holds a secret-shaped string (AWS access key id)"
+
+
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
     # `lane list` shows a heartbeating lane as running; `now` and DEAD show an exited lane's exit until its
     # agent runs again, through a relaunch that starts and one that finds nothing to resume.

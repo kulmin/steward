@@ -471,11 +471,13 @@ def _run(
 def _recordable(error: str) -> str:
     """The error as `lane.exited` records it: each byte of a name that is not UTF-8 escaped, cut to
     ERROR_CHARS, and without a secret, which its bytes are read for before the escape (`log.unrecordable`)."""
-    shown = escaped(error)[:ERROR_CHARS]
+    kept = error[:ERROR_CHARS]  # the raw text is cut, so what is shown is the escape of what the scrub read
+    while len(escaped(kept)) > ERROR_CHARS:
+        kept = kept[:-1]
     # Before the cut, which could leave a secret too short for its pattern, and after it, which could end a
     # run where a pattern's right guard then holds. The exit is still recorded, without the secret.
-    what = unrecordable(error) or unrecordable(shown)
-    return f"refused: the content holds {what}" if what else shown
+    what = unrecordable(error) or unrecordable(kept)
+    return f"refused: the content holds {what}" if what else escaped(kept)
 
 
 def _thread_started(line: bytes) -> str | None:

@@ -21,7 +21,7 @@ from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, chained, fed_after, skill,
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
-from steward.events import CACHE_REMEDY, fits
+from steward.events import CACHE_REMEDY, REMEDY, fits
 from steward.project import ProjectError, remote_slug
 
 
@@ -607,6 +607,16 @@ def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pat
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
     assert pattern in exited["error"] and secret[:4] not in exited["error"]
     assert lab.status(lane) == "exited"
+
+
+@pytest.mark.parametrize(
+    "error",
+    # The cut makes the match right after a byte that is not UTF-8, whose escape's last digit would hide it.
+    [os.fsdecode(b"a" * (plain.ERROR_CHARS - 24) + b"\xffAKIA" + b"ABCDEFGHIJKLMNOPQ")],
+    ids=["cut-makes-after-an-escape"],
+)
+def test_an_error_cut_to_its_escape_is_recorded_without_a_secret_the_cut_makes(error):
+    assert plain._recordable(error) == "refused: the content holds a secret-shaped string (AWS access key id)"
 
 
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
@@ -4271,23 +4281,41 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     assert text in lab.call(3)["stdin"]
 
 
-def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab):
-    # spawn opens the log first (#234), but a lane may replace it before the supervisor opens it again.
+@pytest.mark.parametrize(
+    "target",
+    [b"outside", b"outside-\xff", b"\xffghp_" + b"A1b2" * 9],
+    ids=["dangling", "not-utf-8", "secret"],
+)
+def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, target):
+    # spawn opens the log first (#234), but a lane may replace it before the supervisor opens it again: with a
+    # link to nothing, or to a file whose name is not UTF-8, which the record shows escaped, or withholds when
+    # a secret follows a byte that is not UTF-8, which the escape's last digit would hide from the scrub.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     log = dispatch.worktrees_dir(lab.root) / f"{lane}.log"
     log.unlink()
-    log.symlink_to(lab.tmp / "outside")
+    outside = lab.tmp / os.fsdecode(target)
+    log.symlink_to(outside)
+    kept = None if target == b"outside" else b""
+    if kept is None:
+        said = (
+            f"the lane's supervisor could not start: {log} is a link, a FIFO or another file steward did not"
+            " make: remove it, and steward makes it anew"
+        )
+    else:
+        outside.write_bytes(kept)
+        said = (
+            f"the lane's supervisor could not start: {log} is a link to '{lab.tmp}/outside-\\xff', so steward"
+            f" does not use it: {REMEDY}"
+            if target == b"outside-\xff"
+            else "refused: the content holds a secret-shaped string (GitHub token)"
+        )
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
-    error = (
-        f"the lane's supervisor could not start: {log} is a link, a FIFO or another file steward did not "
-        "make: remove it, and steward makes it anew"
-    )
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
-    assert exited == {"code": None, "error": error, "delivered": [message["id"]]}
-    assert not (lab.tmp / "outside").exists()
+    assert exited == {"code": None, "error": said, "delivered": [message["id"]]}
+    assert (outside.read_bytes() if outside.exists() else None) == kept
 
 
 def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_next(monkeypatch, capsys):

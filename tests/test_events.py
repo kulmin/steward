@@ -63,13 +63,18 @@ def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(projec
 def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(project, tmp_path, unusable):
     # The readers skip such a day file, so a line written there is never read back: 1f4f751's append exited 0
     # and wrote through a link to its target, or into a FIFO a lane holds open. One no reader holds must
-    # refuse at once, not wait for a reader (#206).
+    # refuse at once, not wait for a reader (#206). A link's first hop may read as steward's own day file
+    # moved elsewhere while its chain ends at a file of the owner's, which 4f1035d's remedy then had the owner
+    # copy into the synced log: steward follows no link, so its remedy is to remove it.
     day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     target, reader, clock = tmp_path / "outside", None, {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
     target.touch()
     if unusable == "link":
-        day.symlink_to(target)
+        hop = tmp_path / "x" / day.relative_to(project)
+        hop.parent.mkdir(parents=True)
+        hop.symlink_to(target)
+        day.symlink_to(hop)
     else:
         os.mkfifo(day)
         if unusable == "fifo a lane holds open":
@@ -83,6 +88,13 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
     assert stray == b""
     assert [event for event in log_lines(project) if event["kind"] == "note"] == []
+    if unusable == "link":
+        line = f"{day} is a link to '{hop}', so steward does not use it: {events.REMEDY}"
+        assert noted.stderr == f"steward note: {line}\n"
+        day.unlink()  # the remedy
+        assert steward("note", "kept", "--project", str(project), env=clock, timeout=30).returncode == 0
+        assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["kept"]
+        assert target.read_bytes() == b""
 
 
 @pytest.mark.parametrize(
@@ -385,7 +397,7 @@ def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_
     (project / "state" / "blobs").symlink_to(tmp_path / "elsewhere")
     noted = steward("note", "the brief " * 1000, "--project", str(project))
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
-    assert "is a symlink or not a regular file" in noted.stderr
+    assert str(events.planted(project / "state" / "blobs")) in noted.stderr
     assert events.log_files(project) == []
 
 

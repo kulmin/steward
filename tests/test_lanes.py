@@ -1318,6 +1318,48 @@ def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}]
 
 
+@pytest.mark.parametrize("found", ["pid found", "no pid"])
+def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_launch(
+    lab, monkeypatch, found
+):
+    # A relaunch whose new-session timed out, and whose supervisor recorded its resume before the tick that
+    # finds it out, then died, counts as spawn's does: its message is delivered again as after any relaunch,
+    # and no failed launch is counted, whether tmux still named the session or it had ended (gate r4 on PR
+    # #260).
+    use_tmux(monkeypatch, lab)
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    server = ["tmux", "-S", lab.tmux_socket]
+    shown = subprocess.run([*server, "display", "-p", "#{start_time} #{pid}"], capture_output=True)
+    start, pid = map(int, shown.stdout.split())
+    lab.wait(lambda: time.time() >= start + 1, what="a second past the server's start")
+    lab.set_behaviour("sleep 600")
+    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        watch._tick_lanes(lab.root, dict(os.environ))  # the relaunch, cut off
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    lab.wait_kind(lane, "lane.resumed")  # the late supervisor delivered the message
+    if found == "pid found":
+        watch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
+        started = lanes.owned(lab.root, lane)["supervisor"]
+        process.stop_group(started["pid"], started["pid_start"], grace=1)
+    else:
+        named = [*server, "list-panes", "-t", f"=steward-{lane}", "-F", "#{pane_pid}"]
+        late = int(subprocess.run(named, capture_output=True).stdout)
+        process.stop_group(late, process.start_time(late), grace=1)
+        gone = [*server, "has-session", "-t", f"=steward-{lane}"]
+        lab.wait(lambda: subprocess.run(gone, capture_output=True).returncode, what="the session's end")
+        watch._tick_lanes(lab.root, dict(os.environ))  # the tick that finds no session
+    watch._tick_lanes(lab.root, dict(os.environ))  # the relaunch
+    lab.wait_kind(lane, "lane.resumed", count=2)
+    assert not [row for row in lanes.history(lab.root, lane) if row["actor"] == "monitor:lanes"]
+    assert lanes.read(lab.root, lane).deliveries == {message["id"]: 2}
+
+
 def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(lab, monkeypatch):
     # A SIGTERM, as a coordinator's tool time limit sends, ends `lane start` with nothing recorded after it:
     # the record written before the new-session was sent says the launch is unknown, so the same start again
@@ -1378,6 +1420,20 @@ def test_projects_of_one_name_each_get_a_tmux_server_of_their_own():
     finally:
         for name in names:
             subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+
+
+def test_a_send_whose_new_session_tmux_refused_leaves_the_next_send_to_try_again(lab, monkeypatch, capsys):
+    # A new-session tmux refused started nothing, so the lane is left as it was: a second send tries again,
+    # never refused as one whose supervisor may still start (gate r4 on PR #260).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
+    monkeypatch.setattr(plain, "SESSION_RETRY", 0)
+    monkeypatch.chdir(lab.root)
+    for _send in range(2):
+        assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
+        assert "tmux new-session failed" in capsys.readouterr().err
 
 
 def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its_agent(

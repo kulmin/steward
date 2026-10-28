@@ -16,6 +16,7 @@ resume acts on what steward itself recorded here. The log says the same, but a C
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 import re
 import shutil
@@ -215,10 +216,10 @@ def unresolved(record: dict) -> bool:
 def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Under the lane lock: settle an `unresolved` supervisor once steward's tmux server answers. Its
     session's pane is the supervisor, recorded as `spawn` records one; a server that started before the call
-    was sent and has no such session runs none, and a relaunch's then counts as one that ended before it
-    recorded anything (`watch._relaunch`). Refused, leaving it unresolved, while the server gives no answer,
-    none answers at its socket, or the one that answers started since: an earlier one whose socket was
-    deleted may still run the session."""
+    was sent and has no such session runs none, and a relaunch's that recorded no resume then counts as one
+    that ended before it recorded anything (`watch._relaunch`). Refused, leaving it unresolved, while the
+    server gives no answer, none answers at its socket, or the one that answers started since: an earlier one
+    whose socket was deleted may still run the session."""
     record = lanes.owned(root, lane)
     if not unresolved(record):
         return
@@ -245,8 +246,13 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
         )
     found = {"pid": pid, "pid_start": process.start_time(pid), "tmux": session} if pid else {}
     lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
-    # As spawn's: a relaunch's counts should its supervisor have ended before it recorded anything (#251).
-    relaunch = {"relaunch": record["supervisor"].get("relaunch") is True}
+    # As spawn's: a relaunch's counts should its supervisor have ended before it recorded anything (#251), so
+    # not once it recorded its resume after the lane's last event at the send (one that recorded its exit is
+    # not unresolved).
+    after = record["supervisor"].get("after")
+    rows = itertools.dropwhile(lambda row: row["id"] != after, lanes.history(root, lane))
+    resumed = any(row["kind"] == "lane.resumed" for row in itertools.islice(rows, 1, None))
+    relaunch = {"relaunch": record["supervisor"].get("relaunch") is True and not resumed}
     lanes.append(root, lane, "lane.supervisor", {"via": "tmux", **found, **relaunch}, environ, by="root")
 
 
@@ -415,6 +421,8 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         # the supervisor (`unresolved`) until tmux answers, but on no server started since `sent` (`resolve`).
         before = {"supervisor": record.get("supervisor"), "exited": record.get("exited")}
         sent = {"via": "tmux", "tmux": session, "sent": int(time.time()), "relaunch": relaunch}
+        if relaunch:  # the lane's last event: what its supervisor records follows it (`resolve`)
+            sent["after"] = lanes.history(root, lane)[-1]["id"]
         lanes.update_record(root, lane, supervisor=sent, exited=False)
         deadline = time.monotonic() + SESSION_RETRY
         try:

@@ -3882,10 +3882,15 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     assert text in lab.call(3)["stdin"]
 
 
-@pytest.mark.parametrize("target", [b"outside", b"outside-\xff"])
+@pytest.mark.parametrize(
+    "target",
+    [b"outside", b"outside-\xff", b"\xffghp_" + b"A1b2" * 9],
+    ids=["dangling", "not-utf-8", "secret"],
+)
 def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, target):
     # spawn opens the log first (#234), but a lane may replace it before the supervisor opens it again: with a
-    # link to nothing, or to a file whose name is not UTF-8, which the record shows escaped.
+    # link to nothing, or to a file whose name is not UTF-8, which the record shows escaped, or withholds when
+    # a secret follows a byte that is not UTF-8, which the escape's last digit would hide from the scrub.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -3897,16 +3902,20 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
     kept = None if target == b"outside" else b""
     if kept is None:
         said = (
-            f"{log} is a link, a FIFO or another file steward did not make: remove it, and steward makes"
-            " it anew"
+            f"the lane's supervisor could not start: {log} is a link, a FIFO or another file steward did not"
+            " make: remove it, and steward makes it anew"
         )
     else:
         outside.write_bytes(kept)
-        said = f"{log} is a link to '{lab.tmp}/outside-\\xff', so steward does not use it: {REMEDY}"
+        said = (
+            f"the lane's supervisor could not start: {log} is a link to '{lab.tmp}/outside-\\xff', so steward"
+            f" does not use it: {REMEDY}"
+            if target == b"outside-\xff"
+            else "refused: the content holds a secret-shaped string (GitHub token)"
+        )
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
-    error = f"the lane's supervisor could not start: {said}"
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
-    assert exited == {"code": None, "error": error, "delivered": [message["id"]]}
+    assert exited == {"code": None, "error": said, "delivered": [message["id"]]}
     assert (outside.read_bytes() if outside.exists() else None) == kept
 
 

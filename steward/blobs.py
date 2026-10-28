@@ -68,7 +68,7 @@ def put(root: Path, content: bytes) -> str:
         staging = f".{sha[:12]}.{secrets.token_hex(8)}.tmp"
         try:
             descriptor = os.open(
-                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, dir_fd=fan_out
+                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fan_out
             )
         except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
             raise _removed(store / sha[:2]) from None

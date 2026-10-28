@@ -306,9 +306,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     resumed = lanes.resolve(root, args.resume) if args.resume else None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
-    # may still start there (#231): refused until its retire, or the resume that stops it, finds out.
+    # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
     for other, launch in lanes.records(root).items():
-        earlier = lanes.read(root, other) if plain.unresolved(launch) and not launch.get("retired") else None
+        past = launch.get("retired") or launch.get("resumed_by")
+        earlier = lanes.read(root, other) if plain.unresolved(launch) and not past else None
         if other != resumed and earlier and {key: earlier.started.get(key) for key in refs} == refs:
             raise Refused(
                 f"lane {other}, started for the same kind, repo, PR and issue, may still start its agent, "

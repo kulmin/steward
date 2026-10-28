@@ -6,6 +6,7 @@ import os
 import re
 import resource
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -1174,7 +1175,8 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     # socket was deleted may still run it (Codex on PR #260); a relaunch counts no failed launch, the lane is
     # not judged DEAD, and the watcher's next tick records the late supervisor (#231). Meanwhile nothing
     # launches it again: a start again for the same work, or a send again, refuses (gate r2 on PR #260). A
-    # server another start made at the deleted socket is not the one that may run it (Codex on PR #260).
+    # server another start made at the deleted socket is not the one that may run it (Codex on PR #260), even
+    # one made while the new-session waited (gate r3 on PR #260).
     lab.configure(backend="plain")
     monkeypatch.chdir(lab.root)
     use_tmux(monkeypatch, lab)
@@ -1188,7 +1190,14 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     if launch == "relaunch":
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     lab.set_behaviour("sleep 600")
-    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    monkeypatch.setattr(plain, "TMUX_WAIT", 2 if launch == "start, socket taken" else 1)
+    other = ["tmux", "-S", lab.tmux_socket]  # a server made anew there, without the lane's session
+    if launch == "start, socket taken":  # made once the new-session is sent, which goes on to the first
+        held = lab.tmux_socket.with_name("held")
+        os.link(lab.tmux_socket, held)
+        taking = f"rm {lab.tmux_socket} && {shlex.join(map(str, other))} new-session -d -s other && shift 2"
+        script = f'[ "$3" = new-session ] && {taking} && exec tmux -S {held} "$@"\nexec tmux "$@"\n'
+        monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-taken", script).name)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     start = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
     os.kill(server, signal.SIGSTOP)
@@ -1204,7 +1213,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     finally:
         os.kill(server, signal.SIGCONT)
     said, *again = capsys.readouterr().err.splitlines()
-    assert "tmux new-session gave no answer in 1 s" in said and "do not try again" in said
+    assert f"tmux new-session gave no answer in {plain.TMUX_WAIT} s" in said and "do not try again" in said
     session = f"steward-{lane}"
     if launch == "send":
         (message,) = (event for event in lab.events(lane) if event["kind"] == "lane.message")
@@ -1229,10 +1238,8 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
         (refusal,) = capsys.readouterr().err.splitlines()
         assert f"lane {lane}, started for the same kind, repo, PR and issue, may still start" in refusal
         if launch != "start":
-            lab.tmux_socket.unlink()  # its server goes on, unseen
-            other = ["tmux", "-S", lab.tmux_socket]  # a server made anew there, without the lane's session
-            if launch == "start, socket taken":
-                subprocess.run([*other, "new-session", "-d", "-s", "other"], check=True)
+            if launch == "start, socket deleted":
+                lab.tmux_socket.unlink()  # its server goes on, unseen
             assert cli.main(["lane", "retire", lane]) == 1 and Path(record["worktree"]).is_dir()
             (refusal,) = capsys.readouterr().err.splitlines()
             said = (
@@ -1286,6 +1293,48 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
     finally:
         stopping.join()
     assert plain.unresolved(lanes.owned(lab.root, lane))
+
+
+def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(lab, monkeypatch):
+    # A SIGTERM, as a coordinator's tool time limit sends, ends `lane start` with nothing recorded after it:
+    # the record written before the new-session was sent says the launch is unknown, so the same start again
+    # refuses (gate r3 on PR #260).
+    lab.configure(backend="plain")
+    monkeypatch.chdir(lab.root)
+    use_tmux(monkeypatch, lab)
+    asked = lab.tmp / "asked"
+    script = f'[ "$3" = new-session ] && touch {asked} && exec sleep 30\nexec tmux "$@"'
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-waits", script).name)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    start = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+    starting = subprocess.Popen([CHECKOUT / "bin" / "steward", *start], stderr=subprocess.DEVNULL)
+    lab.wait(asked.exists, what="the new-session")
+    starting.terminate()
+    assert starting.wait(timeout=10) == -signal.SIGTERM
+    (lane,) = lanes.records(lab.root)
+    assert plain.unresolved(lanes.owned(lab.root, lane))
+    assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]
+
+
+def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_same_work(lab, monkeypatch):
+    # A resume with `--agent-stopped` of a lane whose launch is unknown leaves it resumed into the new lane,
+    # not retired: the next round's resume, of that new lane, is not refused for it (gate r3 on PR #260).
+    use_tmux(monkeypatch, lab)
+    lab.set_behaviour(
+        """
+        git commit --quiet --allow-empty -m "not pushed"
+        steward lane done --outcome succeeded --body paused
+        """
+    )
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.exited")
+    # No time of its new-session's send on record: the server that answers started since, without its session.
+    unknown = {"via": "tmux", "tmux": f"steward-{paused}"}
+    lanes.update_record(lab.root, paused, supervisor=unknown, exited=False)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
+    assert plain.unresolved(lanes.owned(lab.root, paused))
+    lab.started("--kind", "author", "--pr", "7", "--resume", lane)
 
 
 def test_projects_of_one_name_each_get_a_tmux_server_of_their_own():

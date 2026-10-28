@@ -203,7 +203,7 @@ def stop(lab):
     workers, and the test's own tmux server."""
     for event in lab.events():
         if event["kind"] == "lane.supervisor":
-            process.stop_group(event["data"].get("pid"), event["data"].get("pid_start"), grace=1)
+            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
     state = lab.tmp / "orca" / "state.json"
     for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
         with contextlib.suppress(ProcessLookupError):

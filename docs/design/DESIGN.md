@@ -794,13 +794,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding
   its lock while nothing listens, a lane that can write `/tmp` may have planted, to stop before deleting the
   socket and the lock (#231). A timed-out call's outcome is unknown, since the server goes on with a command
-  it was sent once it answers again: a `new-session` cut off, by its bound or by a stop of steward (a
-  watcher's, a Ctrl-C), may still start the supervisor, so its remedy never says to try again, as the others'
-  do. So `spawn` records the session with no pid, and when it was cut off, the start stays `launched` and
-  keeps the worktree, a relaunch counts nothing, and the lane is taken to run, neither relaunched nor judged
-  DEAD, until the watcher's next tick, or a stop, asks tmux for the session's pane: its pid is then recorded,
-  or, with a server that answers, started before the call was cut off, and has no such session, the relaunch
-  counts as one whose supervisor ended before it recorded anything. While no server answers at the socket, or
+  it was sent once it answers again: a `new-session` cut off, by its bound or however steward ends (a
+  watcher's stop, Ctrl-C, SIGTERM, SIGKILL), may still start the supervisor, so its remedy never says to try
+  again, as the others' do. So before it is sent, `spawn` records the session with no pid, and the time; tmux's
+  answer replaces it with the pid, and its refusal undoes it. Until then the start stays `launched` and keeps
+  the worktree, a relaunch counts nothing, and the lane is taken to run, neither relaunched nor judged DEAD,
+  until the watcher's next tick, or a stop, asks tmux for the session's pane: its pid is then recorded, or,
+  with a server that answers, started before the call was sent, and has no such session, none runs and the
+  lane may be launched again. While no server answers at the socket, or
   the one that answers started since (another start made it at a deleted socket), the session may still run on
   one whose socket was deleted, so it stays unknown; the refusal names tmux's remedy (SIGUSR1 makes the socket
   anew) and `--agent-stopped` once the owner stopped the agent, and the watcher says it once while it lasts

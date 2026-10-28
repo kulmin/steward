@@ -1,5 +1,6 @@
 """The plain dispatch backend (DESIGN §2): git worktrees and headless `claude -p` or `codex exec`, each run by
-a steward supervisor in a tmux session `steward-<lane>`, or as a background process when tmux is absent.
+a steward supervisor in a tmux session `steward-<lane>` on steward's own tmux server for the project
+(`socket`), or as a background process when tmux is absent.
 
 Lane messages are events. The supervisor tees the agent's output to `<lane>.log` next to the worktree,
 records the agent's session, and when the agent exits it relaunches the agent resumed in that session with
@@ -14,6 +15,8 @@ resume acts on what steward itself recorded here. The log says the same, but a C
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import os
 import re
 import shutil
@@ -26,7 +29,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import blobs, cache, events, lanes, process, scrub
+from steward import blobs, cache, dispatch, events, lanes, process, scrub
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -44,6 +47,23 @@ from steward.lanes import Lane
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
+TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
+SOCKET_NAME = 16  # hex digits of the project root's hash in steward's tmux socket's name (`socket`)
+# And its remedy, in words, which acts only on steward's own server (`socket`): that server may be stopped or
+# busy, or a lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at its path that
+# accepts and never answers, or hold its lock while no socket is there (#231).
+TMUX_FIX = (
+    ": nothing answered at {path}, the socket of steward's own tmux server for this project, never yours. "
+    "If a tmux server listens there, it is that one, stopped or busy: resume it or wait for it, or end it, "
+    "which ends this project's lane sessions. If another process listens there, or nothing does and a "
+    "process holds {path}.lock, a lane may have planted it: stop that process, delete the socket and its "
+    "lock: the next tmux call starts steward's server anew"
+)
+# How the remedy ends: a new-session's outcome is unknown, so asking again could start a second (#231).
+TMUX_AGAIN = {
+    "new-session": "; do not try again: the session it asked for may still start once a server answers, so "
+    "steward takes it to run until tmux names it or answers without it",
+}
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
 ERROR_CHARS = 1000  # of the agent's last line, which `lane.exited` records as its error
 
@@ -114,9 +134,11 @@ def supervisor(lane: str) -> tuple[str, ...]:
 def running(record: dict) -> bool:
     """Whether the launch record's supervisor still runs the lane. One that recorded its exit runs it no
     more, though its process may not have ended yet: DEAD and the relaunch read it alike, so such a lane with
-    an unread reply or message is relaunched, never judged DEAD first."""
+    an unread reply or message is relaunched, never judged DEAD first. An `unresolved` one may run."""
     started = record.get("supervisor") or {}
-    return not record.get("exited") and process.alive(started.get("pid"), started.get("pid_start"))
+    return not record.get("exited") and (
+        unresolved(record) or process.alive(started.get("pid"), started.get("pid_start"))
+    )
 
 
 def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
@@ -144,6 +166,94 @@ def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, st
 def tmux(environ: Mapping[str, str]) -> str | None:
     """tmux's path, or None to run lanes in the background. `STEWARD_TMUX` names another command (tests)."""
     return shutil.which(environ.get("STEWARD_TMUX") or "tmux", path=environ.get("PATH"))
+
+
+def socket(root: Path) -> str:
+    """The name of steward's own tmux server for the project, so no lane session runs on the owner's server,
+    nor a remedy of steward's acts on it: `steward-` and the first SOCKET_NAME hex digits of the SHA-256 of
+    the project root's real path, which no other project shares and which keeps the socket's path within the
+    108 bytes tmux takes, however long the root. The owner reaches a lane's session by naming that server to
+    tmux, from the project root: `tmux -L "steward-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-16)" attach
+    -t steward-<lane>`."""
+    digest = hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest()
+    return "steward-" + digest[:SOCKET_NAME]
+
+
+class Unanswered(Refused):
+    """A tmux call cut off at its bound: what it asked for may still happen, since the server goes on with a
+    command it was sent once it answers again (#231)."""
+
+
+def _run_tmux(root: Path, environ: Mapping[str, str], *command: str) -> tuple[int, bytes, bytes]:
+    """Run the tmux `command` on steward's server for the project (`socket`) as `dispatch.git` runs git: in a
+    process group of its own that ends with the call (`process.group`), refused in one line once TMUX_WAIT
+    seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr."""
+    argv = [tmux(environ) or "tmux", "-L", socket(root), *command]
+    try:
+        with process.group(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(environ)
+        ) as child:
+            try:
+                out, err = child.communicate(timeout=TMUX_WAIT)
+            except subprocess.TimeoutExpired:
+                path = Path(environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", socket(root))
+                again = TMUX_AGAIN.get(command[0], "; then try again")
+                said = f"tmux {command[0]} gave no answer in {TMUX_WAIT} s{TMUX_FIX.format(path=path)}{again}"
+                raise Unanswered(said) from None
+    except OSError as error:  # tmux cannot run, so nothing started
+        raise Refused(f"tmux {command[0]} failed: {error}") from None
+    return child.returncode, out, err
+
+
+def unresolved(record: dict) -> bool:
+    """Whether the launch record's supervisor is one whose `new-session` was sent and gave no answer
+    (`spawn`), which may run though no pid of it is on record: taken to run (`running`), so it is neither
+    relaunched nor judged dead, until `resolve` finds out."""
+    started = record.get("supervisor") or {}
+    return not record.get("exited") and bool(started.get("tmux")) and not started.get("pid")
+
+
+def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
+    """Under the lane lock: settle an `unresolved` supervisor once steward's tmux server answers. Its
+    session's pane is the supervisor, recorded as `spawn` records one; a server that started before the call
+    was sent and has no such session runs none, and a relaunch's that recorded no resume then counts as one
+    that ended before it recorded anything (`watch._relaunch`). Refused, leaving it unresolved, while the
+    server gives no answer, none answers at its socket, or the one that answers started since: an earlier one
+    whose socket was deleted may still run the session."""
+    record = lanes.owned(root, lane)
+    if not unresolved(record):
+        return
+    session, sent = record["supervisor"]["tmux"], record["supervisor"].get("sent", 0)
+    code, out, err = _run_tmux(
+        root, environ, "list-panes", "-a", "-F", "#{start_time} #{pane_pid} #{session_name}"
+    )
+    if code != 0:  # it lists every pane of a server that answers, so none did
+        raise Refusal(
+            f"no tmux server of steward's answered for lane {lane}'s session {session}, which a new-session "
+            "that gave no answer may have started: ",
+            Written(err.strip().decode(errors="replace")),
+            "; if steward's tmux server for this project still runs, its socket was deleted: send that "
+            "server SIGUSR1, which makes the socket anew; once none runs, stop the lane's agent yourself, "
+            f"then retire or resume {lane} with `--agent-stopped`",
+        )
+    panes = [line.split(" ", 2) for line in out.decode(errors="replace").splitlines()]
+    pid = next((int(pid) for _, pid, name in panes if name == session), None)
+    if pid is None and any(int(start) >= sent for start, _, _ in panes):  # a server another start made there
+        raise Refused(
+            f"the tmux server at steward's socket started after lane {lane}'s new-session was sent, so "
+            f"its session {session} may still run on an earlier server whose socket was deleted: stop the "
+            f"lane's agent yourself, then retire or resume {lane} with `--agent-stopped`"
+        )
+    found = {"pid": pid, "pid_start": process.start_time(pid), "tmux": session} if pid else {}
+    lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
+    # As spawn's: a relaunch's counts should its supervisor have ended before it recorded anything (#251), so
+    # not once it recorded its resume after the lane's last event at the send (one that recorded its exit is
+    # not unresolved).
+    after = record["supervisor"].get("after")
+    rows = itertools.dropwhile(lambda row: row["id"] != after, lanes.history(root, lane))
+    resumed = any(row["kind"] == "lane.resumed" for row in itertools.islice(rows, 1, None))
+    relaunch = {"relaunch": record["supervisor"].get("relaunch") is True and not resumed}
+    lanes.append(root, lane, "lane.supervisor", {"via": "tmux", **found, **relaunch}, environ, by="root")
 
 
 def text_of(root: Path, value: object) -> str:
@@ -182,7 +292,9 @@ class PlainBackend(DispatchBackend):
         lanes.update_record(self.root, lane, launched=True)
         try:
             spawn(self.root, lane, self.environ, relaunch=False)
-        except Refused:  # spawn refuses only while nothing started
+        except Unanswered:  # its new-session may still start the agent: launched, as on record
+            raise
+        except Refused:  # any other refusal of spawn's comes while nothing started
             lanes.update_record(self.root, lane, launched=False)
             raise
 
@@ -197,11 +309,24 @@ class PlainBackend(DispatchBackend):
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
             record = lanes.owned(self.root, lane)
+            if unresolved(record):  # what a send that timed out recorded may still reach it: never twice
+                raise Refused(
+                    f"lane {lane}'s supervisor, whose tmux new-session gave no answer, may still start, so "
+                    "nothing is sent: what is recorded for it reaches its agent once it runs; wait for "
+                    "`steward watch lanes`, which finds out whether it does"
+                )
             if record.get("exited") and not resumable(record.get("session")):
                 raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
             if record.get("exited"):
-                spawn(self.root, lane, self.environ, relaunch=True)
+                try:
+                    spawn(self.root, lane, self.environ, relaunch=True)
+                except Unanswered as error:
+                    raise Refusal(
+                        *dispatch.parts(error),
+                        f"; {kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
+                        "once that session runs: do not send it again",
+                    ) from None
         return event["id"]
 
     def send(self, lane: str, text: str) -> str:
@@ -233,12 +358,21 @@ class PlainBackend(DispatchBackend):
     def alive(self, lane: str) -> bool:
         return running(lanes.owned(self.root, lane))
 
-    def stop(self, lane: str, agent_stopped: bool) -> None:
-        started = lanes.owned(self.root, lane).get("supervisor") or {}
-        process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
-        command = tmux(self.environ)
-        if started.get("tmux") and command:
-            subprocess.run([command, "kill-session", "-t", f"={started['tmux']}"], capture_output=True)
+    def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
+        """Stop the supervisor's group, an `unresolved` one's once tmux names it, then end its tmux session. A
+        tmux call that refuses is why the agent may still write, so the retire or resume that asked still
+        records the lane stopped, and the watcher leaves it (#231), unless the owner stopped the agent
+        (`agent_stopped`)."""
+        try:
+            resolve(self.root, lane, self.environ)
+            started = lanes.owned(self.root, lane).get("supervisor") or {}
+            process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
+            if started.get("tmux") and tmux(self.environ):
+                _run_tmux(self.root, self.environ, "kill-session", "-t", f"={started['tmux']}")
+        except Refused as error:
+            if not agent_stopped:
+                return (f"its tmux session steward-{lane} may still run: ", *dispatch.parts(error))
+        return None
 
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
@@ -279,25 +413,33 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         # The session inherits the tmux server's global environment, which may predate this shell's HOME,
         # XDG_* or agent auth, and may hold ORCA_* from the terminal that started the server. So it gets the
         # background path's environment with -e (the supervisor scrubs the agent's environment again).
-        argv = [command, "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", session, "-c", str(worktree)]
+        argv = ["new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", session, "-c", str(worktree)]
         for name, value in agent_env(root, lane, environ).items():
             argv += [] if name in TMUX_OWN else ["-e", f"{name}={value}"]
         argv += ["--", *supervise]
+        # Written ahead (#231): cut off by its bound or however steward ends, the new-session may still start
+        # the supervisor (`unresolved`) until tmux answers, but on no server started since `sent` (`resolve`).
+        before = {"supervisor": record.get("supervisor"), "exited": record.get("exited")}
+        sent = {"via": "tmux", "tmux": session, "sent": int(time.time()), "relaunch": relaunch}
+        if relaunch:  # the lane's last event: what its supervisor records follows it (`resolve`)
+            sent["after"] = lanes.history(root, lane)[-1]["id"]
+        lanes.update_record(root, lane, supervisor=sent, exited=False)
         deadline = time.monotonic() + SESSION_RETRY
-        while True:
-            try:
-                result = subprocess.run(argv, capture_output=True, env=dict(environ))
-            except OSError as error:  # nothing started: a refusal, so the lane is never left starting
-                raise Refused(f"tmux new-session failed: {error}") from None
-            if result.returncode == 0 or time.monotonic() > deadline:
-                break
-            time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
-        if result.returncode != 0:
-            # Decoded with replacements, as git's refusals are: tmux's stderr may be any bytes.
-            raise Refusal(
-                "tmux new-session failed: ", Written(result.stderr.strip().decode(errors="replace"))
-            )
-        pid, via = int(result.stdout.split()[0]), {"via": "tmux", "tmux": session}
+        try:
+            while True:
+                code, out, err = _run_tmux(root, environ, *argv)
+                if code == 0 or time.monotonic() > deadline:
+                    break
+                time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
+            if code != 0:
+                # Decoded with replacements, as git's refusals are: tmux's stderr may be any bytes.
+                raise Refusal("tmux new-session failed: ", Written(err.strip().decode(errors="replace")))
+        except Unanswered:  # it may still make the session: unresolved, as on record
+            raise
+        except Refused:  # tmux refused, or could not run: nothing started
+            lanes.update_record(root, lane, **before)
+            raise
+        pid, via = int(out.split()[0]), {"via": "tmux", "tmux": session}
     else:
         pid, via = child.pid, {"via": "background"}
     data = {"pid": pid, "pid_start": process.start_time(pid), **via}

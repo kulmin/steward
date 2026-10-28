@@ -17,7 +17,7 @@ from pathlib import Path
 
 from helpers import ORCA_FAKES, steward, write_script
 
-from steward import cache, dispatch, lanes, process
+from steward import cache, dispatch, lanes, plain, process
 
 HAS_TMUX = shutil.which("tmux") is not None
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
@@ -92,7 +92,8 @@ class Lab:
         self.calls = tmp_path / "calls"
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
-        self.tmux_socket = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", "default")  # isolated_env
+        # Steward's own server's, in the test's tmux directory (isolated_env).
+        self.tmux_socket = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", plain.socket(root))
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(
@@ -202,7 +203,7 @@ def stop(lab):
     workers, and the test's own tmux server."""
     for event in lab.events():
         if event["kind"] == "lane.supervisor":
-            process.stop_group(event["data"]["pid"], event["data"]["pid_start"], grace=1)
+            process.stop_group(event["data"].get("pid"), event["data"].get("pid_start"), grace=1)
     state = lab.tmp / "orca" / "state.json"
     for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
         with contextlib.suppress(ProcessLookupError):

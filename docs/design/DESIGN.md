@@ -794,20 +794,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding
   its lock while nothing listens, a lane that can write `/tmp` may have planted, to stop before deleting the
   socket and the lock (#231). A timed-out call's outcome is unknown, since the server goes on with a command
-  it was sent once it answers again: a `new-session` cut off may still start the supervisor, so its remedy
-  never says to try again, as the others' do. So `spawn` records the session with no pid, the start stays
-  `launched` and keeps the worktree, a relaunch counts nothing, and the lane is taken to run, neither
-  relaunched nor judged DEAD, until the watcher's next tick, or a stop, asks tmux for the session's pane: its
-  pid is then recorded, or, with a server that answers and has no such session, the relaunch counts as one
-  whose supervisor ended before it recorded anything. While no server answers at the socket, the session may
-  still run on one whose socket was deleted, so it stays unknown; the refusal names tmux's remedy (SIGUSR1
-  makes the socket anew) and `--agent-stopped` once the owner stopped the agent, and the watcher says it once
-  while it lasts and goes on to UNPUSHED. While it is unknown nothing launches the lane again: `lane send` and
-  `lane reply` refuse, saying the watcher finds out (one whose own relaunch timed out says its message is
-  recorded, not to send it again), and a `lane start` for the same kind, repo, PR and issue refuses until that
-  lane's retire, or a `--resume` of it, stops it. A stop whose tmux call refuses is why the agent may still
-  write, so `lane retire` and `lane start --resume` still record the lane stopped, which the watcher never
-  relaunches, and refuse in one line.
+  it was sent once it answers again: a `new-session` cut off, by its bound or by a stop of steward (a
+  watcher's, a Ctrl-C), may still start the supervisor, so its remedy never says to try again, as the others'
+  do. So `spawn` records the session with no pid, and when it was cut off, the start stays `launched` and
+  keeps the worktree, a relaunch counts nothing, and the lane is taken to run, neither relaunched nor judged
+  DEAD, until the watcher's next tick, or a stop, asks tmux for the session's pane: its pid is then recorded,
+  or, with a server that answers, started before the call was cut off, and has no such session, the relaunch
+  counts as one whose supervisor ended before it recorded anything. While no server answers at the socket, or
+  the one that answers started since (another start made it at a deleted socket), the session may still run on
+  one whose socket was deleted, so it stays unknown; the refusal names tmux's remedy (SIGUSR1 makes the socket
+  anew) and `--agent-stopped` once the owner stopped the agent, and the watcher says it once while it lasts
+  and goes on to UNPUSHED. While it is unknown nothing launches the lane again: `lane send` and `lane reply`
+  refuse, saying the watcher finds out (one whose own relaunch timed out says its message is recorded, not to
+  send it again), and a `lane start` for the same kind, repo, PR and issue refuses until that lane's retire,
+  or a `--resume` of it, stops it. A stop whose tmux call refuses is why the agent may still write, so `lane
+  retire` and `lane start --resume` still record the lane stopped, which the watcher never relaunches, and
+  refuse in one line.
   However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
   SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
   `setsid` child may hold; the signal handler does this itself before steward goes on as without it, and a

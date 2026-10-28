@@ -205,7 +205,7 @@ def _run_tmux(root: Path, environ: Mapping[str, str], *command: str) -> tuple[in
 
 
 def unresolved(record: dict) -> bool:
-    """Whether the launch record's supervisor is one whose `new-session` timed out (`spawn`), which may run
+    """Whether the launch record's supervisor is one whose `new-session` was cut off (`spawn`), which may run
     though no pid of it is on record: taken to run (`running`), so it is neither relaunched nor judged dead,
     until `resolve` finds out."""
     started = record.get("supervisor") or {}
@@ -214,15 +214,18 @@ def unresolved(record: dict) -> bool:
 
 def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Under the lane lock: settle an `unresolved` supervisor once steward's tmux server answers. Its
-    session's pane is the supervisor, recorded as `spawn` records one; a server with no such session runs
-    none, and a relaunch's then counts as one that ended before it recorded anything (`watch._relaunch`).
-    Refused, leaving it unresolved, while the server gives no answer or none answers at its socket: one whose
-    socket was deleted may still run the session."""
+    session's pane is the supervisor, recorded as `spawn` records one; a server that started before the call
+    was cut off and has no such session runs none, and a relaunch's then counts as one that ended before it
+    recorded anything (`watch._relaunch`). Refused, leaving it unresolved, while the server gives no answer,
+    none answers at its socket, or the one that answers started since: an earlier one whose socket was
+    deleted may still run the session."""
     record = lanes.owned(root, lane)
     if not unresolved(record):
         return
-    session = record["supervisor"]["tmux"]
-    code, out, err = _run_tmux(root, environ, "list-panes", "-a", "-F", "#{session_name} #{pane_pid}")
+    session, cut = record["supervisor"]["tmux"], record["supervisor"].get("cut", 0)
+    code, out, err = _run_tmux(
+        root, environ, "list-panes", "-a", "-F", "#{start_time} #{pane_pid} #{session_name}"
+    )
     if code != 0:  # it lists every pane of a server that answers, so none did
         raise Refusal(
             f"no tmux server of steward's answered for lane {lane}'s session {session}, which a new-session "
@@ -232,8 +235,14 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
             "server SIGUSR1, which makes the socket anew; once none runs, stop the lane's agent yourself, "
             f"then retire or resume {lane} with `--agent-stopped`",
         )
-    panes = (line.rpartition(" ") for line in out.decode(errors="replace").splitlines())
-    pid = next((int(pid) for name, _, pid in panes if name == session), None)
+    panes = [line.split(" ", 2) for line in out.decode(errors="replace").splitlines()]
+    pid = next((int(pid) for _, pid, name in panes if name == session), None)
+    if pid is None and any(int(start) >= cut for start, _, _ in panes):  # a server another start made there
+        raise Refused(
+            f"the tmux server at steward's socket started after lane {lane}'s new-session gave no answer, so "
+            f"its session {session} may still run on an earlier server whose socket was deleted: stop the "
+            f"lane's agent yourself, then retire or resume {lane} with `--agent-stopped`"
+        )
     found = {"pid": pid, "pid_start": process.start_time(pid), "tmux": session} if pid else {}
     lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
 
@@ -406,8 +415,10 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
                 if code == 0 or time.monotonic() > deadline:
                     break
                 time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
-        except Unanswered:  # the server may still make the session: a supervisor of no known pid yet
-            _launched(root, lane, {"via": "tmux", "tmux": session}, relaunch, environ)
+        except (Unanswered, process.Cancelled, KeyboardInterrupt):  # cut off, by its bound or a stop: the
+            # server may still make the session, so a supervisor of no known pid yet, and when it was cut off
+            cut = {"via": "tmux", "tmux": session, "cut": int(time.time())}
+            _launched(root, lane, cut, relaunch, environ)
             raise
         if code != 0:
             # Decoded with replacements, as git's refusals are: tmux's stderr may be any bytes.

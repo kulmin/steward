@@ -1164,14 +1164,17 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
             moved.rename(lab.tmux_socket)  # for the lab's own teardown to kill
 
 
-@pytest.mark.parametrize("launch", ["start", "start, socket deleted", "relaunch", "send"])
+@pytest.mark.parametrize(
+    "launch", ["start", "start, socket deleted", "start, socket taken", "relaunch", "send"]
+)
 def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, monkeypatch, capsys, launch):
     # A new-session cut off by its bound can still make the session once its server answers again (gate r1 on
     # PR #260: the server stopped, then resumed). Its outcome is unknown: a start keeps its worktree, which
     # its retire removes only once it stopped the late agent, and never while no server answers, as one whose
     # socket was deleted may still run it (Codex on PR #260); a relaunch counts no failed launch, the lane is
     # not judged DEAD, and the watcher's next tick records the late supervisor (#231). Meanwhile nothing
-    # launches it again: a start again for the same work, or a send again, refuses (gate r2 on PR #260).
+    # launches it again: a start again for the same work, or a send again, refuses (gate r2 on PR #260). A
+    # server another start made at the deleted socket is not the one that may run it (Codex on PR #260).
     lab.configure(backend="plain")
     monkeypatch.chdir(lab.root)
     use_tmux(monkeypatch, lab)
@@ -1225,11 +1228,24 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
         assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]  # no second lane
         (refusal,) = capsys.readouterr().err.splitlines()
         assert f"lane {lane}, started for the same kind, repo, PR and issue, may still start" in refusal
-        if launch == "start, socket deleted":
+        if launch != "start":
             lab.tmux_socket.unlink()  # its server goes on, unseen
+            other = ["tmux", "-S", lab.tmux_socket]  # a server made anew there, without the lane's session
+            if launch == "start, socket taken":
+                subprocess.run([*other, "new-session", "-d", "-s", "other"], check=True)
             assert cli.main(["lane", "retire", lane]) == 1 and Path(record["worktree"]).is_dir()
             (refusal,) = capsys.readouterr().err.splitlines()
-            assert "no tmux server of steward's answered" in refusal and lab.status(lane) == "stopped"
+            said = (
+                "no tmux server of steward's answered"
+                if launch == "start, socket deleted"
+                else "started after"
+            )
+            assert said in refusal and lab.status(lane) == "stopped"
+            if launch == "start, socket taken":
+                ended = int(subprocess.run([*other, "display", "-p", "#{pid}"], capture_output=True).stdout)
+                subprocess.run([*other, "kill-server"], check=True)
+                lab.wait(lambda: process.start_time(ended) is None, what="the other server's end")
+                lab.tmux_socket.unlink(missing_ok=True)
             os.kill(server, signal.SIGUSR1)  # the remedy: the server makes its socket anew
             lab.wait(lab.tmux_socket.exists, what="the socket made anew")
         # The retire finds the late supervisor through tmux and stops it before it removes the tree: the
@@ -1247,6 +1263,29 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     assert not [row for row in rows if row["actor"] == "monitor:lanes"]  # no failed launch, no DEAD
     assert lab.status(lane) == "running" and capsys.readouterr().err == ""
     process.stop_group(started["pid"], started["pid_start"], grace=1)
+
+
+def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(lab, monkeypatch):
+    # A watcher's stop ends its relaunch's new-session as its bound does, with the same unknown outcome: the
+    # supervisor is recorded with no pid, so a watcher started again finds out before it relaunches (Codex on
+    # PR #260).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    asked = lab.tmp / "asked"
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-hangs", f"touch {asked}; sleep 30").name)
+    monkeypatch.setattr(process, "cancelled", False)
+    stopping = threading.Thread(
+        target=lambda: (lab.wait(asked.exists, what="the new-session"), process.cancel())
+    )
+    stopping.start()
+    try:
+        with pytest.raises(process.Cancelled):
+            watch._tick_lanes(lab.root, dict(os.environ))
+    finally:
+        stopping.join()
+    assert plain.unresolved(lanes.owned(lab.root, lane))
 
 
 def test_projects_of_one_name_each_get_a_tmux_server_of_their_own():

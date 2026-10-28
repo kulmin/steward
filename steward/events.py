@@ -46,6 +46,20 @@ CACHE_REMEDY = (
     "remove steward.db, steward.db-journal, steward.db-wal and steward.db-shm beside it, and steward rebuilds"
     " the cache from the event log"
 )
+# The remedy of a name of steward's own that a link or a second name joins to another file (`planted`,
+# `linked`), by its kind. Each waits until nothing runs that may write or lock the file, so nothing lands on
+# the one this name then leaves:
+# - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together;
+# - data, a day file of the event log, a lane's log or the blob store: copied, so both names keep its
+#   contents, as removing steward's own would lose them (a day's events or every blob they name, on every
+#   host it syncs to);
+# - a lock, which holds nothing: removed, so steward makes it anew.
+REMEDY = {
+    "cache": f"{CACHE_REMEDY}; the other name keeps its contents",
+    "data": "copy its contents to a new name beside it and put the copy in its place; both names keep them,"
+    " and this one is steward's alone",
+    "lock": "remove it, and steward makes it anew; the other name keeps its contents",
+}
 
 
 class EventError(Exception):
@@ -246,7 +260,7 @@ def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> in
         descriptor = regular(path, flags | os.O_NOFOLLOW, mode)
     except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
         if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
-            raise planted(path) from None
+            raise planted(path, kind) from None
         raise
     if os.fstat(descriptor).st_nlink != 1:
         os.close(descriptor)
@@ -254,9 +268,16 @@ def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> in
     return descriptor
 
 
-def planted(path: Path | str) -> OSError:
-    """The refusal of a link, a FIFO or any other file at `path` where steward makes its own, as a lane may
-    plant one (#208), with its remedy: once it is removed, steward makes its own again."""
+def planted(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
+    """The refusal of a link, a FIFO or any other file at `path` where steward makes its own of `kind`, as a
+    lane may plant one (#208), with its remedy: once it is removed, steward makes its own again. A link to a
+    file or a directory may instead be steward's own moved elsewhere, so it takes the remedy of its `kind`
+    (`REMEDY`): for data, one that keeps what it reaches."""
+    if os.path.islink(path) and (os.path.isfile(path) or os.path.isdir(path)):
+        return OSError(
+            f"{path} is a link, so steward does not use it: while no steward process or lane runs,"
+            f" {REMEDY[kind]}"
+        )
     return OSError(
         f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it anew"
     )
@@ -264,24 +285,12 @@ def planted(path: Path | str) -> OSError:
 
 def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
     """The refusal of a regular file with another name too at `path` where steward makes its own (#238), with
-    the remedy of its `kind`, which recovers steward in both cases: a lane linked a file of the owner's there,
-    through which steward would write it, or steward's own was given a second name elsewhere (a lane's `ln`,
-    the owner's `cp -al` snapshot). Each waits until nothing runs that may write or lock the file, so nothing
-    lands on the one this name then leaves:
-    - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together
-      (CACHE_REMEDY);
-    - data, a day file of the event log or a lane's log: copied, so both names keep its lines, as removing
-      steward's own would lose them (a day's events, on every host it syncs to);
-    - a lock, which holds nothing: removed, so steward makes it anew."""
-    remedy = {
-        "cache": f"{CACHE_REMEDY}; the other name keeps its contents",
-        "data": "copy it to a new file beside it and rename the copy over this name; both names keep its"
-        " contents, and this one is steward's alone",
-        "lock": "remove it, and steward makes it anew; the other name keeps its contents",
-    }[kind]
+    the remedy of its `kind` (`REMEDY`), which recovers steward in both cases: a lane linked a file of the
+    owner's there, through which steward would write it, or steward's own was given a second name elsewhere (a
+    lane's `ln`, the owner's `cp -al` snapshot)."""
     return OSError(
         f"{path} has another name too, so steward does not use it: while no steward process or lane runs,"
-        f" {remedy}"
+        f" {REMEDY[kind]}"
     )
 
 

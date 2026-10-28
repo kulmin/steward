@@ -57,7 +57,10 @@ def put(root: Path, content: bytes) -> str:
     descriptors = []
     try:
         descriptors.append(_directory(store, make=True))
-        descriptors.append(_directory(store / sha[:2], descriptors[-1], make=True))
+        try:
+            descriptors.append(_directory(store / sha[:2], descriptors[-1], make=True))
+        except FileNotFoundError:  # the opened store was removed, so no fan-out directory can be made in it
+            raise _removed(store, sha) from None
         fan_out = descriptors[-1]
         try:
             if _read(fan_out, store, sha) == content:
@@ -70,6 +73,9 @@ def put(root: Path, content: bytes) -> str:
             descriptor = os.open(
                 staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, dir_fd=fan_out
             )
+        except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
+            raise _removed(store / sha[:2], sha) from None
+        try:
             try:
                 with os.fdopen(descriptor, "wb") as file:
                     file.write(content)
@@ -83,9 +89,9 @@ def put(root: Path, content: bytes) -> str:
                 raise
         except IsADirectoryError:  # the rename, onto a directory under the hash
             raise _planted(store / sha[:2] / sha) from None
-        except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
+        except FileNotFoundError:  # the rename, of a staging file a lane removed
             raise BlobError(
-                f"{store / sha[:2]} was removed while blob {sha} was written to it, so the blob is not"
+                f"{store / sha[:2] / staging} was removed before it was renamed to {sha}, so the blob is not"
                 " stored: run the command again"
             ) from None
     finally:
@@ -143,9 +149,10 @@ def _read(fan_out: int, store: Path, sha: str) -> bytes:
         if error.errno == errno.ELOOP:
             raise _refused(store, sha) from None
         raise
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):  # before fdopen, which refuses a directory itself
+        os.close(descriptor)
+        raise _refused(store, sha)
     with os.fdopen(descriptor, "rb") as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-            raise _refused(store, sha)
         content = file.read(MAX_BLOB + 1)
     if len(content) > MAX_BLOB:
         raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused")
@@ -157,7 +164,14 @@ def _read(fan_out: int, store: Path, sha: str) -> bytes:
 def _planted(path: Path) -> BlobError:
     from steward.events import planted  # which imports this module
 
-    return BlobError(str(planted(path)))
+    return BlobError(str(planted(path, "data")))
+
+
+def _removed(directory: Path, sha: str) -> BlobError:
+    return BlobError(
+        f"{directory} was removed while blob {sha} was written to it, so the blob is not stored: run the"
+        " command again"
+    )
 
 
 def _refused(store: Path, sha: str) -> BlobError:

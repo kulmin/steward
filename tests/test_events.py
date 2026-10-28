@@ -89,6 +89,7 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     ("kind", "case"),
     [
         ("data", "outward"),
+        ("data", "moved and symlinked"),
         ("data", "planted"),
         ("lock", "planted"),
         ("cache", "planted"),
@@ -124,6 +125,9 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     other = tmp_path / "other"
     if case == "outward":  # steward's own file, given a second name
         os.link(name, other)
+    elif case == "moved and symlinked":  # de334c1's remedy for it, to remove the link, lost the day's events
+        os.replace(name, other)
+        name.symlink_to(other)
     else:  # a file of the owner's, linked at the name
         if case == "a planted WAL":  # one a crash left: frames of the pages an update changed, none of page 1
             owner = sqlite3.connect(tmp_path / "owner.db", isolation_level=None)
@@ -142,7 +146,8 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     held = other.read_bytes()
     refused = steward(*command, cwd=project, env=clock, timeout=30)
     assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
-    assert str(events.linked(name, kind)) in refused.stderr
+    refusal = events.planted if case == "moved and symlinked" else events.linked
+    assert str(refusal(name, kind)) in refused.stderr
     if kind == "data":  # the remedy
         copy = name.with_name("copy")
         copy.write_bytes(name.read_bytes())
@@ -385,7 +390,7 @@ def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_
     (project / "state" / "blobs").symlink_to(tmp_path / "elsewhere")
     noted = steward("note", "the brief " * 1000, "--project", str(project))
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
-    assert "is a link, a FIFO or another file steward did not make: remove it" in noted.stderr
+    assert str(events.planted(project / "state" / "blobs", "data")) in noted.stderr
     assert events.log_files(project) == []
 
 

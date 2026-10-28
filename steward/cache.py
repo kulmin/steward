@@ -156,7 +156,7 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
         with contextlib.suppress(FileNotFoundError):
             found = os.lstat(name)
             if not stat.S_ISREG(found.st_mode):
-                raise events.planted(name)
+                raise events.planted(name, "cache")
             if found.st_nlink != 1:
                 raise events.linked(name, "cache")
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.

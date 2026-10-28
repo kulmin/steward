@@ -57,10 +57,7 @@ def put(root: Path, content: bytes) -> str:
     descriptors = []
     try:
         descriptors.append(_directory(store, make=True))
-        try:
-            descriptors.append(_directory(store / sha[:2], descriptors[-1], make=True))
-        except FileNotFoundError:  # the opened store was removed, so no fan-out directory can be made in it
-            raise _removed(store, sha) from None
+        descriptors.append(_directory(store / sha[:2], descriptors[-1], make=True))
         fan_out = descriptors[-1]
         try:
             if _read(fan_out, store, sha) == content:
@@ -74,7 +71,7 @@ def put(root: Path, content: bytes) -> str:
                 staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, dir_fd=fan_out
             )
         except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
-            raise _removed(store / sha[:2], sha) from None
+            raise _removed(store / sha[:2]) from None
         try:
             try:
                 with os.fdopen(descriptor, "wb") as file:
@@ -128,13 +125,22 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
     """A descriptor of the directory at `path` (by its name in `dir_fd` when given), made first when `make`
     and it is missing. It is opened never through a link, so what steward then does relative to it stays in
     it whatever a lane swaps at its name later; a link or anything but a directory there refuses with the
-    remedy of a planted file (`events.planted`)."""
+    remedy of a planted file (`events.planted`). When `make`, a directory removed meanwhile refuses as removed
+    (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open."""
     name = path if dir_fd is None else path.name
     if make:
-        with contextlib.suppress(FileExistsError):
+        try:
             os.mkdir(name, dir_fd=dir_fd)
+        except FileExistsError:
+            pass
+        except FileNotFoundError:
+            raise _removed(path.parent) from None
     try:
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if make:
+            raise _removed(path) from None
+        raise
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
             raise _planted(path) from None
@@ -164,13 +170,13 @@ def _read(fan_out: int, store: Path, sha: str) -> bytes:
 def _planted(path: Path) -> BlobError:
     from steward.events import planted  # which imports this module
 
-    return BlobError(str(planted(path, "data")))
+    return BlobError(str(planted(path, "blobs")))
 
 
-def _removed(directory: Path, sha: str) -> BlobError:
+def _removed(directory: Path) -> BlobError:
     return BlobError(
-        f"{directory} was removed while blob {sha} was written to it, so the blob is not stored: run the"
-        " command again"
+        f"{directory} was removed while a blob was written to it, so the blob is not stored: run the command"
+        " again"
     )
 
 

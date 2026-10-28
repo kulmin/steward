@@ -48,16 +48,24 @@ CACHE_REMEDY = (
 )
 # The remedy of a name of steward's own that a link or a second name joins to another file (`planted`,
 # `linked`), by its kind. Each waits until nothing runs that may write or lock the file, so nothing lands on
-# the one this name then leaves:
+# the one this name then leaves, and none brings into the project a file steward did not make, as a lane may
+# link the name to any file of the owner's (`state/` syncs to every host, and lanes read it):
+# - the blob store or a fan-out directory: a new one takes only the blob files the link reaches, each named
+#   by its contents' hash, so no other file there; removing the link would lose every blob the events name,
+#   on every host;
 # - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together;
-# - data, a day file of the event log, a lane's log or the blob store: copied, so both names keep its
-#   contents, as removing steward's own would lose them (a day's events or every blob they name, on every
-#   host it syncs to);
+# - data, a day file of the event log or a lane's log: copied when it is steward's own, so both names keep
+#   its lines, as removing it would lose a day's events; otherwise removed;
 # - a lock, which holds nothing: removed, so steward makes it anew.
 REMEDY = {
+    "blobs": "make a new directory beside it, copy into it from the directory the link names only steward's"
+    " blob files, each a regular file named by the sha256 of its contents (in the store, inside a directory"
+    " named by that hash's first two characters), then remove the link, not what it names, and rename the new"
+    " directory to its name; what the link names keeps its contents",
     "cache": f"{CACHE_REMEDY}; the other name keeps its contents",
-    "data": "copy its contents to a new name beside it and put the copy in its place; both names keep them,"
-    " and this one is steward's alone",
+    "data": "only when it is steward's own file moved or named elsewhere (a day file of the event log or a"
+    " lane's log), copy its contents to a new name beside it and put the copy in its place; otherwise remove"
+    " it, and steward makes it anew; the other name keeps its contents",
     "lock": "remove it, and steward makes it anew; the other name keeps its contents",
 }
 
@@ -268,15 +276,20 @@ def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> in
     return descriptor
 
 
-def planted(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
+def planted(path: Path | str, kind: Literal["blobs", "cache", "data", "lock"]) -> OSError:
     """The refusal of a link, a FIFO or any other file at `path` where steward makes its own of `kind`, as a
     lane may plant one (#208), with its remedy: once it is removed, steward makes its own again. A link to a
-    file or a directory may instead be steward's own moved elsewhere, so it takes the remedy of its `kind`
-    (`REMEDY`): for data, one that keeps what it reaches."""
-    if os.path.islink(path) and (os.path.isfile(path) or os.path.isdir(path)):
+    file or a directory may instead be steward's own moved elsewhere, so it names its target, as the lane
+    wrote it, and takes the remedy of its `kind` (`REMEDY`), which keeps what steward made there and only
+    that."""
+    try:
+        target = os.readlink(path)
+    except OSError:  # no link, or no longer one
+        target = None
+    if target is not None and (os.path.isfile(path) or os.path.isdir(path)):
         return OSError(
-            f"{path} is a link, so steward does not use it: while no steward process or lane runs,"
-            f" {REMEDY[kind]}"
+            f"{path} is a link to {target!r}, so steward does not use it: while no steward process or lane"
+            f" runs, {REMEDY[kind]}"
         )
     return OSError(
         f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it anew"

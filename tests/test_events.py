@@ -91,6 +91,7 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
         ("data", "outward"),
         ("data", "moved and symlinked"),
         ("data", "planted"),
+        ("data", "symlinked to the owner's"),
         ("lock", "planted"),
         ("cache", "planted"),
         ("cache", "a planted WAL"),
@@ -103,8 +104,10 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     # one case: removing a day file whose second name a lane's `ln` or the owner's `cp -al` made lost its
     # events on every host it syncs to (429d6a6), and a copy kept the owner's file at the cache's name
     # (2d6e36c), or a WAL of the owner's database beside it, which SQLite replayed (bab8641), so no command
-    # opened the cache again, and none named a remedy.
-    day = "2099-01-02" if (kind, case) == ("data", "planted") else "2099-01-01"  # a day file not there yet
+    # opened the cache again, and none named a remedy; and 18428d2's copied a file of the owner's, linked at
+    # a day file's name, into the synced log, without naming where the link led.
+    foreign = kind == "data" and case in ("planted", "symlinked to the owner's")
+    day = "2099-01-02" if foreign else "2099-01-01"  # a day file not there yet
     clock = {"STEWARD_CLOCK": f"{day}T12:00:00Z"}
     assert steward("note", "kept", cwd=project, env={"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}).returncode == 0
     if kind == "data":
@@ -142,17 +145,18 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
         else:
             other.write_text("the owner's notes\n")
         name.unlink(missing_ok=True)
-        os.link(other, name)
+        name.symlink_to(other) if case == "symlinked to the owner's" else os.link(other, name)
     held = other.read_bytes()
     refused = steward(*command, cwd=project, env=clock, timeout=30)
     assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
-    refusal = events.planted if case == "moved and symlinked" else events.linked
-    assert str(refusal(name, kind)) in refused.stderr
-    if kind == "data":  # the remedy
+    if symlinked := name.is_symlink():
+        assert f"{name} is a link to {str(other)!r}" in refused.stderr
+    assert str((events.planted if symlinked else events.linked)(name, kind)) in refused.stderr
+    if kind == "data" and not foreign:  # the remedy for steward's own
         copy = name.with_name("copy")
         copy.write_bytes(name.read_bytes())
         os.replace(copy, name)
-    else:  # the lock, or every file of the cache
+    else:  # for the owner's file, the lock, or every file of the cache
         family = [Path(f"{cache.path(project)}{suffix}") for suffix in ("", "-journal", "-wal", "-shm")]
         for file in family if kind == "cache" else [name]:
             file.unlink(missing_ok=True)
@@ -390,7 +394,7 @@ def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_
     (project / "state" / "blobs").symlink_to(tmp_path / "elsewhere")
     noted = steward("note", "the brief " * 1000, "--project", str(project))
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
-    assert str(events.planted(project / "state" / "blobs", "data")) in noted.stderr
+    assert str(events.planted(project / "state" / "blobs", "blobs")) in noted.stderr
     assert events.log_files(project) == []
 
 

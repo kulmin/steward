@@ -453,7 +453,8 @@ def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_ha
 
 def test_ask_resume_waits_for_a_reply_whose_blob_has_not_synced_and_then_prints_it(lab):
     # The reply is here but its text is a blob not synced yet (#259): no reply yet, as the lane is told, kept
-    # unread, never a failure; once it arrives the resume prints it.
+    # unread, never a failure; once it arrives the resume prints it. `lane ask` and `lane check` name it by
+    # its ask, the id the lane resumes it with.
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.exited")
     asked = steward("lane", "ask", "--question", "ok?", "--wait", "0", env=lab.lane_env(lane))
@@ -462,10 +463,13 @@ def test_ask_resume_waits_for_a_reply_whose_blob_has_not_synced_and_then_prints_
     reply = lanes.append(lab.root, lane, "lane.reply", {"ask": ask_id, "text": text}, os.environ, by="root")
     sha = reply["data"]["text"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
-    waited = steward("lane", "ask", "--resume", ask_id, "--wait", "0", env=lab.lane_env(lane))
+    checked = steward("lane", "check", env=lab.lane_env(lane))
+    named = checked.stderr.partition(" waits ")[0].rpartition(" ")[2]  # the id the lane acts on
+    assert (checked.returncode, checked.stdout) == (0, "")
+    waited = steward("lane", "ask", "--resume", named, "--wait", "0", env=lab.lane_env(lane))
     get = f"get it with `steward lane ask --resume {ask_id}` or `steward lane check`"
     missing = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
-    said = f"steward lane ask: reply {reply['id']} waits for its blob to sync here; {get}: {missing}\n"
+    said = f"steward lane ask: reply to {ask_id} waits for its blob to sync here; {get}: {missing}\n"
     assert (waited.returncode, waited.stdout, waited.stderr) == (3, "", said)
     assert lanes.read(lab.root, lane).read == set()
     blobs.put(lab.root, text.encode())

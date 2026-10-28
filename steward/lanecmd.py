@@ -1121,7 +1121,7 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             get = f"get it with `steward lane ask --resume {ask_id}` or `steward lane check`"
             said = f"no reply yet; {get}"
             if reply is not None:  # here, but its text is in a blob that syncs apart from it (DESIGN §2)
-                said = f"reply {reply['id']} waits for its blob to sync here; {get}: {reply['held']}"
+                said = f"{_named(reply)} waits for its blob to sync here; {get}: {reply['held']}"
             print(log.inert(f"steward lane ask: {recordable(said)}"), file=sys.stderr)
             return NO_REPLY
         time.sleep(min(0.2, remaining))
@@ -1133,18 +1133,21 @@ def check(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     unread = backend.check(lane)
     shown = [message for message in unread if "held" not in message]
     for message in shown:  # what Orca or another lane wrote
-        if message["kind"] == "lane.reply":
-            said = f"reply to {message['data'].get('ask')}: {message['text']}"
-        else:
-            said = f"message {message['id']}: {message['text']}"
-        print(_said(said))
+        print(_said(f"{_named(message)}: {message['text']}"))
     sys.stdout.flush()
     backend.mark_read(lane, [message["id"] for message in shown], "check")  # only once printed
     if held := unread[len(shown) :]:
-        waits = f"{held[0]['kind'].removeprefix('lane.')} {held[0]['id']} waits for its blob to sync here"
+        waits = f"{_named(held[0])} waits for its blob to sync here"
         said = f"{waits}, and every later one with it (check again): {held[0]['held']}"
         print(log.inert(f"steward lane check: {recordable(said)}"), file=sys.stderr)
     return 0
+
+
+def _named(message: dict) -> str:
+    """A message as the lane acts on it: a reply by its ask, the id `lane ask --resume` takes."""
+    if message["kind"] == "lane.reply":
+        return f"reply to {message['data'].get('ask')}"
+    return f"message {message['id']}"
 
 
 def _said(text: str) -> str:

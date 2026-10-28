@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, steward
+from helpers import CHECKOUT, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, lanes, process, watch
@@ -983,6 +983,27 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
     assert line.startswith(f"steward watch lanes: {filled}: "), line
     assert f"{gitdir} holds more than 10,000 entries, past which steward reads no further" in line
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{other}"]
+
+
+def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_checks_its_commits(
+    plain, monkeypatch, capsys
+):
+    # A relaunch's new-session that timed out may still have started its supervisor, which each tick asks
+    # tmux about: while no server answers, that is said once, not on every tick, and the lane's unpushed
+    # commits are still said (gate r2 on PR #260).
+    lab = plain
+    lab.set_behaviour("git commit --quiet --allow-empty -m local")
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    lane = lab.started("--kind", "author", env=old)
+    lab.wait_kind(lane, "lane.exited")
+    lanes.update_record(lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False)
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
+    capsys.readouterr()
+    for _ in range(3):
+        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"steward watch lanes: {lane}: no tmux server of steward's answered"), line
+    assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"]
 
 
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):

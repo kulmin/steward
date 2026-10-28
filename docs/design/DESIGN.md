@@ -785,24 +785,29 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
-  owner's: the socket `steward-<project directory's name>` in tmux's directory (`tmux -L`; the name's first 32
-  bytes, so the socket's path stays within the 108 bytes tmux takes), so the owner attaches to a lane's
-  session by giving tmux that socket's name with `-L` and the session's name. A tmux call (a lane's
+  owner's, nor another project's: the socket `steward-<hash>` in tmux's directory (`tmux -L`), where `<hash>`
+  is the first 16 hex digits of the SHA-256 of the project root's real path, so the socket's path stays within
+  the 108 bytes tmux takes. The owner attaches to a lane's session from the project root with `tmux -L
+  "steward-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-16)" attach -t steward-<lane>`. A tmux call (a lane's
   `new-session`, a stop's `kill-session`, the watcher's look for a session) refuses in one line once 30 s pass
   (`TMUX_WAIT`), naming that socket and a remedy that acts only on that server: a tmux server listening there
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding
   its lock while nothing listens, a lane that can write `/tmp` may have planted, to stop before deleting the
   socket and the lock (#231). A timed-out call's outcome is unknown, since the server goes on with a command
-  it was sent once it answers again: a `new-session` cut off may still start the supervisor. So `spawn`
-  records the session with no pid, the start stays `launched` and keeps the worktree, a relaunch counts
-  nothing, and the lane is taken to run, neither relaunched nor judged DEAD, until the watcher's next tick, or
-  a stop, asks tmux for the session's pane: its pid is then recorded, or, with a server that answers and has
-  no such session, the relaunch counts as one whose supervisor ended before it recorded anything. While no
-  server answers at the socket, the session may still run on one whose socket was deleted, so it stays
-  unknown; the refusal names tmux's remedy (SIGUSR1 makes the socket anew) and `--agent-stopped` once the
-  owner stopped the agent. A stop whose tmux call refuses is why the agent may still write, so `lane retire`
-  and `lane start --resume` still record the lane stopped, which the watcher never relaunches, and refuse in
-  one line.
+  it was sent once it answers again: a `new-session` cut off may still start the supervisor, so its remedy
+  never says to try again, as the others' do. So `spawn` records the session with no pid, the start stays
+  `launched` and keeps the worktree, a relaunch counts nothing, and the lane is taken to run, neither
+  relaunched nor judged DEAD, until the watcher's next tick, or a stop, asks tmux for the session's pane: its
+  pid is then recorded, or, with a server that answers and has no such session, the relaunch counts as one
+  whose supervisor ended before it recorded anything. While no server answers at the socket, the session may
+  still run on one whose socket was deleted, so it stays unknown; the refusal names tmux's remedy (SIGUSR1
+  makes the socket anew) and `--agent-stopped` once the owner stopped the agent, and the watcher says it once
+  while it lasts and goes on to UNPUSHED. While it is unknown nothing launches the lane again: `lane send` and
+  `lane reply` refuse, saying the watcher finds out (one whose own relaunch timed out says its message is
+  recorded, not to send it again), and a `lane start` for the same kind, repo, PR and issue refuses until that
+  lane's retire, or a `--resume` of it, stops it. A stop whose tmux call refuses is why the agent may still
+  write, so `lane retire` and `lane start --resume` still record the lane stopped, which the watcher never
+  relaunches, and refuse in one line.
   However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
   SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
   `setsid` child may hold; the signal handler does this itself before steward goes on as without it, and a

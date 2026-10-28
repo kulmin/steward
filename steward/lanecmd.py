@@ -304,12 +304,22 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *dispatch.parts(error)) from None
     resumed = lanes.resolve(root, args.resume) if args.resume else None
+    refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
+    # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
+    # may still start there (#231): refused until its retire, or the resume that stops it, finds out.
+    for other, launch in lanes.records(root).items():
+        earlier = lanes.read(root, other) if plain.unresolved(launch) and not launch.get("retired") else None
+        if other != resumed and earlier and {key: earlier.started.get(key) for key in refs} == refs:
+            raise Refused(
+                f"lane {other}, started for the same kind, repo, PR and issue, may still start its agent, "
+                "since its tmux new-session gave no answer: retire it first "
+                f"(`steward lane retire {other}`), which finds out and stops it"
+            )
     adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
     branch = args.branch or pr or f"steward/{lane.lower()}"
-    refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
 
     def refuse(*parts: str, **data) -> Refused:
         """Record the refusal its `parts` make, as `recordable` shows it, and return it to raise."""

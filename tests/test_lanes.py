@@ -1136,7 +1136,8 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
             code = cli.main(command)
         assert time.monotonic() - began < 10
         (refusal,) = capsys.readouterr().err.splitlines()
-        said = f"tmux {call} gave no answer in 1 s{plain.TMUX_FIX.format(path=lab.tmux_socket)}"
+        again = plain.TMUX_AGAIN.get(call, "; then try again")
+        said = f"tmux {call} gave no answer in 1 s{plain.TMUX_FIX.format(path=lab.tmux_socket)}{again}"
         assert code == 1 and said in refusal and "default" not in refusal
         if call == "new-session":
             lane = lab.events()[-1]["subject"].removeprefix("lane:")
@@ -1163,43 +1164,67 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
             moved.rename(lab.tmux_socket)  # for the lab's own teardown to kill
 
 
-@pytest.mark.parametrize("launch", ["start", "start, socket deleted", "relaunch"])
+@pytest.mark.parametrize("launch", ["start", "start, socket deleted", "relaunch", "send"])
 def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, monkeypatch, capsys, launch):
     # A new-session cut off by its bound can still make the session once its server answers again (gate r1 on
     # PR #260: the server stopped, then resumed). Its outcome is unknown: a start keeps its worktree, which
     # its retire removes only once it stopped the late agent, and never while no server answers, as one whose
     # socket was deleted may still run it (Codex on PR #260); a relaunch counts no failed launch, the lane is
-    # not judged DEAD, and the watcher's next tick records the late supervisor (#231).
+    # not judged DEAD, and the watcher's next tick records the late supervisor (#231). Meanwhile nothing
+    # launches it again: a start again for the same work, or a send again, refuses (gate r2 on PR #260).
     lab.configure(backend="plain")
     monkeypatch.chdir(lab.root)
     use_tmux(monkeypatch, lab)
     server = int(
         subprocess.run(["tmux", "-S", lab.tmux_socket, "display", "-p", "#{pid}"], capture_output=True).stdout
     )
-    if launch == "relaunch":
+    if launch in ("relaunch", "send"):
         lab.set_behaviour("exit 0")
         lane = lab.started("--kind", "author")
         lab.wait_kind(lane, "lane.exited")
+    if launch == "relaunch":
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     lab.set_behaviour("sleep 600")
     monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    start = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
     os.kill(server, signal.SIGSTOP)
     try:
-        if launch != "relaunch":
-            (lab.tmp / "spec.md").write_text("Do the thing.")
-            assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+        if launch.startswith("start"):
+            assert cli.main(start) == 1
             lane = lab.events()[-1]["subject"].removeprefix("lane:")
+        elif launch == "send":
+            assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
+            assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1  # again, while it is unknown
         else:
             watch._tick_lanes(lab.root, dict(os.environ))
     finally:
         os.kill(server, signal.SIGCONT)
-    (said,) = capsys.readouterr().err.splitlines()
-    assert "tmux new-session gave no answer in 1 s" in said
+    said, *again = capsys.readouterr().err.splitlines()
+    assert "tmux new-session gave no answer in 1 s" in said and "do not try again" in said
     session = f"steward-{lane}"
-    if launch != "relaunch":
+    if launch == "send":
+        (message,) = (event for event in lab.events(lane) if event["kind"] == "lane.message")
+        recorded = f"; message {message['id']} is recorded, and its agent reads it once that session runs"
+        assert said.endswith(f"{recorded}: do not send it again")
+        (refusal,) = again
+        assert refusal.endswith(
+            f"lane {lane}'s supervisor, whose tmux new-session gave no answer, may still start, so "
+            "nothing is sent: what is recorded for it reaches its agent once it runs; wait for "
+            "`steward watch lanes`, which finds out whether it does"
+        )
+        lab.wait_kind(lane, "lane.resumed")  # the late supervisor delivered the message, once
+        (resumed,) = (event for event in lab.events(lane) if event["kind"] == "lane.resumed")
+        assert resumed["data"]["delivered"] == [message["id"]]
+    else:
+        assert again == []
+    if launch.startswith("start"):
         record = lanes.owned(lab.root, lane)
         assert record["launched"] and Path(record["worktree"]).is_dir() and lab.status(lane) == "failed"
         lab.wait(lambda: lab.call(1), what="the late session's agent")
+        assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]  # no second lane
+        (refusal,) = capsys.readouterr().err.splitlines()
+        assert f"lane {lane}, started for the same kind, repo, PR and issue, may still start" in refusal
         if launch == "start, socket deleted":
             lab.tmux_socket.unlink()  # its server goes on, unseen
             assert cli.main(["lane", "retire", lane]) == 1 and Path(record["worktree"]).is_dir()
@@ -1224,17 +1249,41 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     process.stop_group(started["pid"], started["pid_start"], grace=1)
 
 
-def test_a_long_project_name_still_gives_tmux_a_socket_it_can_use():
-    # The socket's name holds the project directory's name, which may be long: tmux refuses a socket path past
-    # 107 bytes before it starts a server (Codex on PR #260).
+def test_projects_of_one_name_each_get_a_tmux_server_of_their_own():
+    # Two project roots of one long directory name, as `~/work/app` and `~/oss/app`: each gets a server of its
+    # own, at a socket path within the 107 bytes tmux takes (Codex on PR #260), so ending one project's server
+    # ends no other project's lane sessions (gate r2 on PR #260).
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
-    name = plain.socket(Path("/projects", "a-project-" + "é" * 95))
-    started = subprocess.run(
-        ["tmux", "-L", name, "new-session", "-d", "true"], capture_output=True, text=True
-    )
-    subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
-    assert started.returncode == 0, started.stderr
+    names = [plain.socket(Path("/projects", parent, "a-project-" + "é" * 95)) for parent in ("work", "oss")]
+    try:
+        for name in names:
+            started = subprocess.run(
+                ["tmux", "-L", name, "new-session", "-d", "-s", "lane", "sleep 60"],
+                capture_output=True,
+                text=True,
+            )
+            assert started.returncode == 0, started.stderr
+    finally:
+        for name in names:
+            subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+
+
+def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its_agent(
+    lab, monkeypatch, capsys
+):
+    # A supervisor whose new-session timed out may run while no tmux server answers: `lane retire` refuses and
+    # records the lane stopped, and the way out it names, `--agent-stopped` once the owner stopped the agent,
+    # retires it (#231).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lanes.update_record(lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False)
+    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "retire", lane]) == 1 and lab.status(lane) == "stopped"
+    assert "--agent-stopped" in capsys.readouterr().err
+    assert cli.main(["lane", "retire", lane, "--agent-stopped"]) == 0 and lab.status(lane) == "retired"
 
 
 def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_branch(lab, monkeypatch, capsys):

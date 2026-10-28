@@ -1163,11 +1163,12 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
             moved.rename(lab.tmux_socket)  # for the lab's own teardown to kill
 
 
-@pytest.mark.parametrize("launch", ["start", "relaunch"])
+@pytest.mark.parametrize("launch", ["start", "start, socket deleted", "relaunch"])
 def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, monkeypatch, capsys, launch):
     # A new-session cut off by its bound can still make the session once its server answers again (gate r1 on
     # PR #260: the server stopped, then resumed). Its outcome is unknown: a start keeps its worktree, which
-    # its retire removes only once it stopped the late agent; a relaunch counts no failed launch, the lane is
+    # its retire removes only once it stopped the late agent, and never while no server answers, as one whose
+    # socket was deleted may still run it (Codex on PR #260); a relaunch counts no failed launch, the lane is
     # not judged DEAD, and the watcher's next tick records the late supervisor (#231).
     lab.configure(backend="plain")
     monkeypatch.chdir(lab.root)
@@ -1184,7 +1185,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     monkeypatch.setattr(plain, "TMUX_WAIT", 1)
     os.kill(server, signal.SIGSTOP)
     try:
-        if launch == "start":
+        if launch != "relaunch":
             (lab.tmp / "spec.md").write_text("Do the thing.")
             assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
             lane = lab.events()[-1]["subject"].removeprefix("lane:")
@@ -1195,10 +1196,17 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     (said,) = capsys.readouterr().err.splitlines()
     assert "tmux new-session gave no answer in 1 s" in said
     session = f"steward-{lane}"
-    if launch == "start":
+    if launch != "relaunch":
         record = lanes.owned(lab.root, lane)
         assert record["launched"] and Path(record["worktree"]).is_dir() and lab.status(lane) == "failed"
         lab.wait(lambda: lab.call(1), what="the late session's agent")
+        if launch == "start, socket deleted":
+            lab.tmux_socket.unlink()  # its server goes on, unseen
+            assert cli.main(["lane", "retire", lane]) == 1 and Path(record["worktree"]).is_dir()
+            (refusal,) = capsys.readouterr().err.splitlines()
+            assert "no tmux server of steward's answered" in refusal and lab.status(lane) == "stopped"
+            os.kill(server, signal.SIGUSR1)  # the remedy: the server makes its socket anew
+            lab.wait(lab.tmux_socket.exists, what="the socket made anew")
         # The retire finds the late supervisor through tmux and stops it before it removes the tree: the
         # lab's leak check fails on an agent left running.
         assert cli.main(["lane", "retire", lane]) == 0 and not Path(record["worktree"]).exists()
@@ -1214,6 +1222,19 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     assert not [row for row in rows if row["actor"] == "monitor:lanes"]  # no failed launch, no DEAD
     assert lab.status(lane) == "running" and capsys.readouterr().err == ""
     process.stop_group(started["pid"], started["pid_start"], grace=1)
+
+
+def test_a_long_project_name_still_gives_tmux_a_socket_it_can_use():
+    # The socket's name holds the project directory's name, which may be long: tmux refuses a socket path past
+    # 107 bytes before it starts a server (Codex on PR #260).
+    if not HAS_TMUX:
+        pytest.skip("tmux is not on PATH")
+    name = plain.socket(Path("/projects", "a-project-" + "é" * 95))
+    started = subprocess.run(
+        ["tmux", "-L", name, "new-session", "-d", "true"], capture_output=True, text=True
+    )
+    subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+    assert started.returncode == 0, started.stderr
 
 
 def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_branch(lab, monkeypatch, capsys):

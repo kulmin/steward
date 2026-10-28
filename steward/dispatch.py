@@ -125,6 +125,15 @@ class Refusal(Refused, Parted):
     """A refusal as its parts."""
 
 
+class Planted(Parted, OSError):
+    """A file steward does not use at a name it makes its own (`events.planted`), as its parts: an OSError, as
+    is each refusal of a file steward opens."""
+
+    def __init__(self, *parts: str):
+        super().__init__()
+        self.args = parts  # set here, as OSError's own init keeps only the first two of three or more
+
+
 def parts(error: Exception) -> tuple[str, ...]:
     """`error`'s message as a refusal's parts: a `Parted` error's own (a `Refusal`, an `orca.OrcaError`); any
     other's whole, as `Written`, since nothing in it marks what steward wrote."""

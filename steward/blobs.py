@@ -85,7 +85,9 @@ def put(root: Path, content: bytes) -> str:
                     os.unlink(staging, dir_fd=fan_out)
                 raise
         except IsADirectoryError:  # the rename, onto a directory under the hash
-            raise _planted(store / sha[:2] / sha) from None
+            from steward.events import planted  # which imports this module
+
+            raise planted(store / sha[:2] / sha) from None
         except FileNotFoundError:  # the rename, of a staging file a lane removed
             raise BlobError(
                 f"{store / sha[:2] / staging} was removed before it was renamed to {sha}, so the blob is not"
@@ -124,9 +126,9 @@ def get(root: Path, ref: str) -> bytes:
 def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> int:
     """A descriptor of the directory at `path` (by its name in `dir_fd` when given), made first when `make`
     and it is missing. It is opened never through a link, so what steward then does relative to it stays in
-    it whatever a lane swaps at its name later; a link or anything but a directory there refuses with the
-    remedy of a planted file (`events.planted`). When `make`, a directory removed meanwhile refuses as removed
-    (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open."""
+    it whatever a lane swaps at its name later; a link or anything but a directory there refuses (OSError)
+    with the remedy of a planted file (`events.planted`). When `make`, a directory removed meanwhile refuses
+    as removed (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open."""
     name = path if dir_fd is None else path.name
     if make:
         try:
@@ -143,7 +145,9 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
         raise
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise _planted(path) from None
+            from steward.events import planted  # which imports this module
+
+            raise planted(path) from None
         raise
 
 
@@ -165,12 +169,6 @@ def _read(fan_out: int, store: Path, sha: str) -> bytes:
     if hashlib.sha256(content).hexdigest() != sha:
         raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
     return content
-
-
-def _planted(path: Path) -> BlobError:
-    from steward.events import planted  # which imports this module
-
-    return BlobError(str(planted(path, "blobs")))
 
 
 def _removed(directory: Path) -> BlobError:

@@ -1,12 +1,14 @@
 import hashlib
 import os
+import re
 import resource
+import shutil
 import subprocess
 
 import pytest
 from helpers import CHECKOUT, steward
 
-from steward import blobs
+from steward import blobs, events
 
 
 def stored(root):
@@ -51,23 +53,123 @@ def test_put_replaces_an_entry_under_its_hash_that_does_not_hold_its_bytes(proje
 
 
 @pytest.mark.parametrize("link", ["store", "fan-out"])
-def test_a_symlinked_store_is_refused_for_reads_and_writes(project, tmp_path, link):
-    outside = tmp_path / "outside"
-    blobs.put(outside, b"the brief")
-    if link == "store":
-        store = project / "state" / "blobs"
+def test_a_symlinked_store_is_refused_for_reads_and_writes_and_its_remedy_brings_in_nothing(
+    project, tmp_path, link
+):
+    # A lane may link the store or a fan-out directory to another tool's content-addressed files: 4f1035d's
+    # remedy had the owner copy each file named by the sha256 of its contents into the synced store, a secret
+    # there too. No remedy copies from what a link names (`events.REMEDY`).
+    plan, secret = hashlib.sha256(b"the plan").hexdigest(), b"GITHUB_TOKEN=ghp_" + b"0" * 36  # a stand-in
+    sha, store, other = hashlib.sha256(secret).hexdigest(), project / "state" / "blobs", tmp_path / "other"
+    if link == "store":  # a cache of <xx>/<sha256> files
+        linked, target, held = store, other, other / sha[:2] / sha
         store.rmdir()
-        store.symlink_to(outside / "state" / "blobs")
-    else:
-        fan_out = blobs.path(project, hashlib.sha256(b"the plan").hexdigest()).parent
-        fan_out.symlink_to(blobs.path(outside, hashlib.sha256(b"the brief").hexdigest()).parent)
-    sha = hashlib.sha256(b"the brief").hexdigest()
-    if link == "store":
-        with pytest.raises(blobs.BlobError, match="refused"):
-            blobs.get(project, sha)
-    with pytest.raises(blobs.BlobError, match="refused"):
+    else:  # an OCI layout's flat blobs/sha256/
+        linked, target, held = store / plan[:2], other / "sha256", other / "sha256" / sha
+    held.parent.mkdir(parents=True)
+    held.write_bytes(secret)
+    linked.symlink_to(target)
+    line = f"{linked} is a link to '{target}', so steward does not use it: {events.REMEDY}"
+    for refused in (lambda: blobs.get(project, plan), lambda: blobs.put(project, b"the plan")):
+        with pytest.raises(OSError) as said:
+            refused()
+        assert str(said.value) == line
+    linked.unlink()  # the remedy
+    assert blobs.get(project, blobs.put(project, b"the plan")) == b"the plan"
+    assert [file for file in project.rglob("*") if file.is_file() and secret in file.read_bytes()] == []
+    assert held.read_bytes() == secret
+
+
+@pytest.mark.parametrize("link", ["store", "fan-out"])
+def test_a_store_swapped_for_a_link_after_steward_opened_it_takes_no_blob(
+    project, tmp_path, monkeypatch, link
+):
+    # A lane can write state/ (#220): a store or fan-out it swaps for a link just before the staging file is
+    # made, after every check, must not take the write elsewhere.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    outside = tmp_path / "outside"
+    (outside / sha[:2]).mkdir(parents=True)
+    swapped, target = (
+        (project / "state" / "blobs", outside)
+        if link == "store"
+        else (blobs.path(project, sha).parent, outside / sha[:2])
+    )
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL and not swapped.is_symlink():
+            shutil.rmtree(swapped)
+            swapped.symlink_to(target)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with pytest.raises(blobs.BlobError) as refused:
         blobs.put(project, b"the plan")
-    assert len(stored(outside)) == 1
+    assert str(refused.value) == (
+        f"{blobs.path(project, sha).parent} was removed while a blob was written to it, so the blob is not"
+        " stored: run the command again"
+    )
+    assert list(outside.rglob("*")) == [outside / sha[:2]]
+
+
+@pytest.mark.parametrize(("removed", "before"), [("store", "open"), ("store", "mkdir"), ("fan-out", "open")])
+def test_a_directory_removed_while_put_opens_it_refuses_in_one_line_naming_it(
+    project, monkeypatch, removed, before
+):
+    # de334c1 let out a bare FileNotFoundError that named only the fan-out's two characters; 18428d2 still
+    # let one out for the store removed between its own mkdir and open, and blamed the store for a fan-out
+    # removed before its open.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    store = project / "state" / "blobs"
+    gone = store if removed == "store" else store / sha[:2]
+    at = sha[:2] if before == "mkdir" else gone.name  # the fan-out's mkdir, or the removed directory's open
+    real = getattr(os, before)
+
+    def remove_then_call(path, *args, **kwargs):
+        if os.path.basename(path) == at:
+            monkeypatch.undo()  # once, and not for rmtree's own opens
+            shutil.rmtree(gone)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, before, remove_then_call)
+    with pytest.raises(blobs.BlobError) as refused:
+        blobs.put(project, b"the plan")
+    assert str(refused.value) == (
+        f"{gone} was removed while a blob was written to it, so the blob is not stored: run the command again"
+    )
+
+
+def test_a_staging_file_removed_before_its_rename_refuses_in_one_line(project, monkeypatch):
+    # de334c1 said the fan-out directory was removed, which still held the blobs it had.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    fan_out, real_replace = blobs.path(project, sha).parent, os.replace
+
+    def remove_then_replace(source, *args, **kwargs):
+        (fan_out / source).unlink()
+        return real_replace(source, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", remove_then_replace)
+    with pytest.raises(blobs.BlobError) as refused:
+        blobs.put(project, b"the plan")
+    (staging,) = re.findall(r"\.[0-9a-f]{12}\.[0-9a-f]{16}\.tmp", str(refused.value))
+    assert str(refused.value) == (
+        f"{fan_out / staging} was removed before it was renamed to {sha}, so the blob is not stored: run the"
+        " command again"
+    )
+    assert fan_out.is_dir() and stored(project) == {}
+
+
+def test_a_directory_under_the_hash_is_refused_in_one_line_and_leaks_no_descriptor(project):
+    # de334c1 handed the directory's descriptor to fdopen, which refused it unclosed: one leaked per get and
+    # put, and get let out a bare IsADirectoryError.
+    ref = "blob:" + hashlib.sha256(b"the brief").hexdigest()
+    (blobs.path(project, ref.removeprefix(blobs.PREFIX)) / "inside").mkdir(parents=True)
+    held = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(blobs.BlobError, match="is a symlink or not a regular file, so it is refused"):
+        blobs.get(project, ref)
+    with pytest.raises(OSError, match="another file steward did not make: remove it"):
+        blobs.put(project, b"the brief")
+    assert len(os.listdir("/proc/self/fd")) == held
 
 
 def test_cat_of_an_unknown_or_malformed_ref_fails(project):
@@ -77,10 +179,12 @@ def test_cat_of_an_unknown_or_malformed_ref_fails(project):
         assert (result.returncode, result.stdout) == (1, "")
 
 
-@pytest.mark.parametrize("link", ["blob", "directory"])
+@pytest.mark.parametrize("link", ["blob", "directory", "directory with a secret-shaped name"])
 def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
     # A synced blob tree is foreign input: a hash-named symlink in it must not let `cat` read anything else.
-    outside = tmp_path / "outside"
+    # The link's target is the lane's text, so a secret-shaped one withholds that alone, never the remedy, as
+    # 4f1035d's whole line was.
+    outside = tmp_path / ("ghp_" + "0" * 36 if link.endswith("name") else "outside")
     outside.mkdir()
     (outside / "secret").write_bytes(b"outside the store")
     sha = hashlib.sha256(b"outside the store").hexdigest()
@@ -94,7 +198,9 @@ def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
         target.parent.symlink_to(outside)
     result = steward("blob", "cat", sha, "--project", str(project))
     assert (result.returncode, result.stdout) == (1, "")
-    assert "refused" in result.stderr
+    shown = "withheld" if link.endswith("name") else outside
+    said = f"{target.parent} is a link to '{shown}', so steward does not use it: {events.REMEDY}\n"
+    assert ("refused" if link == "blob" else said) in result.stderr
 
 
 def test_a_blob_whose_content_is_not_its_hashs_is_refused(project):

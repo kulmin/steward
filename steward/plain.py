@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import blobs, cache, dispatch, events, lanes, process, scrub
+from steward import blobs, cache, dispatch, events, lanes, process
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -39,11 +39,13 @@ from steward.dispatch import (
     Target,
     Written,
     add_worktree,
+    escaped,
     lane_env,
     remove_worktree,
     worktrees_dir,
 )
 from steward.lanes import Lane
+from steward.log import unrecordable
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
@@ -621,14 +623,15 @@ def _run(
 
 
 def _recordable(error: str) -> str:
-    """The error as `lane.exited` records it: cut to ERROR_CHARS, and without a secret."""
-    try:
-        scrub.check(error)  # before the cut, which could leave a secret too short for its pattern
-        error = error[:ERROR_CHARS]
-        scrub.check(error)  # and after it, which could end a run where a pattern's right guard then holds
-    except scrub.SecretError as refused:  # the exit is still recorded, without the secret
-        error = str(refused)
-    return error
+    """The error as `lane.exited` records it: each byte of a name that is not UTF-8 escaped, cut to
+    ERROR_CHARS, and without a secret, which its bytes are read for before the escape (`log.unrecordable`)."""
+    kept = error[:ERROR_CHARS]  # the raw text is cut, so what is shown is the escape of what the scrub read
+    while len(escaped(kept)) > ERROR_CHARS:
+        kept = kept[:-1]
+    # Before the cut, which could leave a secret too short for its pattern, and after it, which could end a
+    # run where a pattern's right guard then holds. The exit is still recorded, without the secret.
+    what = unrecordable(error) or unrecordable(kept)
+    return f"refused: the content holds {what}" if what else escaped(kept)
 
 
 def _thread_started(line: bytes) -> str | None:

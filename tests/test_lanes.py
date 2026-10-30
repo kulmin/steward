@@ -610,6 +610,34 @@ def test_a_message_to_an_exited_lane_relaunches_it_and_a_settled_lane_refuses_on
     assert retried.returncode == 1 and lab.kinds(lane).count("lane.done") == 1
 
 
+def test_a_relaunch_stops_the_last_supervisor_before_it_starts_the_next(lab, monkeypatch):
+    # The last supervisor recorded its exit but has not ended yet (#232): the relaunch's start finds it
+    # already gone, never beside the next one for a moment (#270).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
+    ending = subprocess.Popen(sleeping, start_new_session=True)
+    gone, popen = [], subprocess.Popen
+
+    def started(argv, *args, **kwargs):
+        if "supervise" in argv:
+            gone.append(ending.poll() is not None)
+        return popen(argv, *args, **kwargs)
+
+    try:
+        stand_in = {"pid": ending.pid, "pid_start": process.start_time(ending.pid), "via": "background"}
+        lanes.update_record(lab.root, lane, supervisor=stand_in)
+        monkeypatch.setattr(subprocess, "Popen", started)
+        with lanes.locked(lab.root, lane):
+            plain.spawn(lab.root, lane, dict(os.environ), relaunch=True)
+    finally:
+        ending.kill()
+        ending.wait()
+    assert gone == [True]
+    lab.wait_kind(lane, "lane.exited", count=2)
+
+
 def test_a_lane_that_reported_done_is_not_relaunched_for_a_message_it_left_unread(lab):
     go = lab.tmp / "go"
     lab.set_behaviour(
@@ -4382,24 +4410,33 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: {error}"]
 
 
-def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_once(lab, capsys):
+@pytest.mark.parametrize("linked", ["blob", "fan-out"])
+def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_once(lab, capsys, linked):
     # A long message's text is a blob, which a lane may rewrite before a relaunch delivers it (#245): each
     # relaunch is one exit, counted toward the limit and said once, and none delivers it. A link left at its
-    # name is there, so refused, never waited for as a blob still syncing (#254).
+    # name, even one to nothing, or at its fan-out directory is there, so refused, never waited for as a blob
+    # still syncing (#254), on both readers, the watcher's and the supervisor's (#268).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
     sha = message["data"]["text"].removeprefix(blobs.PREFIX)
-    blobs.path(lab.root, sha).unlink()
-    blobs.path(lab.root, sha).symlink_to(lab.tmp / "elsewhere")
+    store = lab.root / "state" / "blobs"
+    elsewhere = lab.tmp / "elsewhere"
+    if linked == "blob":
+        at = blobs.path(lab.root, sha)
+        at.unlink()
+        refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+    else:
+        at = store / sha[:2]
+        at.rename(elsewhere)
+        refused = f"{at} is a link to '{elsewhere}', so steward does not use it: {REMEDY}"
+    at.symlink_to(elsewhere)
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
         assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         lab.wait_kind(lane, "lane.exited", count=attempt + 2)
     assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-    store = lab.root / "state" / "blobs"
-    refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
     error = f"the agent could not start: a message to it cannot be read: {refused}"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES

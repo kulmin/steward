@@ -3,6 +3,7 @@
 import concurrent.futures
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from steward import (
     cli,
     dispatch,
     doctor,
+    events,
     inbox,
     lanecmd,
     lanes,
@@ -1688,6 +1690,50 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     asks = [e for e in lab.events() if e["kind"] == "lane.ask" or e["data"].get("type") == "question"]
     assert len(heartbeats) == 3 and len(asks) == 4
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_a_report_the_log_refuses_whole_is_logged_cut_and_the_pull_goes_on(lab):
+    # The lane planted the blob store, so a report past one line has no blob for its text, and a payload's
+    # NaN no JSON holds: each is logged cut to fit a line, saying why and which Orca message holds it whole,
+    # and the pull goes on to the report after it (#293).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    store = lab.root / "state" / "blobs"
+    store.rename(lab.tmp / "blobs")
+    store.symlink_to(lab.tmp / "blobs")
+    long = "start " + "x" * 5000 + " end"
+    nan = json.dumps(
+        {"taskId": dispatched["task"], "dispatchId": dispatched["dispatch"], "outcome": math.nan}
+    )
+    for kind, body, *more in [
+        ("worker_done", long, "--outcome", "succeeded"),
+        ("status", long),
+        ("worker_done", "odd", "--outcome", "failed", "--payload", nan),
+        ("escalation", "short"),
+    ]:
+        sent = ["--type", kind, "--subject", "s", "--body", body, *ids, "--from", dispatched["terminal"]]
+        raw("orchestration", "send", *sent, *more)
+
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    delivery, *entries = re.split(r"\n  (?! )", drained.stdout)
+    assert re.fullmatch(r"DELIVERY d_\w+ 4 worker_done,status,escalation", delivery)
+    first, second, third, _ = [entry["id"] for entry in mailbox(lab, "run:run_test")][-4:]
+    planted = f"{store} is a link to '{lab.tmp / 'blobs'}', so steward does not use it: {events.REMEDY}"
+    cut = "\n    (cut to fit a line, as the log refused it whole: "
+    said = cut + "{}; the whole is Orca message {})"
+    shown = [re.sub("x+…x+", "…", entry) for entry in entries]  # each kept its start and its end
+    assert shown[:2] == [
+        f"{lane} worker_done succeeded: start … end" + said.format(planted, first),
+        f"{lane} status {second}: s\n    start … end" + said.format(planted, second),
+    ]
+    odd, why = shown[2].split(cut)
+    assert odd == f"{lane} worker_done None: odd\n    outcome: NaN"
+    assert why.startswith("the lane.done event cannot be written as JSON: ") and why.endswith(f" {third})")
+    assert shown[3] == f"{lane} escalation: short\n"
+    assert lab.status(lane) == "done" and all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
 def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_orca_found_the_tree(

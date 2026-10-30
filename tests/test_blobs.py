@@ -163,7 +163,7 @@ def test_a_staging_file_removed_before_its_rename_refuses_in_one_line(project, m
 
 
 def test_a_staging_file_steward_cannot_write_out_refuses_in_one_line_and_is_removed(project, monkeypatch):
-    # A full or failing disk often surfaces only at the fsync; nothing named it before #301.
+    # A full or failing disk often surfaces only at the fsync; no row covered its refusal before #301.
     sha = hashlib.sha256(b"the plan").hexdigest()
     fan_out = blobs.path(project, sha).parent
 
@@ -228,8 +228,8 @@ def test_a_store_entry_steward_cannot_read_or_make_is_refused_naming_it_and_its_
 ):
     # be00096 let out a bare PermissionError naming only the hash, the fan-out's two characters or the staging
     # file, and no BlobError (#262); d5f3616's remedy left out search, so a directory followed it and still
-    # refused. A store or fan-out steward may read but not write refuses `put` alone, and so does a project
-    # root with no `state/` (#301).
+    # refused. A store or fan-out steward may read but not write refuses `put` alone, and a project root it
+    # may read but not write refuses `put` when `state/` is missing (#301).
     sha = hashlib.sha256(b"the plan").hexdigest()
     blob = blobs.path(project, sha)
     if action == "get":

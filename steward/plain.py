@@ -46,7 +46,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.log import unrecordable
+from steward.log import trimmed
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
@@ -646,7 +646,8 @@ def _recordable(*parts: str) -> str:
     cause and remedy, each shorter, show whole. Withheld before the cut, which could split a secret. A cut's
     joint never makes one either: a token shape the parts lack can only start right after a CUT or end right
     before it (the scrub's guards read one character), so each text between two CUTs gives up a character at
-    its cut ends until the scrub reads none. An unbounded part is cut outside the lane lock (`_run`)."""
+    its cut ends until the scrub reads none (`log.trimmed`). An unbounded part is cut outside the lane lock
+    (`_run`)."""
     from steward.lanecmd import withheld  # which imports this module
 
     def fit(chars, room: int) -> int:  # how many of `chars`, from the first, fit `room` bytes
@@ -668,12 +669,8 @@ def _recordable(*parts: str) -> str:
         else:
             text += part
     texts.append(text)
-    for index, text in enumerate(texts):
-        start, end = index > 0, index < len(texts) - 1  # whether a CUT is before it, after it
-        while unrecordable(CUT * start + text + CUT * end):
-            text = text[start : len(text) - end]
-        texts[index] = text
-    return escaped(CUT.join(texts))
+    last = len(texts) - 1  # a CUT is before each text but the first, after each but the last
+    return escaped(CUT.join(trimmed(text, index > 0, index < last) for index, text in enumerate(texts)))
 
 
 def _size(text: str) -> int:

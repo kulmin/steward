@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, events, lanes, orca, scrub
+from steward import blobs, cache, events, lanes, log, orca, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refusal,
@@ -64,8 +64,11 @@ def require(environ: Mapping[str, str], reason: tuple[str, ...]) -> None:
 
 
 def _subject(prefix: str, body: str) -> str:
+    """The subject of a lane's message, which Orca shows and an `inbox.message` records, should no lane here
+    own the message's dispatch: the body's first line, which `scrub.check` passed, cut to SUBJECT characters
+    and before a token shape the line lacks (`log.trimmed`, #276)."""
     line = body.strip().splitlines()[0] if body.strip() else ""
-    return f"{prefix}: {line[:SUBJECT]}" if line else prefix
+    return f"{prefix}: {log.trimmed(line[:SUBJECT], False, True)}" if line else prefix
 
 
 class OrcaBackend(DispatchBackend):

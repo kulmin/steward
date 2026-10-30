@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import blobs, cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
-from steward.dispatch import Refusal, Refused
+from steward.dispatch import Refusal, Refused, Written
 from steward.lanes import Lane
 from steward.project import resolve
 
@@ -156,7 +156,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(file, monitor)
-        data = {"watcher": name, "pid": os.getpid(), "cursor": monitor["last_event"]}
+        data = {"watcher": name, "pid": os.getpid(), "cursor": _cursor(monitor)}
         _attempt(
             name,
             lambda: events.append(
@@ -191,7 +191,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
-            data = {"watcher": name, "cursor": monitor["last_event"]}
+            data = {"watcher": name, "cursor": _cursor(monitor)}
             _attempt(
                 name,
                 lambda: events.append(
@@ -199,6 +199,14 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                 ),
             )
         return 0
+
+
+def _cursor(monitor: dict) -> str | None:
+    """The last event the watcher printed, as its start and stop record it: only an id steward makes
+    (`events.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would then
+    need a blob, whose store a lane may have planted (#291)."""
+    last = monitor["last_event"]
+    return last if last and events.ID.fullmatch(last) else None
 
 
 def _attempt(name: str, *steps: Callable[[], object]) -> None:
@@ -316,11 +324,13 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
             if judged and "lane.dead" not in since:
+                # A lane may forge its exit's error, or its phase, a few KB long: cut to fit, with no blob,
+                # whose store a lane may have planted (#291).
                 what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
-                write("lane.dead", f"{what} ({current.exited or current.status})")
+                write("lane.dead", plain.fitted(f"{what} (", Written(current.exited or current.status), ")"))
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
-                phase = current.phase or "-"
-                write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
+                stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
+                write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.

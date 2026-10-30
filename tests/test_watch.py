@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -1107,15 +1108,24 @@ def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project)
     assert "the gate's verdict" in steward("expect", "list", cwd=project).stdout
 
 
-def forge_expectations(root, *expectations):
-    """`expect.added` lines a peer host's log holds, as a lane may write them: each `(ts, data)`."""
+def forge(root, kind, *forged):
+    """`kind` lines of lane_1 a peer host's log holds after every line this host wrote, as a lane may write
+    them: each `(ts, data)`."""
     lines = []
-    for ts, data in expectations:
-        forged = {"v": 1, "id": events.ulid(0), "ts": ts, "hlc": "1789999999999-0000", "host": "peer-0001"}
-        forged |= {"epoch": 0, "actor": "lane:lane_1", "kind": "expect.added", "subject": "lane:lane_1"}
-        lines.append(json.dumps({**forged, "data": data}) + "\n")
+    for ts, data in forged:
+        line = {"v": 1, "id": events.ulid(0), "ts": ts, "hlc": "1799999999999-0000", "host": "peer-0001"}
+        line |= {"epoch": 0, "actor": "lane:lane_1", "kind": kind, "subject": "lane:lane_1"}
+        lines.append(json.dumps({**line, "data": data}) + "\n")
     (peer := root / "state" / "log" / "peer-0001").mkdir()
     (peer / "2026-10-16.jsonl").write_text("".join(lines))
+
+
+def planted(root):
+    """The blob store, made a link as a lane may make it, which steward refuses to use (#274)."""
+    store = root / "state" / "blobs"
+    store.rename(store.with_name("elsewhere"))
+    store.symlink_to("elsewhere")
+    return store
 
 
 @pytest.mark.parametrize("kind", ["expect.met", "expect.overdue"])
@@ -1131,10 +1141,8 @@ def test_an_expectation_a_lane_forged_long_with_the_blob_store_planted_is_record
     what, due = "w" * 5000, "2026-10-16T10:01:00Z" + "9" * 5000  # past due, as a string sorts
     forged = {"id": "exp_aforged", "lane": "lane_1", "what": what, "due_at": due}
     real = {"id": "exp_breal", "lane": "lane_1", "what": "real", "due_at": "2026-10-16T10:01:00Z"}
-    forge_expectations(project, ("2026-10-16T09:00:00Z", forged), (T0, real))
-    store = project / "state" / "blobs"
-    store.rename(store.with_name("elsewhere"))
-    store.symlink_to("elsewhere")
+    forge(project, "expect.added", ("2026-10-16T09:00:00Z", forged), (T0, real))
+    store = planted(project)
     expectations_tick(project, {**os.environ, **LATER})
     texts = {event["data"]["id"]: event["data"]["text"] for event in logged(project, kind)}
     if kind == "expect.met":
@@ -1151,8 +1159,9 @@ def test_an_expectation_whose_write_fails_fails_alone_in_one_line(project, monke
     # As `watch lanes` judges each lane: the tick records every other expectation and names the failing one.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
     report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "ok"})
-    forge_expectations(
+    forge(
         project,
+        "expect.added",
         ("2026-10-16T09:00:00Z", {"id": "exp_afailing", "lane": "lane_1", "what": "failing"}),
         (T0, {"id": "exp_breal", "lane": "lane_1", "what": "real"}),
     )
@@ -1167,6 +1176,61 @@ def test_an_expectation_whose_write_fails_fails_alone_in_one_line(project, monke
     expectations_tick(project, dict(os.environ))
     assert [event["data"]["id"] for event in logged(project, "expect.met")] == ["exp_breal"]
     assert capsys.readouterr().err == "steward watch expectations: exp_afailing: refused here\n"
+
+
+@pytest.mark.parametrize("kind", ["lane.stall", "lane.dead"])
+def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_planted_is_recorded_inline(
+    project, kind
+):
+    # A lane may forge its heartbeat's phase, or its exit's error, a few KB long, and plant the store: its
+    # STALL or DEAD moved that text to a blob, which raised, so it was never recorded (#291). Cut to fit.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
+    record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
+    lanes.write_record(project, "lane_1", record)
+    said = "w" * 5000
+    if kind == "lane.stall":
+        forge(project, "lane.heartbeat", (T0, {"phase": said}))
+        text = fitted("no heartbeat or phase change for 1h00m (phase ", Written(said), ")")
+    else:
+        forge(project, "lane.exited", (T0, {"code": 1, "error": said}))
+        text = fitted("its Orca worker no longer runs (", Written(f"its agent exited 1: {said}"), ")")
+    store = planted(project)
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    backend = types.SimpleNamespace(name="orca", alive=lambda lane: kind == "lane.stall")
+    rows = lanes.history(project, "lane_1")
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    assert [event["data"]["text"] for event in logged(project, kind)] == [text] and CUT in text
+    assert not any(store.iterdir())
+
+
+def test_a_delivery_of_a_message_whose_type_a_lane_forged_long_with_the_blob_store_planted_is_recorded_inline(
+    project,
+):
+    # Each delivery's text names its entries' types, an inbox.message's as its line holds it (#291).
+    kind = "t" * 5000
+    forge(project, "inbox.message", (T0, {"message": "msg_1", "type": kind, "body": "hi"}))
+    store = planted(project)
+    inbox.deliver(project, dict(os.environ), actor="root", pull=False)
+    delivered = [event["data"]["text"] for event in logged(project, "inbox.delivery")]
+    assert delivered == [fitted("1 ", Written(kind))]
+    assert not any(store.iterdir())
+
+
+def test_a_long_cursor_a_lane_wrote_in_a_watchers_file_with_the_blob_store_planted_stops_no_start_or_stop(
+    project, watching
+):
+    # The start and stop name the last event the watcher printed, as its file holds it, which a lane may
+    # write: a cursor a few KB long moved to a blob, which raised (#291). Only an id steward makes is named.
+    store = planted(project)
+    cache.monitors_dir(project).mkdir(parents=True)
+    (cache.monitors_dir(project) / "lanes.json").write_text(json.dumps({"last_event": "e" * 5000}))
+    watcher = watching("lanes", project)
+    assert watcher.line() == f"START lanes {'e' * 5000}"
+    watcher.stop()
+    assert watcher.process.stderr.read() == b""
+    started, stopped = logged(project, "monitor")
+    assert (started["data"]["cursor"], stopped["data"]["cursor"]) == (None, None)
+    assert not any(store.iterdir())
 
 
 @pytest.mark.parametrize("kind", ["pin.added", "inbox.delivery"])

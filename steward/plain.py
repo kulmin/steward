@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import json
 import os
 import re
 import shutil
@@ -45,7 +46,6 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.log import unrecordable
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
@@ -67,7 +67,9 @@ TMUX_AGAIN = {
     "steward takes it to run until tmux names it or answers without it",
 }
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
-ERROR_CHARS = 1000  # of each text steward did not write in a `lane.exited` error (`_recordable`)
+# Of a `lane.exited` error as its event line holds it, so the line, with BATCH delivered ids, fits MAX_LINE
+ERROR_BYTES = 2000
+CUT = "…"  # where `_recordable` cut a part's middle out
 
 
 def launch_args(
@@ -474,7 +476,7 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
         with lanes.locked(root, lane):
             unread = lanes.read(root, lane).deliverable()[: lanes.BATCH] if relaunch else []
             delivered = [message["id"] for message in unread]
-            said = _recordable("the lane's supervisor could not start: ", *dispatch.parts(error))
+            said = ("the lane's supervisor could not start: ", *dispatch.parts(error))
             unstarted(root, lane, said, environ, by=lanes.actor(lane), delivered=delivered)
         return 1
     with output:
@@ -500,9 +502,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
             stdin = blobs.get(root, record["brief"])
         except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store after `lane start` (#245)
             with lanes.locked(root, lane):
-                said = _recordable(
-                    "the agent could not start: its brief cannot be read: ", *dispatch.parts(error)
-                )
+                said = ("the agent could not start: its brief cannot be read: ", *dispatch.parts(error))
                 unstarted(root, lane, said, environ, by=by, delivered=[])
             return 1
         if agent == "claude":
@@ -520,26 +520,32 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
 
 
 def unstarted(
-    root: Path, lane: str, error: str, environ: Mapping[str, str], *, by: str, delivered: list[str]
+    root: Path,
+    lane: str,
+    error: tuple[str, ...],
+    environ: Mapping[str, str],
+    *,
+    by: str,
+    delivered: list[str],
 ) -> None:
     """Under the lane lock: write the `lane.exited` of a launch whose agent could not start, on either backend
     (#237): its supervisor's, which could not read its log, brief or a message (#245) or `_run` the agent, or
     its spawn's, or a supervisor's that ended before it recorded anything (#251), both `watch._relaunch`;
     a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error` with no `code` is what the
-    watcher says once (`Lane.unstarted`)."""
+    watcher says once (`Lane.unstarted`), as `_recordable` records its parts."""
     lanes.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
-    data = {"code": None, "error": error, "delivered": delivered}
+    data = {"code": None, "error": _recordable(*error), "delivered": delivered}
     lanes.append(root, lane, "lane.exited", data, environ, by=by)
 
 
 def _resume(
-    root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None, error: str | None = None
+    root: Path, state: Lane, environ: Mapping[str, str], *, code: int | None, error: tuple[str, ...] = ()
 ) -> tuple[bytes | None, str | None]:
     """Under the lane lock: write `lane.resumed` and return the stdin of the relaunch and the session it
     resumes (the launch record's), or write `lane.exited` and return None when there is nothing to deliver
     (or the lane is settled), or `plain.unstarted`'s when a message it delivers cannot be read. A message
     whose blob is not here yet ends the batch before it: one syncs apart from its event (DESIGN §2), so it
-    counts no delivery. The exit of an agent that failed carries its `error`."""
+    counts no delivery. The exit of an agent that failed carries its `error` (`_recordable`)."""
     by = lanes.actor(state.id)
     session = lanes.owned(root, state.id).get("session")
     unread, deliverable = state.unread(), state.deliverable()
@@ -564,16 +570,15 @@ def _resume(
         except blobs.Missing:
             batch = batch[: len(parts)]
         except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store (#245): a failed relaunch
-            said = _recordable(
-                "the agent could not start: a message to it cannot be read: ", *dispatch.parts(error)
-            )
+            said = ("the agent could not start: a message to it cannot be read: ", *dispatch.parts(error))
             unstarted(root, state.id, said, environ, by=by, delivered=[message["id"] for message in batch])
             return None, None
         if not batch:  # `watch._relaunch` relaunches the lane once that blob is here
             reason = "its next message's blob has not synced here yet"
     if reason:
         lanes.update_record(root, state.id, exited=True)  # so a reply starts a new supervisor
-        data = {"code": code, "reason": reason} | ({"error": error} if code and error else {})
+        said = _recordable(*error) if code else None
+        data = {"code": code, "reason": reason} | ({"error": said} if said else {})
         lanes.append(root, state.id, "lane.exited", data, environ, by=by)
         return None, None
     delivered = [message["id"] for message in batch]
@@ -583,12 +588,12 @@ def _resume(
 
 def _run(
     root, lane, agent, argv, worktree: str, stdin: bytes, environ, output
-) -> tuple[int | None, str | None]:
+) -> tuple[int | None, tuple[str, ...]]:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
     a Codex session from its `thread.started` line. Returns its exit code and its last line of output, the
-    error should it have failed: `claude -p`'s final result's message (`Not logged in · Please run /login`)
-    or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19). An agent that could not start
-    has no code, only the error."""
+    error should it have failed, as parts: `claude -p`'s final result's message (`Not logged in · Please run
+    /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19). An agent that could not
+    start has no code, only the error."""
     try:
         child = subprocess.Popen(
             argv,
@@ -600,7 +605,7 @@ def _run(
         )
     except OSError as error:  # its executable is gone, or its worktree: in tmux, which then starts the
         # supervisor in HOME, or since a background spawn, whose Popen refuses a worktree already gone
-        return None, _recordable("the agent could not start: ", *dispatch.parts(error))
+        return None, ("the agent could not start: ", *dispatch.parts(error))
 
     def feed() -> None:
         try:
@@ -627,28 +632,39 @@ def _run(
                 lanes.update_record(root, lane, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
-    return child.wait(), _recordable(Written(last.decode(errors="replace").strip())) or None
+    return child.wait(), (Written(last.decode(errors="replace").strip()),)
 
 
 def _recordable(*parts: str) -> str:
     """The error `parts` make as `lane.exited` records it (`lanecmd.recordable`): only what steward did not
-    write (`Written`) withheld, should it hold a secret, so the path and the remedy still show (#264). Each
-    such part is cut first until its escape fits ERROR_CHARS, so the exit fits one line and needs no blob,
-    whose store a lane may have planted; never when the error holds a secret, since a cut could leave a prefix
-    of it the scrub no longer reads. A secret the cut makes, the scrub of the cut text reads."""
-    from steward.lanecmd import recordable  # which imports this module
+    write (`Written`) withheld, should it hold a secret, so the path and the remedy still show (#264). Cut to
+    ERROR_BYTES, so the exit needs no blob, whose store a lane may have planted: the middle of its longest
+    part goes, marked, and of the next while it is still too long, a lane's long or wide text or steward's own
+    (a long project's path), so each part's start and end, and the other parts, still show. Withheld before
+    the cut, which could leave a prefix of a secret the scrub no longer reads; a secret the cut makes, the
+    scrub of the cut parts reads."""
+    from steward.lanecmd import recordable, withheld  # which imports this module
 
-    if unrecordable("".join(parts)):
-        return recordable(*parts)
-    kept = []
-    for part in parts:
-        if isinstance(part, Written):
-            part = part[:ERROR_CHARS]
-            while len(escaped(part)) > ERROR_CHARS:  # a byte that is not UTF-8 escapes to four characters
-                part = part[:-1]
-            part = Written(part)
-        kept.append(part)
-    return recordable(*kept)
+    # Only each part's first and last ERROR_BYTES characters can show: so a long last line is not read char
+    # by char.
+    parts = [
+        type(part)(part[:ERROR_BYTES] + part[max(ERROR_BYTES, len(part) - ERROR_BYTES) :])
+        for part in withheld(*parts)
+    ]
+    while (excess := _size(said := recordable(*parts)) - ERROR_BYTES) > 0:
+        longest = max(range(len(parts)), key=lambda index: _size(parts[index]))
+        part = parts[longest]
+        room = _size(part) - excess - _size(CUT)  # beside the mark: half for its start, half for its end
+        sizes = [_size(char) for char in part]
+        head = sum(size <= room // 2 for size in itertools.accumulate(sizes))
+        tail = sum(size <= room - room // 2 for size in itertools.accumulate(reversed(sizes)))
+        parts[longest] = type(part)(part[:head] + CUT + part[len(part) - tail :] if room > 0 else "")
+    return said
+
+
+def _size(text: str) -> int:
+    """The bytes `text` takes in an event line, escaped (`lanecmd.recordable`), as JSON holds it."""
+    return len(json.dumps(escaped(text), ensure_ascii=False).encode()) - 2
 
 
 def _thread_started(line: bytes) -> str | None:

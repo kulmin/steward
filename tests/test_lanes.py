@@ -675,8 +675,10 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
     ids=["cut-splits", "cut-makes"],
 )
 def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pattern, secret, kept):
-    # The error's cut keeps the first `kept` characters of the secret.
-    lab.set_behaviour(f"printf '%0{plain.ERROR_CHARS - 1 - kept}d {secret}\\n' 0; exit 1")
+    # The error's cut keeps the line's first `head` bytes, which end in the first `kept` characters of the
+    # secret, and its last.
+    head = (plain.ERROR_BYTES - len(plain.CUT.encode())) // 2
+    lab.set_behaviour(f"printf '%0{head - 1 - kept}d {secret} %0{plain.ERROR_BYTES}d\\n' 0 0; exit 1")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
@@ -686,8 +688,17 @@ def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pat
 
 @pytest.mark.parametrize(
     "error",
-    # The cut makes the match right after a byte that is not UTF-8, whose escape's last digit would hide it.
-    [os.fsdecode(b"a" * (plain.ERROR_CHARS - 24) + b"\xffAKIA" + b"ABCDEFGHIJKLMNOPQ")],
+    # The cut makes the match right after a byte that is not UTF-8, whose escape's last digit would hide it:
+    # beside the cause's 27 bytes and the mark's 3, the cut keeps half the line, which ends in the escape's 5
+    # (JSON doubles its backslash) and AKIA and 16.
+    [
+        os.fsdecode(
+            b"a" * ((plain.ERROR_BYTES - 30) // 2 - 25)
+            + b"\xffAKIA"
+            + b"ABCDEFGHIJKLMNOPQ"
+            + b"a" * plain.ERROR_BYTES
+        )
+    ],
     ids=["cut-makes-after-an-escape"],
 )
 def test_an_error_cut_to_its_escape_is_recorded_without_a_secret_the_cut_makes(error):
@@ -4426,6 +4437,40 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     delivered = [] if plant == "store" else [message["id"]]
     assert exited == {"code": None, "error": said, "delivered": delivered}
+
+
+def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(lab):
+    # A link at the store whose target is as wide as a link holds, of 4-byte characters, is cut so the exit
+    # still fits one line: it could not move to a blob in the store the link took (#264).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    link, wide = lab.root / "state" / "blobs", chr(0x1F600) * 63  # 252 bytes: as long as a name may be
+    link.rename(link.with_name(wide))
+    link.symlink_to("/../".join([wide] * 15))
+    assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=False) == 1
+    error = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]["error"]
+    assert error.startswith(f"the agent could not start: its brief cannot be read: {link} is a link to '")
+    assert wide in error
+    assert error.endswith(f"', so steward does not use it: {REMEDY}")
+
+
+@pytest.mark.parametrize(
+    "target", ["./" * 700 + ".", "./" * 1000 + GITHUB_TOKEN + "/." * 1000], ids=["shown", "secret"]
+)
+def test_an_exit_whose_own_part_is_long_is_cut_to_one_line(target):
+    # Steward's own part may be long too, as a project's path: its middle is cut, and the cause, the rest and
+    # a target that fits still show. A target that holds a secret, longer than the path, is withheld before
+    # any cut, which could split the secret.
+    cause, project = "the agent could not start: its brief cannot be read: ", "/" + "/".join(["p" * 250] * 12)
+    rest = f"', so steward does not use it: {REMEDY}"
+    said = plain._recordable(cause, f"{project}/state/blobs is a link to '", dispatch.Written(target), rest)
+    assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
+    opened, shown = (WITHHELD, "withheld") if GITHUB_TOKEN in target else ("", target)
+    assert said.startswith(f"{opened}{cause}/ppp") and said.endswith(
+        f"/state/blobs is a link to '{shown}{rest}"
+    )
 
 
 def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_next(monkeypatch, capsys):

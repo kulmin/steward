@@ -421,6 +421,71 @@ def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(la
     assert again.returncode == 1 and lab.kinds(lane).count("lane.reply") == 1
 
 
+def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_has_not_synced(lab):
+    # A long message's text is a blob, which syncs apart from its event (#259): `lane check` shows the ones
+    # before it and marks only those read, says once that it waits, and shows it once it arrives. A blob that
+    # is here but refused still refuses the whole check, marking nothing read, and so does a link at its
+    # fan-out directory or the store, which refuses as an OSError, not a BlobError (#261).
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    first = lanes.append(lab.root, lane, "lane.message", {"text": "steer left"}, os.environ, by="root")
+    text = "and then " * 1000 + "stop"
+    held = lanes.append(lab.root, lane, "lane.message", {"text": text}, os.environ, by="root")
+    last = lanes.append(lab.root, lane, "lane.message", {"text": "and stop"}, os.environ, by="root")
+    sha = held["data"]["text"].removeprefix(blobs.PREFIX)
+    store, blob, moved = lab.root / "state" / "blobs", blobs.path(lab.root, sha), lab.tmp / "moved"
+    for linked in [blob, blob.parent, store]:  # each a link to the real one, so the blob is there through it
+        linked.rename(moved)
+        linked.symlink_to(moved)
+        refused = steward("lane", "check", env=lab.lane_env(lane))
+        said = f"{linked} is a link to '{moved}', so steward does not use it: {REMEDY}"
+        if linked == blob:
+            said = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+        assert (refused.returncode, refused.stdout) == (1, "")
+        assert refused.stderr == f"steward lane check: {said}\n"
+        assert lanes.read(lab.root, lane).read == set()
+        linked.unlink()
+        moved.rename(linked)
+    blob.unlink()
+    waits = f"message {held['id']} waits for its blob to sync here, and every later one with it (check again)"
+    for shown in [f"message {first['id']}: steer left\n", ""]:
+        checked = steward("lane", "check", env=lab.lane_env(lane))
+        assert (checked.returncode, checked.stdout) == (0, shown)
+        assert checked.stderr == f"steward lane check: {waits}: no blob {sha} in {store}\n"
+    assert lanes.read(lab.root, lane).read == {first["id"]}
+    blobs.put(lab.root, text.encode())
+    checked = steward("lane", "check", env=lab.lane_env(lane))
+    assert checked.stdout == f"message {held['id']}: {text}\nmessage {last['id']}: and stop\n"
+    assert checked.stderr == ""
+
+
+def test_ask_resume_waits_for_a_reply_whose_blob_has_not_synced_and_then_prints_it(lab):
+    # The reply is here but its text is a blob not synced yet (#259): no reply yet, as the lane is told, kept
+    # unread, never a failure; once it arrives the resume prints it. `lane ask` and `lane check` name it by
+    # its ask, the id the lane resumes it with.
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.exited")
+    asked = steward("lane", "ask", "--question", "ok?", "--wait", "0", env=lab.lane_env(lane))
+    ask_id = asked.stdout.strip()
+    text = "yes, and " * 1000 + "go"
+    reply = lanes.append(lab.root, lane, "lane.reply", {"ask": ask_id, "text": text}, os.environ, by="root")
+    sha = reply["data"]["text"].removeprefix(blobs.PREFIX)
+    blobs.path(lab.root, sha).unlink()
+    checked = steward("lane", "check", env=lab.lane_env(lane))
+    named = checked.stderr.partition(" waits ")[0].rpartition(" ")[2]  # the id the lane acts on
+    assert (checked.returncode, checked.stdout) == (0, "")
+    waited = steward("lane", "ask", "--resume", named, "--wait", "0", env=lab.lane_env(lane))
+    get = f"get it with `steward lane ask --resume {ask_id}` or `steward lane check`"
+    missing = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
+    said = f"steward lane ask: reply to {ask_id} waits for its blob to sync here; {get}: {missing}\n"
+    assert (waited.returncode, waited.stdout, waited.stderr) == (3, "", said)
+    assert lanes.read(lab.root, lane).read == set()
+    blobs.put(lab.root, text.encode())
+    resumed = steward("lane", "ask", "--resume", ask_id, "--wait", "0", env=lab.lane_env(lane))
+    assert (resumed.returncode, resumed.stdout) == (0, text + "\n")
+    assert lanes.read(lab.root, lane).read == {reply["id"]}
+
+
 def test_the_default_wait_is_per_agent(lab):
     # Below each agent's tool timeout: 5 s for Codex, 90 s for Claude (DESIGN §2).
     codex, claude = (

@@ -348,11 +348,23 @@ class PlainBackend(DispatchBackend):
 
     def answer(self, lane: str, ask: str, wait: float) -> dict | None:
         reply = self._lane(lane).reply_to(ask)
-        return None if reply is None else {**reply, "text": text_of(self.root, reply["data"].get("text"))}
+        return None if reply is None else self._read(reply)
 
     def check(self, lane: str) -> list[dict]:
-        unread = self._lane(lane).unread()
-        return [{**message, "text": text_of(self.root, message["data"].get("text"))} for message in unread]
+        found = []
+        for message in self._lane(lane).unread():
+            found.append(read := self._read(message))
+            if "held" in read:  # as a relaunch's batch, the ones after it wait too: read in order
+                break
+        return found
+
+    def _read(self, message: dict) -> dict:
+        """A reply or message with its `text`, or with `held`, why not, while its blob has not synced here
+        yet: one syncs apart from its event (DESIGN §2). A blob that is here but refused still refuses."""
+        try:
+            return {**message, "text": text_of(self.root, message["data"].get("text"))}
+        except blobs.Missing as error:
+            return {**message, "held": str(error)}
 
     def mark_read(self, lane: str, ids: list[str], via: str) -> None:
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)

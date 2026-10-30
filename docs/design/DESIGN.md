@@ -722,7 +722,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   read when `lane ask` or `lane check` printed it, or when
   a relaunch's stdin delivered it and the agent then ran a lane command of its own (`heartbeat`, `ask`,
   `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
-  again, at most three times. A launch whose agent cannot start, on either backend, counts as one that
+  again, at most three times. A message whose blob is not here yet is held, never printed or read: `lane
+  check` prints the ones before it and says on stderr that it and every later one wait, and `lane ask`
+  says its reply waits, as no reply yet; a blob that is there but refused still refuses. A launch whose
+  agent cannot start, on either backend, counts as one that
   died: `spawn` refuses the supervisor of the watcher's relaunch, or the supervisor cannot start the agent.
   `spawn` refuses, on both backends, a NUL in the record's argv or a log it cannot open; in tmux, a failed
   `tmux new-session`; in the background, a supervisor that `Popen` cannot start, as in a worktree that is

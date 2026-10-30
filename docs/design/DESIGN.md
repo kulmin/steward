@@ -475,7 +475,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   opens no directory above the two to read, so one the user may search but not read, as a shared /srv or a
   /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
-  one cause at a time, a link that keeps it first, with the remedy that clears it (`left` on its event); a
+  one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
   plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane

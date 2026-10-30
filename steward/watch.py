@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import blobs, cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
-from steward.dispatch import Refused
+from steward.dispatch import Refusal, Refused
 from steward.lanes import Lane
 from steward.project import resolve
 
@@ -396,7 +396,10 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             if _HELD.get(state.id) != first["id"]:
                 _HELD[state.id] = first["id"]
                 held = f"its relaunch waits, however long, for message {first['id']}'s blob to sync here"
-                _say(state.id, Refused(f"{held} (retire the lane should it never arrive): {error}"))
+                _say(
+                    state.id,
+                    Refusal(f"{held} (retire the lane should it never arrive): ", *dispatch.parts(error)),
+                )
             return True
         except (blobs.BlobError, OSError):  # refused: a failed relaunch, which its supervisor counts
             pass

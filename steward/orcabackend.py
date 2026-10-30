@@ -158,7 +158,7 @@ class OrcaBackend(DispatchBackend):
                     pending = orca.removing(self.environ, source, worktree)
                 except orca.OrcaError as error:
                     return [left(worktree, gitdir, "Orca's `worktree list` failed (", *parts(error), ")")]
-        return remove_worktree(source, worktree, gitdir)  # what Orca left
+        return remove_worktree(launch)  # what Orca left
 
     # The coordinator's side.
 

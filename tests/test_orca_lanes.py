@@ -1324,7 +1324,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
     made = "mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d"
     on = git("symbolic-ref", "HEAD", cwd=lab.root)
     deletable = "make what is left deletable, then retire the lane"
-    deleted = f"git could not delete all of it; {deletable}"
+    deleted = f"steward could not delete all of it; {deletable}"
     if record == "launched":
         with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
             exclude.write("ro/\n")  # as a repo ignores its build's output
@@ -1334,7 +1334,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         worktree = Path(launch["worktree"])
         lab.wait(lambda: not os.access(worktree, os.W_OK), what="the lane's build")
         result = steward("lane", "retire", lane, cwd=lab.root)
-        partial = f"worktree {worktree}, its git link gone: git could not delete all of it"
+        partial = f"worktree {worktree}, its git link gone: steward could not delete all of it"
         assert result.returncode == 1 and partial in result.stderr and deletable in result.stderr
         assert (worktree / ".git").exists() and not Path(launch["gitdir"]).exists()
     else:  # the build ran as Orca looked for the tree, which it never found, so git removes it

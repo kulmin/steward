@@ -1,8 +1,10 @@
+import contextlib
 import hashlib
 import os
 import re
 import resource
 import shutil
+import socket
 import subprocess
 
 import pytest
@@ -172,6 +174,72 @@ def test_a_directory_under_the_hash_is_refused_in_one_line_and_leaks_no_descript
     assert len(os.listdir("/proc/self/fd")) == held
 
 
+@pytest.mark.parametrize(("entry", "mode"), [("socket", 0o755), ("socket", 0), ("FIFO", 0)])
+def test_a_socket_or_fifo_under_a_blobs_hash_is_refused_as_not_a_regular_file(
+    project, monkeypatch, entry, mode
+):
+    # be00096's open of a socket failed with ENXIO, let out bare and naming only the hash (#262); d5f3616's
+    # open of either at mode 000 failed with EACCES, refused with the remedy of a store steward cannot read.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    blob = blobs.path(project, sha)
+    blob.parent.mkdir()
+    monkeypatch.chdir(blob.parent)  # a socket's address holds at most 107 bytes
+    with contextlib.ExitStack() as stack:
+        if entry == "socket":
+            stack.enter_context(socket.socket(socket.AF_UNIX)).bind(sha)
+        else:
+            os.mkfifo(sha)
+        os.chmod(sha, mode)
+        with pytest.raises(blobs.BlobError) as refused:
+            blobs.get(project, sha)
+    assert str(refused.value) == (
+        f"blob {sha} in {blob.parent.parent} is a symlink or not a regular file, so it is refused:"
+        f" {blobs.FOREIGN}"
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and writes a mode-000 file")
+@pytest.mark.parametrize(
+    ("action", "locked"), [("get", "blob"), ("get", "fan-out"), ("put", "store"), ("put", "fan-out")]
+)
+def test_a_store_entry_steward_cannot_read_or_make_is_refused_naming_it_and_its_remedy_clears_it(
+    project, action, locked
+):
+    # be00096 let out a bare PermissionError naming only the hash, the fan-out's two characters or the staging
+    # file, and no BlobError (#262); d5f3616's remedy left out search, so a directory followed it and still
+    # refused. A store or fan-out steward may read but not write refuses `put` alone.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    blob = blobs.path(project, sha)
+    if action == "get":
+        blobs.put(project, b"the plan")
+    elif locked == "fan-out":
+        blob.parent.mkdir()
+    path = {"blob": blob, "fan-out": blob.parent, "store": blob.parent.parent}[locked]
+    path.chmod(0 if action == "get" else 0o555)
+    named, access = {
+        ("get", "blob"): (blob, "read"),
+        ("get", "fan-out"): (blob.parent, "read, write and search"),
+        ("put", "store"): (blob.parent, "read, write and search"),  # which the store refuses to make
+        ("put", "fan-out"): (blob.parent / "<staging>", "read"),  # which the fan-out refuses to make
+    }[action, locked]
+    act = (lambda: blobs.get(project, sha)) if action == "get" else (lambda: blobs.put(project, b"the plan"))
+    try:
+        with pytest.raises(blobs.BlobError) as refused:
+            act()
+        said = re.sub(r"/\.[0-9a-f]{12}\.[0-9a-f]{16}\.tmp ", "/<staging> ", str(refused.value))
+        assert said == (
+            f"steward cannot read or make {named} (Permission denied): give steward's user {access} access to"
+            " it, read, write and search access to the directory it is in, and search access to every"
+            " directory above that"
+        )
+        if action == "get":  # the one named that exists
+            named.chmod({"read": 0o400, "read, write and search": 0o700}[access])
+        named.parent.chmod(0o700)
+        assert act() == (b"the plan" if action == "get" else blobs.PREFIX + sha)
+    finally:
+        path.chmod(0o755)
+
+
 def test_cat_of_an_unknown_or_malformed_ref_fails(project):
     # `../project.toml` would resolve to the project's own project.toml if refs were not checked.
     for ref in ["blob:" + "0" * 64, "blob:../project.toml"]:
@@ -228,7 +296,7 @@ def test_a_blob_past_the_bound_is_refused_in_one_line(project):
         timeout=TIMEOUT,
     )
     assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused\n")
+    assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused: {blobs.FOREIGN}\n")
     assert result.stderr.count("\n") == 1
 
 

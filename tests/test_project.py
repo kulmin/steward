@@ -169,7 +169,11 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
     with pytest.raises(ProjectError, match="no GitHub origin remote here") as refused:
         resolve(None, os.environ, worktree)
     assert "\n" not in str(refused.value)
-    feeder.join()
+    feeder.join(10)
+    if hung := feeder.is_alive():  # still in its open, as git never read the config: a reader frees it
+        os.close(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK))
+        feeder.join(10)
+    assert not hung, "git never opened the config's FIFO: the feeder still waited after 10 s"
 
 
 def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatch):

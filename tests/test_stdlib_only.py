@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from helpers import TIMEOUT
+
 CHECKOUT = Path(__file__).resolve().parent.parent
 ALLOWED = sys.stdlib_module_names | {"steward"}
 
@@ -43,5 +45,7 @@ def test_every_module_imports_on_its_own():
         for name in names
         if not name.endswith("__")  # the package itself, and __main__, which runs steward
     }
-    errors = {name: run.communicate()[1].decode().splitlines()[-1:] for name, run in runs.items()}
+    errors = {
+        name: run.communicate(timeout=TIMEOUT)[1].decode().splitlines()[-1:] for name, run in runs.items()
+    }
     assert {name: errors[name] for name, run in runs.items() if run.returncode} == {}

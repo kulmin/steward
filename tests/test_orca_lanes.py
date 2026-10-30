@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import FIXTURES, ORCA_FAKES, WITHHELD, skill, steward, write_script
+from helpers import FIXTURES, ORCA_FAKES, TIMEOUT, WITHHELD, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, UNCARRIED, WAIT_CAP, git, orca_lab
 
 from steward import (
@@ -611,7 +611,9 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
 def init(target, cwd, env):
     """`steward init` with exactly `env`, as `env -i` or `env -u` leave it."""
     launcher = dispatch.CHECKOUT / "bin" / "steward"
-    return subprocess.run([launcher, "init", str(target)], capture_output=True, text=True, cwd=cwd, env=env)
+    return subprocess.run(
+        [launcher, "init", str(target)], capture_output=True, text=True, cwd=cwd, env=env, timeout=TIMEOUT
+    )
 
 
 def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_dispatch(lab):
@@ -935,9 +937,10 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
     retiring = [dispatch.CHECKOUT / "bin" / "steward", "lane", "retire", lane]
-    with subprocess.Popen(
+    retire = subprocess.Popen(
         retiring, cwd=lab.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    ) as retire:
+    )
+    try:
         lab.wait(lambda: json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
         watch._tick_lanes(lab.root, dict(os.environ))
         inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
@@ -953,6 +956,8 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
         assert not late["read"] and "lane.escalation" not in lab.kinds(lane)
         removed.touch()  # Orca's removal ends
         assert retire.communicate(timeout=30) == (f"retired {lane}\n", "")
+    finally:
+        retire.kill()  # a row that fails above leaves no retire running
     watch._tick_lanes(lab.root, dict(os.environ))
     assert capsys.readouterr() == ("", "") and lab.status(lane) == "retired"
     assert cli.main(["inbox", "drain"]) == 0

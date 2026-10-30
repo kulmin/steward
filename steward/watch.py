@@ -400,8 +400,6 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             return True
         except (blobs.BlobError, OSError):  # refused: a failed relaunch, which its supervisor counts
             pass
-        started = record.get("supervisor") or {}
-        process.stop_group(started.get("pid"), started.get("pid_start"), runs=plain.supervisor(state.id))
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
         except plain.Unanswered as error:  # it may still start the supervisor: counted as nothing, found out

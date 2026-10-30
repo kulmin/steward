@@ -813,8 +813,10 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
     lab.set_behaviour("exec sleep 60")  # the worker Orca starts, then stops as its start failed, adds nothing
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
-    assert lab.start("--kind", "author", "--pr", "7", "--resume", paused).returncode != 0
-    (lane,) = set(lanes.records(lab.root)) - {paused}
+    resumed = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
+    made = set(lanes.records(lab.root)) - {paused}
+    assert resumed.returncode != 0 and len(made) == 1, resumed.stderr  # a refusal before its record says why
+    (lane,) = made
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     retired = steward("lane", "retire", lane, cwd=lab.root)
@@ -875,8 +877,9 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     # Orca removes the tree in the background, and later than the removal waits, or its `worktree list` fails
     # meanwhile: it names the tree and leaves it to Orca, as were it to take the tree itself, Orca's own
     # removal would find none and prune every tree whose directory is gone, here the owner's, with the commit
-    # only its HEAD holds (#118).
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    # only its HEAD holds (#118). Orca's removal waits until the row has its answer, however slow the host.
+    removed = lab.tmp / "removed"
+    monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
     monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2 if unknown == "late" else 60)
     owners = lab.tmp / "owners"
     git("worktree", "add", "--quiet", "--detach", str(owners), cwd=lab.source)
@@ -904,6 +907,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     )
     named = f"the worktree {worktree}, its git link whole: {why}; clear that, then retire the lane"
     assert "".join(left) == named
+    removed.touch()
     lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
 

@@ -28,7 +28,7 @@ from helpers import (
     steward,
     write_script,
 )
-from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
+from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
 from steward.events import CACHE_REMEDY, REMEDY, fits
@@ -1635,8 +1635,9 @@ def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(l
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-waits", script).name)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     start = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
-    starting = subprocess.Popen([CHECKOUT / "bin" / "steward", *start], stderr=subprocess.DEVNULL)
-    lab.wait(asked.exists, what="the new-session")
+    starting = subprocess.Popen([CHECKOUT / "bin" / "steward", *start], stderr=subprocess.PIPE, text=True)
+    lab.wait(lambda: asked.exists() or starting.poll() is not None, what="the new-session or the start's end")
+    assert asked.exists(), starting.stderr.read()  # a start refused before its new-session says why
     starting.terminate()
     assert starting.wait(timeout=10) == -signal.SIGTERM
     (lane,) = lanes.records(lab.root)
@@ -2752,10 +2753,12 @@ def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_say
     # not, and ends on time, never waiting for the other to let go. Cut short by a watcher's stop, whatever
     # the call meets then (its time up) is no failure of the tick, which says nothing of it. The fake writes
     # its member long before the call's 5 s are up: the time up, and the stop that waits for it, come later.
-    member, escaped = tmp_path / "member", tmp_path / "escaped"
+    # Both outlive the row's wait for the member's end, so only the kill ends the member within it.
+    member, escaped, lasting = tmp_path / "member", tmp_path / "escaped", f"sleep {2 * WAIT}"
     write_script(
         fake_bin / ("orca-ide" if call == "Orca call" else "git"),
-        f"setsid sleep 30 & echo $! > {escaped}\nsleep 30 & echo $! > {member}.new\nmv {member}.new {member}",
+        f"setsid {lasting} & echo $! > {escaped}\n{lasting} & echo $! > {member}.new\n"
+        f"mv {member}.new {member}",
     )
     monkeypatch.setattr(dispatch, "GIT_WAIT", 5)
     monkeypatch.setattr(process, "cancelled", False)
@@ -2782,10 +2785,13 @@ def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_say
             watch._attempt("inbox", calls[call])
             assert capsys.readouterr().err == ""
         assert time.monotonic() - began < 10
-        pid, deadline = int(member.read_text()), time.monotonic() + 5
+        pid, deadline = int(member.read_text()), time.monotonic() + WAIT
         while process.start_time(pid) is not None and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert process.start_time(pid) is None, f"the {call}'s member {pid} still runs"
+        if process.start_time(pid) is not None:  # its state, group and pending signals: did the kill reach it
+            status = Path(f"/proc/{pid}/status").read_text()
+            shown = re.findall(r"(?m)^(?:State|PPid|NSpgid|ShdPnd|SigPnd):.*$", status)
+            raise AssertionError(f"the {call}'s member {pid} still runs after {WAIT} s: {shown}")
     finally:
         if stopping.is_alive():
             stopping.join()

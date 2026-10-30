@@ -141,17 +141,49 @@ class Lab:
         path = self.calls / f"{number}.json"
         return json.loads(path.read_text()) if path.exists() else None
 
-    def wait(self, predicate, timeout=30, what="the condition"):
+    def wait(self, predicate, timeout=30, what="the condition", running=lambda: False):
+        """Wait until `predicate` holds; `timeout` counts only while `running` is false, so what may still
+        make it hold is never cut short by a load that slows it (#279)."""
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            value = predicate()
-            if value:
-                return value
+        while not (value := predicate()):
+            if running():
+                deadline = time.monotonic() + timeout
+            elif time.monotonic() >= deadline:
+                raise AssertionError(f"timed out waiting for {what}")
             time.sleep(0.05)
-        raise AssertionError(f"timed out waiting for {what}")
+        return value
 
     def wait_kind(self, lane, kind, count=1):
-        self.wait(lambda: self.kinds(lane).count(kind) >= count, what=f"{count} of {kind}")
+        """Wait for the lane's event as long as its supervisor or Orca worker, which writes it, runs; a
+        timeout shows that agent's output."""
+        try:
+            self.wait(
+                lambda: self.kinds(lane).count(kind) >= count,
+                what=f"{count} of {kind}",
+                running=lambda: self.running(lane),
+            )
+        except AssertionError as error:
+            record = lanes.record(self.root, lane) or {}
+            logs = [
+                dispatch.worktrees_dir(self.root) / f"{lane}.log",
+                self.tmp / "orca" / f"{record.get('terminal')}.log",
+            ]
+            output = "".join(log.read_text(errors="replace") for log in logs if log.exists())
+            raise AssertionError(f"{error}; the lane's agent wrote:\n{output}") from None
+
+    def running(self, lane):
+        """Whether the lane's plain supervisor or the fake Orca's worker of it still runs."""
+        record = lanes.record(self.root, lane) or {}
+        supervisor = record.get("supervisor") or {}
+        if process.alive(supervisor.get("pid"), supervisor.get("pid_start")):
+            return True
+        state = self.tmp / "orca" / "state.json"
+        worker = (
+            json.loads(state.read_text())["dispatches"].get(record.get("dispatch"))
+            if state.exists()
+            else None
+        )
+        return worker is not None and process.start_time(worker["pid"]) is not None
 
     def lane_env(self, lane):
         return {"STEWARD_PROJECT": str(self.root), "STEWARD_LANE": lane}

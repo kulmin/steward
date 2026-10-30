@@ -439,17 +439,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **Nothing a start makes is orphaned, and no lane's branch is deleted.** Once the fetch passes, the start
   writes the lane's launch record (below) before it makes anything, and adds the worktree to it as it is made.
   Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup
-  that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while git lists it,
-  its directory gone too, which also drops Orca's record of it; with steward's own deletion for one Orca has not
-  discovered or git no longer lists) and returns what is still there. It removes the lane's own tree and nothing else:
-  no repository-wide prune, so another lane's tree and the owner's keep their git directories and the commits
-  only their HEADs hold, their directories gone too. Orca removes a tree in the background, and once its own
+  that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while steward counts
+  its git directory as a worktree's, its directory gone too, which also drops Orca's record of it; with
+  steward's own deletion for one Orca has not discovered or steward counts as no worktree's) and returns what
+  is still there. It removes the lane's own tree and nothing else: no repository-wide prune, so another lane's
+  tree and the owner's keep their git directories and the commits only their HEADs hold, their directories
+  gone too. Orca removes a tree in the background, and once its own
   `git worktree remove` finds no such tree it prunes every tree of the repo whose directory is gone, so steward
-  takes what Orca's removal left only once that removal is done, as Orca's `worktree list` shows the tree
-  again or git lists it no more (its git directory, its HEAD or its `gitdir` gone, as when a lane's read-only
-  build stopped git's deletion of it), and a removal Orca has not finished after 60 s is named, never raced
-  (#118). A tree git keeps locked (`git worktree lock`) is removed by neither backend, and the refusal names
-  the lock. A retire holds the lane's lock through that wait, which no watcher refuses on: `watch lanes`
+  waits for that removal until Orca's `worktree list` shows the tree again or steward counts its git directory
+  as no worktree's, and names a removal that got no further in 60 s rather than race it (#118). Steward's rule,
+  not git's, counts a git directory as a worktree's only while it holds both its HEAD, without which git
+  cannot read it, and its `gitdir`, without which git neither lists it nor keeps it. So the wait can end while
+  Orca's git still deletes the git directory, which it deletes after the tree, HEAD and `gitdir` among the
+  rest: that git has found the tree by then, so it prunes no other, and steward's deletion takes the same
+  directory, naming what neither took, as when a lane's read-only build stopped them (#275). A tree git keeps
+  locked (`git worktree lock`) is removed by neither backend, and the refusal names the lock. A retire holds
+  the lane's lock through that wait, which no watcher refuses on: `watch lanes`
   leaves the lane to a later tick and the inbox watcher holds its batch (below, #127). The
   lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,
   which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
@@ -485,8 +490,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead. A
   removal that takes the tree's git link (its git directory, or of it its HEAD or its `gitdir`, as one a
-  directory it could not delete stopped) leaves it no branch to detach, and Orca lists it no more: a later
-  retire removes what is left with steward's deletion alone, and does not check again a tree an earlier
+  directory it could not delete stopped) leaves it no branch to detach, nor anything for Orca to remove: a
+  later retire removes what is left with steward's deletion alone, and does not check again a tree an earlier
   retire found clean and pushed before its removal took that link, or a refused start's
   removal took before any agent ran there (`removing` on the launch record, which a removal that leaves the
   link whole clears); one a removal left whole is checked again, launched or not, so work its owner added
@@ -572,13 +577,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
   worktree it made unchecked only while no agent was ever launched there, since only its checkout is there;
   `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not,
-  its directory gone too: while git lists a tree whose directory is gone, its git directory still holds its
-  HEAD, its index and its `modules`, which the removal would delete, so the same checks read them there, its
+  its directory gone too: while steward counts the git directory of a tree whose directory is gone as a
+  worktree's, it still holds its HEAD, its index and its `modules`, which the removal would delete, so the same checks read them there, its
   index's staged changes standing for the uncommitted ones its files took with them. One whose git directory
   lost its HEAD or its `gitdir` to a removal a directory it could not delete stopped, steward's or the git
-  Orca's runs, git lists no more and prunes: a retire removes it unchecked, as one whose git directory is
-  gone, once the launch record holds that removal's receipt (`removing`); one a lane stripped so itself may
-  hold work in the rest, and is refused, as git cannot check it (#275).
+  Orca's runs, steward counts as no worktree's (without HEAD git cannot read it, so there is nothing to check,
+  and without `gitdir` git neither lists it nor keeps it): a retire removes it unchecked, as one whose git
+  directory is gone, once the launch record holds that removal's receipt (`removing`); one a lane stripped so
+  itself may hold work in the rest, and is refused, as git cannot check it (#275).
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

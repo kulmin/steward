@@ -933,7 +933,7 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
     what clears that cause, whatever the link's state."""
     if whole(worktree, gitdir):
         state = "its git link whole"
-    elif git_lists(gitdir) and not worktree.is_dir():
+    elif counts_as_worktrees(gitdir) and not worktree.is_dir():
         state = "its directory gone, git still lists it"
     else:
         state = "its git link gone" if gitdir is not None else "no git directory on record"
@@ -942,16 +942,17 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
 
 def whole(worktree: Path, gitdir: Path | None) -> bool:
     """Whether a lane's tree has its git link: the launch record's git directory, and its `.git`."""
-    return git_lists(gitdir) and os.path.exists(worktree / ".git")
+    return counts_as_worktrees(gitdir) and os.path.exists(worktree / ".git")
 
 
-def git_lists(gitdir: Path | None) -> bool:
-    """Whether the launch record's git directory `gitdir` is still a worktree's, one to detach, remove through
-    Orca, wait for Orca's removal of and check for work: while it holds its HEAD, which git reads, and its
-    `gitdir`, by which git lists it. What a removal that a directory it could not delete stopped left of one,
-    steward's, which deletes all else, or the git Orca's runs, which deletes what comes before it, either of
-    the two gone, is one git prunes and no Orca list shows again: leftovers steward's deletion alone removes
-    (#275)."""
+def counts_as_worktrees(gitdir: Path | None) -> bool:
+    """Whether steward counts the launch record's git directory `gitdir` as still a worktree's, one to detach,
+    remove through Orca, wait for Orca's removal of and check for work. Steward's own rule, not git's: only
+    while it holds both its HEAD, without which git cannot read it, so there is no branch to detach and no
+    work to check, and its `gitdir`, without which git neither lists it nor keeps it. What a removal that a
+    directory it could not delete stopped left of one, steward's, which deletes all else, or the git Orca's
+    runs, which deletes what comes before it, either of the two gone, steward counts as leftovers its
+    deletion alone removes, a retire only once the launch record holds that removal's receipt (#275)."""
     return gitdir is not None and all(os.path.lexists(gitdir / name) for name in ("HEAD", "gitdir"))
 
 

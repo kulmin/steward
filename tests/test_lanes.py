@@ -4801,7 +4801,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     if where in ("moved, the copy gone", "nowhere, its record empty"):
         assert retired.returncode == 0 and not gitdir.exists(), retired.stderr  # the registration
     else:
-        # A git directory the removal left its HEAD in is still the tree's, which git lists
+        # One the removal left its HEAD and `gitdir` in steward counts as the tree's still, and git lists it
         gone, why = (
             ("its git link gone", "its git directory could not be deleted; make what is left deletable")
             if where == "undeletable"
@@ -4832,7 +4832,7 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     either_lab, kept, left
 ):
     # A retire that a read-only build directory stopped took the tree's git link, or, a build in the git
-    # directory stopping it, of that git directory what git lists it by; meanwhile a process the lane left,
+    # directory stopping it, of that git directory its HEAD or `gitdir`; meanwhile a process the lane left,
     # running as the user, may put a file or a FIFO at the tree's path or its git directory's. Once
     # the owner follows the remedy, the next retire deletes what is left, that file too, at the path the lane
     # owns: no permission change would make it deletable (#275). A link found there is never followed but

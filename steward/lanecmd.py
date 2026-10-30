@@ -862,15 +862,15 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # refuses, naming why (`_remove`).
         followed = worktree is not None and dispatch.followed(launch) is not None
         present = not followed and worktree is not None and worktree.exists()
-        # A tree whose directory is gone took its files with it, but while git lists it, its git directory
-        # (recorded only once the tree is) holds its HEAD, its index and its submodules' git directories,
-        # which the removal would delete. One git lists no more is leftovers only once a removal of steward's
-        # took its link (`removing`): a lane that deleted its HEAD or `gitdir` itself may have left work in
-        # the rest.
+        # A tree whose directory is gone took its files with it, but its git directory (recorded only once the
+        # tree is), while steward counts it as a worktree's, holds its HEAD, its index and its submodules' git
+        # directories, which the removal would delete. One steward counts as no worktree's, its HEAD or
+        # `gitdir` gone, is leftovers only once a removal of steward's took its link (`removing`): a lane that
+        # deleted its HEAD or `gitdir` itself may have left work in the rest.
         listed = (
             not followed
             and gitdir is not None
-            and (dispatch.git_lists(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
+            and (dispatch.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
         )
         if not reasons and (present or listed):
             linked = not present or dispatch.whole(worktree, gitdir)

@@ -4815,8 +4815,8 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     either_lab, kept, left
 ):
     # A retire that a read-only build directory stopped took the tree's git link, or, a build in the git
-    # directory stopping it, of that git directory all but the build, its HEAD too; meanwhile a process the
-    # lane left, running as the user, may put a file or a FIFO at the tree's path or its git directory's. Once
+    # directory stopping it, of that git directory what git lists it by; meanwhile a process the lane left,
+    # running as the user, may put a file or a FIFO at the tree's path or its git directory's. Once
     # the owner follows the remedy, the next retire deletes what is left, that file too, at the path the lane
     # owns: no permission change would make it deletable (#275). A link found there is never followed but
     # refused and named (#214).

@@ -933,7 +933,7 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
     what clears that cause, whatever the link's state."""
     if whole(worktree, gitdir):
         state = "its git link whole"
-    elif holds_head(gitdir) and not worktree.is_dir():
+    elif git_lists(gitdir) and not worktree.is_dir():
         state = "its directory gone, git still lists it"
     else:
         state = "its git link gone" if gitdir is not None else "no git directory on record"
@@ -942,15 +942,17 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
 
 def whole(worktree: Path, gitdir: Path | None) -> bool:
     """Whether a lane's tree has its git link: the launch record's git directory, and its `.git`."""
-    return holds_head(gitdir) and os.path.exists(worktree / ".git")
+    return git_lists(gitdir) and os.path.exists(worktree / ".git")
 
 
-def holds_head(gitdir: Path | None) -> bool:
+def git_lists(gitdir: Path | None) -> bool:
     """Whether the launch record's git directory `gitdir` is still a worktree's, one to detach, remove through
-    Orca and check for work: while it holds its HEAD. What a removal of steward's left of one, all it could
-    delete gone, its HEAD and `gitdir` too, is a git directory no git reads or lists, only leftovers that
-    steward's deletion alone removes (#275)."""
-    return gitdir is not None and os.path.lexists(gitdir / "HEAD")
+    Orca, wait for Orca's removal of and check for work: while it holds its HEAD, which git reads, and its
+    `gitdir`, by which git lists it. What a removal that a directory it could not delete stopped left of one,
+    steward's, which deletes all else, or the git Orca's runs, which deletes what comes before it, either of
+    the two gone, is one git prunes and no Orca list shows again: leftovers steward's deletion alone removes
+    (#275)."""
+    return gitdir is not None and all(os.path.lexists(gitdir / name) for name in ("HEAD", "gitdir"))
 
 
 def git_dirs(gitdir: Path) -> list[Path]:

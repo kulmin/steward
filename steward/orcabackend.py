@@ -30,7 +30,7 @@ from steward.dispatch import (
     Target,
     Written,
     add_worktree,
-    holds_head,
+    git_lists,
     lane_git,
     left,
     parts,
@@ -124,18 +124,20 @@ class OrcaBackend(DispatchBackend):
         detach stays, as a dirty one does: steward never deletes a lane's branch. A tree with no git directory
         (none on record, as `git worktree add` never finished, one whose removal could not delete a file, as
         steward takes its git directory all the same, or one the owner removed with `git worktree remove`), or
-        only what a removal of steward's could not delete of one, its HEAD gone (`holds_head`), is one git no
+        only what a removal could not delete of one, its HEAD or `gitdir` gone (`git_lists`), is one git no
         longer lists, so no Orca list shows it once Orca rescans, and steward's deletion alone removes what is
         left.
         Orca still keeps its record of a tree it had found, which no list shows and only `worktree rm` by
         Orca's worktree id would purge; steward leaves it. Orca answers `worktree rm` at once and removes the
         tree in the background, and when its own `git worktree remove` then finds no such tree, as once
         steward's took it, Orca prunes every tree of the repo whose directory is gone (#118): so steward
-        removes what is left only once Orca's removal is done, as its git directory is gone or Orca says so,
-        a removal git refused too (a `.git` the lane redirected or deleted), and while Orca still removes it
-        after REMOVAL_WAIT, names the tree rather than race Orca."""
+        removes what is left only once Orca's removal is done, as git lists it no more or Orca says so, a
+        removal git refused too (a `.git` the lane redirected or deleted), and while Orca still removes it
+        after REMOVAL_WAIT, names the tree rather than race Orca. Git deletes the tree before its git
+        directory, so one git lists no more has no tree left for Orca's removal to find, and no Orca list
+        shows it again, as when a lane's read-only build stopped git deleting the git directory (#275)."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
-        if holds_head(gitdir):
+        if git_lists(gitdir):
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch.
             detach = (
                 ("checkout", "--quiet", "--detach")
@@ -155,7 +157,7 @@ class OrcaBackend(DispatchBackend):
                     return [left(worktree, gitdir, "Orca's `worktree rm` failed (", *parts(error), ")")]
                 pending = False
             deadline = time.monotonic() + REMOVAL_WAIT
-            while pending and gitdir.is_dir():
+            while pending and git_lists(gitdir):
                 if time.monotonic() > deadline:
                     late = f"Orca was still removing it {REMOVAL_WAIT:g} s after its `worktree rm`"
                     return [left(worktree, gitdir, late)]

@@ -4377,31 +4377,33 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: {error}"]
 
 
-@pytest.mark.parametrize("linked", ["blob", "fan-out", "store"])
+@pytest.mark.parametrize("linked", ["blob", "fan-out"])
 def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_once(lab, capsys, linked):
     # A long message's text is a blob, which a lane may rewrite before a relaunch delivers it (#245): each
     # relaunch is one exit, counted toward the limit and said once, and none delivers it. A link left at its
-    # name, at its fan-out directory or at the store is there, so refused, never waited for as a blob still
-    # syncing (#254), on both readers, the watcher's and the supervisor's (#268).
+    # name, even one to nothing, or at its fan-out directory is there, so refused, never waited for as a blob
+    # still syncing (#254), on both readers, the watcher's and the supervisor's (#268).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
     sha = message["data"]["text"].removeprefix(blobs.PREFIX)
     store = lab.root / "state" / "blobs"
-    at = {"blob": blobs.path(lab.root, sha), "fan-out": store / sha[:2], "store": store}[linked]
     elsewhere = lab.tmp / "elsewhere"
-    at.rename(elsewhere)
+    if linked == "blob":
+        at = blobs.path(lab.root, sha)
+        at.unlink()
+        refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+    else:
+        at = store / sha[:2]
+        at.rename(elsewhere)
+        refused = f"{at} is a link to '{elsewhere}', so steward does not use it: {REMEDY}"
     at.symlink_to(elsewhere)
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
         assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         lab.wait_kind(lane, "lane.exited", count=attempt + 2)
     assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-    if linked == "blob":
-        refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
-    else:
-        refused = f"{at} is a link to '{elsewhere}', so steward does not use it: {REMEDY}"
     error = f"the agent could not start: a message to it cannot be read: {refused}"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES

@@ -854,7 +854,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             return 0
         kept = _stop(backend, lane, launch, args.agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
-        head = None
+        head = launch.get("removing")  # what is left of a removal that took the link keeps its receipt
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
         # A tree a lane made a link on the way to or inside its git directory, or whose path leads elsewhere

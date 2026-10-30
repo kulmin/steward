@@ -4850,10 +4850,12 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     lab.wait((readonly[0] / "module").exists, what="the lane's build", lane=lane)
     try:
         stopped = steward("lane", "retire", lane, cwd=lab.root)
+        again = steward("lane", "retire", lane, cwd=lab.root)  # before the remedy, as an owner may
     finally:
         for directory in readonly:
             directory.chmod(0o755)  # the remedy
-    assert stopped.returncode == 1 and "make what is left deletable" in stopped.stderr, stopped.stderr
+    for refused in (stopped, again):
+        assert refused.returncode == 1 and "make what is left deletable" in refused.stderr, refused.stderr
     if left != "nothing":
         what, _, where = left.partition(" at the ")
         path = worktree if where == "tree" else gitdir

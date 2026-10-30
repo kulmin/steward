@@ -4680,8 +4680,8 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
 def test_a_trees_removal_deletes_it_below_a_directory_the_user_may_search_but_not_read(tmp_path):
     # The project may lie below a directory its user may search but not read, as a shared `/srv` or a `/home`
-    # of mode 0711: the removal opens those above the tree only to search, so it deletes the tree there, as
-    # `git worktree remove` did.
+    # of mode 0711: the removal opens those above the tree's parent only to search, so it deletes the tree
+    # there, as `git worktree remove` did.
     real = Path(os.path.realpath(tmp_path))
     tree = real / "shared" / "project" / "tree"
     (tree / "sub").mkdir(parents=True)

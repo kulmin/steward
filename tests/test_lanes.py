@@ -2790,8 +2790,11 @@ def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_say
         pid, deadline = int(member.read_text()), time.monotonic() + WAIT
         while process.start_time(pid) is not None and time.monotonic() < deadline:
             time.sleep(0.05)
-        if process.start_time(pid) is not None:  # its state, group and pending signals: did the kill reach it
+        try:  # its state, group and pending signals: did the kill reach it
             status = Path(f"/proc/{pid}/status").read_text()
+        except OSError:  # it ended since the wait's last look
+            status = ""
+        if process.start_time(pid) is not None:  # looked at after the read, so the status shown is a live one
             shown = re.findall(r"(?m)^(?:State|PPid|NSpgid|ShdPnd|SigPnd):.*$", status)
             raise AssertionError(f"the {call}'s member {pid} still runs after {WAIT} s: {shown}")
     finally:

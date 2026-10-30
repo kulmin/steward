@@ -862,10 +862,10 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # refuses, naming why (`_remove`).
         followed = worktree is not None and dispatch.followed(launch) is not None
         present = not followed and worktree is not None and worktree.exists()
-        # A tree whose directory is gone took its files with it, but while git lists it, its git directory
-        # (recorded only once the tree is) holds its HEAD, its index and its submodules' git directories,
-        # which the removal would delete.
-        listed = not followed and gitdir is not None and gitdir.is_dir()
+        # A tree whose directory is gone took its files with it, but while its git directory (recorded only
+        # once the tree is) holds its HEAD, git lists it, and it holds its index and its submodules' git
+        # directories, which the removal would delete.
+        listed = not followed and dispatch.holds_head(gitdir)
         if not reasons and (present or listed):
             linked = not present or dispatch.whole(worktree, gitdir)
             # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git

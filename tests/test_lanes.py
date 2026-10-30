@@ -4769,12 +4769,13 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     if where in ("moved, the copy gone", "nowhere, its record empty"):
         assert retired.returncode == 0 and not gitdir.exists(), retired.stderr  # the registration
     else:
-        gone = f"the worktree {worktree}, its directory gone, git still lists it: "
-        why = (
-            "its git directory could not be deleted; make what is left deletable"
+        # A git directory the removal left its HEAD in is still the tree's, which git lists
+        gone, why = (
+            ("its git link gone", "its git directory could not be deleted; make what is left deletable")
             if where == "undeletable"
-            else f"at {elsewhere}, which is there; clear that"
+            else ("its directory gone, git still lists it", f"at {elsewhere}, which is there; clear that")
         )
+        gone = f"the worktree {worktree}, {gone}: "
         why += ", then retire the lane\n"
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
     if where == "the owner's tree":
@@ -4782,33 +4783,55 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
-@pytest.mark.parametrize("what", ["a file", "a FIFO"])
-@pytest.mark.parametrize("where", ["tree", "git directory"])
+@pytest.mark.parametrize(
+    ("kept", "left"),
+    [
+        *(
+            ("the tree", f"{what} at the {where}")
+            for where in ("tree", "git directory")
+            for what in ("a file", "a FIFO")
+        ),
+        ("the git directory", "a file at the tree"),
+        ("the git directory", "nothing"),
+        ("both", "nothing"),
+    ],
+)
 def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_with_its_retire(
-    either_lab, where, what
+    either_lab, kept, left
 ):
-    # A retire that a read-only build directory stopped took the tree's git link; meanwhile a process the lane
-    # left, running as the user, puts a file or a FIFO at the tree's path or its git directory's. Once the
-    # owner follows the remedy, the next retire deletes that file, as the rest of the lane's leftovers, at the
-    # path the lane owns: no permission change would make it deletable (#275). A link there is never followed
-    # but refused and named (#214).
+    # A retire that a read-only build directory stopped took the tree's git link, or, a build in the git
+    # directory stopping it, of that git directory all but the build, its HEAD too; meanwhile a process the
+    # lane left, running as the user, may put a file or a FIFO at the tree's path or its git directory's. Once
+    # the owner follows the remedy, the next retire deletes what is left, that file too, at the path the lane
+    # owns: no permission change would make it deletable (#275). A link found there is never followed but
+    # refused and named (#214).
     lab = either_lab
     with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("cache/\n")  # as a repo ignores its build's output
-    lab.set_behaviour("mkdir -p cache && touch cache/module && chmod 555 cache; exec sleep 60")
+    build = "cache" if kept == "the tree" else '"$(git rev-parse --absolute-git-dir)"/cache'
+    top = " ." if kept == "both" else ""  # the tree's own top too, which keeps its `.git`
+    lab.set_behaviour(f"mkdir -p {build} && touch {build}/module && chmod 555 {build}{top}; exec sleep 60")
     lane = lab.started("--kind", "author")
     launch = lanes.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    lab.wait((worktree / "cache" / "module").exists, what="the lane's build", lane=lane)
+    readonly = [(worktree if kept == "the tree" else gitdir) / "cache", *([worktree] if top else [])]
+    lab.wait((readonly[0] / "module").exists, what="the lane's build", lane=lane)
     try:
         stopped = steward("lane", "retire", lane, cwd=lab.root)
     finally:
-        (worktree / "cache").chmod(0o755)  # the remedy
+        for directory in readonly:
+            directory.chmod(0o755)  # the remedy
     assert stopped.returncode == 1 and "make what is left deletable" in stopped.stderr, stopped.stderr
-    path = worktree if where == "tree" else gitdir
-    shutil.rmtree(path, ignore_errors=True)
-    path.parent.mkdir(exist_ok=True)  # git deletes `worktrees` with the last tree's git directory
-    path.write_text("left\n") if what == "a file" else os.mkfifo(path)
+    if left != "nothing":
+        what, _, where = left.partition(" at the ")
+        path = worktree if where == "tree" else gitdir
+        if path.is_dir():
+            shutil.rmtree(path)
+        path.parent.mkdir(exist_ok=True)  # git deletes `worktrees` with the last tree's git directory
+        if what == "a file":
+            path.write_text("left\n")
+        else:
+            os.mkfifo(path)
 
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
@@ -4895,9 +4918,11 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     (tree / "sub" / "out").symlink_to(outside)
     dispatch.delete(tree)
     assert not os.path.lexists(tree)
-    tree.symlink_to(outside)
-    dispatch.delete(tree)
-    assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
+    for target in (outside, outside / "file"):
+        tree.unlink(missing_ok=True)
+        tree.symlink_to(target)
+        dispatch.delete(tree)
+        assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")

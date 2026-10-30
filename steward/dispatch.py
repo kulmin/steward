@@ -891,12 +891,13 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
 
 def delete(path: Path) -> None:
     """Delete what is at the real path `path`, a directory and all in it, as far as it can, or a file a lane
-    left in its place, a FIFO too (#275), never a link there, nor through one, on its way from / neither:
-    `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`), however deep, so it
-    deletes nothing that was not in `path`, whatever link is swapped in meanwhile (#214). It opens no
-    directory above `path` to read (`O_PATH`, from / down), save on macOS, which has no `O_PATH` and opens
-    `path`'s parent to read, by a path no link may lead along (`O_NOFOLLOW_ANY`, macOS 11 or later). Never
-    raises; whatever is left, the caller names."""
+    left in its place, a FIFO too (#275), never a link it finds there, nor through one, on its way from /
+    neither: `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`), however deep,
+    so it deletes nothing that was not in `path`, whatever link is swapped in meanwhile (#214); a link swapped
+    in at `path` between its look and its unlink, which no call of Linux's refuses, it deletes, the link
+    alone, never what it leads to. It opens no directory above `path` to read (`O_PATH`, from / down), save
+    on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path no link may lead along
+    (`O_NOFOLLOW_ANY`, macOS 11 or later). Never raises; whatever is left, the caller names."""
     parent = None
     try:
         if hasattr(os, "O_PATH"):
@@ -932,7 +933,7 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
     what clears that cause, whatever the link's state."""
     if whole(worktree, gitdir):
         state = "its git link whole"
-    elif gitdir is not None and gitdir.is_dir() and not worktree.exists():
+    elif holds_head(gitdir) and not worktree.is_dir():
         state = "its directory gone, git still lists it"
     else:
         state = "its git link gone" if gitdir is not None else "no git directory on record"
@@ -941,7 +942,15 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
 
 def whole(worktree: Path, gitdir: Path | None) -> bool:
     """Whether a lane's tree has its git link: the launch record's git directory, and its `.git`."""
-    return gitdir is not None and gitdir.is_dir() and os.path.exists(worktree / ".git")
+    return holds_head(gitdir) and os.path.exists(worktree / ".git")
+
+
+def holds_head(gitdir: Path | None) -> bool:
+    """Whether the launch record's git directory `gitdir` is still a worktree's, one to detach, remove through
+    Orca and check for work: while it holds its HEAD. What a removal of steward's left of one, all it could
+    delete gone, its HEAD and `gitdir` too, is a git directory no git reads or lists, only leftovers that
+    steward's deletion alone removes (#275)."""
+    return gitdir is not None and os.path.lexists(gitdir / "HEAD")
 
 
 def git_dirs(gitdir: Path) -> list[Path]:

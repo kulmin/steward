@@ -30,6 +30,7 @@ from steward.dispatch import (
     Target,
     Written,
     add_worktree,
+    holds_head,
     lane_git,
     left,
     parts,
@@ -122,9 +123,10 @@ class OrcaBackend(DispatchBackend):
         record names (`lane_git`), never the one its `.git` names, which a lane may redirect; one git cannot
         detach stays, as a dirty one does: steward never deletes a lane's branch. A tree with no git directory
         (none on record, as `git worktree add` never finished, one whose removal could not delete a file, as
-        steward takes its git directory all the same, or one the owner removed with `git worktree remove`) is
-        one git no longer lists, so no Orca list shows it once Orca rescans, and steward's deletion alone
-        removes what is left.
+        steward takes its git directory all the same, or one the owner removed with `git worktree remove`), or
+        only what a removal of steward's could not delete of one, its HEAD gone (`holds_head`), is one git no
+        longer lists, so no Orca list shows it once Orca rescans, and steward's deletion alone removes what is
+        left.
         Orca still keeps its record of a tree it had found, which no list shows and only `worktree rm` by
         Orca's worktree id would purge; steward leaves it. Orca answers `worktree rm` at once and removes the
         tree in the background, and when its own `git worktree remove` then finds no such tree, as once
@@ -133,11 +135,11 @@ class OrcaBackend(DispatchBackend):
         a removal git refused too (a `.git` the lane redirected or deleted), and while Orca still removes it
         after REMOVAL_WAIT, names the tree rather than race Orca."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
-        if gitdir and gitdir.is_dir():
+        if holds_head(gitdir):
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch.
             detach = (
                 ("checkout", "--quiet", "--detach")
-                if worktree.exists()
+                if worktree.is_dir()
                 else ("update-ref", "--no-deref", "HEAD", "HEAD")
             )
             try:

@@ -565,15 +565,16 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
     store, which a lane may plant, or a value no JSON holds), for the data cut to fit a line: so one message
     never stops the pull, nor holds back the messages behind it, while the coordinator still reads it (#293).
     Its text, the one field a reader shows whole, keeps its start and its end, and after them each field over
-    FIELD bytes or that no JSON holds as `<field>: <value>`, then why it is cut and the Orca message that
-    holds it whole, all cut together (`plain.fitted`); the other fields, the outcome a lane's status comes
-    from among them, stay as they are."""
+    FIELD bytes or that no JSON holds as `<field>: <value>`, as `_scrubbed` leaves it, since its JSON text
+    would hide a token from the scrub (`events.strings`), then why it is cut and the Orca message that holds
+    it whole, all cut together (`plain.fitted`); the other fields, the outcome a lane's status comes from
+    among them, stay as they are."""
     try:
         return write(data)
     except (OSError, events.EventError) as error:
         key = next(field for field in ("body", "question", "phase") if field in data)
         kept, folded = {}, []
-        for field, value in data.items():
+        for field, value in _scrubbed(data).items():
             if field == key:
                 continue
             try:

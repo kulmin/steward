@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, steward, write_script
-from lanefixtures import git, orca_lab, plain_lab
+from lanefixtures import WAIT, git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, lanes, process, watch
 from steward.dispatch import Written
@@ -51,10 +51,25 @@ class Watching:
                 raise AssertionError(f"no line within {timeout} s")
             chunk = os.read(self.process.stdout.fileno(), 4096)
             if not chunk:
-                raise AssertionError(f"the watcher exited ({self.process.wait()})")
+                raise AssertionError(f"the watcher exited ({self.process.wait(timeout=timeout)})")
             self.buffer += chunk
         line, _, self.buffer = self.buffer.partition(b"\n")
         return line.decode()
+
+    def until(self, path):
+        """Wait WAIT for `path`, which a check this watcher runs writes; else stop the watcher and show its
+        stderr, so a watcher that never runs the check fails by name rather than hang CI's job (#284)."""
+        deadline = time.monotonic() + WAIT
+        while not path.exists():
+            if time.monotonic() >= deadline:
+                self.process.kill()
+                self.process.wait()
+                ready = select.select([self.process.stderr], [], [], 0)[0]
+                said = os.read(self.process.stderr.fileno(), 2**16).decode(errors="replace") if ready else ""
+                raise AssertionError(
+                    f"timed out waiting for {path.name} after {WAIT} s; the watcher wrote:\n{said}"
+                )
+            time.sleep(0.05)
 
     def quiet(self, seconds=1.0):
         """Several ticks print nothing."""
@@ -311,8 +326,7 @@ def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watc
     ident = expect(project, "--what", "slow", "--due", "1d", "--check", check)
     watcher = watching("expectations", project)
     assert watcher.line() == "START expectations -"
-    while not checking.exists():
-        time.sleep(0.05)
+    watcher.until(checking)
     assert steward("expect", "close", ident, cwd=project).returncode == 0
     go.touch()  # the check passes, after the close
     watcher.quiet()
@@ -393,8 +407,7 @@ def test_a_watcher_killed_mid_tick_and_rearmed_loses_no_line_and_repeats_none_it
     assert watcher.line() == "START expectations -"
     assert watcher.line() == f'OVERDUE {printed} "printed" was due 2026-10-16T10:01:00.000Z'
     met.touch()
-    while not checking.exists():
-        time.sleep(0.05)
+    watcher.until(checking)
     watcher.process.kill()
     watcher.process.wait()
     go.touch()  # the held check, in its own session, outlives the watcher and holds its stderr
@@ -414,8 +427,7 @@ def test_a_line_whose_reader_was_gone_is_printed_by_the_rearmed_watcher(project,
     expect(project, "--what", "held", "--due", "1d", "--check", held, clock="2026-10-16T10:00:01Z")
     watcher = watching("expectations", project, LATER)
     assert watcher.line() == "START expectations -"
-    while not checking.exists():  # the tick has written the OVERDUE and not yet printed it
-        time.sleep(0.05)
+    watcher.until(checking)  # the tick has written the OVERDUE and not yet printed it
     watcher.process.stdout.close()
     go.touch()
     assert watcher.process.wait(timeout=20) == 0, watcher.process.stderr.read().decode()
@@ -788,7 +800,9 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and
         said = b""
         while said.count(b"\n") < 2:  # start-up's line and the tick's
             assert select.select([watcher.process.stderr], [], [], 20)[0], said
-            said += os.read(watcher.process.stderr.fileno(), 4096)
+            chunk = os.read(watcher.process.stderr.fileno(), 4096)
+            assert chunk, f"the watcher exited ({watcher.process.wait(timeout=20)}) after: {said}"
+            said += chunk
         watcher.stop()  # between ticks: it exits 0
     finally:
         unreadable.chmod(0o644)

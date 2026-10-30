@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from helpers import TIMEOUT
 
 from steward import __version__
 
@@ -12,7 +13,7 @@ SKILLS = sorted(os.listdir(CHECKOUT / "skills"))
 
 
 def install():
-    return subprocess.run([CHECKOUT / "install"], capture_output=True, text=True)
+    return subprocess.run([CHECKOUT / "install"], capture_output=True, text=True, timeout=TIMEOUT)
 
 
 @pytest.mark.parametrize("existing", [None, "/stale/checkout/bin/steward"], ids=["fresh", "stale-link"])
@@ -32,7 +33,9 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, existing)
             assert os.readlink(isolated_env / ".claude" / "skills" / name) == str(shared)
         assert sorted(os.listdir(isolated_env / ".claude" / "skills")) == SKILLS
     # The link runs the checkout from anywhere, which needs the launcher to resolve its own symlink.
-    result = subprocess.run([bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path)
+    result = subprocess.run(
+        [bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path, timeout=TIMEOUT
+    )
     assert result.stdout == f"steward {__version__}\n"
 
 

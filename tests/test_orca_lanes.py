@@ -935,9 +935,10 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
     retiring = [dispatch.CHECKOUT / "bin" / "steward", "lane", "retire", lane]
-    with subprocess.Popen(
+    retire = subprocess.Popen(
         retiring, cwd=lab.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    ) as retire:
+    )
+    try:
         lab.wait(lambda: json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
         watch._tick_lanes(lab.root, dict(os.environ))
         inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
@@ -953,6 +954,8 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
         assert not late["read"] and "lane.escalation" not in lab.kinds(lane)
         removed.touch()  # Orca's removal ends
         assert retire.communicate(timeout=30) == (f"retired {lane}\n", "")
+    finally:
+        retire.kill()  # a row that fails above leaves no retire running
     watch._tick_lanes(lab.root, dict(os.environ))
     assert capsys.readouterr() == ("", "") and lab.status(lane) == "retired"
     assert cli.main(["inbox", "drain"]) == 0

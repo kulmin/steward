@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, steward
+from helpers import CHECKOUT, TIMEOUT, steward
 
 from steward import blobs, events
 
@@ -225,6 +225,7 @@ def test_a_blob_past_the_bound_is_refused_in_one_line(project):
         text=True,
         cwd=project,
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (2**29, 2**29)),
+        timeout=TIMEOUT,
     )
     assert (result.returncode, result.stdout) == (1, "")
     assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused\n")

@@ -280,9 +280,9 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
                 stderr=subprocess.PIPE,
                 text=True,
             ) as served:
-                url = served.stdout.readline()
-                served.kill()
-                assert url.startswith("http://127.0.0.1:"), served.stderr.read()
+                url = served.stdout.readline() if select.select([served.stdout], [], [], 20)[0] else ""
+                served.kill()  # before any assert: the with's exit waits for it, which serves until stopped
+                assert url.startswith("http://127.0.0.1:"), f"no URL within 20 s: {served.stderr.read()}"
             continue
         result = steward(*command, *flag, cwd=cwd, stdin="Do the thing.", env=env, timeout=10)
         if command in WRITES:

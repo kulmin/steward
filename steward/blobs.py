@@ -59,7 +59,7 @@ def put(root: Path, content: bytes) -> str:
     try:
         store.parent.mkdir(parents=True, exist_ok=True)
     except OSError as error:
-        raise _unusable(store.parent, error) from None
+        raise _unusable(store.parent, error, directory=True) from None
     descriptors = []
     try:
         descriptors.append(_directory(store, make=True))
@@ -149,7 +149,7 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
         except FileNotFoundError:
             raise _removed(path.parent) from None
         except OSError as error:
-            raise _unusable(path, error) from None
+            raise _unusable(path, error, directory=True) from None
     try:
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -161,7 +161,7 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
             from steward.events import planted  # which imports this module
 
             raise planted(path) from None
-        raise _unusable(path, error) from None
+        raise _unusable(path, error, directory=True) from None
 
 
 def _read(fan_out: int, store: Path, sha: str) -> bytes:
@@ -177,9 +177,11 @@ def _read(fan_out: int, store: Path, sha: str) -> bytes:
     except FileNotFoundError:
         raise
     except OSError as error:
-        # ELOOP for a link, ENXIO for a socket, ENODEV for a device without a driver
-        if error.errno in (errno.ELOOP, errno.ENXIO, errno.ENODEV):
-            raise _refused(store, sha) from None
+        # The type decides first, as in `events.own_file`: a link fails with ELOOP, a socket with ENXIO, a
+        # device without a driver with ENODEV, and any of them or a FIFO with EACCES when its mode bars it.
+        with contextlib.suppress(OSError):
+            if not stat.S_ISREG(os.lstat(sha, dir_fd=fan_out).st_mode):
+                raise _refused(store, sha) from None
         raise _unusable(store / sha[:2] / sha, error) from None
     if len(content) > MAX_BLOB:
         raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused: {FOREIGN}")
@@ -199,10 +201,13 @@ def _refused(store: Path, sha: str) -> BlobError:
     return BlobError(f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {FOREIGN}")
 
 
-def _unusable(path: Path, error: OSError) -> BlobError:
-    """The refusal of `path` in the store, which steward cannot open, make, read or write for `error`."""
+def _unusable(path: Path, error: OSError, *, directory: bool = False) -> BlobError:
+    """The refusal of `path` in the store, a `directory` or a file, which steward cannot open, make, read or
+    write for `error`. Access refused, its remedy names what steward needs: to read and make files in a
+    directory, to read a file, to make it in the directory it is in, and to reach that one."""
     remedy = (
-        "give steward's user read and write access to it and to the directories above it in the store"
+        f"give steward's user {'read, write and search' if directory else 'read'} access to it, read, write"
+        " and search access to the directory it is in, and search access to every directory above that"
         if error.errno in (errno.EACCES, errno.EPERM)
         else "clear that, and run the command again"
     )

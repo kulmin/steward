@@ -733,7 +733,7 @@ CUT_KEEPS = (plain.ERROR_BYTES - 30) // 2  # of a line's start and of its end, b
 )
 def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
     cause = "the agent could not start: "
-    said = plain._recordable(cause, dispatch.Written(line))
+    said = plain.fitted(cause, dispatch.Written(line))
     assert log.unrecordable(line) is None and log.unrecordable(said) is None
     assert said.startswith(cause + line[:9]) and plain.CUT in said and said.endswith(line[-9:])
 
@@ -741,7 +741,7 @@ def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
 def test_the_cut_of_a_line_withholds_a_secret_where_it_cuts_the_line():
     line = "x" * plain.ERROR_BYTES + " " + GITHUB_TOKEN + " " + "y" * plain.ERROR_BYTES
     said = "the agent could not start: "
-    assert plain._recordable(said, dispatch.Written(line)) == WITHHELD + said + "withheld"
+    assert plain.fitted(said, dispatch.Written(line)) == WITHHELD + said + "withheld"
 
 
 MIDDLE_KEEPS = ((plain.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines' start and end, by " then "
@@ -759,7 +759,7 @@ MIDDLE_KEEPS = ((plain.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines'
 )
 def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, second):
     cause, between = "the agent could not start: ", " then "
-    said = plain._recordable(cause, dispatch.Written(first), between, dispatch.Written(second))
+    said = plain.fitted(cause, dispatch.Written(first), between, dispatch.Written(second))
     assert log.unrecordable(first + between + second) is None and log.unrecordable(said) is None
     assert said.startswith(cause + first[:9]) and said.endswith(second[-9:])
     assert first[-9:] + between + second[:9] in said
@@ -841,6 +841,8 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
         ),
         pytest.param("tmux", "tmux new-session failed: withheld", id="tmux"),
         pytest.param("tmux, not UTF-8", "tmux new-session failed: withheld", id="tmux-bytes"),  # #169
+        # The OSError of a tmux that cannot run, which names it (#273).
+        pytest.param("tmux cannot run", "tmux new-session failed: withheld", id="tmux-gone"),
     ],
 )
 def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds(
@@ -860,6 +862,8 @@ def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds
     elif cause == "a lane's ref":
         git("branch", f"feature/{GITHUB_TOKEN}", "main", cwd=lab.source)
         args += ["--pr", "7"]
+    elif cause == "tmux cannot run":
+        tmux_gone(lab, monkeypatch, GITHUB_TOKEN)
     else:
         stderr = GITHUB_TOKEN + ("\\377" if cause == "tmux, not UTF-8" else "")  # printf's octal escape
         tmux = write_script(lab.bin / "tmux-says", f"printf '{stderr}\\n' >&2; exit 1")
@@ -875,6 +879,77 @@ def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds
     assert result.returncode == 1 and reason == WITHHELD + said and f"{lane}: {reason}" in result.stderr
     assert GITHUB_TOKEN not in result.stderr + json.dumps(lab.events())
     assert lab.kinds(lane)[-1] == ("lane.refused" if cause in ("a worktree path", "git") else "lane.retired")
+
+
+def test_stewards_git_directory_that_cannot_be_made_withholds_only_the_os_errors_text(tmp_path):
+    # The OSError names a path the source's `.git` leads to, which steward did not write: a secret-shaped
+    # string there withholds that text alone, never the directory steward names or its cause (#273).
+    real = Path(os.path.realpath(tmp_path))
+    source, common = real / "src" / "app", real / GITHUB_TOKEN / "git"
+    common.parent.mkdir()
+    git("init", "--quiet", f"--separate-git-dir={common}", str(source), cwd=real)
+    shutil.rmtree(common / "logs", ignore_errors=True)
+    (common / "logs").write_text("")  # where git's directory goes, so steward cannot make it
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch.own_common(source)
+    said = f"steward's git directory {real / 'local' / 'git' / 'app'} could not be made: withheld"
+    assert lanecmd.recordable(*dispatch.parts(refused.value)) == WITHHELD + said
+
+
+def test_a_launch_record_change_it_cannot_hold_withholds_only_the_value(tmp_path):
+    # An id from Orca or a session from an agent that UTF-8 cannot take is refused, naming the field it was
+    # for; a secret-shaped one withholds that value alone (#273).
+    with pytest.raises(dispatch.Refused) as refused:
+        lanes.update_record(tmp_path, "lane_1", run=GITHUB_TOKEN + chr(0xDC80))
+    said = "lane lane_1's launch record cannot hold its run withheld"
+    assert lanecmd.recordable(*dispatch.parts(refused.value)) == WITHHELD + said
+
+
+def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_printed_whole(lab, monkeypatch):
+    # What tmux says may run past an event line; the refusal is still recorded, cut to fit with no blob,
+    # while the start prints it whole (#274).
+    lab.configure(backend="plain")
+    said = "no server here " * 400
+    store = lab.root / "state" / "blobs"
+    plant = f"[ -L {store} ] || {{ mv {store} {store}-elsewhere && ln -s {store}-elsewhere {store}; }}"
+    tmux = write_script(lab.bin / "tmux-says", f"{plant}\nprintf '{said}' >&2; exit 1")
+    monkeypatch.setenv("STEWARD_TMUX", tmux.name)
+    result = lab.start("--kind", "author")
+    assert result.returncode == 1 and store.is_symlink()
+    refused = next(event for event in lab.events() if event["kind"] == "lane.refused")
+    lane, reason = refused["subject"].removeprefix("lane:"), refused["data"]["reason"]
+    assert f"{lane}: tmux new-session failed: {said.strip()}\n" in result.stderr
+    assert reason == plain.fitted("tmux new-session failed: ", dispatch.Written(said.strip()))
+    assert plain.CUT in reason and lab.kinds(lane)[-1] == "lane.retired"
+
+
+@pytest.mark.parametrize("by", ["retire", "resume"])
+def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal_printed_whole(lab, by):
+    # A link at the end of a long path a lane made in its git directory keeps the tree, the store a link to a
+    # directory of the lane's: the stop is still recorded, cut to fit with no blob, while the retire, or the
+    # resume, prints its own refusal whole (#274).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    deep = Path(*["d" * 250] * 14)
+    (gitdir := Path(lanes.owned(lab.root, lane)["gitdir"]) / deep).mkdir(parents=True)
+    (gitdir / "HEAD").symlink_to(lab.tmp)
+    store = lab.root / "state" / "blobs"
+    store.rename(store.with_name("elsewhere"))
+    store.symlink_to("elsewhere")
+    if by == "retire":
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        told, stop = f"steward lane retire: stopped {lane}, not retired: ", ""
+    else:
+        kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        told, stop = "steward lane start: ", "stopped for `lane start --resume`, which refused: "
+    assert kept.returncode == 1 and kept.stderr.startswith(told), kept.stderr
+    said = kept.stderr.removeprefix(told).removesuffix("\n")
+    remedy = "; clear that, then " + ("retire the lane" if by == "retire" else "resume it")
+    assert f"{deep}/HEAD is a link" in said and said.endswith(remedy)
+    reason = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.stopped")["reason"]
+    assert plain.CUT in reason and reason.startswith(stop + said[:300]) and reason.endswith(said[-300:])
 
 
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
@@ -935,9 +1010,9 @@ def test_a_commit_and_push_in_a_lane_worktree_write_only_what_its_sandbox_grants
     assert [path for path in written if not any(path.is_relative_to(each) for each in granted)] == []
 
 
-def tmux_gone(lab, monkeypatch):
+def tmux_gone(lab, monkeypatch, name="tmux-gone"):
     """tmux cannot run, so a plain start is refused after lane.started."""
-    tmux = lab.bin / "tmux-gone"
+    tmux = lab.bin / name
     tmux.write_text("#!/nonexistent/sh\n")
     tmux.chmod(0o755)
     monkeypatch.setenv("STEWARD_TMUX", tmux.name)
@@ -4531,6 +4606,24 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     assert text in lab.call(3)["stdin"]
 
 
+def test_a_relaunch_held_for_a_message_whose_id_holds_a_token_withholds_only_the_id(lab, monkeypatch, capsys):
+    # A message's id is Orca's, or a field of a line a lane forged: a secret-shaped one is withheld alone,
+    # never the cause or the remedy the watcher names (#273).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    sha = "0" * 64  # a blob that never synced here
+    with monkeypatch.context() as forged:  # a line no append of steward's scrubbed
+        forged.setattr(scrub, "check", lambda text: None)
+        data = {"text": blobs.PREFIX + sha, "message": GITHUB_TOKEN}
+        lanes.append(lab.root, lane, "lane.message", data, os.environ, by="root")
+    capsys.readouterr()
+    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    said = "its relaunch waits, however long, for message withheld's blob to sync here (retire the lane"
+    assert capsys.readouterr().err.startswith(f"steward watch lanes: {lane}: {WITHHELD}{said}")
+
+
 @pytest.mark.parametrize(
     "target",
     [b"outside", b"outside-\xff", b"\xffghp_" + b"A1b2" * 9],
@@ -4639,7 +4732,7 @@ def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs
     project = "/" + "/".join(["p" * 250] * dirs)
     rest = f"', so steward does not use it: {REMEDY}"
     parts = (cause, f"{project}/state/blobs is a link to '", dispatch.Written(target), rest)
-    said = plain._recordable(*parts)
+    said = plain.fitted(*parts)
     assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
     assert cause in said and "/state/blobs is a link to '" in said and said.endswith(rest)
     for part in lanecmd.withheld(*parts):

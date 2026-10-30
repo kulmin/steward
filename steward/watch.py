@@ -272,16 +272,18 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
-            _say(lane, error)
+            say(lane, error)
 
 
-def _say(lane: str, error: Exception) -> None:
-    """One line on stderr for what a lane's tick met: a refusal as it reads, any other error with its type."""
+def say(subject: str, error: Exception, watcher: str = "lanes") -> None:
+    """One line on stderr for what a tick met on one subject, a lane or an expectation: a refusal as it reads,
+    any other error with its type."""
     if isinstance(error, ERRORS):
         said = dispatch.parts(error)
     else:  # its type is steward's to name; only its arguments are what the error said
         said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
-    print(log.shown(f"steward watch lanes: {lane}: {lanecmd.recordable(*said)}"), file=sys.stderr, flush=True)
+    text = f"steward watch {watcher}: {subject}: {lanecmd.recordable(*said)}"
+    print(log.shown(text), file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:
@@ -364,7 +366,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                 except Refused as error:
                     if _UNRESOLVED.get(state.id) != (said := str(error)):
                         _UNRESOLVED[state.id] = said
-                        _say(state.id, error)
+                        say(state.id, error)
                 else:
                     _UNRESOLVED.pop(state.id, None)
         return True
@@ -397,14 +399,14 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                 _HELD[state.id] = first["id"]
                 waits = "its relaunch waits, however long, for message "
                 remedy = "'s blob to sync here (retire the lane should it never arrive): "
-                _say(state.id, Refusal(waits, dispatch.Written(first["id"]), remedy, *dispatch.parts(error)))
+                say(state.id, Refusal(waits, dispatch.Written(first["id"]), remedy, *dispatch.parts(error)))
             return True
         except (blobs.BlobError, OSError):  # refused: a failed relaunch, which its supervisor counts
             pass
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
         except plain.Unanswered as error:  # it may still start the supervisor: counted as nothing, found out
-            _say(state.id, error)  # next tick, and the lane's other checks go on
+            say(state.id, error)  # next tick, and the lane's other checks go on
         except Refused as error:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
             # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a
@@ -429,7 +431,7 @@ def _say_unstarted(state: Lane) -> None:
     the watcher's relaunch refused, or in a supervisor either backend started (`plain.unstarted`)."""
     if state.unstarted and _UNSTARTED.get(state.id) != state.unstarted[0]:
         _UNSTARTED[state.id], error = state.unstarted
-        _say(state.id, Refused(error))  # as the lane's events hold it: `Written`
+        say(state.id, Refused(error))  # as the lane's events hold it: `Written`
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:

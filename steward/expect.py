@@ -23,9 +23,9 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, process, watch
+from steward import cache, clock, config, events, lanecmd, lanes, log, plain, process, watch
 from steward.config import parse_duration
-from steward.dispatch import Refused, parts
+from steward.dispatch import Refused, Written, parts
 from steward.lanes import as_text
 from steward.project import resolve
 
@@ -181,19 +181,28 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
     finally:
         connection.close()
     for row in rows:
-        met = None
-        if row["lane"] and lanes.subject(row["lane"]) in done:
-            met = "its lane reported done"
-        elif row["check_cmd"] and _passes(root, _check_path(root, row["id"]), environ):
-            met = "its check passed"
-        # Decided on the state as it is now, under the lock `expect close` takes: a check may run a minute.
-        with watch.locked(_lock_path(root)):
-            state = _state(root, row["id"])
-            if met and state in ("open", "overdue"):
-                _write(root, environ, "expect.met", row["id"], f'"{row["what"]}": {met}')
-            elif not met and state == "open" and row["due_at"] and row["due_at"] <= now:
-                text = f'"{row["what"]}" was due {row["due_at"]}'
-                _write(root, environ, "expect.overdue", row["id"], text)
+        # Any error is the expectation's alone, as `watch lanes` judges each lane: a lane may forge one, at a
+        # `ts` that sorts it first (#291).
+        try:
+            met = None
+            if row["lane"] and lanes.subject(row["lane"]) in done:
+                met = "its lane reported done"
+            elif row["check_cmd"] and _passes(root, _check_path(root, row["id"]), environ):
+                met = "its check passed"
+            # Decided on the state as it is now, under the lock `expect close` takes: a check may run a
+            # minute.
+            with watch.locked(_lock_path(root)):
+                state = _state(root, row["id"])
+                what = Written(row["what"])  # a lane may forge it, a few KB long: cut to fit, with no blob
+                if met and state in ("open", "overdue"):
+                    _write(root, environ, "expect.met", row["id"], plain.fitted('"', what, f'": {met}'))
+                elif not met and state == "open" and row["due_at"] and row["due_at"] <= now:
+                    text = plain.fitted('"', what, '" was due ', Written(row["due_at"]))
+                    _write(root, environ, "expect.overdue", row["id"], text)
+        except cache.Busy:
+            raise  # the cache's, not the expectation's: every other one would wait for it too
+        except Exception as error:
+            watch.say(row["id"], error, "expectations")
 
 
 def _check_path(root: Path, ident: str) -> Path | None:

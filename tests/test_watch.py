@@ -24,7 +24,7 @@ from steward import blobs, cache, events, inbox, lanes, process, watch
 from steward.dispatch import Written
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
-from steward.plain import PlainBackend
+from steward.plain import CUT, PlainBackend, fitted
 
 T0 = "2026-10-16T10:00:00Z"
 LATER = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour on: past every stall and unpushed threshold
@@ -1105,6 +1105,68 @@ def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project)
     expectations_tick(project, dict(os.environ))
     assert logged(project, "expect.met") == []
     assert "the gate's verdict" in steward("expect", "list", cwd=project).stdout
+
+
+def forge_expectations(root, *expectations):
+    """`expect.added` lines a peer host's log holds, as a lane may write them: each `(ts, data)`."""
+    lines = []
+    for ts, data in expectations:
+        forged = {"v": 1, "id": events.ulid(0), "ts": ts, "hlc": "1789999999999-0000", "host": "peer-0001"}
+        forged |= {"epoch": 0, "actor": "lane:lane_1", "kind": "expect.added", "subject": "lane:lane_1"}
+        lines.append(json.dumps({**forged, "data": data}) + "\n")
+    (peer := root / "state" / "log" / "peer-0001").mkdir()
+    (peer / "2026-10-16.jsonl").write_text("".join(lines))
+
+
+@pytest.mark.parametrize("kind", ["expect.met", "expect.overdue"])
+def test_an_expectation_a_lane_forged_long_with_the_blob_store_planted_is_recorded_inline_and_holds_back_none(
+    project, kind
+):
+    # A lane may forge an expectation whose `what` (and `due_at`) is a few KB, at a `ts` that sorts it first,
+    # and plant the store: its MET or OVERDUE moved that text to a blob, which raised, so no expectation after
+    # it was ever recorded (#291). Its text is cut to fit, with no blob.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    if kind == "expect.met":
+        report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    what, due = "w" * 5000, "2026-10-16T10:01:00Z" + "9" * 5000  # past due, as a string sorts
+    forged = {"id": "exp_aforged", "lane": "lane_1", "what": what, "due_at": due}
+    real = {"id": "exp_breal", "lane": "lane_1", "what": "real", "due_at": "2026-10-16T10:01:00Z"}
+    forge_expectations(project, ("2026-10-16T09:00:00Z", forged), (T0, real))
+    store = project / "state" / "blobs"
+    store.rename(store.with_name("elsewhere"))
+    store.symlink_to("elsewhere")
+    expectations_tick(project, {**os.environ, **LATER})
+    texts = {event["data"]["id"]: event["data"]["text"] for event in logged(project, kind)}
+    if kind == "expect.met":
+        said = {"exp_aforged": fitted('"', Written(what), '": its lane reported done')}
+        said["exp_breal"] = '"real": its lane reported done'
+    else:
+        said = {"exp_aforged": fitted('"', Written(what), '" was due ', Written(due))}
+        said["exp_breal"] = '"real" was due 2026-10-16T10:01:00Z'
+    assert texts == said and CUT in said["exp_aforged"]
+    assert not any(store.iterdir())
+
+
+def test_an_expectation_whose_write_fails_fails_alone_in_one_line(project, monkeypatch, capsys):
+    # As `watch lanes` judges each lane: the tick records every other expectation and names the failing one.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    forge_expectations(
+        project,
+        ("2026-10-16T09:00:00Z", {"id": "exp_afailing", "lane": "lane_1", "what": "failing"}),
+        (T0, {"id": "exp_breal", "lane": "lane_1", "what": "real"}),
+    )
+    append = events.append
+
+    def refusing(root, kind, *, subject, **kwargs):
+        if subject == "expect:exp_afailing":
+            raise events.EventError("refused here")
+        return append(root, kind, subject=subject, **kwargs)
+
+    monkeypatch.setattr(events, "append", refusing)
+    expectations_tick(project, dict(os.environ))
+    assert [event["data"]["id"] for event in logged(project, "expect.met")] == ["exp_breal"]
+    assert capsys.readouterr().err == "steward watch expectations: exp_afailing: refused here\n"
 
 
 @pytest.mark.parametrize("kind", ["pin.added", "inbox.delivery"])

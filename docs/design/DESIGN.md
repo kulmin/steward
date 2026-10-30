@@ -482,12 +482,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   A tree a lane made a link on the way to, which git's, Orca's and steward's removal would each follow out of
   the repository and the tree, into another repository too, stays, all of it, and the refusal names the link
   (#176). Steward deletes a tree and its git directory itself, never git, which deletes by name, and looks
-  for a link at either or above either before it deletes anything, so one there keeps all of both. Each
-  directory is opened in the one above it, from / down, never through a link (those above only to search,
-  so one the user may search but not read is no obstacle), so a link that a process the lane left swaps in
-  after that, at the tree, its git directory or a directory above or in either, deletes nothing through it,
-  though one on the git directory's side may leave the tree deleted and its git directory listed; the
-  refusal names it (#214). So does a tree with a link anywhere inside its git directory, which a sandboxed lane writes, or a
+  for a link at either or above either before it deletes the tree, so one there keeps all of both, and again
+  before the git directory. Each directory is opened in the one above it, never through a link, those above
+  the one it deletes only to search, so one the user may search but not read is no obstacle: on Linux from /
+  down (`O_PATH`), on macOS 11 or later by a path no link may lead along (`O_NOFOLLOW_ANY`). So a link that
+  a process the lane left swaps in after a look, at the tree, its git directory or a directory above or in
+  either, deletes nothing through it, and the refusal names it, with the remedy "clear that" (#214). On the
+  tree's side, one swapped in before the second look keeps the git directory, and one after it finds the
+  tree deleted already; on the git directory's side, one may leave the tree deleted and its git directory
+  listed. So does a tree with a link anywhere inside its git directory, which a sandboxed lane writes, or a
   directory there steward cannot list, which may hide one: the Orca removal first detaches the tree from its
   branch, and that checkout, or `update-ref` once the tree's directory is gone, appends its reflog line to
   `logs/HEAD` through such a link (#183). No git of steward's runs in a lane's tree while any of these links is

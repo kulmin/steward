@@ -46,6 +46,10 @@ class OrcaError(Parted):
         self.code = code
 
 
+class Uncalled(OrcaError):
+    """Steward refused before it called Orca (no coordinator evidence, no Orca CLI), so Orca did nothing."""
+
+
 class Unanswered(OrcaError):
     """Orca gave no answer steward can read (none in time, or not JSON), so what the call did is unknown."""
 
@@ -205,9 +209,9 @@ def call(
         root, why = coordinator(environ, pull)
         if root is None:
             refused = ": refused: this is no coordinator's Orca terminal at its root ("
-            raise OrcaError(verb, refused, *why, ")")
+            raise Uncalled(verb, refused, *why, ")")
     if command is None:
-        raise OrcaError("the Orca CLI ", Written(_name(environ)), " is not on PATH")
+        raise Uncalled("the Orca CLI ", Written(_name(environ)), " is not on PATH")
     try:
         code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
     except (OSError, ValueError) as error:  # ValueError: an id, from Orca or a file, that holds a NUL

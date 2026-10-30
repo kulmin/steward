@@ -425,7 +425,8 @@ class OrcaBackend(DispatchBackend):
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. An
         Orca call that fails (`worker-stop`, `worker-release`, `terminal show`), or a terminal still running
         that steward cannot close, is why the agent may still write: the retire keeps the tree, and the retire
-        or resume that asked records the lane stopped (#115)."""
+        or resume that asked records the lane stopped (#115). Refused before any Orca call (`orca.Uncalled`),
+        it refuses, as nothing stopped."""
         record = lanes.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if not dispatch:
@@ -450,6 +451,8 @@ class OrcaBackend(DispatchBackend):
                 )
             if terminal is not None and (at := orca.terminal_worktree(self.environ, terminal)) is not None:
                 return self._close(lane, record, terminal, released, at)
+        except orca.Uncalled as error:  # no Orca call ran, so nothing stopped: the lane stays as it is
+            raise Refusal("Orca: ", *parts(error)) from None
         except orca.OrcaError as error:
             return (
                 f"Orca could not stop lane {lane}'s worker (",

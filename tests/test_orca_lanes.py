@@ -1550,6 +1550,33 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
     assert commands(lab)[before:][-1] == failing and worktree.is_dir()
 
 
+@pytest.mark.parametrize("command", ["retire", "resume"])
+def test_a_retire_or_resume_refused_before_any_orca_call_leaves_the_lane_running(lab, command):
+    # Typed in a tmux session the coordinator's terminal started, or with no Orca CLI, steward refuses the
+    # worker-stop before calling Orca: nothing stopped, so nothing is recorded and the lane goes on (#115).
+    finish = lab.tmp / "finish"
+    lab.set_behaviour(
+        f"while [ ! -e {finish} ]; do sleep 0.1; done; steward lane done --outcome succeeded --body done"
+    )
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait(lambda: lab.running(lane), what="the worker", lane=lane)
+    kinds, status, before = lab.kinds(lane), lab.status(lane), len(orca_calls(lab))
+    refusals = [
+        ({"TMUX": f"{lab.tmp}/no-tmux,1,0"}, "ORCA_* inherited through tmux"),
+        ({"ORCA_CLI_COMMAND": "orca-gone"}, "is not on PATH"),
+    ]
+    for env, why in refusals:
+        if command == "retire":
+            refused = steward("lane", "retire", lane, cwd=lab.root, env=env)
+        else:
+            refused = lab.start("--kind", "author", "--pr", "7", "--resume", lane, env=env)
+        assert refused.returncode == 1 and why in refused.stderr, refused.stderr
+        assert "worker-stop" not in str(orca_calls(lab)[before:])
+        assert lab.kinds(lane) == kinds and lab.status(lane) == status and lab.running(lane)
+    finish.touch()
+    lab.wait_kind(lane, "lane.done")
+
+
 @pytest.mark.parametrize("start", ["failed", "malformed", "malformed, Orca's answer shaped like a key"])
 def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_closed(
     lab, monkeypatch, start

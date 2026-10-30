@@ -290,8 +290,7 @@ class PlainBackend(DispatchBackend):
         return worktree
 
     def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
-        gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-        return remove_worktree(source, Path(launch["worktree"]), gitdir)
+        return remove_worktree(launch)
 
     def start(self, lane: str) -> None:
         lanes.update_record(self.root, lane, launched=True)

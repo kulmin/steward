@@ -822,6 +822,7 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
     result = steward("lane", "retire", lane, cwd=lab.root)
     whole = f"worktree {worktree}, its git link whole: git could not detach it from its branch"
     assert result.returncode == 1 and whole in result.stderr
+    assert re.search(re.escape(whole) + r" \(.*\); clear that, then retire the lane\n", result.stderr)
     assert "worktree rm" not in commands(lab) and lab.status(lane) == "stopped" and worktree.is_dir()
 
     stale.unlink()
@@ -857,12 +858,14 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeypatch):
-    # Orca removes the tree in the background, and later than the removal waits: it names the tree and leaves
-    # it to Orca, as were it to take the tree itself, Orca's own removal would find none and prune every tree
-    # whose directory is gone, here the owner's, with the commit only its HEAD holds (#118).
+@pytest.mark.parametrize("unknown", ["late", "unlisted"])
+def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeypatch, unknown):
+    # Orca removes the tree in the background, and later than the removal waits, or its `worktree list` fails
+    # meanwhile: it names the tree and leaves it to Orca, as were it to take the tree itself, Orca's own
+    # removal would find none and prune every tree whose directory is gone, here the owner's, with the commit
+    # only its HEAD holds (#118).
     monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
-    monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2)
+    monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2 if unknown == "late" else 60)
     owners = lab.tmp / "owners"
     git("worktree", "add", "--quiet", "--detach", str(owners), cwd=lab.source)
     git("commit", "--quiet", "--allow-empty", "-m", "only here", cwd=owners)
@@ -875,9 +878,20 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
 
+    if unknown == "unlisted":
+
+        def unlisted(*_):
+            raise orca.OrcaError("worktree list: internal_error")
+
+        monkeypatch.setattr(orca, "removing", unlisted)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
-    late = f"the worktree {worktree}, its git link whole: Orca was still removing it 0.2 s after its "
-    assert "".join(left).startswith(late)
+    why = (
+        "Orca was still removing it 0.2 s after its `worktree rm`"
+        if unknown == "late"
+        else "Orca's `worktree list` failed (worktree list: internal_error)"
+    )
+    named = f"the worktree {worktree}, its git link whole: {why}; clear that, then retire the lane"
+    assert "".join(left) == named
     lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
 
@@ -1324,7 +1338,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
     made = "mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d"
     on = git("symbolic-ref", "HEAD", cwd=lab.root)
     deletable = "make what is left deletable, then retire the lane"
-    deleted = f"git could not delete all of it; {deletable}"
+    deleted = f"steward could not delete all of it; {deletable}"
     if record == "launched":
         with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
             exclude.write("ro/\n")  # as a repo ignores its build's output
@@ -1334,7 +1348,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         worktree = Path(launch["worktree"])
         lab.wait(lambda: not os.access(worktree, os.W_OK), what="the lane's build")
         result = steward("lane", "retire", lane, cwd=lab.root)
-        partial = f"worktree {worktree}, its git link gone: git could not delete all of it"
+        partial = f"worktree {worktree}, its git link gone: steward could not delete all of it"
         assert result.returncode == 1 and partial in result.stderr and deletable in result.stderr
         assert (worktree / ".git").exists() and not Path(launch["gitdir"]).exists()
     else:  # the build ran as Orca looked for the tree, which it never found, so git removes it

@@ -157,7 +157,9 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
             found = os.lstat(name)
             if not stat.S_ISREG(found.st_mode):
                 raise events.planted(name)
-            if found.st_nlink != 1:
+            # SQLite removes the WAL and its index as its last connection closes, and a journal as a commit
+            # ends: an lstat that found the name just before reads the count after, 0, no name, not a second.
+            if found.st_nlink > 1:
                 raise events.linked(name, "cache")
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")

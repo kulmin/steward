@@ -132,6 +132,32 @@ def test_a_fifo_a_lane_planted_at_the_caches_journal_blocks_no_refresh_nor_the_v
     assert time.monotonic() - began < 10
 
 
+def test_a_wal_index_its_last_connection_removes_as_the_cache_opens_is_no_second_name(project, monkeypatch):
+    # The last connection to close unlinks the WAL and its index, and an lstat that found the index's name
+    # just before reads its link count after, 0: on main that was "another name too", now and then in a
+    # local run, where one steward process closed the cache as another opened it (#280). The hook closes it
+    # there.
+    cache.refresh(project).close()
+    last = cache.connect(project)
+    last.execute("SELECT 1 FROM files").fetchall()  # which makes the WAL's index
+    shm, lstat = f"{cache.path(project)}-shm", os.lstat
+
+    def closed_meanwhile(name, **kwargs):
+        if name != shm:
+            return lstat(name, **kwargs)
+        descriptor = os.open(name, os.O_RDONLY)
+        try:
+            last.close()
+            return os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+
+    monkeypatch.setattr(os, "lstat", closed_meanwhile)
+    with contextlib.closing(cache.connect(project)) as connection:
+        assert not os.path.lexists(shm)  # SQLite removed it, as its last connection closed
+        connection.execute("SELECT 1 FROM files").fetchall()  # which makes it anew
+
+
 def test_a_local_file_over_the_bound_reads_as_one_steward_did_not_write(project, monkeypatch):
     # No file under `local/` is read past the bound, so none exhausts memory (#206).
     text = '{"backend": "plain", "host": "h"}'

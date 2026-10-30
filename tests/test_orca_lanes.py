@@ -1324,10 +1324,38 @@ def test_an_orca_retire_runs_no_git_through_a_link_inside_the_lane_git_directory
     at.symlink_to(other / place)
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    told = f"{at} is a link, so steward keeps what it leads to and touches nothing through it"
+    told = f"{at} is a link, and steward deletes nothing through it"
     assert kept.returncode == 1 and told in kept.stderr, kept.stderr
     assert held and {path: path.read_bytes() for path in held} == held
     assert lab.status(lane) == "stopped"
+
+
+def test_a_link_swapped_in_while_orca_removes_the_tree_is_refused_in_words_true_once_orca_has(
+    lab, monkeypatch
+):
+    # Orca removes the tree by name, in the background, so a process the lane left can swap the tree for a
+    # link after the detach's check, and git's removal deletes through it (#269). Steward's own look once
+    # Orca is done names the link and says only what steward does, deleting nothing through it, never that
+    # what it leads to is kept (#277).
+    lab.set_behaviour("exec sleep 60")
+    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
+    worktree, copy = Path(launch["worktree"]), lab.tmp / "copy"
+
+    def swapped(environ, path):
+        shutil.copytree(path, copy, symlinks=True)
+        shutil.rmtree(path)
+        path.symlink_to(copy)
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(path)], cwd=lab.source, capture_output=True
+        )
+        return False
+
+    monkeypatch.setattr(orca, "remove_worktree", swapped)
+    left = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
+    assert ["".join(each) for each in left] == [
+        f"the worktree {worktree}: {worktree} is a link, and steward deletes nothing through it; clear that, "
+        "then retire the lane"
+    ]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")

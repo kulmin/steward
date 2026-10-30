@@ -95,9 +95,10 @@ DEEP_FIX = (
     ": git makes and opens no path that long, so once no lane is live, deleting what lies that deep below it "
     "loses nothing git reads"
 )
-# What every link refusal says steward does about a link it found, or one a directory may hide, whoever would
-# have followed it, as steward runs and removes nothing through one (#277).
-KEPT = ", so steward keeps what it leads to and touches nothing through it"
+# What every link refusal says steward itself does about a link it found, or one a directory may hide, never
+# what stays: a removal by name, as Orca's, may have deleted through it already (#269), and steward's own
+# looks may read through one swapped in before they find it, but delete nothing through one (#277).
+FOUND = ", and steward deletes nothing through it"
 HIDDEN = ", so it may hide a link, and steward touches nothing through one"
 # What of the shared repository every git of steward's reads, through a link too, and a sandboxed lane writes
 # (`git_dirs`): its loose refs, its reftable and its objects (`planted`, #216).
@@ -408,7 +409,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         own = source.parent.parent / "local" / "git" / source.name
         for path in (own.parent, own, own / "config", own / "info", source / ".git"):
             if os.path.islink(path):
-                return (f"{path} is a link{KEPT}",)
+                return (f"{path} is a link{FOUND}",)
         if not os.path.lexists(own):
             return None
         try:
@@ -441,7 +442,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         paths += [common / "logs" / "".join(ref) for ref in refs]
         on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
         if link := next((up for up in on if os.path.islink(up)), None):
-            return (Written(str(link)), f" is a link{KEPT}")
+            return (Written(str(link)), f" is a link{FOUND}")
         packed = (  # each remedy in steward's own text alone, in words (DESIGN)
             ": git's maintenance packs loose objects and refs, which steward turns off for its gits and "
             f"every lane's; once no lane of {source.name} is live, check that nothing below refs, reftable "
@@ -478,7 +479,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             )
         for registration, link in held:
             if link:
-                return (Written(registration), f" is a link{KEPT}")
+                return (Written(registration), f" is a link{FOUND}")
             if cause := walked(Written(registration)):  # its name, any tree's, as not steward's
                 return cause
             commondir = Written(os.path.join(registration, "commondir"))
@@ -489,7 +490,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             if led is None:  # git then takes the registration itself, just walked, for it
                 continue
             if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
-                return (commondir, " leads through the link ", Written(str(link)), KEPT)
+                return (commondir, " leads through the link ", Written(str(link)), FOUND)
             if os.path.realpath(led) != str(common):
                 return (
                     commondir,
@@ -498,7 +499,8 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         return None
     except Exception as error:  # from any helper, on any input and any Python: one line, never a traceback
         why = Written(f"{type(error).__name__}: {error}")
-        return (f"steward cannot tell whether a link is in {source}'s git, so it touches nothing: ", why)
+        told = f"steward cannot tell whether a link is in {source}'s git, so it touches nothing through one: "
+        return (told, why)
 
 
 def _common(source: Path) -> str:
@@ -871,7 +873,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
                 delete(gitdir)
         at = at or linked(paths)
     if at:
-        link = f"{at} is a link{KEPT}"
+        link = f"{at} is a link{FOUND}"
         return [(f"the worktree {path}: ", link, "; clear that, then retire the lane")]
     deletable = "make what is left deletable"
     if os.path.lexists(tree):
@@ -974,7 +976,7 @@ def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", st
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:
     """Why a git of steward's, or a removal of the lane's tree by name, would follow a link out of the
     repository and the tree (#176, #183), as a refusal's parts, which name no follower, only what steward
-    keeps (`KEPT`, `HIDDEN`, #277), or None: a link at the tree or its git directory, or at a directory above
+    does (`FOUND`, `HIDDEN`, #277), or None: a link at the tree or its git directory, or at a directory above
     either, looked for from / down, one component at a time, so none is read through, or the tree's recorded
     path leading elsewhere than at its start, through a link of the owner's there then; or a link inside its
     git directory, which a sandboxed lane writes (`git_dirs`), as git's checkout and the Orca removal's detach
@@ -992,7 +994,7 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
     try:
         paths = resolved(launch)
         if link := linked(paths):
-            return (f"{link} is a link{KEPT}",)
+            return (f"{link} is a link{FOUND}",)
         if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
             return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
         source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
@@ -1003,7 +1005,10 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         return walked(launch["gitdir"]) if launch.get("gitdir") else None
     except Exception as error:  # as `planted`'s
         why = Written(f"{type(error).__name__}: {error}")
-        return ("steward cannot tell whether the tree leads through a link, so it touches nothing: ", why)
+        return (
+            "steward cannot tell whether the tree leads through a link, so it touches nothing through one: ",
+            why,
+        )
 
 
 def linked(paths: list[Path]) -> Path | None:
@@ -1025,7 +1030,7 @@ def walked(gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[s
             fix = DEEP_FIX if isinstance(error, Deep) else under
             return (gitdir, what, HIDDEN, fix)
         if link := next((entry for entry in entries if entry.is_symlink()), None):
-            return (Written(os.path.join(at(), link.name)), f" is a link{KEPT}")
+            return (Written(os.path.join(at(), link.name)), f" is a link{FOUND}")
         if error and error.errno in OWN_LIMITS:
             return (
                 "steward could not read ",

@@ -1637,7 +1637,7 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     # Through each entry point: heartbeats whose phase is not text or is nested past Python's recursion limit,
     # questions whose options are not a list or are nested (Orca's raw --payload, which a lane may send
     # itself), asks whose options pass one event line (`steward lane ask` and `orca-ide`), a message of no
-    # lane kind, and a synced log line whose event id is far longer than a ULID.
+    # lane kind, and a synced log line whose event id is far longer than a ULID, which is no event's (#289).
     options = ",".join(f"option {n} {'x' * 200}" for n in range(25))
     ids, sent = lab.tmp / "ids", lab.tmp / "sent"
     lab.set_behaviour(
@@ -1680,7 +1680,7 @@ def test_no_odd_or_oversized_field_from_any_source_stalls_the_inbox(lab):
     assert drained.returncode == 0, drained.stderr
     listed = f"[{options.replace(',', ', ')}]"
     assert drained.stdout.count(listed) == 2
-    assert "lane_forged worker_done succeeded: forged" in drained.stdout
+    assert "lane_forged" not in drained.stdout and "steward: skipped an invalid line in " in drained.stderr
     assert "s" * 5000 in drained.stdout
     assert re.search(r"question msg_\d+: Odd options\?\n", drained.stdout)
     # Python 3.11's json cannot read the nested payload, so steward logs that one as a message of no lane.

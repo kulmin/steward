@@ -141,9 +141,9 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             continue
         if lane is None:
             continue
-        key = data["message"] if isinstance(data.get("message"), str) else row["id"]
+        key = message_id(row, data)
         if isinstance(data.get("message"), str):
-            lane.seen.add(key)
+            lane.seen.add(data["message"])
         lane.status = next_status(lane.status, kind, data, kind == "lane.exited" and bool(lane.open_ask()))
         if kind == "lane.done" and lane.outcome is None:
             lane.outcome = data.get("outcome")
@@ -186,6 +186,13 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.read.update(pending)  # the agent ran again after the relaunch, so it had its stdin
             pending = []
     return lane
+
+
+def message_id(row: sqlite3.Row, data: dict) -> str:
+    """The id a lane's reply, message or ask goes by: the Orca message its event records, else the event's
+    own. Never one of another shape (`events.ID`), which a lane may forge: a relaunch lists BATCH of them."""
+    message = data.get("message")
+    return message if isinstance(message, str) and events.ID.fullmatch(message) else row["id"]
 
 
 def event_data(row: sqlite3.Row) -> dict:

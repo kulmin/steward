@@ -253,7 +253,7 @@ watch.WATCHERS["expectations"] = watch.Watcher(
 def _project(connection: sqlite3.Connection, event: dict) -> None:
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     ident, kind, at = data.get("id"), event["kind"], as_text(event.get("ts"))
-    if not isinstance(ident, str):
+    if not isinstance(ident, str) or not events.ID.fullmatch(ident):  # a forged one, which `_close` names
         return
     if kind == "expect.added":  # the first: a lane's later one under the same id never rewrites it
         connection.execute(

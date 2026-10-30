@@ -314,10 +314,8 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     (project / "closed-flag").touch()
     watcher.quiet()  # closed: its check passing prints nothing
     assert not (project / "ran").exists()
-    assert [line.split()[0] for line in steward("expect", "list", cwd=project).stdout.splitlines()] == [
-        str(planted),
-        "exp_forged",
-    ]
+    listed = [line.split()[0] for line in steward("expect", "list", cwd=project).stdout.splitlines()]
+    assert listed == ["exp_forged"]  # a path is no id at all (#289)
 
 
 def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watching):
@@ -527,19 +525,12 @@ FORGED, FORGED_INERT = "x\x1b]0;pwned\x07\t\u202e", r"x\x1b]0;pwned\x07\t\u202e"
     "surface, expected",
     [
         (
-            ("inbox", "drain"),
-            [
-                f"steward inbox drain: d_{FORGED_INERT}1 held back until all its entries sync",
-                f"steward inbox drain: d_{FORGED_INERT}2 held back until its blob syncs",
-            ],
-        ),
-        (
             ("log",),
             [f"steward: skipped an invalid line in {{}}/otherhost-{FORGED_INERT}/2026-10-16.jsonl, line 1 "],
         ),
         ((), [f"steward watch lanes: lane_{FORGED_INERT}: "]),
     ],
-    ids=["inbox drain", "log", "watch"],
+    ids=["log", "watch"],
 )
 def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line(
     project, watching, surface, expected
@@ -552,15 +543,10 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
         return forged | {"epoch": 0, "actor": actor, "kind": kind, "subject": subject, "data": data}
 
     lane = f"lane:lane_{FORGED}"
-    unsynced = "blob:" + "0" * 64
-    done = line(2, lane, "lane.done", lane, {"outcome": "failed", "body": unsynced})
     lines = [
         line(0, lane, "lane.started", lane, {"lane": f"lane_{FORGED}"}),
         line(1, lane, "lane.resumed", lane, {"delivered": 5}),
-        done,
-        line(3, "root", "inbox.delivery", "delivery:d_1", {"id": f"d_{FORGED}1", "entries": ["ev_unsynced"]}),
-        line(4, "root", "inbox.delivery", "delivery:d_2", {"id": f"d_{FORGED}2", "entries": [done["id"]]}),
-        line(5, "monitor:inbox", "monitor.started", "monitor:inbox", {}),
+        line(2, "monitor:inbox", "monitor.started", "monitor:inbox", {}),
     ]
     (other / "2026-10-16.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in ["torn", *lines]))
     if surface:
@@ -1119,6 +1105,23 @@ def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project)
     expectations_tick(project, dict(os.environ))
     assert logged(project, "expect.met") == []
     assert "the gate's verdict" in steward("expect", "list", cwd=project).stdout
+
+
+@pytest.mark.parametrize("kind", ["pin.added", "inbox.delivery"])
+def test_a_pin_or_a_delivery_a_lane_forged_under_a_long_id_is_none(project, kind):
+    # A lane may forge a pin or a delivery under an id longer than a line, which `unpin` names in its subject
+    # and an ack lists, so the coordinator's command failed on it (#289). An id steward never makes is none.
+    ident = "X" * 5000
+    forged = {"v": 1, "id": events.ulid(0), "ts": T0, "hlc": "1789999999999-0000", "host": "peer-0001"}
+    forged |= {"epoch": 0, "actor": "lane:lane_1", "kind": kind, "subject": "", "data": {"id": ident}}
+    (peer := project / "state" / "log" / "peer-0001").mkdir()
+    (peer / "2026-10-16.jsonl").write_text(json.dumps(forged) + "\n")
+    if kind == "pin.added":
+        refused = steward("unpin", ident, cwd=project)
+        assert (refused.returncode, refused.stderr) == (1, f"steward unpin: no pin {ident}\n")
+    else:
+        drained = steward("inbox", "drain", cwd=project)
+        assert (drained.returncode, drained.stdout) == (0, ""), drained.stderr
 
 
 @pytest.fixture

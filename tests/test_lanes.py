@@ -952,6 +952,37 @@ def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal
     assert plain.CUT in reason and reason.startswith(stop + said[:300]) and reason.endswith(said[-300:])
 
 
+@pytest.mark.parametrize("planted", [False, True], ids=["store", "planted-store"])
+@pytest.mark.parametrize("by", ["retire", "resume"])
+def test_an_expectation_a_lane_forged_under_a_long_id_neither_fails_a_retire_nor_hides_a_resumes_refusal(
+    lab, by, planted
+):
+    # A lane may forge an expectation of its own lane under an id longer than a line: closing it named it in
+    # `expect.closed`'s subject, which no blob takes, so every retire of the lane failed though it retired it,
+    # and that error replaced a resume's refusal (#289). An id steward never makes is no expectation's.
+    lab.set_behaviour("exit 0" if by == "retire" else "echo draft > notes.txt")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    forged = {**lab.events(lane)[-1], "id": "0" * 26, "host": "peer-0001", "kind": "expect.added"}
+    forged["data"] = {"id": "exp_" + "X" * 5000, "lane": lane, "what": "mine"}
+    (peer := lab.root / "state" / "log" / "peer-0001").mkdir()
+    (peer / f"{forged['ts'][:10]}.jsonl").write_text(json.dumps(forged) + "\n")
+    if planted:
+        store = lab.root / "state" / "blobs"
+        store.rename(store.with_name("elsewhere"))
+        store.symlink_to("elsewhere")
+    if by == "retire":
+        retired = steward("lane", "retire", lane, cwd=lab.root)
+        assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    else:
+        kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        refused = f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
+        assert (kept.returncode, kept.stderr) == (1, f"steward lane start: {refused}\n")
+        assert "lane.stopped" in lab.kinds(lane)
+    assert steward("expect", "list", cwd=lab.root).stdout == ""  # the lane's own expectation is closed
+
+
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
 def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     tmp_path, monkeypatch, object_format
@@ -4624,8 +4655,8 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
 
 
 def test_a_relaunch_held_for_a_message_whose_id_holds_a_token_withholds_only_the_id(lab, monkeypatch, capsys):
-    # A message's id is Orca's, or a field of a line a lane forged: a secret-shaped one is withheld alone,
-    # never the cause or the remedy the watcher names (#273).
+    # A message's id is Orca's, or a field of a line a lane forged: a secret-shaped one, as short as an id
+    # may be, is withheld alone, never the cause or the remedy the watcher names (#273).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -4633,12 +4664,13 @@ def test_a_relaunch_held_for_a_message_whose_id_holds_a_token_withholds_only_the
     sha = "0" * 64  # a blob that never synced here
     with monkeypatch.context() as forged:  # a line no append of steward's scrubbed
         forged.setattr(scrub, "check", lambda text: None)
-        data = {"text": blobs.PREFIX + sha, "message": GITHUB_TOKEN}
+        data = {"text": blobs.PREFIX + sha, "message": AWS}
         lanes.append(lab.root, lane, "lane.message", data, os.environ, by="root")
     capsys.readouterr()
     assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     said = "its relaunch waits, however long, for message withheld's blob to sync here (retire the lane"
-    assert capsys.readouterr().err.startswith(f"steward watch lanes: {lane}: {WITHHELD}{said}")
+    withheld = WITHHELD.replace("GitHub token", "AWS access key id")
+    assert capsys.readouterr().err.startswith(f"steward watch lanes: {lane}: {withheld}{said}")
 
 
 @pytest.mark.parametrize(
@@ -4709,6 +4741,39 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     delivered = [] if plant == "store" else [message["id"]]
     assert exited == {"code": None, "error": said, "delivered": delivered}
+
+
+@pytest.mark.parametrize("planted", [False, True], ids=["store", "planted-store"])
+def test_messages_a_lane_forged_under_long_ids_are_delivered_by_a_relaunch_whose_exit_fits_its_line(
+    lab, planted
+):
+    # A lane may forge messages to itself under ids of any length: a relaunch lists BATCH of them, which took
+    # its exit past one line, to a blob a planted store refuses, and a blob the lane's state read character by
+    # character, so no delivery counted toward MAX_DELIVERIES (#289). Such a message goes by its event's id.
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    by = lanes.actor(lane)
+    forged = [
+        lanes.append(
+            lab.root, lane, "lane.message", {"text": "go on", "message": f"msg_{n:0100}"}, os.environ, by=by
+        )
+        for n in range(lanes.BATCH)
+    ]
+    if planted:
+        store = lab.root / "state" / "blobs"
+        store.rename(store.with_name("elsewhere"))
+        store.symlink_to("elsewhere")
+    log = dispatch.worktrees_dir(lab.root) / f"{lane}.log"
+    log.unlink()
+    log.symlink_to(lab.tmp / "outside")  # so the relaunch's supervisor cannot start, and records its exit
+    assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
+    delivered = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1][
+        "delivered"
+    ]
+    assert delivered == [message["id"] for message in forged]
+    assert lanes.read(lab.root, lane).deliveries == dict.fromkeys(delivered, 1)
 
 
 def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(lab):

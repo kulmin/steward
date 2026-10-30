@@ -1010,7 +1010,7 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     # A launch record main wrote may hold a NUL in its argv, which spawn refuses: each refused relaunch counts
     # toward the limit as one that died, so the lane is DEAD once it is reached, and each is said once.
     # Its supervisor recorded its exit but has not ended yet, as one just past its lane.exited (#210): the
-    # first tick relaunches over it, never judging the lane DEAD before any relaunch.
+    # first tick stops it and relaunches over it, never judging the lane DEAD before any relaunch.
     lab = plain
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
@@ -1026,6 +1026,7 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
         capsys.readouterr()
         for _ in range(lanes.MAX_DELIVERIES):
             watch._tick_lanes(lab.root, {**os.environ, **LATER})
+        assert ending.poll() is not None  # stopped before the first relaunch, never left beside it (#232)
     finally:
         ending.kill()
         ending.wait()

@@ -441,7 +441,8 @@ def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_ha
         said = f"{linked} is a link to '{moved}', so steward does not use it: {REMEDY}"
         if linked == blob:
             said = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
-        assert (refused.returncode, refused.stdout, refused.stderr) == (1, "", f"steward lane check: {said}\n")
+        assert (refused.returncode, refused.stdout) == (1, "")
+        assert refused.stderr == f"steward lane check: {said}\n"
         assert lanes.read(lab.root, lane).read == set()
         linked.unlink()
         moved.rename(linked)

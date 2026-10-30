@@ -488,7 +488,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   since is kept, and one whose link went any other way, or was never on record, is refused, as git cannot
   check it. Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
-  lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling. Orca's
+  lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says
+  only what steward itself does: it deletes nothing through a link it found, and touches nothing through
+  one a directory may hide. It names no follower, since which one would run differs by backend and state,
+  nor what stays, as Orca's removal by name may have deleted through the link already (#269, #277). Orca's
   removal, and the gits steward runs in the tree before any removal, would each follow one on the way out of
   the repository and the tree, into another repository too (#176), and the Orca removal first detaches the tree from its branch, and that
   checkout, or `update-ref` once the tree's directory is gone, appends its reflog line to `logs/HEAD`
@@ -688,7 +691,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   session of its own (#141, #135). A bound that fires leaves nothing half-done on
   record: a removal git did not finish, steward finishes, as one git refused, so a retire still retires or
   records `lane.stopped`, and a refused start still records `lane.refused`; a checkout cut off leaves no
-  registration holding the branch, since the start deletes the one it made.
+  registration holding the branch, since the start deletes the one it made, at its real path, never through
+  a link swapped in meanwhile (#277).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
@@ -950,7 +954,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     that repairs a twin (`pack-refs`, a ref deletion) or removes what no pack holds (a reflog, a symbolic
     ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
     directory under them, before the refusal or after it, so a repair would change another repository or a
-    file outside this one, as a removal of a tree would through a link on its way (#176).
+    file outside this one, as a removal of a tree by name would through a link on its way (#176).
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

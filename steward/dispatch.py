@@ -851,8 +851,9 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     the git directory listed. The git directory goes as `git worktree remove` takes it, whatever of the tree
     is left, but not while git records it at another tree that is there, as a prune judges it, never by a path
     git reads from a file the lane may write; a locked tree, which git keeps, never comes here
-    (`lanecmd._remove`). Returns what is still there: a link, a file it cannot delete, or that other tree, in
-    that order, each with the remedy that clears it, and never raises."""
+    (`lanecmd._remove`). Returns what is still there: a link, what of the tree it cannot delete, that other
+    tree, or what of the git directory it cannot delete, the first of them, with the remedy that clears it,
+    and never raises."""
     tree, *rest = paths = resolved(launch)
     path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
     there, at = None, linked(paths)
@@ -890,10 +891,11 @@ def delete(path: Path) -> None:
     its way from / neither, nor `path` itself when it is no directory: `shutil.rmtree(path,
     ignore_errors=True)`, without its recursion (`directories`), however deep. Each directory in it is opened
     in the one above it, and so, on Linux, is each above it, from / down, only to search (`O_PATH`); on macOS,
-    which has no `O_PATH`, `path`'s parent is opened at once, by a path no link on the way may lead
+    which has no `O_PATH`, `path`'s parent is opened at once, to read, by a path no link on the way may lead
     (`O_NOFOLLOW_ANY`, macOS 11 or later). So a link swapped in at any of them after the check (`linked`)
-    deletes nothing (#214), and a directory above `path` that the user may search but not read, as a shared
-    `/srv` or a `/home` of mode 0711, is no obstacle. Never raises; whatever is left, the caller names."""
+    deletes nothing (#214), and a directory above `path`'s parent that the user may search but not read, as a
+    shared `/srv` or a `/home` of mode 0711, is no obstacle, nor on Linux is such a parent; on macOS it keeps
+    all of `path`. Never raises; whatever is left, the caller names."""
     parent = None
     try:
         if hasattr(os, "O_PATH"):

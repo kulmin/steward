@@ -4582,10 +4582,11 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     else:
         gone = f"the worktree {worktree}, its directory gone, git still lists it: "
         why = (
-            "its git directory could not be deleted"
+            "its git directory could not be deleted; make what is left deletable"
             if where == "undeletable"
-            else f"at {elsewhere}, which is there"
+            else f"at {elsewhere}, which is there; clear that"
         )
+        why += ", then retire the lane\n"
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
     if where == "the owner's tree":
         assert git("status", "--porcelain", cwd=elsewhere) == ""
@@ -4973,7 +4974,8 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
         shutil.rmtree(worktree)
 
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and f"git keeps it locked ({gitdir / 'locked'})" in kept.stderr, kept.stderr
+    locked = f"git keeps it locked ({gitdir / 'locked'}); clear that, then retire the lane\n"
+    assert kept.returncode == 1 and locked in kept.stderr, kept.stderr
     assert (gitdir / "HEAD").read_text() == head and worktree.exists() == (directory == "there")
     git("worktree", "unlock", str(worktree), cwd=lab.source)
     retired = steward("lane", "retire", lane, cwd=lab.root)

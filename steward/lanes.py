@@ -15,6 +15,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Collection, Iterator, Mapping
@@ -31,7 +32,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
-NAME = events.ID  # a lane id, also as a file name: never `../x`
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
 # Seconds a command waits for a lane's lock (`locked`) before it refuses: past any hold but a start's launch,
 # and within a coordinator's tool call (two minutes by default), which then reads a refusal, not a kill.
 LOCK_WAIT = 60.0

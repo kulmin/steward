@@ -30,9 +30,9 @@ LOG_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
 HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-# An id a log line holds, which a lane may forge (#289): an event's own, a lane's, or one an event names (an
-# Orca message, an expectation, a delivery, a pin). Every one steward makes (a ULID, `lane_` and a ULID, the
-# longest) and Orca's message ids (`msg_` and 12 hex digits) have this shape; the bound keeps BATCH of them
+# An id a log line holds, which a lane may forge (#289): an event's own or one an event names (an Orca
+# message, an expectation, a delivery, a pin). Every one steward makes (a ULID, alone or after `exp_`, `d_` or
+# `pin_`) and Orca's message ids (`msg_` and 12 hex digits) have this shape; the bound keeps BATCH of them
 # and an error cut to ERROR_BYTES within one line (`plain.unstarted`), so none moves to a blob.
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,30}")
 CHUNK = 8192

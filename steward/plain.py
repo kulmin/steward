@@ -391,7 +391,8 @@ class PlainBackend(DispatchBackend):
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
     """Start `steward lane supervise` for the lane, in tmux or in the background, and record its PID with
-    its start time. The caller holds the lane lock."""
+    its start time. A relaunch first ends the last supervisor's group, which may run though it recorded its
+    exit, or hold the agent it orphaned: never two writers in one tree. The caller holds the lane lock."""
     supervise = [
         sys.executable,
         str(CHECKOUT / "bin" / "steward"),
@@ -402,6 +403,9 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     ]
     supervise += [lane, "--relaunch"] if relaunch else [lane]
     record = lanes.owned(root, lane)
+    if relaunch:  # a session it leaves closes as it ends, which new-session waits for (SESSION_RETRY)
+        started = record.get("supervisor") or {}
+        process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
     if any("\0" in part for part in record.get("argv") or ()):  # project.toml escapes one; Popen takes none
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])

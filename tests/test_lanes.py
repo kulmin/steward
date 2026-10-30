@@ -586,8 +586,18 @@ def test_a_message_to_an_exited_lane_relaunches_it_and_a_settled_lane_refuses_on
     )
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    sent = steward("lane", "send", lane, "--body", "also do this", cwd=lab.root)
-    assert sent.returncode == 0, sent.stderr
+    # Its supervisor recorded its exit but has not ended yet (#232): the send stops it before it relaunches.
+    sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
+    ending = subprocess.Popen(sleeping, start_new_session=True)
+    try:
+        stand_in = {"pid": ending.pid, "pid_start": process.start_time(ending.pid), "via": "background"}
+        lanes.update_record(lab.root, lane, supervisor=stand_in)
+        sent = steward("lane", "send", lane, "--body", "also do this", cwd=lab.root)
+        assert sent.returncode == 0, sent.stderr
+        assert ending.poll() is not None
+    finally:
+        ending.kill()
+        ending.wait()
     lab.wait_kind(lane, "lane.exited", count=2)
     assert "also do this" in lab.call(2)["stdin"]
     assert lab.status(lane) == "done"

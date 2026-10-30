@@ -716,9 +716,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     given), or `codex exec <launch flags> resume <id> -` with the launch flags before `resume` (`codex exec
     resume` has no `-s` or `--add-dir`; 0.162.1 rejects them after the subcommand). Both verified 2026-10-15.
   `lane reply` and `lane send` take the same lock: while the supervisor lives they only append, and the
-  supervisor sees the event when the agent exits; once `lane.exited` is written they start a new
-  supervisor that relaunches the lane the same way. A reply landing while the agent is still ending its
-  turn is therefore never lost. A message counts as read when `lane ask` or `lane check` printed it, or when
+  supervisor sees the event when the agent exits; once `lane.exited` is written they end the last
+  supervisor, whose process may not have ended yet, and start a new one that relaunches the lane the same
+  way. A reply landing while the agent is still ending its turn is therefore never lost. A message counts as
+  read when `lane ask` or `lane check` printed it, or when
   a relaunch's stdin delivered it and the agent then ran a lane command of its own (`heartbeat`, `ask`,
   `check`, `escalate`, `done`): a relaunched agent that dies before acting on its stdin gets the message
   again, at most three times. A message whose blob is not here yet is held, never printed or read: `lane
@@ -1038,7 +1039,8 @@ and never repeats an unchanged state:
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
   orphaned never writes beside the relaunched one. A supervisor that recorded its exit runs the lane no
   more, though its process may not have ended yet: `DEAD` and the relaunch read it alike, so such a lane
-  is relaunched, never judged `DEAD` first. A lane whose next message names a blob not here yet it holds
+  is relaunched, never judged `DEAD` first, and its process ends before the relaunch, as on `lane send`.
+  A lane whose next message names a blob not here yet it holds
   back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
   unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds
   the wait, as nothing bounds the inbox's: a blob may reach a host that was offline days later, and a message

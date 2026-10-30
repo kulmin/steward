@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
-from steward.dispatch import Refusal, Refused, parts
+from steward.dispatch import Refusal, Refused, Written, parts
 from steward.orcabackend import OrcaBackend
 from steward.project import resolve
 
@@ -139,8 +139,10 @@ def deliver(
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
             ident = "d_" + events.ulid(clock.millis(clock.now(environ)))
-            types = ",".join(dict.fromkeys(_type(row) for row in batch))
-            data = {"id": ident, "entries": [row["id"] for row in batch], "text": f"{len(batch)} {types}"}
+            # An inbox.message's type a lane may forge, a few KB long: cut to fit, with no blob (#291).
+            types = Written(",".join(dict.fromkeys(_type(row) for row in batch)))
+            text = plain.fitted(f"{len(batch)} ", types)
+            data = {"id": ident, "entries": [row["id"] for row in batch], "text": text}
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import blobs, cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
-from steward.dispatch import Refusal, Refused
+from steward.dispatch import Refusal, Refused, Written
 from steward.lanes import Lane
 from steward.project import resolve
 
@@ -156,7 +156,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(file, monitor)
-        data = {"watcher": name, "pid": os.getpid(), "cursor": monitor["last_event"]}
+        data = {"watcher": name, "pid": os.getpid(), "cursor": _cursor(monitor)}
         _attempt(
             name,
             lambda: events.append(
@@ -191,7 +191,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
-            data = {"watcher": name, "cursor": monitor["last_event"]}
+            data = {"watcher": name, "cursor": _cursor(monitor)}
             _attempt(
                 name,
                 lambda: events.append(
@@ -199,6 +199,14 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                 ),
             )
         return 0
+
+
+def _cursor(monitor: dict) -> str | None:
+    """The last event the watcher printed, as its start and stop record it: only an id steward makes
+    (`events.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would then
+    need a blob, whose store a lane may have planted (#291)."""
+    last = monitor["last_event"]
+    return last if last and events.ID.fullmatch(last) else None
 
 
 def _attempt(name: str, *steps: Callable[[], object]) -> None:
@@ -272,16 +280,18 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
-            _say(lane, error)
+            say(lane, error)
 
 
-def _say(lane: str, error: Exception) -> None:
-    """One line on stderr for what a lane's tick met: a refusal as it reads, any other error with its type."""
+def say(subject: str, error: Exception, watcher: str = "lanes") -> None:
+    """One line on stderr for what a tick met on one subject, a lane or an expectation: a refusal as it reads,
+    any other error with its type."""
     if isinstance(error, ERRORS):
         said = dispatch.parts(error)
     else:  # its type is steward's to name; only its arguments are what the error said
         said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
-    print(log.shown(f"steward watch lanes: {lane}: {lanecmd.recordable(*said)}"), file=sys.stderr, flush=True)
+    text = f"steward watch {watcher}: {subject}: {lanecmd.recordable(*said)}"
+    print(log.shown(text), file=sys.stderr, flush=True)
 
 
 def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:
@@ -314,11 +324,13 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
             if judged and "lane.dead" not in since:
+                # A lane may forge its exit's error, or its phase, a few KB long: cut to fit, with no blob,
+                # whose store a lane may have planted (#291).
                 what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
-                write("lane.dead", f"{what} ({current.exited or current.status})")
+                write("lane.dead", plain.fitted(f"{what} (", Written(current.exited or current.status), ")"))
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
-                phase = current.phase or "-"
-                write("lane.stall", f"no heartbeat or phase change for {clock.span(quiet)} (phase {phase})")
+                stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
+                write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
@@ -364,7 +376,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                 except Refused as error:
                     if _UNRESOLVED.get(state.id) != (said := str(error)):
                         _UNRESOLVED[state.id] = said
-                        _say(state.id, error)
+                        say(state.id, error)
                 else:
                     _UNRESOLVED.pop(state.id, None)
         return True
@@ -397,14 +409,14 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                 _HELD[state.id] = first["id"]
                 waits = "its relaunch waits, however long, for message "
                 remedy = "'s blob to sync here (retire the lane should it never arrive): "
-                _say(state.id, Refusal(waits, dispatch.Written(first["id"]), remedy, *dispatch.parts(error)))
+                say(state.id, Refusal(waits, dispatch.Written(first["id"]), remedy, *dispatch.parts(error)))
             return True
         except (blobs.BlobError, OSError):  # refused: a failed relaunch, which its supervisor counts
             pass
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
         except plain.Unanswered as error:  # it may still start the supervisor: counted as nothing, found out
-            _say(state.id, error)  # next tick, and the lane's other checks go on
+            say(state.id, error)  # next tick, and the lane's other checks go on
         except Refused as error:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
             # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a
@@ -429,7 +441,7 @@ def _say_unstarted(state: Lane) -> None:
     the watcher's relaunch refused, or in a supervisor either backend started (`plain.unstarted`)."""
     if state.unstarted and _UNSTARTED.get(state.id) != state.unstarted[0]:
         _UNSTARTED[state.id], error = state.unstarted
-        _say(state.id, Refused(error))  # as the lane's events hold it: `Written`
+        say(state.id, Refused(error))  # as the lane's events hold it: `Written`
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:

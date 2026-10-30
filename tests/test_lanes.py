@@ -4469,10 +4469,13 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
     exits = [row for row in rows if row["kind"] == "lane.exited" and row["actor"] == "monitor:lanes"]
     assert len(exits) == lanes.MAX_DELIVERIES and not lanes.read(lab.root, lane).deliverable()
     assert [row["kind"] for row in rows].count("lane.supervisor") == 1  # only the start's
-    line = (
-        f"steward watch lanes: {lane}: the lane's supervisor could not start: {log} is a link, a FIFO or "
-        "another file steward did not make: remove it, and steward makes it anew"
+    said = (
+        f"{log} is a link to '{lab.tmp / 'outside'}', so steward does not use it: {REMEDY}"
+        if plant == "link"
+        else f"{log} is a link, a FIFO or another file steward did not make: remove it, and steward makes it"
+        " anew"
     )
+    line = f"steward watch lanes: {lane}: the lane's supervisor could not start: {said}"
     assert capsys.readouterr().err.splitlines() == [line] * lanes.MAX_DELIVERIES
     assert not (lab.tmp / "outside").exists()
 
@@ -4698,19 +4701,12 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
     outside = lab.tmp / os.fsdecode(target)
     log.symlink_to(outside)
     kept = None if target == b"outside" else b""
-    if kept is None:
-        said = (
-            f"the lane's supervisor could not start: {log} is a link, a FIFO or another file steward did not"
-            " make: remove it, and steward makes it anew"
-        )
-    else:
+    if kept is not None:
         outside.write_bytes(kept)
-        secret = target != b"outside-\xff"
-        named = "withheld" if secret else f"{lab.tmp}/outside-\\xff"
-        said = (
-            f"the lane's supervisor could not start: {log} is a link to '{named}', so steward does not use it"
-        )
-        said = (WITHHELD if secret else "") + f"{said}: {REMEDY}"
+    secret = target.startswith(b"\xff")
+    named = "withheld" if secret else f"{lab.tmp}/outside" + ("" if kept is None else "-\\xff")
+    said = f"the lane's supervisor could not start: {log} is a link to '{named}', so steward does not use it"
+    said = (WITHHELD if secret else "") + f"{said}: {REMEDY}"
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     assert exited == {"code": None, "error": said, "delivered": [message["id"]]}

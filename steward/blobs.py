@@ -23,6 +23,9 @@ PREFIX = "blob:"
 # writes, for the reason of `events.MAX_FILE`: the largest is a launch's argv as JSON, which execve caps at
 # 6 MiB grown at most sixfold.
 MAX_BLOB = 64 * 2**20
+# The remedy of a file under a blob's hash that is not that blob, which came in from outside steward, as the
+# store syncs.
+FOREIGN = "remove it, and the blob reads as missing until a host that holds it syncs it in"
 
 
 class BlobError(Exception):
@@ -53,7 +56,10 @@ def put(root: Path, content: bytes) -> str:
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
     store = root / "state" / "blobs"
-    store.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        store.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise _unusable(store.parent, error) from None
     descriptors = []
     try:
         descriptors.append(_directory(store, make=True))
@@ -72,6 +78,8 @@ def put(root: Path, content: bytes) -> str:
             )
         except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
             raise _removed(store / sha[:2]) from None
+        except OSError as error:
+            raise _unusable(store / sha[:2] / staging, error) from None
         try:
             try:
                 with os.fdopen(descriptor, "wb") as file:
@@ -93,6 +101,8 @@ def put(root: Path, content: bytes) -> str:
                 f"{store / sha[:2] / staging} was removed before it was renamed to {sha}, so the blob is not"
                 " stored: run the command again"
             ) from None
+        except OSError as error:  # the write or the rename, for want of space, say
+            raise _unusable(store / sha[:2] / staging, error) from None
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
@@ -128,7 +138,8 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
     and it is missing. It is opened never through a link, so what steward then does relative to it stays in
     it whatever a lane swaps at its name later; a link or anything but a directory there refuses (OSError)
     with the remedy of a planted file (`events.planted`). When `make`, a directory removed meanwhile refuses
-    as removed (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open."""
+    as removed (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open. Any other
+    OSError refuses as `_unusable`."""
     name = path if dir_fd is None else path.name
     if make:
         try:
@@ -137,6 +148,8 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
             pass
         except FileNotFoundError:
             raise _removed(path.parent) from None
+        except OSError as error:
+            raise _unusable(path, error) from None
     try:
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -148,26 +161,30 @@ def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> 
             from steward.events import planted  # which imports this module
 
             raise planted(path) from None
-        raise
+        raise _unusable(path, error) from None
 
 
 def _read(fan_out: int, store: Path, sha: str) -> bytes:
-    """The content of blob `sha` in the opened fan-out directory `fan_out` of `store`, as `get` refuses it."""
+    """The content of blob `sha` in the opened fan-out directory `fan_out` of `store`, as `get` refuses it: a
+    missing one as FileNotFoundError, any other refusal as a BlobError."""
     try:
         descriptor = os.open(sha, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fan_out)
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise _refused(store, sha) from None
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):  # before fdopen, which refuses a directory itself
+            os.close(descriptor)
+            raise _refused(store, sha)
+        with os.fdopen(descriptor, "rb") as file:
+            content = file.read(MAX_BLOB + 1)
+    except FileNotFoundError:
         raise
-    if not stat.S_ISREG(os.fstat(descriptor).st_mode):  # before fdopen, which refuses a directory itself
-        os.close(descriptor)
-        raise _refused(store, sha)
-    with os.fdopen(descriptor, "rb") as file:
-        content = file.read(MAX_BLOB + 1)
+    except OSError as error:
+        # ELOOP for a link, ENXIO for a socket, ENODEV for a device without a driver
+        if error.errno in (errno.ELOOP, errno.ENXIO, errno.ENODEV):
+            raise _refused(store, sha) from None
+        raise _unusable(store / sha[:2] / sha, error) from None
     if len(content) > MAX_BLOB:
-        raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused")
+        raise BlobError(f"blob {sha} in {store} holds over {MAX_BLOB} bytes, so it is refused: {FOREIGN}")
     if hashlib.sha256(content).hexdigest() != sha:
-        raise BlobError(f"blob {sha} in {store} holds other content than its hash names")
+        raise BlobError(f"blob {sha} in {store} holds other content than its hash names: {FOREIGN}")
     return content
 
 
@@ -179,7 +196,17 @@ def _removed(directory: Path) -> BlobError:
 
 
 def _refused(store: Path, sha: str) -> BlobError:
-    return BlobError(f"blob {sha} in {store} is a symlink or not a regular file, so it is refused")
+    return BlobError(f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {FOREIGN}")
+
+
+def _unusable(path: Path, error: OSError) -> BlobError:
+    """The refusal of `path` in the store, which steward cannot open, make, read or write for `error`."""
+    remedy = (
+        "give steward's user read and write access to it and to the directories above it in the store"
+        if error.errno in (errno.EACCES, errno.EPERM)
+        else "clear that, and run the command again"
+    )
+    return BlobError(f"steward cannot read or make {path} ({error.strerror}): {remedy}")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:

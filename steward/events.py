@@ -267,21 +267,21 @@ def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> in
 
 def planted(path: Path | str) -> OSError:
     """The refusal of a link, a FIFO or any other file at `path` where steward makes its own, as a lane may
-    plant one (#208), with its remedy: once it is removed, steward makes its own again. A link that leads
-    somewhere names its target, as the lane wrote it, the one part of the line that is `Written`, so a
-    secret-shaped target withholds that alone (`lanecmd.recordable`), never the path or the remedy
-    (`REMEDY`)."""
+    plant one (#208), with its remedy: once it is removed, steward makes its own again. A link names its
+    target, as the lane wrote it, whether or not it resolves: the line is chosen by `readlink` alone, never a
+    stat through the link, which may block on a hung mount or start an automount (#266). The target is the
+    one part of the line that is `Written`, so a secret-shaped target withholds that alone
+    (`lanecmd.recordable`), never the path or the remedy (`REMEDY`)."""
     from steward.dispatch import Planted, Written  # which imports this module
 
     try:
         target = os.readlink(path)
     except OSError:  # no link, or no longer one
-        target = None
-    if target is not None and os.path.exists(path):
-        return Planted(f"{path} is a link to '", Written(target), f"', so steward does not use it: {REMEDY}")
-    return OSError(
-        f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it anew"
-    )
+        return OSError(
+            f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it"
+            " anew"
+        )
+    return Planted(f"{path} is a link to '", Written(target), f"', so steward does not use it: {REMEDY}")
 
 
 def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:

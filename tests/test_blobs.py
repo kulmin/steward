@@ -3,6 +3,7 @@ import os
 import re
 import resource
 import shutil
+import socket
 import subprocess
 
 import pytest
@@ -172,6 +173,55 @@ def test_a_directory_under_the_hash_is_refused_in_one_line_and_leaks_no_descript
     assert len(os.listdir("/proc/self/fd")) == held
 
 
+def test_a_socket_under_a_blobs_hash_is_refused_as_not_a_regular_file(project, monkeypatch):
+    # be00096's open of it failed with ENXIO, let out bare and naming only the hash (#262).
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    blob = blobs.path(project, sha)
+    blob.parent.mkdir()
+    monkeypatch.chdir(blob.parent)  # a socket's address holds at most 107 bytes
+    with socket.socket(socket.AF_UNIX) as bound:
+        bound.bind(sha)
+        with pytest.raises(blobs.BlobError) as refused:
+            blobs.get(project, sha)
+    assert str(refused.value) == (
+        f"blob {sha} in {blob.parent.parent} is a symlink or not a regular file, so it is refused:"
+        f" {blobs.FOREIGN}"
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and writes a mode-000 file")
+@pytest.mark.parametrize(
+    ("action", "locked"), [("get", "blob"), ("get", "fan-out"), ("put", "store"), ("put", "fan-out")]
+)
+def test_a_store_entry_steward_cannot_read_or_make_is_refused_in_one_line_naming_it(project, action, locked):
+    # be00096 let out a bare PermissionError naming only the hash, the fan-out's two characters or the staging
+    # file, and no BlobError (#262). A store or fan-out steward may read but not write refuses `put` alone.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    blob = blobs.path(project, sha)
+    if action == "get":
+        blobs.put(project, b"the plan")
+    elif locked == "fan-out":
+        blob.parent.mkdir()
+    path = {"blob": blob, "fan-out": blob.parent, "store": blob.parent.parent}[locked]
+    path.chmod(0 if action == "get" else 0o555)
+    try:
+        with pytest.raises(blobs.BlobError) as refused:
+            blobs.get(project, sha) if action == "get" else blobs.put(project, b"the plan")
+    finally:
+        path.chmod(0o755)
+    named = {
+        ("get", "blob"): blob,
+        ("get", "fan-out"): blob.parent,
+        ("put", "store"): blob.parent,  # which the store refuses to make
+        ("put", "fan-out"): blob.parent / "<staging>",  # which the fan-out refuses to make
+    }[action, locked]
+    said = re.sub(r"/\.[0-9a-f]{12}\.[0-9a-f]{16}\.tmp ", "/<staging> ", str(refused.value))
+    assert said == (
+        f"steward cannot read or make {named} (Permission denied): give steward's user read and write access"
+        " to it and to the directories above it in the store"
+    )
+
+
 def test_cat_of_an_unknown_or_malformed_ref_fails(project):
     # `../project.toml` would resolve to the project's own project.toml if refs were not checked.
     for ref in ["blob:" + "0" * 64, "blob:../project.toml"]:
@@ -228,7 +278,7 @@ def test_a_blob_past_the_bound_is_refused_in_one_line(project):
         timeout=TIMEOUT,
     )
     assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused\n")
+    assert result.stderr.endswith(f"holds over {blobs.MAX_BLOB} bytes, so it is refused: {blobs.FOREIGN}\n")
     assert result.stderr.count("\n") == 1
 
 

@@ -484,7 +484,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   directory above the two to read, so one the user may search but not read, as a shared /srv or a
   /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
-  one cause at a time, a link that keeps it first, with the remedy that clears it (`left` on its event); a
+  one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
   plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
@@ -736,9 +736,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not
     0, the agent's own error: its last line of output, which for `claude -p` is the final result's message
     (`Not logged in · Please run /login`, or the usage-limit text), and for `codex exec --json` its
-    `turn.failed` event, scrubbed both as a whole and once it is cut to 1000 characters. The lane is then
-    `exited`, never `running`, unless it has an open ask: then it waits for its reply and is `asked`, however
-    its agent exited. The relaunch is `claude -p --resume <id>` with the launch flags
+    `turn.failed` event, scrubbed, then cut out of its middle to 2000 bytes, so the event needs no blob. The
+    lane is then `exited`, never `running`, unless it has an open ask: then it waits for its reply and is
+    `asked`, however its agent exited. The relaunch is `claude -p --resume <id>` with the launch flags
     minus `--session-id` (claude 2.1.296 refuses `--session-id` with `--resume` unless `--fork-session` is
     given), or `codex exec <launch flags> resume <id> -` with the launch flags before `resume` (`codex exec
     resume` has no `-s` or `--add-dir`; 0.162.1 rejects them after the subcommand). Both verified 2026-10-15.

@@ -308,7 +308,7 @@ def git(
     except OSError as error:
         raise Refusal("git ", *command, f" could not run in {cwd}: {error.strerror}") from None
     except subprocess.SubprocessError as error:  # its setup in the child failed
-        raise Refusal("git ", *command, f" could not be set up in {cwd}: {error}") from None
+        raise Refusal("git ", *command, f" could not be set up in {cwd}: ", Written(str(error))) from None
     if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
         raise Refusal("git ", *command, " failed: ", Written(said))
@@ -359,7 +359,8 @@ def own_common(source: Path) -> Path:
     if own.is_dir():
         return own
     common = common_dir(source)
-    found = git("config", "--file", str(common / "config"), "-z", "--get-regexp", COPIED, cwd=Path("/"))
+    shared = Written(str(common / "config"))  # read from the `.git`, as `planted` names it
+    found = git("config", "--file", shared, "-z", "--get-regexp", COPIED, cwd=Path("/"))
     partial = None
     try:
         own.parent.mkdir(parents=True, exist_ok=True)
@@ -379,7 +380,7 @@ def own_common(source: Path) -> Path:
             if not own.is_dir():  # else another steward made it first
                 raise
     except OSError as error:
-        raise Refusal(f"steward's git directory {own} could not be made: {error}") from None
+        raise Refusal(f"steward's git directory {own} could not be made: ", *parts(error)) from None
     finally:
         if partial is not None:
             shutil.rmtree(partial, ignore_errors=True)
@@ -836,7 +837,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
         # the repository's own config, which the lane's git reads.
-        config, branch = str(common / "config"), Written(target.branch)
+        config, branch = Written(str(common / "config")), Written(target.branch)
         for key, value in (
             ("remote", "origin"),
             ("pushRemote", "origin"),
@@ -1245,7 +1246,7 @@ def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
         try:
             found.append((name, path.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as error:
-            raise Refused(f"the {kind} rule snippet {name} cannot be read: {path}: {error}") from None
+            raise Refusal(f"the {kind} rule snippet {name} cannot be read: {path}: ", *parts(error)) from None
     return found
 
 

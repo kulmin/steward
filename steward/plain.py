@@ -68,9 +68,11 @@ TMUX_AGAIN = {
     "steward takes it to run until tmux names it or answers without it",
 }
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
-# Of a `lane.exited` error as its event line holds it, so the line, with BATCH delivered ids, fits MAX_LINE
+# Of an event's outside text as its line holds it (`fitted`), so the line, with a `lane.exited`'s BATCH
+# delivered ids or a `lane.refused`'s refs and Orca dispatch id (a `lane.stopped` has no other field), fits
+# MAX_LINE
 ERROR_BYTES = 2000
-CUT = "…"  # where `_recordable` cut a part's middle out
+CUT = "…"  # where `fitted` cut a part's middle out
 
 
 def launch_args(
@@ -206,7 +208,7 @@ def _run_tmux(root: Path, environ: Mapping[str, str], *command: str) -> tuple[in
                 said = f"tmux {command[0]} gave no answer in {TMUX_WAIT} s{TMUX_FIX.format(path=path)}{again}"
                 raise Unanswered(said) from None
     except OSError as error:  # tmux cannot run, so nothing started
-        raise Refused(f"tmux {command[0]} failed: {error}") from None
+        raise Refusal(f"tmux {command[0]} failed: ", *dispatch.parts(error)) from None
     return child.returncode, out, err
 
 
@@ -532,9 +534,9 @@ def unstarted(
     (#237): its supervisor's, which could not read its log, brief or a message (#245) or `_run` the agent, or
     its spawn's, or a supervisor's that ended before it recorded anything (#251), both `watch._relaunch`;
     a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error` with no `code` is what the
-    watcher says once (`Lane.unstarted`), as `_recordable` records its parts."""
+    watcher says once (`Lane.unstarted`), as `fitted` records its parts."""
     lanes.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
-    data = {"code": None, "error": _recordable(*error), "delivered": delivered}
+    data = {"code": None, "error": fitted(*error), "delivered": delivered}
     lanes.append(root, lane, "lane.exited", data, environ, by=by)
 
 
@@ -545,7 +547,7 @@ def _resume(
     resumes (the launch record's), or write `lane.exited` and return None when there is nothing to deliver
     (or the lane is settled), or `plain.unstarted`'s when a message it delivers cannot be read. A message
     whose blob is not here yet ends the batch before it: one syncs apart from its event (DESIGN §2), so it
-    counts no delivery. The exit of an agent that failed carries its `error` (`_recordable`)."""
+    counts no delivery. The exit of an agent that failed carries its `error` (`fitted`)."""
     by = lanes.actor(state.id)
     session = lanes.owned(root, state.id).get("session")
     unread, deliverable = state.unread(), state.deliverable()
@@ -577,7 +579,7 @@ def _resume(
             reason = "its next message's blob has not synced here yet"
     if reason:
         lanes.update_record(root, state.id, exited=True)  # so a reply starts a new supervisor
-        said = _recordable(*error) if code else None
+        said = fitted(*error) if code else None
         data = {"code": code, "reason": reason} | ({"error": said} if said else {})
         lanes.append(root, state.id, "lane.exited", data, environ, by=by)
         return None, None
@@ -593,7 +595,7 @@ def _run(
     a Codex session from its `thread.started` line. Returns its exit code and, should it have failed, its
     last line of output, the error, as parts: `claude -p`'s final result's message (`Not logged in · Please
     run /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19), that line already
-    `_recordable`: it may be tens of MB, and its scan must not hold the lane lock, which `lane reply` and
+    `fitted`: it may be tens of MB, and its scan must not hold the lane lock, which `lane reply` and
     `lane send` wait for. An agent that could not start has no code, only the error."""
     try:
         child = subprocess.Popen(
@@ -634,20 +636,21 @@ def _run(
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
     code = child.wait()  # only a failure records the line, so only a failure scans it
-    return code, (_recordable(Written(last.decode(errors="replace").strip())),) if code else ()
+    return code, (fitted(Written(last.decode(errors="replace").strip())),) if code else ()
 
 
-def _recordable(*parts: str) -> str:
-    """The error `parts` make as `lane.exited` records it (`lanecmd.recordable`): only what steward did not
-    write (`Written`) withheld, should the whole hold a secret, so the path and the remedy still show (#264).
-    Cut to ERROR_BYTES, so the exit needs no blob, whose store a lane may have planted: each part longer than
-    an even share of what the shorter parts leave keeps that share, its start and its end around CUT, so a
-    lane's long or wide text and steward's own (a long project's path) both show their ends, and steward's
-    cause and remedy, each shorter, show whole. Withheld before the cut, which could split a secret. A cut's
-    joint never makes one either: a token shape the parts lack can only start right after a CUT or end right
-    before it (the scrub's guards read one character), so each text between two CUTs gives up a character at
-    its cut ends until the scrub reads none (`log.trimmed`). An unbounded part is cut outside the lane lock
-    (`_run`)."""
+def fitted(*parts: str) -> str:
+    """The text `parts` make as an event records it (`lanecmd.recordable`), a `lane.exited`'s error and a
+    `lane.refused`'s or `lane.stopped`'s reason: only what steward did not write (`Written`) withheld, should
+    the whole hold a secret, so the path and the remedy still show (#264). Cut to ERROR_BYTES, so the event
+    needs no blob, whose store a lane may have planted (#274), while the command prints it whole: each part
+    longer than an even share of what the shorter parts leave keeps that share, its start and its end around
+    CUT, so a lane's long or wide text and steward's own (a long project's path) both show their ends, and
+    steward's cause and remedy, each shorter, show whole. Withheld before the cut, which could split a secret.
+    A cut's joint never makes one either: a token shape the parts lack can only start right after a CUT or end
+    right before it (the scrub's guards read one character), so each text between two CUTs gives up a
+    character at its cut ends until the scrub reads none (`log.trimmed`). An unbounded part is cut outside the
+    lane lock (`_run`)."""
     from steward.lanecmd import withheld  # which imports this module
 
     def fit(chars, room: int) -> int:  # how many of `chars`, from the first, fit `room` bytes

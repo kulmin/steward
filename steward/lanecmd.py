@@ -323,10 +323,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     branch = args.branch or pr or f"steward/{lane.lower()}"
 
     def refuse(*parts: str, **data) -> Refused:
-        """Record the refusal its `parts` make, as `recordable` shows it, and return it to raise."""
-        reason = recordable(*parts)
+        """Record the refusal its `parts` make, cut to fit its event (`plain.fitted`), and return it to raise,
+        whole, as `recordable` shows it."""
+        reason = plain.fitted(*parts)
         lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
-        return Refused(f"{lane}: {reason}")
+        return Refused(f"{lane}: {recordable(*parts)}")
 
     try:
         target = dispatch.resolve_target(
@@ -376,7 +377,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             left = _remove(root, lane, environ, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
             reason = (*dispatch.parts(error), f"; left for `steward lane retire {lane}`: ", *_joined(left))
-            return refuse(*reason, left=[recordable(*each) for each in left], **data)
+            return refuse(*reason, **data)
         refusal = refuse(*dispatch.parts(error), **data)
         _retired(root, lane, environ)
         return refusal
@@ -538,8 +539,7 @@ def _hand_over(
         else:
             reason += (": its worktree is detached at ", tip, f", and its branch {branch} handed over")
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
-            data = {"reason": recordable(*reason), "worktree": str(worktree)}
-            lanes.append(root, lane, "lane.stopped", data, environ, by="root")
+            lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
 
@@ -563,14 +563,15 @@ def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> list[str]:
 
 def recordable(*parts: str) -> str:
     """The reason `parts` make, which may name a lane's paths and what git, Orca or the owner wrote, as the
-    record lands and shows no secret: the one form of every refusal a lane command prints (`run`), `lane
-    start`, `lane retire` and `lane start --resume` record, and of each text of a message read from Orca
-    (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash
-    escapes. When it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may
-    hold one), which no record can (`log.unrecordable`), every part steward did not write (`Written`) is
-    withheld, whole: what is left of a text once a secret is cut out can complete another. Steward's own parts
-    stay in place, so the owner still reads the reason and the remedy the caller wrote. Only when those hold
-    one too, a fixed reason that holds nothing of it, and so no caller's remedy."""
+    record lands and shows no secret: the one form of every refusal a lane command prints (`run`), which
+    `lane start`, `lane retire` and `lane start --resume` record cut to fit (`plain.fitted`), and of each text
+    of a message read from Orca (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate
+    escapes) show as backslash escapes. When it holds a secret-shaped string, or a surrogate that stands for
+    no byte (Orca's JSON may hold one), which no record can (`log.unrecordable`), every part steward did not
+    write (`Written`) is withheld, whole: what is left of a text once a secret is cut out can complete
+    another. Steward's own parts stay in place, so the owner still reads the reason and the remedy the
+    caller wrote. Only when those hold one too, a fixed reason that holds nothing of it, and so no caller's
+    remedy."""
     return dispatch.escaped("".join(withheld(*parts)))
 
 
@@ -921,10 +922,10 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         if not reasons:
             reasons = [("could not remove ", *what) for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
-            reason = recordable(*_joined(reasons))
-            data = {"reason": reason, "worktree": launch.get("worktree")}
-            lanes.append(root, lane, "lane.stopped", data, environ, by="root")
-            print(log.inert(f"steward lane retire: stopped {lane}, not retired: {reason}"), file=sys.stderr)
+            reason = _joined(reasons)
+            lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
+            said = recordable(*reason)
+            print(log.inert(f"steward lane retire: stopped {lane}, not retired: {said}"), file=sys.stderr)
             return 1
         run = _retired(root, lane, environ)
     from steward import expect, inbox, watch  # which import this module

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from steward import cache, clock, events
-from steward.dispatch import Refused, Written, parts
+from steward.dispatch import Refusal, Refused, Written, parts
 
 TERMINAL = ("done", "failed", "stopped", "retired")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -384,7 +384,7 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
     `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
     if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
-        raise Refused(f"lane {lane}'s launch record cannot hold its {wrong} {changes[wrong]!r}")
+        raise Refusal(f"lane {lane}'s launch record cannot hold its {wrong} ", Written(repr(changes[wrong])))
     path = record_path(root, lane)
     descriptor = events.own_file(path.with_name(f"{lane}.launch.lock"), "lock", 0o600)
     try:

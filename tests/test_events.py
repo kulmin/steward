@@ -100,6 +100,28 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
         assert target.read_bytes() == b""
 
 
+def test_a_link_names_its_target_with_the_link_remedy_and_nothing_is_stated_through_it(tmp_path, monkeypatch):
+    # be00096 chose its line with a stat through the link, which blocks on a hung mount or starts an
+    # automount, and gave a target it could not stat (EACCES, as the hook says) the line of a dangling link
+    # (#266).
+    link, target, through = tmp_path / "blobs", tmp_path / "mount" / "blobs", []
+    link.symlink_to(target)
+    real = os.stat
+
+    def stat(path, *args, follow_symlinks=True, **kwargs):
+        if follow_symlinks and os.fspath(path) == os.fspath(link):
+            through.append(path)
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real(path, *args, follow_symlinks=follow_symlinks, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    said = str(events.planted(link))
+    assert (said, through) == (
+        f"{link} is a link to '{target}', so steward does not use it: {events.REMEDY}",
+        [],
+    )
+
+
 @pytest.mark.parametrize(
     ("kind", "case"),
     [
@@ -320,7 +342,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         said += [json.loads(row["line"])["data"]["error"] for row in rows]
         connection.close()
     kind = "cache" if writer.startswith("cache") else "data" if writer.startswith("lane log") else "lock"
-    remedy = str(events.linked(target, kind)) if planted == "hard link" else "remove it"
+    remedy = str(events.linked(target, kind)) if planted == "hard link" else "remove"  # it, or the link
     assert all(remedy in refusal for refusal in said), said
     assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
     assert said or planted != "hard link"

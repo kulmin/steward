@@ -450,7 +450,9 @@ def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_ha
         refused = steward("lane", "check", env=lab.lane_env(lane))
         said = f"{linked} is a link to '{moved}', so steward does not use it: {REMEDY}"
         if linked == blob:
-            said = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+            said = (
+                f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {blobs.FOREIGN}"
+            )
         assert (refused.returncode, refused.stdout) == (1, "")
         assert refused.stderr == f"steward lane check: {said}\n"
         assert lanes.read(lab.root, lane).read == set()
@@ -4472,10 +4474,13 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
     exits = [row for row in rows if row["kind"] == "lane.exited" and row["actor"] == "monitor:lanes"]
     assert len(exits) == lanes.MAX_DELIVERIES and not lanes.read(lab.root, lane).deliverable()
     assert [row["kind"] for row in rows].count("lane.supervisor") == 1  # only the start's
-    line = (
-        f"steward watch lanes: {lane}: the lane's supervisor could not start: {log} is a link, a FIFO or "
-        "another file steward did not make: remove it, and steward makes it anew"
+    said = (
+        f"{log} is a link to '{lab.tmp / 'outside'}', so steward does not use it: {REMEDY}"
+        if plant == "link"
+        else f"{log} is a link, a FIFO or another file steward did not make: remove it, and steward makes it"
+        " anew"
     )
+    line = f"steward watch lanes: {lane}: the lane's supervisor could not start: {said}"
     assert capsys.readouterr().err.splitlines() == [line] * lanes.MAX_DELIVERIES
     assert not (lab.tmp / "outside").exists()
 
@@ -4607,7 +4612,9 @@ def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_o
     if linked == "blob":
         at = blobs.path(lab.root, sha)
         at.unlink()
-        refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+        refused = (
+            f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {blobs.FOREIGN}"
+        )
     else:
         at = store / sha[:2]
         at.rename(elsewhere)
@@ -4701,19 +4708,12 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
     outside = lab.tmp / os.fsdecode(target)
     log.symlink_to(outside)
     kept = None if target == b"outside" else b""
-    if kept is None:
-        said = (
-            f"the lane's supervisor could not start: {log} is a link, a FIFO or another file steward did not"
-            " make: remove it, and steward makes it anew"
-        )
-    else:
+    if kept is not None:
         outside.write_bytes(kept)
-        secret = target != b"outside-\xff"
-        named = "withheld" if secret else f"{lab.tmp}/outside-\\xff"
-        said = (
-            f"the lane's supervisor could not start: {log} is a link to '{named}', so steward does not use it"
-        )
-        said = (WITHHELD if secret else "") + f"{said}: {REMEDY}"
+    secret = target.startswith(b"\xff")
+    named = "withheld" if secret else f"{lab.tmp}/outside" + ("" if kept is None else "-\\xff")
+    said = f"the lane's supervisor could not start: {log} is a link to '{named}', so steward does not use it"
+    said = (WITHHELD if secret else "") + f"{said}: {REMEDY}"
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     assert exited == {"code": None, "error": said, "delivered": [message["id"]]}

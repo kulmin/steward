@@ -4781,6 +4781,40 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         assert git("status", "--porcelain", cwd=elsewhere) == ""
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+@pytest.mark.parametrize("what", ["a file", "a FIFO"])
+@pytest.mark.parametrize("where", ["tree", "git directory"])
+def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_with_its_retire(
+    either_lab, where, what
+):
+    # A retire that a read-only build directory stopped took the tree's git link; meanwhile a process the lane
+    # left, running as the user, puts a file or a FIFO at the tree's path or its git directory's. Once the
+    # owner follows the remedy, the next retire deletes that file, as the rest of the lane's leftovers, at the
+    # path the lane owns: no permission change would make it deletable (#275). A link there is never followed
+    # but refused and named (#214).
+    lab = either_lab
+    with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
+        exclude.write("cache/\n")  # as a repo ignores its build's output
+    lab.set_behaviour("mkdir -p cache && touch cache/module && chmod 555 cache; exec sleep 60")
+    lane = lab.started("--kind", "author")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    lab.wait((worktree / "cache" / "module").exists, what="the lane's build", lane=lane)
+    try:
+        stopped = steward("lane", "retire", lane, cwd=lab.root)
+    finally:
+        (worktree / "cache").chmod(0o755)  # the remedy
+    assert stopped.returncode == 1 and "make what is left deletable" in stopped.stderr, stopped.stderr
+    path = worktree if where == "tree" else gitdir
+    shutil.rmtree(path, ignore_errors=True)
+    path.parent.mkdir(exist_ok=True)  # git deletes `worktrees` with the last tree's git directory
+    path.write_text("left\n") if what == "a file" else os.mkfifo(path)
+
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not os.path.lexists(worktree) and not os.path.lexists(gitdir)
+
+
 def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab, monkeypatch):
     # Git refuses to remove a tree whose `.git` points elsewhere, and so Orca's removal fails, in the
     # background and late; once that is done, and the directory gone, steward removes the tree's own

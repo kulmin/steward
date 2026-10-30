@@ -16,6 +16,7 @@ import re
 import resource
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import unicodedata
@@ -869,10 +870,11 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
             # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
             if recorded and os.path.exists(gitdir / recorded) and os.path.realpath(listed) != str(tree):
                 there = listed
-            # None, or empty, is prunable too, but not once a link swapped in at the tree hid its `.git` from
-            # `exists`, which reads through one: the look keeps the pair on the tree's side
-            elif (at := linked(paths)) is None:
-                delete(gitdir)
+        # None, or empty, is prunable too, and so is a git directory that is no directory, a file a lane left
+        # there, but not once a link swapped in at the tree hid its `.git` from `exists`, which reads through
+        # one: the look keeps the pair on the tree's side
+        if gitdir is not None and there is None and (at := linked(paths)) is None:
+            delete(gitdir)
         at = at or linked(paths)
     if at:
         link = f"{at} is a link{FOUND}"
@@ -888,13 +890,13 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
 
 
 def delete(path: Path) -> None:
-    """Delete the directory at the real path `path` and all in it, as far as it can, never through a link, on
-    its way from / neither, nor `path` itself when it is no directory: `shutil.rmtree(path,
-    ignore_errors=True)`, without its recursion (`directories`), however deep, so it deletes nothing that was
-    not in `path`, whatever link is swapped in meanwhile (#214). It opens no directory above `path` to read
-    (`O_PATH`, from / down), save on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path
-    no link may lead along (`O_NOFOLLOW_ANY`, macOS 11 or later). Never raises; whatever is left, the caller
-    names."""
+    """Delete what is at the real path `path`, a directory and all in it, as far as it can, or a file a lane
+    left in its place, a FIFO too (#275), never a link there, nor through one, on its way from / neither:
+    `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`), however deep, so it
+    deletes nothing that was not in `path`, whatever link is swapped in meanwhile (#214). It opens no
+    directory above `path` to read (`O_PATH`, from / down), save on macOS, which has no `O_PATH` and opens
+    `path`'s parent to read, by a path no link may lead along (`O_NOFOLLOW_ANY`, macOS 11 or later). Never
+    raises; whatever is left, the caller names."""
     parent = None
     try:
         if hasattr(os, "O_PATH"):
@@ -915,7 +917,11 @@ def delete(path: Path) -> None:
                 with contextlib.suppress(OSError):
                     (os.rmdir if entry.is_dir(follow_symlinks=False) else os.unlink)(entry.name, dir_fd=fd)
         with contextlib.suppress(OSError):
-            os.rmdir(path.name, dir_fd=parent)
+            mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                os.rmdir(path.name, dir_fd=parent)
+            elif not stat.S_ISLNK(mode):
+                os.unlink(path.name, dir_fd=parent)
     finally:
         os.close(parent)
 

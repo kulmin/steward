@@ -180,7 +180,7 @@ def run_unpin(args: argparse.Namespace) -> int:
 # The `pins` table, projected from the events (DESIGN §3).
 def _project(connection: sqlite3.Connection, event: dict) -> None:
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    if not isinstance(data.get("id"), str):
+    if not isinstance(data.get("id"), str) or not events.ID.fullmatch(data["id"]):  # as `unpin` names it
         return
     if event["kind"] == "pin.added":
         connection.execute(

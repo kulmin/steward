@@ -67,7 +67,9 @@ TMUX_AGAIN = {
     "new-session": "; do not try again: the session it asked for may still start once a server answers, so "
     "steward takes it to run until tmux names it or answers without it",
 }
-SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
+# A session id (a UUID, as Claude and Codex make them), never an option, and bounded: the lane may write it,
+# and a relaunch's `lane.resumed` holds it
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 # Of an event's outside text as its line holds it (`fitted`), so the line, with a `lane.exited`'s BATCH
 # delivered ids or a `lane.refused`'s refs and Orca dispatch id (a `lane.stopped` has no other field), fits
 # MAX_LINE
@@ -685,5 +687,5 @@ def _thread_started(line: bytes) -> str | None:
     event = events.parsed(line)
     if isinstance(event, dict) and event.get("type") == "thread.started":
         thread = event.get("thread_id")
-        return thread if isinstance(thread, str) and thread else None
+        return thread if resumable(thread) else None
     return None

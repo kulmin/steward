@@ -901,7 +901,8 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
-    expected += f" {worktree}, its git link gone: git could not delete all of it; make what is left deletable"
+    expected += f" {worktree}, its git link gone: steward could not delete all of it; make what is left "
+    expected += "deletable"
     assert result.returncode == 1 and expected in result.stderr
     assert lab.status(lane) == ("failed" if removal == "refused start" else "stopped")  # never taken for dead
     assert (worktree / "cache" / "module").exists()
@@ -2676,6 +2677,61 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     assert removed_as_told("".join(lanecmd._by_hand(launch, []))) == (place in ("tree", "gitdir"))
     assert {path: path.read_bytes() for path in held} == held
     assert lab.status(lane) == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("place", "when"),
+    [
+        ("tree", "deleting"),
+        ("local/worktrees", "deleting"),
+        (".git/worktrees", "deleting"),
+        (".git/worktrees", "checked"),
+    ],
+)
+def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
+    lab, monkeypatch, capsys, place, when
+):
+    # A process the lane left may swap the tree, or a directory above it or its git directory, for a link
+    # once the retire's check (`followed`) found none: the removal looks for one before it deletes anything,
+    # so both the tree and its git directory stay. One swapped in after that too: the removal, steward's
+    # own, opens each directory in the one above it from / down, so it deletes nothing through the link,
+    # where `git worktree remove` deleted what the link leads to, though on the git directory's side the
+    # tree is gone. Either way the retire refuses in one line, naming the link and its remedy. What the link
+    # leads to, a copy whose `.git` and `gitdir` still name each other, as git checks before it deletes, is
+    # untouched, byte for byte (#214).
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    launch = lanes.owned(lab.root, lane)
+    tree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    at = {"tree": tree, "local/worktrees": tree.parent, ".git/worktrees": gitdir.parent}[place]
+    other, check, delete, held = lab.tmp / "other", dispatch.followed, dispatch.delete, {}
+
+    def swap():
+        shutil.copytree(at, other, symlinks=True)
+        shutil.rmtree(at)
+        at.symlink_to(other)
+        held.update({path: path.read_bytes() for path in other.rglob("*") if path.is_file()})
+
+    def checked(record, *args, **kwargs):
+        cause = check(record, *args, **kwargs)
+        if kwargs.get("registrations"):  # the retire's check, the last before the removal (`lanecmd._remove`)
+            swap()
+        return cause
+
+    def deleting(path):
+        if not held:  # the removal's first deletion, once its own look found no link
+            swap()
+        delete(path)
+
+    monkeypatch.setattr(dispatch, *(("followed", checked) if when == "checked" else ("delete", deleting)))
+    monkeypatch.chdir(lab.root)
+    code = cli.main(["lane", "retire", lane])
+    assert held and {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+    assert gitdir.is_dir() and (tree / ".git").exists() == (place != ".git/worktrees" or when == "checked")
+    (refused,) = capsys.readouterr().err.splitlines()
+    assert f"{at} is a link, which its removal would follow; clear that, then retire the lane" in refused
+    assert code == 1 and lab.status(lane) == "stopped"
 
 
 @pytest.mark.parametrize(
@@ -4526,10 +4582,11 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     else:
         gone = f"the worktree {worktree}, its directory gone, git still lists it: "
         why = (
-            "its git directory could not be deleted"
+            "its git directory could not be deleted; make what is left deletable"
             if where == "undeletable"
-            else f"at {elsewhere}, which is there"
+            else f"at {elsewhere}, which is there; clear that"
         )
+        why += ", then retire the lane\n"
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
     if where == "the owner's tree":
         assert git("status", "--porcelain", cwd=elsewhere) == ""
@@ -4618,6 +4675,136 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     tree.symlink_to(outside)
     dispatch.delete(tree)
     assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+def test_a_trees_removal_deletes_it_below_a_directory_the_user_may_search_but_not_read(tmp_path):
+    # The project may lie below a directory its user may search but not read, as a shared `/srv` or a `/home`
+    # of mode 0711: the removal opens those above the tree's parent only to search, so it deletes the tree
+    # there, as `git worktree remove` did.
+    real = Path(os.path.realpath(tmp_path))
+    tree = real / "shared" / "project" / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "file").write_text("x\n")
+    (real / "shared").chmod(0o311)
+    try:
+        dispatch.delete(tree)
+    finally:
+        (real / "shared").chmod(0o700)
+    assert not os.path.lexists(tree)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in any directory")
+@pytest.mark.parametrize(
+    ("recorded", "unwritable"),
+    [("its own tree", "top"), ("another tree that is there", "build"), ("another tree that is there", "top")],
+)
+def test_a_removal_names_what_a_build_left_in_the_tree_first(tmp_path, recorded, unwritable):
+    # A lane's build may leave a directory in its tree read-only, its top too, which keeps the tree's `.git`:
+    # the removal names what is left and the remedy that fits, whether its git link is whole or not. The git
+    # directory goes when git records it at this tree, as `git worktree remove` took it, and stays when the
+    # lane rewrote its `gitdir` to name another tree that is there, which a later retire names once the tree
+    # is gone.
+    real = Path(os.path.realpath(tmp_path))
+    tree, gitdir, other = real / "worktrees" / "lane", real / "git" / "worktrees" / "lane", real / "other"
+    for each in (tree / "build", gitdir, other):
+        each.mkdir(parents=True)
+    (tree / "build" / "out").write_text("x\n")
+    (other / ".git").write_text(f"gitdir: {gitdir}\n")
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    own = recorded == "its own tree"
+    (gitdir / "gitdir").write_text(f"{(tree if own else other) / '.git'}\n")
+    kept = tree if unwritable == "top" else tree / "build"
+    kept.chmod(0o555)
+    try:
+        left = dispatch.remove_worktree({"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir)})
+    finally:
+        kept.chmod(0o700)
+    link = "whole" if not own and unwritable == "top" else "gone"  # `.git` kept, and the git directory
+    deletable = "steward could not delete all of it; make what is left deletable, then retire the lane"
+    assert ["".join(each) for each in left] == [f"the worktree {tree}, its git link {link}: {deletable}"]
+    assert gitdir.exists() != own and (tree / "build").exists()
+
+
+@pytest.mark.parametrize(
+    ("tree_is", "gitdir_is", "kept", "named"),  # what holds its content after, and the link the refusal names
+    [
+        ("there", "there", "", ""),
+        ("there", "gone", "", ""),
+        ("there", "not on record", "gitdir", ""),
+        ("there", "a dangling link", "tree", "gitdir"),
+        ("there", "swapped first", "gitdir", "gitdir"),
+        ("there", "swapped last", "gitdir", "gitdir"),
+        ("gone", "there", "", ""),
+        ("gone", "gone", "", ""),
+        ("gone", "not on record", "gitdir", ""),
+        ("gone", "a dangling link", "", "gitdir"),
+        ("gone", "swapped first", "gitdir", "gitdir"),
+        ("a link", "there", "tree gitdir", "tree"),
+        ("a link", "gone", "tree", "tree"),
+        ("a link", "not on record", "tree gitdir", "tree"),
+        ("a link", "a dangling link", "tree", "tree"),
+        ("swapped first", "there", "tree gitdir", "tree"),
+        ("swapped first", "gone", "tree", "tree"),
+        ("swapped first", "not on record", "tree gitdir", "tree"),
+        ("swapped last", "there", "", "tree"),
+    ],
+)
+def test_a_removal_keeps_what_a_link_holds_and_names_it_with_its_remedy_whatever_else_is_gone(
+    tmp_path, monkeypatch, tree_is, gitdir_is, kept, named
+):
+    # The removal meets its tree and git directory in any of these states: there, gone (Orca's `worktree rm`
+    # takes the git directory), not on record (an older steward's launch record), a link a lane made, or one
+    # a process the lane left swaps in after the removal's look, before its first deletion or its last. It
+    # deletes what it can, never through a link, and a link keeps the git directory while the tree is there;
+    # the refusal names the link, with the remedy that fits it, whatever else is gone. What a swap moved
+    # away is untouched, byte for byte (#214).
+    real = Path(os.path.realpath(tmp_path))
+    tree, gitdir, other = real / "worktrees" / "lane", real / "git" / "worktrees" / "lane", real / "other"
+    for each in (tree, gitdir, other / "empty"):
+        each.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    (gitdir / "gitdir").write_text(f"{tree / '.git'}\n")
+    places, states, held = {"tree": tree, "gitdir": gitdir}, {"tree": tree_is, "gitdir": gitdir_is}, {}
+
+    def link(name):  # moves it away, if it is there, and links an empty directory in its place
+        with contextlib.suppress(FileNotFoundError):
+            places[name].rename(other / name)
+        places[name].symlink_to(other / "empty")
+        held.update({path: path.read_bytes() for path in other.rglob("*") if path.is_file()})
+
+    for name, state in states.items():
+        if state in ("gone", "a dangling link"):
+            shutil.rmtree(places[name])
+        if state == "a dangling link":
+            places[name].symlink_to(real / "nowhere")
+        elif state == "a link":
+            link(name)
+    deletes, delete = [], dispatch.delete
+
+    def deleting(path):
+        deletes.append(path)
+        for name, state in states.items():
+            if state == ("swapped first", "swapped last")[len(deletes) - 1]:
+                link(name)
+        delete(path)
+
+    monkeypatch.setattr(dispatch, "delete", deleting)
+    launch = {"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir)}
+    if gitdir_is == "not on record":
+        launch = {"worktree": str(tree)}
+    left = dispatch.remove_worktree(launch)
+    refused = "is a link, which its removal would follow; clear that, then retire the lane"
+    assert ["".join(each) for each in left] == [
+        f"the worktree {tree}: {places[at]} {refused}" for at in named.split()
+    ]
+    marks = {"tree": ".git", "gitdir": "gitdir"}  # in place, or where a swap moved it
+    assert {
+        name
+        for name, mark in marks.items()
+        if (places[name] / mark).exists() or (other / name / mark).exists()
+    } == set(kept.split())
+    assert {path: path.read_bytes() for path in held} == held
 
 
 @pytest.mark.parametrize("shape", ["a deep branch beside shallow ones", "a 2,100-level chain"])
@@ -4730,10 +4917,10 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
     monkeypatch.chdir(outside)
     walk = dispatch.directories
 
-    def moving(top, *bound):
-        for step in walk(top, *bound):
+    def moving(top, *bound, **at):
+        for step in walk(top, *bound, **at):
             yield step
-            if step[0]() == str(tree / "a" / "b"):
+            if Path(step[0]()).parts[-3:] == ("tree", "a", "b"):  # relative, from the removal's descriptor
                 (tree / "a").rename(outside / "a")
 
     monkeypatch.setattr(dispatch, "directories", moving)
@@ -4787,7 +4974,8 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
         shutil.rmtree(worktree)
 
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and f"git keeps it locked ({gitdir / 'locked'})" in kept.stderr, kept.stderr
+    locked = f"git keeps it locked ({gitdir / 'locked'}); clear that, then retire the lane\n"
+    assert kept.returncode == 1 and locked in kept.stderr, kept.stderr
     assert (gitdir / "HEAD").read_text() == head and worktree.exists() == (directory == "there")
     git("worktree", "unlock", str(worktree), cwd=lab.source)
     retired = steward("lane", "retire", lane, cwd=lab.root)

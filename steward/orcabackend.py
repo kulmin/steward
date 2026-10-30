@@ -119,8 +119,9 @@ class OrcaBackend(DispatchBackend):
         record names (`lane_git`), never the one its `.git` names, which a lane may redirect; one git cannot
         detach stays, as a dirty one does: steward never deletes a lane's branch. A tree with no git directory
         (none on record, as `git worktree add` never finished, one whose removal could not delete a file, as
-        git takes its git directory all the same, or one the owner removed with `git worktree remove`) is one
-        git no longer lists, so no Orca list shows it once Orca rescans, and git alone removes what is left.
+        steward takes its git directory all the same, or one the owner removed with `git worktree remove`) is
+        one git no longer lists, so no Orca list shows it once Orca rescans, and steward's deletion alone
+        removes what is left.
         Orca still keeps its record of a tree it had found, which no list shows and only `worktree rm` by
         Orca's worktree id would purge; steward leaves it. Orca answers `worktree rm` at once and removes the
         tree in the background, and when its own `git worktree remove` then finds no such tree, as once
@@ -158,7 +159,7 @@ class OrcaBackend(DispatchBackend):
                     pending = orca.removing(self.environ, source, worktree)
                 except orca.OrcaError as error:
                     return [left(worktree, gitdir, "Orca's `worktree list` failed (", *parts(error), ")")]
-        return remove_worktree(source, worktree, gitdir)  # what Orca left
+        return remove_worktree(launch)  # what Orca left
 
     # The coordinator's side.
 

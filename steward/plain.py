@@ -590,9 +590,9 @@ def _run(
     root, lane, agent, argv, worktree: str, stdin: bytes, environ, output
 ) -> tuple[int | None, tuple[str, ...]]:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
-    a Codex session from its `thread.started` line. Returns its exit code and its last line of output, the
-    error should it have failed, as parts: `claude -p`'s final result's message (`Not logged in · Please run
-    /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19), that line already
+    a Codex session from its `thread.started` line. Returns its exit code and, should it have failed, its
+    last line of output, the error, as parts: `claude -p`'s final result's message (`Not logged in · Please
+    run /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19), that line already
     `_recordable`: it may be tens of MB, and its scan must not hold the lane lock, which `lane reply` and
     `lane send` wait for. An agent that could not start has no code, only the error."""
     try:
@@ -633,7 +633,8 @@ def _run(
                 lanes.update_record(root, lane, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
-    return child.wait(), (_recordable(Written(last.decode(errors="replace").strip())),)
+    code = child.wait()  # only a failure records the line, so only a failure scans it
+    return code, (_recordable(Written(last.decode(errors="replace").strip())),) if code else ()
 
 
 def _recordable(*parts: str) -> str:

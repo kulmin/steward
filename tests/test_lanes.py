@@ -706,6 +706,27 @@ def test_the_cut_of_a_line_withholds_a_secret_where_it_cuts_the_line():
     assert plain._recordable(said, dispatch.Written(line)) == WITHHELD + said + "withheld"
 
 
+MIDDLE_KEEPS = ((plain.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines' start and end, by " then "
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # The end the cut keeps of the first would start a GitHub token right after the mark.
+        ("b" * plain.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (MIDDLE_KEEPS - len(GITHUB_TOKEN)), "d" * 3000),
+        # The start the cut keeps of the second would end in AKIA and 16 right before the mark.
+        ("b" * 3000, "a" * (MIDDLE_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * plain.ERROR_BYTES),
+    ],
+    ids=["middle-starts-a-token", "middle-ends-a-token"],
+)
+def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, second):
+    cause, between = "the agent could not start: ", " then "
+    said = plain._recordable(cause, dispatch.Written(first), between, dispatch.Written(second))
+    assert log.unrecordable(first + between + second) is None and log.unrecordable(said) is None
+    assert said.startswith(cause + first[:9]) and said.endswith(second[-9:])
+    assert first[-9:] + between + second[:9] in said
+
+
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
     # `lane list` shows a heartbeating lane as running; `now` and DEAD show an exited lane's exit until its
     # agent runs again, through a relaunch that starts and one that finds nothing to resume.

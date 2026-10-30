@@ -46,6 +46,10 @@ class OrcaError(Parted):
         self.code = code
 
 
+class Uncalled(OrcaError):
+    """Steward refused before it called Orca (no coordinator evidence, no Orca CLI), so Orca did nothing."""
+
+
 class Unanswered(OrcaError):
     """Orca gave no answer steward can read (none in time, or not JSON), so what the call did is unknown."""
 
@@ -143,16 +147,23 @@ def _run(
     every: float = 0.0,
 ) -> tuple[int, str, str]:
     """Run the CLI in a process group of its own (`process.group`), which a timeout kills whole, and so
-    does `until`, asked every `every` seconds, once it holds (Ended)."""
-    with process.group(
-        [command, *args],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=dict(environ),
-        encoding="utf-8",  # Orca's JSON, under any locale
-        errors="replace",  # and any byte that is not UTF-8 a replacement, so the answer never raises
-    ) as child:
+    does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child."""
+    with contextlib.ExitStack() as stack:
+        try:
+            child = stack.enter_context(
+                process.group(
+                    [command, *args],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=dict(environ),
+                    encoding="utf-8",  # Orca's JSON, under any locale
+                    errors="replace",  # and any byte not UTF-8 a replacement, so the answer never raises
+                )
+            )
+        except (OSError, ValueError) as error:  # Popen's: a CLI with no shebang (ENOEXEC) or one naming no
+            # interpreter (ENOENT), a fork that failed, a NUL in an id from Orca or a file (ValueError)
+            raise Uncalled(Written(str(error))) from None
         deadline = time.monotonic() + timeout
         while True:
             left = deadline - time.monotonic()
@@ -205,12 +216,14 @@ def call(
         root, why = coordinator(environ, pull)
         if root is None:
             refused = ": refused: this is no coordinator's Orca terminal at its root ("
-            raise OrcaError(verb, refused, *why, ")")
+            raise Uncalled(verb, refused, *why, ")")
     if command is None:
-        raise OrcaError("the Orca CLI ", Written(_name(environ)), " is not on PATH")
+        raise Uncalled("the Orca CLI ", Written(_name(environ)), " is not on PATH")
     try:
         code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
-    except (OSError, ValueError) as error:  # ValueError: an id, from Orca or a file, that holds a NUL
+    except Uncalled as error:
+        raise Uncalled(f"{verb}: ", *error.args) from None
+    except (OSError, ValueError) as error:  # once the child ran: reading it, or `until`, failed
         raise OrcaError(f"{verb}: ", Written(str(error))) from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None

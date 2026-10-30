@@ -24,7 +24,8 @@ timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it t
 FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch: text, or with
 `nested` an array nested deeper than a JSON decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
-FAKE_ORCA_STOP_FAILS and FAKE_ORCA_RM_FAILS fail `worker-stop` and `worktree rm`. `worktree rm` answers at
+FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) with the recorded error,
+saying what follows its `: `, if anything. FAKE_ORCA_RM_FAILS fails `worktree rm`, which answers at
 once and removes the tree in the background, FAKE_ORCA_RM_DELAY seconds later and once the file that
 FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it is done, and `worktree list`
 leaving it out until then. FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
@@ -473,8 +474,6 @@ def worker_list(args):
 
 
 def worker_stop(args):
-    if os.environ.get("FAKE_ORCA_STOP_FAILS"):
-        emit(fixture("error"), 1)
     with state() as data:
         dispatch = data["dispatches"].get(args["dispatch"])
         if dispatch is None:
@@ -698,6 +697,11 @@ def main():
         sys.exit(0)
     args = flags(argv)
     command = " ".join(part for part in argv[:2] if not part.startswith("--"))
+    failing, _, says = os.environ.get("FAKE_ORCA_FAILS", "").partition(": ")
+    if command == failing:
+        error = fixture("error")
+        error["error"]["message"] = says or error["error"]["message"]
+        emit(error, 1)
     handlers = {
         "repo list": repo_list,
         "repo add": repo_add,

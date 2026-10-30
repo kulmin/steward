@@ -107,6 +107,17 @@ def unrecordable(text: str) -> str | None:
     return name and f"a secret-shaped string ({name})"
 
 
+def trimmed(text: str, start: bool, end: bool) -> str:
+    """`text`, what a cut kept of an outside text whose whole `unrecordable` reads nothing in, giving up a
+    character at each end the cut made (`start`, `end`) until it reads nothing in this too. A token shape
+    the whole lacks can only start right at a cut or end right at one, since the scrub's guards read one
+    character, so a cut never makes a harmless text read as a secret (#264, #276). It ends, since an empty
+    text is recordable, and keeps a text no cut made as it is, since that text is the whole."""
+    while unrecordable(text):
+        text = text[start : len(text) - end]
+    return text
+
+
 def control(char: str) -> bool:
     """Whether `char` makes a text read or break as other than it is: a control character (Unicode Cc and Cf,
     so a C0, a C1, and a bidi or zero-width mark), a lone surrogate (Cs), or a line or paragraph separator (Zl

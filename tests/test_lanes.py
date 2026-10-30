@@ -424,7 +424,8 @@ def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(la
 def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_has_not_synced(lab):
     # A long message's text is a blob, which syncs apart from its event (#259): `lane check` shows the ones
     # before it and marks only those read, says once that it waits, and shows it once it arrives. A blob that
-    # is here but refused still refuses the whole check, marking nothing read.
+    # is here but refused still refuses the whole check, marking nothing read, and so does a link at its
+    # fan-out directory or the store, which refuses as an OSError, not a BlobError (#261).
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     first = lanes.append(lab.root, lane, "lane.message", {"text": "steer left"}, os.environ, by="root")
@@ -432,13 +433,19 @@ def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_ha
     held = lanes.append(lab.root, lane, "lane.message", {"text": text}, os.environ, by="root")
     last = lanes.append(lab.root, lane, "lane.message", {"text": "and stop"}, os.environ, by="root")
     sha = held["data"]["text"].removeprefix(blobs.PREFIX)
-    store = lab.root / "state" / "blobs"
-    blobs.path(lab.root, sha).unlink()
-    blobs.path(lab.root, sha).symlink_to(lab.tmp / "elsewhere")
-    refused = steward("lane", "check", env=lab.lane_env(lane))
-    said = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
-    assert (refused.returncode, refused.stdout, refused.stderr) == (1, "", f"steward lane check: {said}\n")
-    blobs.path(lab.root, sha).unlink()
+    store, blob, moved = lab.root / "state" / "blobs", blobs.path(lab.root, sha), lab.tmp / "moved"
+    for linked in [blob, blob.parent, store]:  # each a link to the real one, so the blob is there through it
+        linked.rename(moved)
+        linked.symlink_to(moved)
+        refused = steward("lane", "check", env=lab.lane_env(lane))
+        said = f"{linked} is a link to '{moved}', so steward does not use it: {REMEDY}"
+        if linked == blob:
+            said = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+        assert (refused.returncode, refused.stdout, refused.stderr) == (1, "", f"steward lane check: {said}\n")
+        assert lanes.read(lab.root, lane).read == set()
+        linked.unlink()
+        moved.rename(linked)
+    blob.unlink()
     waits = f"message {held['id']} waits for its blob to sync here, and every later one with it (check again)"
     for shown in [f"message {first['id']}: steer left\n", ""]:
         checked = steward("lane", "check", env=lab.lane_env(lane))

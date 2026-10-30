@@ -571,14 +571,21 @@ def recordable(*parts: str) -> str:
     withheld, whole: what is left of a text once a secret is cut out can complete another. Steward's own parts
     stay in place, so the owner still reads the reason and the remedy the caller wrote. Only when those hold
     one too, a fixed reason that holds nothing of it, and so no caller's remedy."""
-    reason = "".join(parts)
-    if not (what := log.unrecordable(reason)):
-        return dispatch.escaped(reason)
-    kept = "".join("withheld" if isinstance(part, Written) else part for part in parts)
-    kept = f"steward withheld what it did not write, which holds {what}: {kept}"
-    if not log.unrecordable(kept):
-        return dispatch.escaped(kept)
-    return f"steward withheld the reason, which holds {what}"
+    return dispatch.escaped("".join(withheld(*parts)))
+
+
+def withheld(*parts: str) -> tuple[str, ...]:
+    """The parts `recordable` shows, before its escape: `parts` as they are, or with each `Written` one
+    withheld, or the fixed reason."""
+    if not (what := log.unrecordable("".join(parts))):
+        return parts
+    kept = (
+        f"steward withheld what it did not write, which holds {what}: ",
+        *("withheld" if isinstance(part, Written) else part for part in parts),
+    )
+    if not log.unrecordable("".join(kept)):
+        return kept
+    return (f"steward withheld the reason, which holds {what}",)
 
 
 def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:

@@ -488,7 +488,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   since is kept, and one whose link went any other way, or was never on record, is refused, as git cannot
   check it. Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
-  lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling. Orca's
+  lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says
+  that steward keeps what it leads to and touches nothing through it, naming no follower, since which one
+  would run differs by backend and state (#277). Orca's
   removal, and the gits steward runs in the tree before any removal, would each follow one on the way out of
   the repository and the tree, into another repository too (#176), and the Orca removal first detaches the tree from its branch, and that
   checkout, or `update-ref` once the tree's directory is gone, appends its reflog line to `logs/HEAD`

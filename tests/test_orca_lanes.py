@@ -1324,9 +1324,8 @@ def test_an_orca_retire_runs_no_git_through_a_link_inside_the_lane_git_directory
     at.symlink_to(other / place)
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and f"{at} is a link, which Orca's removal would follow" in kept.stderr, (
-        kept.stderr
-    )
+    told = f"{at} is a link, so steward keeps what it leads to and touches nothing through it"
+    assert kept.returncode == 1 and told in kept.stderr, kept.stderr
     assert held and {path: path.read_bytes() for path in held} == held
     assert lab.status(lane) == "stopped"
 

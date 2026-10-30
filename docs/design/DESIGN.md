@@ -439,16 +439,19 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **Nothing a start makes is orphaned, and no lane's branch is deleted.** Once the fetch passes, the start
   writes the lane's launch record (below) before it makes anything, and adds the worktree to it as it is made.
   Every refusal from then on, before `lane.started` or after it, and every `lane retire`, end in one cleanup
-  that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while git lists it,
-  its directory gone too, which also drops Orca's record of it; with steward's own deletion for one Orca has not
-  discovered or git no longer lists) and returns what is still there. It removes the lane's own tree and nothing else:
-  no repository-wide prune, so another lane's tree and the owner's keep their git directories and the commits
-  only their HEADs hold, their directories gone too. Orca removes a tree in the background, and once its own
-  `git worktree remove` finds no such tree it prunes every tree of the repo whose directory is gone, so steward
-  takes what Orca's removal left only once that removal is done, as Orca's `worktree list` shows the tree
-  again or its git directory is gone, and a removal Orca has not finished after 60 s is named, never raced
-  (#118). A tree git keeps locked (`git worktree lock`) is removed by neither backend, and the refusal names
-  the lock. A retire holds the lane's lock through that wait, which no watcher refuses on: `watch lanes`
+  that reads that record: it removes the worktree (through Orca's `worktree rm` under Orca while steward counts
+  its git directory as a worktree's, its directory gone too, which also drops Orca's record of it; with
+  steward's own deletion for one Orca has not discovered or steward counts as no worktree's) and returns what
+  is still there. It removes the lane's own tree and nothing else: no repository-wide prune, so another lane's
+  tree and the owner's keep their git directories and the commits only their HEADs hold, their directories
+  gone too. Steward's rule, not git's, counts a git directory as a worktree's only while it holds both its
+  HEAD, without which git cannot read it, and its `gitdir`, without which git neither lists it nor keeps it
+  (#275). Orca removes a tree in the background, and once its own `git worktree remove` finds no such tree it
+  prunes every tree of the repo whose directory is gone, so steward's deletion waits while Orca's `worktree
+  list` leaves the tree out and steward counts its git directory as a worktree's, and after 60 s of that
+  names the tree rather than race Orca (#118). A tree git keeps locked (`git worktree lock`) is removed by
+  neither backend, and the refusal names the lock. A retire holds the lane's lock through that wait, which no
+  watcher refuses on: `watch lanes`
   leaves the lane to a later tick and the inbox watcher holds its batch (below, #127). The
   lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,
   which a later start on that `--branch` reuses, or the lane's work. Steward deletes no branch, and since
@@ -471,22 +474,26 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   retire` appends it, with the receipt the record holds. When Orca refuses `worktree rm`, the worktree stays
   whole, in Orca and on disk. What steward deletes of a lane's tree and the git directory its launch record
   names it deletes itself, never through git, which deletes by name: on Linux and on macOS 11 or later that
-  deletion never follows a link and deletes nothing that was not in that tree or git directory (#214). It
-  opens no directory above the two to read, so one the user may search but not read, as a shared /srv or a
-  /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
+  deletion never follows a link and deletes nothing that was not in that tree or git directory (#214). A
+  file a lane left at either path, a FIFO too, it deletes as the rest; a link it finds there it names and
+  never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
+  It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or
+  a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
   one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
   plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead. A
-  removal that takes the tree's git link (its git directory) leaves it no branch to detach, and Orca lists
-  it no more: a later retire removes what is left with steward's deletion alone, and does not check again a
-  tree an earlier retire found clean and pushed before its removal took that link, or a refused start's
-  removal took before any agent ran there (`removing` on the launch record, which a removal that leaves the
-  link whole clears); one a removal left whole is checked again, launched or not, so work its owner added
-  since is kept, and one whose link went any other way, or was never on record, is refused, as git cannot
-  check it. Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
+  git directory steward counts as no worktree's is neither detached nor handed to Orca, but left to
+  steward's deletion alone. A later retire does not check again what a removal of steward's left once it took
+  the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as
+  no worktree's, while the launch record holds that removal's receipt (`removing`, which only a retire whose
+  checks found the tree clean and pushed, or a refused start before any agent ran there, first writes, and a
+  removal that leaves the link whole clears). Anything else with a git directory is checked again, launched
+  or not, so work its owner added since is kept, and whatever is at the tree's path without its link, or
+  with none on record, is refused without that receipt, since only the receipt says it holds no work.
+  Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
   lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says
   only what steward itself does: it deletes nothing through a link it found, and touches nothing through
@@ -567,9 +574,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
   worktree it made unchecked only while no agent was ever launched there, since only its checkout is there;
   `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not,
-  its directory gone too: while git lists a tree whose directory is gone, its git directory still holds its
-  HEAD, its index and its `modules`, which the removal would delete, so the same checks read them there, its
-  index's staged changes standing for the uncommitted ones its files took with them.
+  its directory gone too, save what the receipt above covers and what has no git directory: the checks read
+  through the launch record's git directory, whatever is left of it, whose HEAD, index and `modules` the
+  removal would delete, its index's staged changes standing for the uncommitted ones a gone directory took
+  with it, and what they cannot read counts as work (#275).
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

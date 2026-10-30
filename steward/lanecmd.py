@@ -855,7 +855,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             return 0
         kept = _stop(backend, lane, launch, args.agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
-        head = None
+        head = launch.get("removing")  # what is left of a removal that took the link keeps its receipt
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
         # A tree a lane made a link on the way to or inside its git directory, or whose path leads elsewhere
@@ -863,10 +863,16 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # refuses, naming why (`_remove`).
         followed = worktree is not None and dispatch.followed(launch) is not None
         present = not followed and worktree is not None and worktree.exists()
-        # A tree whose directory is gone took its files with it, but while git lists it, its git directory
-        # (recorded only once the tree is) holds its HEAD, its index and its submodules' git directories,
-        # which the removal would delete.
-        listed = not followed and gitdir is not None and gitdir.is_dir()
+        # A tree whose directory is gone took its files with it, but its git directory (recorded only once the
+        # tree is), while steward counts it as a worktree's, holds its HEAD, its index and its submodules' git
+        # directories, which the removal would delete. One steward counts as no worktree's, its HEAD or
+        # `gitdir` gone, is leftovers only once a removal of steward's took its link (`removing`): a lane that
+        # deleted its HEAD or `gitdir` itself may have left work in the rest.
+        listed = (
+            not followed
+            and gitdir is not None
+            and (dispatch.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
+        )
         if not reasons and (present or listed):
             linked = not present or dispatch.whole(worktree, gitdir)
             # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git

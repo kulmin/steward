@@ -1499,7 +1499,7 @@ def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, mon
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
-    monkeypatch.setenv("FAKE_ORCA_STOP_FAILS", "1")
+    monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration worker-stop")
     result = lab.start("--kind", "investigate")
     assert result.returncode == 1 and "the worktree stays" in result.stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -1512,12 +1512,42 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     # The refusal recorded the dispatch, so once Orca answers again the retire stops it first, like any other.
     assert worker_running(lab)
     monkeypatch.delenv("FAKE_ORCA_START_FAILS")
-    monkeypatch.delenv("FAKE_ORCA_STOP_FAILS")
+    monkeypatch.delenv("FAKE_ORCA_FAILS")
     before = len(orca_calls(lab))
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired" and not worktree.exists() and not worker_running(lab)
     retire = commands(lab)[before:]
     assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
+
+
+@pytest.mark.parametrize("command", ["retire", "resume"])
+@pytest.mark.parametrize(
+    "failing", ["orchestration worker-stop", "orchestration worker-release", "terminal show"]
+)
+def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_written(
+    lab, monkeypatch, command, failing
+):
+    # A retire or a resume's hand-over that cannot stop the worker records the lane stopped with why, as
+    # for a terminal it cannot close, and prints the same; what Orca said is withheld alone, as it holds a key
+    # (#115).
+    lab.set_behaviour("steward lane done --outcome succeeded --body paused; exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.done")
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")  # so the retire reads its terminal
+    monkeypatch.setenv("FAKE_ORCA_FAILS", f"{failing}: Orca lost it, {KEY}")
+    before = len(orca_calls(lab))
+    if command == "retire":
+        refused = steward("lane", "retire", lane, cwd=lab.root)
+    else:
+        refused = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+    said = f"Orca could not stop lane {lane}'s worker ({failing}: withheld); retire or resume {lane} again"
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert lab.kinds(lane)[-1] == "lane.stopped" and lab.status(lane) == "stopped"
+    assert KEY_WITHHELD in refused.stderr and said in refused.stderr and KEY not in refused.stderr
+    reason = data_of(lab, lane, "lane.stopped")["reason"]
+    assert reason.startswith(KEY_WITHHELD) and said in reason and KEY not in json.dumps(lab.events())
+    assert commands(lab)[before:][-1] == failing and worktree.is_dir()
 
 
 @pytest.mark.parametrize("start", ["failed", "malformed", "malformed, Orca's answer shaped like a key"])

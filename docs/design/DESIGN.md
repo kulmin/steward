@@ -950,7 +950,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     that repairs a twin (`pack-refs`, a ref deletion) or removes what no pack holds (a reflog, a symbolic
     ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
     directory under them, before the refusal or after it, so a repair would change another repository or a
-    file outside this one, as a removal of a tree would through a link on its way (#176).
+    file outside this one, as a removal of a tree by name would through a link on its way (#176).
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

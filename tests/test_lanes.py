@@ -2710,11 +2710,11 @@ def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_dir
 @pytest.mark.parametrize("place", ["local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"])
 def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_directory(lab, place):
     # A lane may make a directory on the way from the root to its tree or its git directory, or either of
-    # those, a link into another repository, which every removal of its tree would follow, git's, Orca's,
-    # steward's and a person's (#176). Steward looks for one from the root down before it reads through one,
-    # so the retire refuses, naming the link, though the tree holds work and git keeps it locked there, until
-    # the owner clears it; and a person who follows the by-hand words deletes nothing there, a link at the
-    # tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
+    # those, a link into another repository, which steward's git and every removal of its tree by name would
+    # follow, git's, Orca's and a person's (#176). Steward looks for one from the root down before it reads
+    # through one, so the retire refuses, naming the link, though the tree holds work and git keeps it locked
+    # there, until the owner clears it; and a person who follows the by-hand words deletes nothing there, a
+    # link at the tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
@@ -2733,7 +2733,7 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     files = (path for base in led for path in base.rglob("*") if path.is_file())
     held = {path: path.read_bytes() for path in files if path.is_relative_to(other)}
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    link = f"{at} is a link, which its removal would follow"
+    link = f"{at} is a link, which steward's git would follow"
     assert kept.returncode == 1 and link in kept.stderr, kept.stderr
     assert removed_as_told("".join(lanecmd._by_hand(launch, []))) == (place in ("tree", "gitdir"))
     assert {path: path.read_bytes() for path in held} == held
@@ -2791,7 +2791,10 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
     assert held and {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
     assert gitdir.is_dir() and (tree / ".git").exists() == (place != ".git/worktrees" or when == "checked")
     (refused,) = capsys.readouterr().err.splitlines()
-    assert f"{at} is a link, which its removal would follow; clear that, then retire the lane" in refused
+    assert (
+        f"{at} is a link, and steward deletes nothing through one; clear that, then retire the lane"
+        in refused
+    )
     assert code == 1 and lab.status(lane) == "stopped"
 
 
@@ -2843,7 +2846,7 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         shutil.copytree(at, other, symlinks=True)
         shutil.rmtree(at)
         at.symlink_to(other)
-        refusal = f"{at} is a link, which its removal would follow"
+        refusal = f"{at} is a link, which steward's git would follow"
     held = {path: path.read_bytes() for path in copy.rglob("*") if path.is_file()}
     retired = steward("lane", "retire", lane, cwd=lab.root)
     if held:
@@ -2875,7 +2878,7 @@ def test_a_retire_runs_no_git_in_the_source_or_its_common_directory_through_a_la
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
     kept = steward("lane", "retire", lane, cwd=lab.root)
     told = (
-        f"{at} leads to {other}, not to " if "re-pointed" in place else f"{at} is a link, which its removal"
+        f"{at} leads to {other}, not to " if "re-pointed" in place else f"{at} is a link, which steward's git"
     )
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
@@ -3063,11 +3066,11 @@ def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_i
         kept = steward(*retire, cwd=lab.root) if retire else lab.start("--kind", "author")
     finally:
         worktrees.chmod(0o755)
-    by = "steward" + chr(39) + "s git" if by == "start" else "its removal"
     told = (
-        f"{worktrees} cannot be read (Permission denied), so it may hide a link, which {by} would follow"
+        f"{worktrees} cannot be read (Permission denied), so it may hide a link, which steward's git would "
+        "follow"
         if held == "unreadable"
-        else f"{at} is a link, which {by} would follow"
+        else f"{at} is a link, which steward's git would follow"
     )
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
 
@@ -3332,7 +3335,7 @@ def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypat
     assert said == (
         f"steward cannot tell whether steward{chr(39)}s git would follow a link in {source}: "
         if check == "planted"
-        else "steward cannot tell whether its removal would follow a link: "
+        else "steward cannot tell whether steward's git would follow a link: "
     )
     assert why == "Injected: injected" and isinstance(why, dispatch.Written)
 
@@ -3367,7 +3370,7 @@ def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record
     assert fits(launch, lanes.RECORD)
     cause = dispatch.followed(launch)
     if record == "an older record's chain to local":  # Python 3.14 resolves it to the tree, which holds none
-        assert cause in (None, (f"{root / 'link0'} is a link, which its removal would follow",)), cause
+        assert cause in (None, (f"{root / 'link0'} is a link, which steward's git would follow",)), cause
     else:
         assert cause is None or ("\n" not in "".join(cause) and cause[0].startswith("steward cannot tell")), (
             cause
@@ -3466,7 +3469,7 @@ def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tm
         (deepest / "HEAD").symlink_to(tmp_path)
         assert dispatch.followed(launch) == (
             str(deepest / "HEAD"),
-            " is a link, which its removal would follow",
+            " is a link, which steward's git would follow",
         )
     finally:  # bottom up, as pytest's own cleanup recurses on 3.11
         (deepest / "HEAD").unlink(missing_ok=True)
@@ -3558,7 +3561,7 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             True,
             # a link where git keeps them, out of the tree: no git runs while there (#183), deleted alone
             f'git submodule --quiet deinit --force lib; rm -rf {MODULES}; ln -s "$OUT" {MODULES}',
-            "/modules is a link, which its removal would follow; clear that, then retire the lane",
+            "/modules is a link, which steward's git would follow; clear that, then retire the lane",
         ),
         (
             "retire",
@@ -4949,7 +4952,7 @@ def test_a_removal_keeps_what_a_link_holds_and_names_it_with_its_remedy_whatever
     if gitdir_is == "not on record":
         launch = {"worktree": str(tree)}
     left = dispatch.remove_worktree(launch)
-    refused = "is a link, which its removal would follow; clear that, then retire the lane"
+    refused = "is a link, and steward deletes nothing through one; clear that, then retire the lane"
     assert ["".join(each) for each in left] == [
         f"the worktree {tree}: {places[at]} {refused}" for at in named.split()
     ]
@@ -5085,7 +5088,7 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
     else:
         assert dispatch.followed({"worktree": str(tree), "resolved": str(tree), "gitdir": str(tree)}) == (
             str(tree / "a"),
-            " changed as steward read it, so the rest may hide a link, which its removal would follow",
+            " changed as steward read it, so the rest may hide a link, which steward's git would follow",
         )
 
 
@@ -5107,10 +5110,10 @@ def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(t
     launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(real / "gitdir")}
     at = str(real / "gitdir" / "sub")
     if code == errno.EMFILE:
-        cannot = " (Too many open files), so it cannot tell whether its removal would follow a link there"
+        cannot = " (Too many open files), so it cannot tell whether steward's git would follow a link there"
         told = ("steward could not read ", at, cannot)
     else:
-        told = (at, " cannot be read, so it may hide a link, which its removal would follow")
+        told = (at, " cannot be read, so it may hide a link, which steward's git would follow")
     assert dispatch.followed(launch) == told
 
 

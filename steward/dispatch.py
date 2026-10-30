@@ -869,7 +869,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
                 delete(gitdir)
         at = at or linked(paths)
     if at:
-        link = f"{at} is a link, which its removal would follow"
+        link = f"{at} is a link, and steward deletes nothing through one"
         return [(f"the worktree {path}: ", link, "; clear that, then retire the lane")]
     deletable = "make what is left deletable"
     if os.path.lexists(tree):
@@ -962,31 +962,31 @@ def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", st
     directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
     worktree's path."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    if cause := followed(launch, "steward's git"):
+    if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
     return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
 
 
-def followed(launch: dict, by: str = "its removal", registrations: bool = False) -> tuple[str, ...] | None:
-    """Why Orca's removal of the lane's tree, or the git `by` names, would follow a link
-    out of the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its
-    git directory, or at a directory above either, looked for from / down, one component at a time, so none is
-    read through, or the tree's recorded path leading elsewhere than at its start, through a link of the
-    owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
-    git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
-    directory there steward cannot list but git can search, or one steward cannot read to its end, which may
-    hide one that git, opening it by name, would follow, or one the walk could not climb back out of, as it
-    changed while steward read it (`Unclimbed`), which leaves the rest unread; steward's own limit stopping it
-    (open files, memory) is named as that, never as the lane's, and so is a git directory past the walk's
-    bounds (`GIT_DIR_ENTRIES`, `DEEPEST`), by the bound alone. A git directory that is gone, or is no
-    directory, holds none. Only what a lane could change since its start is checked: its real paths then
-    (`resolved`), so an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory,
-    is trusted. And what leads the git in `src/<repo>`, against steward's own common directory, through a
-    link (#187): `src/<repo>` leading elsewhere than at the start, through an owner's link there then, or a
-    link a lane made below it or in `local/git`, or in every tree's registration, for a removal that reads
-    them all (`planted`). Never raises, as `planted`."""
+def followed(launch: dict, by: str = "steward's git", registrations: bool = False) -> tuple[str, ...] | None:
+    """Why the git `by` names, or Orca's removal of the lane's tree, would follow a link out of the repository
+    and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its git directory, or at a
+    directory above either, looked for from / down, one component at a time, so none is read through, or the
+    tree's recorded path leading elsewhere than at its start, through a link of the owner's there then; or a
+    link inside its git directory, which a sandboxed lane writes (`git_dirs`), as git's checkout and the Orca
+    removal's detach append their reflog line to `logs/HEAD` through one, or a directory there steward cannot
+    list but git can search, or one steward cannot read to its end, which may hide one that git, opening it by
+    name, would follow, or one the walk could not climb back out of, as it changed while steward read it
+    (`Unclimbed`), which leaves the rest unread; steward's own limit stopping it (open files, memory) is named
+    as that, never as the lane's, and so is a git directory past the walk's bounds (`GIT_DIR_ENTRIES`,
+    `DEEPEST`), by the bound alone. A git directory that is gone, or is no directory, holds none. Only what a
+    lane could change since its start is checked: its real paths then (`resolved`), so an owner's link on
+    their way, at the root, `local/`, `src/<repo>` or its git directory, is trusted. And what leads the git in
+    `src/<repo>`, against steward's own common directory, through a link (#187): `src/<repo>` leading
+    elsewhere than at the start, through an owner's link there then, or a link a lane made below it or in
+    `local/git`, or in every tree's registration, for a removal that reads them all (`planted`). Never raises,
+    as `planted`."""
     try:
         paths = resolved(launch)
         if link := linked(paths):

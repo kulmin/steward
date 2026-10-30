@@ -691,7 +691,9 @@ def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pat
     ids=["cut-makes-after-an-escape"],
 )
 def test_an_error_cut_to_its_escape_is_recorded_without_a_secret_the_cut_makes(error):
-    assert plain._recordable(error) == "refused: the content holds a secret-shaped string (AWS access key id)"
+    said = "the agent could not start: withheld"
+    withheld = WITHHELD.replace("GitHub token", "AWS access key id") + said
+    assert plain._recordable("the agent could not start: ", dispatch.Written(error)) == withheld
 
 
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
@@ -4363,8 +4365,9 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
 )
 def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, target):
     # spawn opens the log first (#234), but a lane may replace it before the supervisor opens it again: with a
-    # link to nothing, or to a file whose name is not UTF-8, which the record shows escaped, or withholds when
-    # a secret follows a byte that is not UTF-8, which the escape's last digit would hide from the scrub.
+    # link to nothing, or to a file whose name is not UTF-8, which the record shows escaped, or withholds,
+    # alone, keeping the path and the remedy (#264), when a secret follows a byte that is not UTF-8, which
+    # the escape's last digit would hide from the scrub.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -4381,16 +4384,48 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
         )
     else:
         outside.write_bytes(kept)
+        secret = target != b"outside-\xff"
+        named = "withheld" if secret else f"{lab.tmp}/outside-\\xff"
         said = (
-            f"the lane's supervisor could not start: {log} is a link to '{lab.tmp}/outside-\\xff', so steward"
-            f" does not use it: {REMEDY}"
-            if target == b"outside-\xff"
-            else "refused: the content holds a secret-shaped string (GitHub token)"
+            f"the lane's supervisor could not start: {log} is a link to '{named}', so steward does not use it"
         )
+        said = (WITHHELD if secret else "") + f"{said}: {REMEDY}"
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     assert exited == {"code": None, "error": said, "delivered": [message["id"]]}
     assert (outside.read_bytes() if outside.exists() else None) == kept
+
+
+@pytest.mark.parametrize("plant", ["log", "store", "fan-out"])
+def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, plant):
+    # A lane may link the log, the blob store or a fan-out directory to a directory named like a secret: the
+    # exit of the relaunch whose spawn opens that log, of the start that reads its brief and of the relaunch
+    # that reads its message there withholds the target alone and still names the link and its remedy (#264).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
+    link = {
+        "log": dispatch.worktrees_dir(lab.root) / f"{lane}.log",
+        "store": lab.root / "state" / "blobs",
+        "fan-out": blobs.path(lab.root, message["data"]["text"].removeprefix(blobs.PREFIX)).parent,
+    }[plant]
+    link.rename(lab.tmp / GITHUB_TOKEN)
+    link.symlink_to(lab.tmp / GITHUB_TOKEN)
+    if plant == "log":  # which spawn opens first (#234)
+        watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    else:
+        plain.supervise(lab.root, lane, dict(os.environ), relaunch=plant == "fan-out")
+    cause = {
+        "log": "the lane's supervisor could not start",
+        "store": "the agent could not start: its brief cannot be read",
+        "fan-out": "the agent could not start: a message to it cannot be read",
+    }[plant]
+    said = f"{WITHHELD}{cause}: {link} is a link to 'withheld', so steward does not use it: {REMEDY}"
+    exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
+    delivered = [] if plant == "store" else [message["id"]]
+    assert exited == {"code": None, "error": said, "delivered": delivered}
 
 
 def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_next(monkeypatch, capsys):

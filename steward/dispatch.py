@@ -184,12 +184,14 @@ class DispatchBackend(abc.ABC):
 
     @abc.abstractmethod
     def answer(self, lane: str, ask: str, wait: float) -> dict | None:
-        """The reply to `ask` (its `text` resolved) if it lands within `wait` seconds, else None. A backend
-        may return at once; the caller then asks again until its own wait is over."""
+        """The reply to `ask` (its `text` resolved, or `held` while its text has not synced here) if it lands
+        within `wait` seconds, else None. A backend may return at once; the caller then asks again until its
+        own wait is over."""
 
     @abc.abstractmethod
     def check(self, lane: str) -> list[dict]:
-        """The lane's unread replies and messages, oldest first."""
+        """The lane's unread replies and messages, oldest first, each with its `text` resolved, up to and
+        ending at the first whose text has not synced here, which has `held`, why, instead."""
 
     @abc.abstractmethod
     def mark_read(self, lane: str, ids: list[str], via: str) -> None:

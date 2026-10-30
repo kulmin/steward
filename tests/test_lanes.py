@@ -925,7 +925,7 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     else:
         lane = lab.started("--kind", "investigate", "--branch", "steward/fix-it")
         made = Path(lanes.owned(lab.root, lane)["worktree"]) / "cache" / "module"
-        lab.wait(made.exists, what="the lane's build")
+        lab.wait(made.exists, what="the lane's build", lane=lane)
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
@@ -1145,7 +1145,7 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     lane = lab.started("--kind", "gate", "--pr", "7", "--head", head)
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == head
     # The gate gets the gate skill in its brief, and the Skill tool `/code-review` runs through.
-    call = lab.wait(lambda: lab.call(1), what="the gate's agent")
+    call = lab.wait(lambda: lab.call(1), what="the gate's agent", lane=lane)
     assert skill("steward-lane") in call["stdin"] and skill("steward-gate") in call["stdin"]
     assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
 
@@ -1162,7 +1162,7 @@ def test_a_fix_round_runs_no_build_file_a_lane_wrote_with_the_coordinators_envir
     setup = 'sh build.sh\necho "```" > /dev/null'
     lab.configure(setup=setup)
     lane = lab.started("--kind", "author", "--pr", "7", env={"COORDINATOR_TOKEN": "coordinator-only"})
-    call = lab.wait(lambda: lab.call(1), what="the lane's agent")
+    call = lab.wait(lambda: lab.call(1), what="the lane's agent", lane=lane)
     assert not leaked.exists() and Path(worktree_of(lab, lane), "build.sh").exists()
     assert f"exit code and output\n````\n{setup}\n````\n" in call["stdin"]
 
@@ -1347,7 +1347,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     if launch.startswith("start"):
         record = lanes.owned(lab.root, lane)
         assert record["launched"] and Path(record["worktree"]).is_dir() and lab.status(lane) == "failed"
-        lab.wait(lambda: lab.call(1), what="the late session's agent")
+        lab.wait(lambda: lab.call(1), what="the late session's agent", lane=lane)
         assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]  # no second lane
         (refusal,) = capsys.readouterr().err.splitlines()
         assert f"lane {lane}, started for the same kind, repo, PR and issue, may still start" in refusal
@@ -1375,7 +1375,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
         return
     assert not [row for row in lanes.history(lab.root, lane) if row["actor"] == "monitor:lanes"]
     lab.wait_kind(lane, "lane.resumed")  # the late supervisor delivered the message
-    lab.wait(lambda: lab.call(2), what="the relaunched agent")
+    lab.wait(lambda: lab.call(2), what="the relaunched agent", lane=lane)
     watch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
     started = lanes.owned(lab.root, lane)["supervisor"]  # what a stop ends
     assert started["tmux"] == session and process.alive(started["pid"], started["pid_start"])
@@ -2154,11 +2154,11 @@ def test_the_expectation_is_due_after_due_or_the_kinds_default(lab):
 def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
     lane = lab.started("--kind", "author")
-    lab.wait(lambda: lab.call(1), what="the agent")
+    lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     (supervisor,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
     assert os.getpgid(supervisor["pid"]) != os.getpgrp()  # its own group: stopping it never hits ours
     worktree = worktree_of(lab, lane)
-    lab.wait(lambda: os.path.exists(f"{worktree}/notes.txt"), what="the draft")
+    lab.wait(lambda: os.path.exists(f"{worktree}/notes.txt"), what="the draft", lane=lane)
 
     assert lane in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
     git(
@@ -3784,7 +3784,7 @@ def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_besid
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed" && touch stray && exec sleep 60')
     paused = lab.started("--kind", "author", "--pr", "7")
     stray = Path(worktree_of(lab, paused)) / "stray"
-    lab.wait(stray.exists, what="the stray file")
+    lab.wait(stray.exists, what="the stray file", lane=paused)
     supervisor = lanes.record(lab.root, paused)["supervisor"]
     assert paused in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
     # A resume refused before its hand-over leaves the lane running: a setup the agent cannot be given (#193).
@@ -4140,7 +4140,7 @@ def test_no_git_of_stewards_runs_a_command_config_names(tmp_path, monkeypatch, p
 def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
-    lab.wait(lambda: lab.call(1), what="the agent")
+    lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     (supervisor,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
     os.kill(supervisor["pid"], signal.SIGKILL)  # the agent lives on, orphaned, in the supervisor's group
     lab.wait(lambda: not process.alive(supervisor["pid"], supervisor["pid_start"]), what="the supervisor")
@@ -4445,7 +4445,7 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     lab.wait_kind(lane, "lane.resumed", count=2)
     resumed = [event["data"]["delivered"] for event in lab.events(lane) if event["kind"] == "lane.resumed"]
     assert resumed == [[first["id"]], [message["id"]]]
-    lab.wait(lambda: lab.call(3), what="the relaunched agent")
+    lab.wait(lambda: lab.call(3), what="the relaunched agent", lane=lane)
     assert text in lab.call(3)["stdin"]
 
 
@@ -5025,7 +5025,11 @@ def test_a_lane_started_naming_another_lane_never_steers_the_supervisor_into_tha
     forged = {**started_data(lab, first), "lane": second}
     lanes.append(lab.root, first, "lane.started", forged, os.environ, by=lanes.actor(first))
     (lab.tmp / f"go-{first}").touch()
-    lab.wait(lambda: "lane.exited" in lab.kinds(first) + lab.kinds(second), what="the first lane's exit")
+    lab.wait(
+        lambda: "lane.exited" in lab.kinds(first) + lab.kinds(second),
+        what="the first lane's exit",
+        lane=first,
+    )
 
     assert "lane.exited" in lab.kinds(first) and "lane.exited" not in lab.kinds(second)
     assert not lanes.owned(lab.root, second).get("exited")

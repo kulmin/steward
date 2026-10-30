@@ -691,7 +691,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   session of its own (#141, #135). A bound that fires leaves nothing half-done on
   record: a removal git did not finish, steward finishes, as one git refused, so a retire still retires or
   records `lane.stopped`, and a refused start still records `lane.refused`; a checkout cut off leaves no
-  registration holding the branch, since the start deletes the one it made.
+  registration holding the branch, since the start deletes the one it made, at its real path, never through
+  a link swapped in meanwhile (#277).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills

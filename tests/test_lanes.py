@@ -2995,6 +2995,41 @@ def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(la
     assert not (outside / "worktrees").exists()
 
 
+@pytest.mark.parametrize("check", ["finds the link", "raises"])
+def test_a_refused_checkout_deletes_its_registration_never_through_a_link_swapped_in_meanwhile(
+    lab, monkeypatch, check
+):
+    # A link swapped in at the repository's `worktrees` after the checkout's own check, and before
+    # `worktree add`'s, which finds it or raises: the start deletes the registration it was making at its real
+    # path (`delete`), so what that link leads to stays, as the refusal says (#277).
+    common, elsewhere = Path(os.path.realpath(lab.source / ".git")), lab.tmp / "elsewhere"
+    (elsewhere / "x").mkdir(parents=True)
+    (elsewhere / "x" / "precious").write_text("kept\n")
+    looks = dispatch.planted
+
+    def transient(source):
+        raise RuntimeError("transient")
+
+    def swapped(source, *refs, registrations=False):
+        if registrations:  # `worktree add`'s
+            (common / "worktrees").rename(lab.tmp / "moved")
+            (common / "worktrees").symlink_to(elsewhere)
+            if check == "raises":
+                monkeypatch.setattr(dispatch, "_common", transient)
+        return looks(source, *refs, registrations=registrations)
+
+    monkeypatch.setattr(dispatch, "planted", swapped)
+    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached")
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
+    told = {
+        "finds the link": f"{common / 'worktrees'} is a link{FOUND}",
+        "raises": UNCHECKED.format(source=lab.source) + "RuntimeError: transient",
+    }
+    assert str(refused.value) == told[check]
+    assert (elsewhere / "x" / "precious").read_text() == "kept\n"
+
+
 @pytest.mark.parametrize("at", ["config", "info", "HEAD"])
 def test_stewards_own_common_directory_is_refused_unless_as_steward_made_it(lab, at):
     # local/git/app's `config` and `info` are steward's own, the rest its links into the repository

@@ -808,7 +808,8 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     tree, is a call of its own, bounded by `CHECKOUT_WAIT`, so a large one runs to its end, while what reads
     every tree's registration, which a lane may make a FIFO, refuses within `GIT_WAIT`. A git cut off by its
     bound leaves its registration (`worktree add` killed mid-way, locked), which holds the branch: that one
-    is this start's, made by none other, and it goes, so only the tree is left to the start's refusal."""
+    is this start's, made by none other, and it goes, at its real path, never through a link swapped in
+    meanwhile (`delete`), so only the tree is left to the start's refusal."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     own = own_common(source)
@@ -816,7 +817,8 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
         raise Refusal(*cause)
     common = (own / "worktrees").readlink().parent  # where `planted` holds steward's links to lead
     (common / "worktrees").mkdir(exist_ok=True)  # git deletes it once no tree is left
-    registration = own / "worktrees" / path.name  # git names it by the tree, while no other has that name
+    # git names it by the tree, while no other has that name; a real path, as `planted` just checked
+    registration = common / "worktrees" / path.name
     made = not os.path.lexists(registration)
     # The branch, and its reflog, which `-b` appends to (`planted`)
     writes = [("refs/heads/", Written(target.branch))] if target.branch else []
@@ -828,7 +830,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
         git(*checkout, cwd=path, env={"GIT_COMMON_DIR": str(own)}, wait=CHECKOUT_WAIT)
     except Refused:
         if made:
-            shutil.rmtree(registration, ignore_errors=True)
+            delete(registration)
         raise
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in

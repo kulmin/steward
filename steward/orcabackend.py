@@ -17,12 +17,14 @@ messaged, and never maps a mailbox message to a lane.
 from __future__ import annotations
 
 import contextlib
+import functools
+import json
 import os
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, events, lanes, log, orca, scrub
+from steward import blobs, cache, events, lanes, log, orca, plain, scrub
 from steward.dispatch import (
     DispatchBackend,
     Refusal,
@@ -54,6 +56,10 @@ RELEASED = ("released", "already_released")  # worker-release states in which th
 # only between two waits, so the longer each is, the rarer that gap (DESIGN §2).
 WAITS = 12
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
+# Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
+# plain.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
+# events.MAX_LINE
+FIELD = 300
 
 
 def require(environ: Mapping[str, str], reason: tuple[str, ...]) -> None:
@@ -335,7 +341,8 @@ class OrcaBackend(DispatchBackend):
         if lane and kind:
             data = self._data(kind, message)
             wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
-            if not self._record(lane, kind, data, lanes.actor(lane), wait=wait):
+            record = functools.partial(self._record, lane, kind, by=lanes.actor(lane), wait=wait)
+            if not _written(record, data):
                 return f"lane {lane} is locked"
             return None
         subject = f"orca:{message.id}"
@@ -348,13 +355,16 @@ class OrcaBackend(DispatchBackend):
             data = {"message": message.id, "type": message.type, "lane": lane}
             data |= {"subject": message.subject, "body": message.body}
             by = lanes.actor(lane) if lane else "root"
-            events.append(
-                self.root,
-                "inbox.message",
-                actor=by,
-                subject=subject,
-                data=_scrubbed(data),
-                environ=self.environ,
+            _written(
+                lambda data: events.append(
+                    self.root,
+                    "inbox.message",
+                    actor=by,
+                    subject=subject,
+                    data=_scrubbed(data),
+                    environ=self.environ,
+                ),
+                data,
             )
         return None
 
@@ -548,6 +558,40 @@ class OrcaBackend(DispatchBackend):
             self._orca(orca.check, terminal=self._lane(lane).terminal, ack=self._delivery)
             self._delivery = None
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
+
+
+def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
+    """What `write` returns for a read message's data, or, when the log refuses it whole (a long field's blob
+    store, which a lane may plant, or a value no JSON holds), for the data cut to fit a line: so one message
+    never stops the pull, nor holds back the messages behind it, while the coordinator still reads it (#293).
+    Its text, the one field a reader shows whole, keeps its start and its end, and after them each field over
+    FIELD bytes or that no JSON holds as `<field>: <value>`, as `_scrubbed` leaves it, since its JSON text
+    would hide a token from the scrub (`events.strings`), then why it is cut and the Orca message that holds
+    it whole, all cut together (`plain.fitted`); the other fields, the outcome a lane's status comes from
+    among them, stay as they are."""
+    try:
+        return write(data)
+    except (OSError, events.EventError) as error:
+        key = next(field for field in ("body", "question", "phase") if field in data)
+        kept, folded = {}, []
+        for field, value in _scrubbed(data).items():
+            if field == key:
+                continue
+            try:
+                short = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode()) <= FIELD
+            except ValueError:  # NaN or an infinity, which Orca's raw payload may hold
+                short = False
+            if short or field == "message":
+                kept[field] = value
+            else:
+                folded += [f"\n{field}: ", Written(value if isinstance(value, str) else json.dumps(value))]
+        why = (
+            "\n(cut to fit a line, as the log refused it whole: ",
+            *parts(error),
+            "; the whole is Orca message ",
+        )
+        text = plain.fitted(Written(data[key] or ""), *folded, *why, Written(data["message"]), ")")
+        return write({**kept, key: text})
 
 
 def _scrubbed(data: dict) -> dict:

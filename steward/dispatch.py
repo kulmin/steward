@@ -95,6 +95,11 @@ DEEP_FIX = (
     ": git makes and opens no path that long, so once no lane is live, deleting what lies that deep below it "
     "loses nothing git reads"
 )
+# What every link refusal says steward itself does about a link it found, or one a directory may hide, never
+# what stays: a removal by name, as Orca's, may have deleted through it already (#269), and steward's own
+# looks may read through one swapped in before they find it, but delete nothing through one (#277).
+FOUND = ", and steward deletes nothing through it"
+HIDDEN = ", so it may hide a link, and steward touches nothing through one"
 # What of the shared repository every git of steward's reads, through a link too, and a sandboxed lane writes
 # (`git_dirs`): its loose refs, its reftable and its objects (`planted`, #216).
 STORE = ("refs", "reftable", "objects")
@@ -380,9 +385,7 @@ def own_common(source: Path) -> Path:
     return own
 
 
-def planted(
-    source: Path, *refs: tuple[str, ...], by: str = "steward's git", registrations: bool = False
-) -> tuple[str, ...] | None:
+def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -> tuple[str, ...] | None:
     """Why a git of steward's in the source checkout `source` (`<root>/src/<repo>`), or against steward's own
     common directory for it (`own_common`), would write or read through a link a lane made (#187, #194), as a
     refusal's parts, or None. Below the owner's `local/` and `src/<repo>`, trusted as they resolve now (a
@@ -406,7 +409,7 @@ def planted(
         own = source.parent.parent / "local" / "git" / source.name
         for path in (own.parent, own, own / "config", own / "info", source / ".git"):
             if os.path.islink(path):
-                return (f"{path} is a link, which {by} would follow",)
+                return (f"{path} is a link{FOUND}",)
         if not os.path.lexists(own):
             return None
         try:
@@ -439,7 +442,7 @@ def planted(
         paths += [common / "logs" / "".join(ref) for ref in refs]
         on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
         if link := next((up for up in on if os.path.islink(up)), None):
-            return (Written(str(link)), f" is a link, which {by} would follow")
+            return (Written(str(link)), f" is a link{FOUND}")
         packed = (  # each remedy in steward's own text alone, in words (DESIGN)
             ": git's maintenance packs loose objects and refs, which steward turns off for its gits and "
             f"every lane's; once no lane of {source.name} is live, check that nothing below refs, reftable "
@@ -447,12 +450,12 @@ def planted(
             "which brings all git made there back under the bound"
         )
         for name in STORE:
-            if cause := walked(Written(str(common / name)), by, STORE_ENTRIES, packed):
+            if cause := walked(Written(str(common / name)), STORE_ENTRIES, packed):
                 return cause
         if os.path.lexists(alternates := common / "objects" / "info" / "alternates"):
             return (  # whoever made it: once a git wrote there, what it found through it is not copied in
                 Written(str(alternates)),
-                f" names other object stores, which {by} would read: check that no lane of {source.name} is "
+                f" names other object stores, so steward uses none: check that no lane of {source.name} is "
                 f"live and that objects and objects/info of the repository {source} uses are no links, then, "
                 "whoever made it, copy every object it borrows from them into that repository, as a full "
                 "repack does, before deleting objects/info/alternates there, or the repository is left "
@@ -472,12 +475,12 @@ def planted(
         except OSError as error:
             return (
                 Written(str(common / "worktrees")),
-                f" cannot be read ({error.strerror}), so it may hide a link, which {by} would follow",
+                f" cannot be read ({error.strerror}){HIDDEN}",
             )
         for registration, link in held:
             if link:
-                return (Written(registration), f" is a link, which {by} would follow")
-            if cause := walked(Written(registration), by):  # its name, any tree's, as not steward's
+                return (Written(registration), f" is a link{FOUND}")
+            if cause := walked(Written(registration)):  # its name, any tree's, as not steward's
                 return cause
             commondir = Written(os.path.join(registration, "commondir"))
             try:  # the ref store git resolves that tree's HEAD in, as git reads it
@@ -487,16 +490,17 @@ def planted(
             if led is None:  # git then takes the registration itself, just walked, for it
                 continue
             if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
-                return (Written(str(link)), f" is a link, which {by} would follow from ", commondir)
+                return (commondir, " leads through the link ", Written(str(link)), FOUND)
             if os.path.realpath(led) != str(common):
                 return (
                     commondir,
-                    f" leads to another common directory than the repository's, which {by} would read",
+                    " leads to another common directory than the repository's, so steward uses nothing there",
                 )
         return None
     except Exception as error:  # from any helper, on any input and any Python: one line, never a traceback
         why = Written(f"{type(error).__name__}: {error}")
-        return (f"steward cannot tell whether {by} would follow a link in {source}: ", why)
+        told = f"steward cannot tell whether a link is in {source}'s git, so it touches nothing through one: "
+        return (told, why)
 
 
 def _common(source: Path) -> str:
@@ -804,7 +808,8 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     tree, is a call of its own, bounded by `CHECKOUT_WAIT`, so a large one runs to its end, while what reads
     every tree's registration, which a lane may make a FIFO, refuses within `GIT_WAIT`. A git cut off by its
     bound leaves its registration (`worktree add` killed mid-way, locked), which holds the branch: that one
-    is this start's, made by none other, and it goes, so only the tree is left to the start's refusal."""
+    is this start's, made by none other, and it goes, at its real path, never through a link swapped in
+    meanwhile (`delete`), so only the tree is left to the start's refusal."""
     path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     own = own_common(source)
@@ -812,7 +817,8 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
         raise Refusal(*cause)
     common = (own / "worktrees").readlink().parent  # where `planted` holds steward's links to lead
     (common / "worktrees").mkdir(exist_ok=True)  # git deletes it once no tree is left
-    registration = own / "worktrees" / path.name  # git names it by the tree, while no other has that name
+    # git names it by the tree, while no other has that name; a real path, as `planted` just checked
+    registration = common / "worktrees" / path.name
     made = not os.path.lexists(registration)
     # The branch, and its reflog, which `-b` appends to (`planted`)
     writes = [("refs/heads/", Written(target.branch))] if target.branch else []
@@ -824,7 +830,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
         git(*checkout, cwd=path, env={"GIT_COMMON_DIR": str(own)}, wait=CHECKOUT_WAIT)
     except Refused:
         if made:
-            shutil.rmtree(registration, ignore_errors=True)
+            delete(registration)
         raise
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
@@ -869,7 +875,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
                 delete(gitdir)
         at = at or linked(paths)
     if at:
-        link = f"{at} is a link, which its removal would follow"
+        link = f"{at} is a link{FOUND}"
         return [(f"the worktree {path}: ", link, "; clear that, then retire the lane")]
     deletable = "make what is left deletable"
     if os.path.lexists(tree):
@@ -962,46 +968,49 @@ def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", st
     directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
     worktree's path."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    if cause := followed(launch, "steward's git"):
+    if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
     return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
 
 
-def followed(launch: dict, by: str = "its removal", registrations: bool = False) -> tuple[str, ...] | None:
-    """Why Orca's removal of the lane's tree, or the git `by` names, would follow a link
-    out of the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its
-    git directory, or at a directory above either, looked for from / down, one component at a time, so none is
-    read through, or the tree's recorded path leading elsewhere than at its start, through a link of the
-    owner's there then; or a link inside its git directory, which a sandboxed lane writes (`git_dirs`), as
-    git's checkout and the Orca removal's detach append their reflog line to `logs/HEAD` through one, or a
-    directory there steward cannot list but git can search, or one steward cannot read to its end, which may
-    hide one that git, opening it by name, would follow, or one the walk could not climb back out of, as it
-    changed while steward read it (`Unclimbed`), which leaves the rest unread; steward's own limit stopping it
-    (open files, memory) is named as that, never as the lane's, and so is a git directory past the walk's
-    bounds (`GIT_DIR_ENTRIES`, `DEEPEST`), by the bound alone. A git directory that is gone, or is no
-    directory, holds none. Only what a lane could change since its start is checked: its real paths then
-    (`resolved`), so an owner's link on their way, at the root, `local/`, `src/<repo>` or its git directory,
-    is trusted. And what leads the git in `src/<repo>`, against steward's own common directory, through a
-    link (#187): `src/<repo>` leading elsewhere than at the start, through an owner's link there then, or a
-    link a lane made below it or in `local/git`, or in every tree's registration, for a removal that reads
-    them all (`planted`). Never raises, as `planted`."""
+def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:
+    """Why a git of steward's, or a removal of the lane's tree by name, would follow a link out of the
+    repository and the tree (#176, #183), as a refusal's parts, which name no follower, only what steward
+    does (`FOUND`, `HIDDEN`, #277), or None: a link at the tree or its git directory, or at a directory above
+    either, looked for from / down, one component at a time, so none is read through, or the tree's recorded
+    path leading elsewhere than at its start, through a link of the owner's there then; or a link inside its
+    git directory, which a sandboxed lane writes (`git_dirs`), as git's checkout and the Orca removal's detach
+    append their reflog line to `logs/HEAD` through one, or a directory there steward cannot list but git can
+    search, or one steward cannot read to its end, which may hide one that git, opening it by name, would
+    follow, or one the walk could not climb back out of, as it changed while steward read it (`Unclimbed`),
+    which leaves the rest unread; steward's own limit stopping it (open files, memory) is named as that, never
+    as the lane's, and so is a git directory past the walk's bounds (`GIT_DIR_ENTRIES`, `DEEPEST`), by the
+    bound alone. A git directory that is gone, or is no directory, holds none. Only what a lane could change
+    since its start is checked: its real paths then (`resolved`), so an owner's link on their way, at the
+    root, `local/`, `src/<repo>` or its git directory, is trusted. And what leads the git in `src/<repo>`,
+    against steward's own common directory, through a link (#187): `src/<repo>` leading elsewhere than at the
+    start, through an owner's link there then, or a link a lane made below it or in `local/git`, or in every
+    tree's registration, for a removal that reads them all (`planted`). Never raises, as `planted`."""
     try:
         paths = resolved(launch)
         if link := linked(paths):
-            return (f"{link} is a link, which {by} would follow",)
+            return (f"{link} is a link{FOUND}",)
         if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
             return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
         source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
         if source and launch.get("source") and (now := os.path.realpath(source)) != launch["source"]:
             return (f"{source} leads to ", Written(now), f", not to {launch['source']} as at its start")
-        if source and (cause := planted(source, by=by, registrations=registrations)):
+        if source and (cause := planted(source, registrations=registrations)):
             return cause
-        return walked(launch["gitdir"], by) if launch.get("gitdir") else None
+        return walked(launch["gitdir"]) if launch.get("gitdir") else None
     except Exception as error:  # as `planted`'s
         why = Written(f"{type(error).__name__}: {error}")
-        return (f"steward cannot tell whether {by} would follow a link: ", why)
+        return (
+            "steward cannot tell whether the tree leads through a link, so it touches nothing through one: ",
+            why,
+        )
 
 
 def linked(paths: list[Path]) -> Path | None:
@@ -1011,39 +1020,39 @@ def linked(paths: list[Path]) -> Path | None:
     return next((path for path in [*above, *paths] if os.path.islink(path)), None)
 
 
-def walked(gitdir: str, by: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[str, ...] | None:
-    """Why the git `by` names would follow a link inside the git directory `gitdir`, which a sandboxed lane
-    writes (`git_dirs`): a lane's tree's registration (`followed`), or the shared one's refs, reftable or
-    objects (`planted`), read to at most `most` entries, past which `under` says what brings it back under;
-    as a refusal's parts, or None. A git directory that is gone, or is no directory, holds none. Never
-    raises."""
+def walked(gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[str, ...] | None:
+    """Why a git would follow a link inside the git directory `gitdir`, which a sandboxed lane writes
+    (`git_dirs`): a lane's tree's registration (`followed`), or the shared one's refs, reftable or objects
+    (`planted`), read to at most `most` entries, past which `under` says what brings it back under; as a
+    refusal's parts, or None. A git directory that is gone, or is no directory, holds none. Never raises."""
     hiding, gone = None, (FileNotFoundError, NotADirectoryError)
     for at, _, entries, error, lookup in directories(gitdir, most, DEEPEST):
         if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
             what = f" holds {error}, past which steward reads no further"
             fix = DEEP_FIX if isinstance(error, Deep) else under
-            return (gitdir, what, f", so it cannot tell whether {by} would follow a link there", fix)
+            return (gitdir, what, HIDDEN, fix)
         if link := next((entry for entry in entries if entry.is_symlink()), None):
-            return (Written(os.path.join(at(), link.name)), f" is a link, which {by} would follow")
+            return (Written(os.path.join(at(), link.name)), f" is a link{FOUND}")
         if error and error.errno in OWN_LIMITS:
             return (
                 "steward could not read ",
                 Written(at()),
-                f" ({error.strerror}), so it cannot tell whether {by} would follow a link there",
+                f" ({error.strerror}){HIDDEN}",
             )
         if isinstance(error, Unclimbed):
             return (
                 Written(error.filename),
-                f" changed as steward read it, so the rest may hide a link, which {by} would follow",
+                " changed as steward read it, so the rest may hide a link, and steward touches nothing "
+                "through one",
             )
         if lookup:  # not one that is gone, or is no directory, nor one git cannot search: none hides a link
             name, parent = lookup  # searched in the one above it: a cost that never grows with the depth
             if hiding is None and not isinstance(error, gone):
                 hiding = at() if os.access(name, os.X_OK, dir_fd=parent, follow_symlinks=False) else None
         elif error:  # listed in part, or an entry that cannot be read
-            return (Written(at()), f" cannot be read, so it may hide a link, which {by} would follow")
+            return (Written(at()), f" cannot be read{HIDDEN}")
     if hiding:
-        return (Written(hiding), f" cannot be listed, so it may hide a link, which {by} would follow")
+        return (Written(hiding), f" cannot be listed{HIDDEN}")
     return None
 
 

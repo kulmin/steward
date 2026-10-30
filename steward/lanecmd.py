@@ -515,7 +515,7 @@ def _hand_over(
             # No git of the resume's runs through a lane's link (`lane_git`), `git status` writing the index
             # there, the checkout the tree and its reflog line (#183): refused here, before `_no_submodules`
             # reads the tree, so the refusal names its remedy.
-            if cause := dispatch.followed(launch, "the resume's git"):
+            if cause := dispatch.followed(launch):
                 raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, "; clear that, then resume it")
             branch, source = launch["branch"], root / "src" / repo.name
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
@@ -975,9 +975,9 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     """Remove the lane's worktree, as this host's launch record names it, never its branch. Returns what is
     still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
     of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
-    and so does one a lane made a link on the way to, which every removal would follow. The record holds the
-    tree's `head` as `removing` while the removal runs, and after it only once the removal took the tree's git
-    link, so a retire trusts a lost link only when a removal took it."""
+    and so does one a lane made a link on the way to, which a removal by name would follow (`followed`). The
+    record holds the tree's `head` as `removing` while the removal runs, and after it only once the removal
+    took the tree's git link, so a retire trusts a lost link only when a removal took it."""
     launch = lanes.owned(root, lane)
     backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
     if not worktree:

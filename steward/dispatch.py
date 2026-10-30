@@ -842,36 +842,38 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     """Remove a lane's worktree, never its branch, and no other tree's registration: no repository-wide
     prune, which deletes the git directory of every tree whose directory is gone, another lane's or the
     owner's, with the commits only its HEAD holds (#118). Steward deletes the tree and then the launch
-    record's git directory, which is the tree's registration, itself (`delete`), at their real paths, never
-    git, which deletes by name: a link that a process the lane left swaps in after the check (`followed`), at
-    either or on the way to either, is never followed, and the refusal names it, all of both kept (#214). The
-    git directory goes as `git worktree remove` takes it, whatever of the tree is left, but not while git
-    records it at another tree that is there, as a prune judges it, never by a path git reads from a file the
-    lane may write; a locked tree, which git keeps, never comes here (`lanecmd._remove`). Returns what is
-    still there: a link, a file it cannot delete, or that other tree, and never raises."""
-    path, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
-    tree = resolved(launch)[0]
-    paths = [tree, *([gitdir] if gitdir else [])]
-
-    def link() -> Path | None:  # as `followed` looks for one: from / down
-        on = (up for at in paths for up in (*reversed(at.parents[:-1]), at))
-        return next((up for up in on if os.path.islink(up)), None)
-
-    delete(tree)
-    if at := link():
+    record's git directory, which is the tree's registration, itself (`delete`), at their real paths
+    (`resolved`), never git, which deletes by name. It looks for a link at either or on the way to either
+    (`linked`) before it deletes anything, so one there keeps all of both; one a process the lane left swaps
+    in after that is never followed, though a swap on the git directory's side may leave the tree deleted and
+    the git directory listed; the refusal names the link (#214). The git directory goes as `git worktree
+    remove` takes it, whatever of the tree is left, but not while git records it at another tree that is
+    there, as a prune judges it, never by a path git reads from a file the lane may write; a locked tree,
+    which git keeps, never comes here (`lanecmd._remove`). Returns what is still there: a link, a file it
+    cannot delete, or that other tree, in that order, and never raises."""
+    tree, *rest = paths = resolved(launch)
+    path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
+    if at := linked(paths):
         return [left(path, gitdir, f"{at} is a link, which its removal would follow")]
+    delete(tree)
+    there = None
     if gitdir is not None and gitdir.is_dir():
         try:  # the tree's `.git`, as git records it, relative to the git directory or not
             recorded = os.fsdecode(events.contents(gitdir / "gitdir").strip())
         except OSError:
             recorded = ""
-        there = (gitdir / recorded).parent
+        listed = (gitdir / recorded).parent  # this tree, when a top it cannot delete kept its `.git`
         # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
-        if recorded and os.path.exists(gitdir / recorded) and os.path.realpath(there) != str(tree):
-            return [left(path, gitdir, f"at {there}, which is there")]  # none, or empty, is prunable too
-        delete(gitdir)
+        if recorded and os.path.exists(gitdir / recorded) and os.path.realpath(listed) != str(tree):
+            there = listed
+        else:  # none, or empty, is prunable too
+            delete(gitdir)
+    if at := linked(paths):
+        return [left(path, gitdir, f"{at} is a link, which its removal would follow")]
     if os.path.lexists(tree):
         return [left(path, gitdir, "steward could not delete all of it")]
+    if there is not None:
+        return [left(path, gitdir, f"at {there}, which is there")]
     if gitdir is not None and os.path.lexists(gitdir):
         return [left(path, gitdir, "its git directory could not be deleted")]
     return []
@@ -881,9 +883,11 @@ def delete(path: Path) -> None:
     """Delete the directory at the real path `path` and all in it, as far as it can, never through a link, on
     its way from / neither, nor `path` itself when it is no directory: `shutil.rmtree(path,
     ignore_errors=True)`, without its recursion (`directories`), however deep. Each directory is opened in the
-    one above it, from / down, so a link swapped in at any of them after the check (`followed`) deletes
-    nothing (#214). Never raises; whatever is left, the caller names."""
-    flags, parent = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, None
+    one above it, from / down, so a link swapped in at any of them after the check (`linked`) deletes nothing
+    (#214); those above `path` only to search, where the platform can (`O_PATH`), so one the user may search
+    but not read, as a shared `/srv` or a `/home` of mode 0711, is no obstacle. Never raises; whatever is
+    left, the caller names."""
+    flags, parent = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW, None
     try:
         parent = os.open("/", flags)
         for name in path.parent.parts[1:]:
@@ -979,8 +983,7 @@ def followed(launch: dict, by: str = "its removal", registrations: bool = False)
     them all (`planted`). Never raises, as `planted`."""
     try:
         paths = resolved(launch)
-        above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
-        if link := next((path for path in [*above, *paths] if os.path.islink(path)), None):
+        if link := linked(paths):
             return (f"{link} is a link, which {by} would follow",)
         if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
             return (f"{launch['worktree']} leads to ", Written(now), f", not to {paths[0]} as at its start")
@@ -993,6 +996,13 @@ def followed(launch: dict, by: str = "its removal", registrations: bool = False)
     except Exception as error:  # as `planted`'s
         why = Written(f"{type(error).__name__}: {error}")
         return (f"steward cannot tell whether {by} would follow a link: ", why)
+
+
+def linked(paths: list[Path]) -> Path | None:
+    """The first link at one of `paths` or at a directory above one, looked for from / down, one component at
+    a time, so none is read through, or None."""
+    above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
+    return next((path for path in [*above, *paths] if os.path.islink(path)), None)
 
 
 def walked(gitdir: str, by: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[str, ...] | None:

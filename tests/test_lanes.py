@@ -450,7 +450,9 @@ def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_ha
         refused = steward("lane", "check", env=lab.lane_env(lane))
         said = f"{linked} is a link to '{moved}', so steward does not use it: {REMEDY}"
         if linked == blob:
-            said = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+            said = (
+                f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {blobs.FOREIGN}"
+            )
         assert (refused.returncode, refused.stdout) == (1, "")
         assert refused.stderr == f"steward lane check: {said}\n"
         assert lanes.read(lab.root, lane).read == set()
@@ -4607,7 +4609,9 @@ def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_o
     if linked == "blob":
         at = blobs.path(lab.root, sha)
         at.unlink()
-        refused = f"blob {sha} in {store} is a symlink or not a regular file, so it is refused"
+        refused = (
+            f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {blobs.FOREIGN}"
+        )
     else:
         at = store / sha[:2]
         at.rename(elsewhere)

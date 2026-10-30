@@ -843,17 +843,12 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     prune, which deletes the git directory of every tree whose directory is gone, another lane's or the
     owner's, with the commits only its HEAD holds (#118). Steward deletes the tree and then the launch
     record's git directory, which is the tree's registration, itself (`delete`), at their real paths
-    (`resolved`), never git, which deletes by name. It looks for a link at either or on the way to either
-    (`linked`) before it deletes the tree, so one there keeps all of both, and again before the git directory.
-    One a process the lane left swaps in after a look is never followed, and the refusal names it (#214): on
-    the tree's side, before the git directory's look, it keeps the git directory, and after it, the tree is
-    deleted already, so it costs nothing more; on the git directory's side, it may leave the tree deleted and
-    the git directory listed. The git directory goes as `git worktree remove` takes it, whatever of the tree
-    is left, but not while git records it at another tree that is there, as a prune judges it, never by a path
-    git reads from a file the lane may write; a locked tree, which git keeps, never comes here
-    (`lanecmd._remove`). Returns what is still there: a link, what of the tree it cannot delete, that other
-    tree, or what of the git directory it cannot delete, the first of them, with the remedy that clears it,
-    and never raises."""
+    (`resolved`), never git, which deletes by name, and deletes nothing through a link nor anything that was
+    not in the two (#214). The git directory stays while git records it at another tree that is there, as a
+    prune judges it, never by a path git reads from a file the lane may write; a locked tree, which git keeps,
+    never comes here (`lanecmd._remove`). Returns what of the two is still there, one cause at a time, a link
+    that keeps it first (`linked`), with the remedy that clears it; a link a process the lane left swaps in
+    meanwhile may go unnamed. Never raises."""
     tree, *rest = paths = resolved(launch)
     path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
     there, at = None, linked(paths)
@@ -889,13 +884,11 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
 def delete(path: Path) -> None:
     """Delete the directory at the real path `path` and all in it, as far as it can, never through a link, on
     its way from / neither, nor `path` itself when it is no directory: `shutil.rmtree(path,
-    ignore_errors=True)`, without its recursion (`directories`), however deep. Each directory in it is opened
-    in the one above it, and so, on Linux, is each above it, from / down, only to search (`O_PATH`); on macOS,
-    which has no `O_PATH`, `path`'s parent is opened at once, to read, by a path no link on the way may lead
-    (`O_NOFOLLOW_ANY`, macOS 11 or later). So a link swapped in at any of them after the check (`linked`)
-    deletes nothing (#214), and a directory above `path`'s parent that the user may search but not read, as a
-    shared `/srv` or a `/home` of mode 0711, is no obstacle, nor on Linux is such a parent; on macOS it keeps
-    all of `path`. Never raises; whatever is left, the caller names."""
+    ignore_errors=True)`, without its recursion (`directories`), however deep, so it deletes nothing that was
+    not in `path`, whatever link is swapped in meanwhile (#214). It opens no directory above `path` to read
+    (`O_PATH`, from / down), save on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path
+    no link may lead along (`O_NOFOLLOW_ANY`, macOS 11 or later). Never raises; whatever is left, the caller
+    names."""
     parent = None
     try:
         if hasattr(os, "O_PATH"):
@@ -977,7 +970,7 @@ def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", st
 
 
 def followed(launch: dict, by: str = "its removal", registrations: bool = False) -> tuple[str, ...] | None:
-    """Why git's, Orca's and steward's removal of the lane's tree, or the git `by` names, would follow a link
+    """Why Orca's removal of the lane's tree, or the git `by` names, would follow a link
     out of the repository and the tree (#176, #183), as a refusal's parts, or None: a link at the tree or its
     git directory, or at a directory above either, looked for from / down, one component at a time, so none is
     read through, or the tree's recorded path leading elsewhere than at its start, through a link of the

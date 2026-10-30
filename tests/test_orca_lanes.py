@@ -309,8 +309,15 @@ def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
     assert (yes, escaped) == ("yes", "n\\xe9") and "withheld" in withheld and token not in withheld
 
 
+def test_a_subject_cut_from_a_harmless_line_ends_before_a_token_the_line_lacks():
+    # The line holds AKIA and 17 capitals, no AWS key: the cut to SUBJECT characters keeps 15, not 16 (#276).
+    line = "x" * 59 + " AKIA" + "B" * 17
+    assert orcabackend._subject("lane succeeded", line + "\nmore") == "lane succeeded: " + line[:79]
+
+
 KEY = "AIza" + "b" * 35
 KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
+TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which start a GitHub token's shape
 
 
 @pytest.mark.parametrize(
@@ -320,12 +327,14 @@ KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
         (json.dumps({"ok": False, "error": {"message": KEY}}), "", KEY_WITHHELD + "worker-start: withheld"),
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
         ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1: withheld"),
+        # The cut drops the `a` that makes it no token, so the tail starts after its `g` instead (#276).
+        ("", "e" * 99 + "a" + TAIL, "worker-start exited 1: " + TAIL[1:]),
         ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
         # JSON, but no object: a shape steward does not read, which doctor names as such (#200).
         ('["orca-ide"]', "", 'worker-start: the output is not a JSON object: ["orca-ide"]'),
         ("null", "", "worker-start: the output is not a JSON object: null"),
     ],
-    ids=["text", "json", "straddled", "blank stderr", "no object", "null"],
+    ids=["text", "json", "straddled", "tail-starts-a-token", "blank stderr", "no object", "null"],
 )
 def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, said):
     # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).

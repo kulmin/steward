@@ -386,7 +386,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             # The last relaunch's supervisor ended before it recorded anything (#251): a tmux pane that could
             # not exec it, as for a steward venv or checkout that moved, or a steward that exited or raised
             # first, on either backend. It counts as a relaunch whose spawn refused.
-            said = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
+            said = ("the lane's supervisor ended before it recorded anything; the lane's log may say why",)
             if not (state := _unstarted(root, environ, state, said)).deliverable():
                 return False
         first = state.deliverable()[0]
@@ -409,12 +409,11 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a
             # worktree that is gone) is a relaunch whose agent could not start, as one whose supervisor could
             # not start it.
-            said = lanecmd.recordable(*dispatch.parts(error))
-            return bool(_unstarted(root, environ, state, said).deliverable())
+            return bool(_unstarted(root, environ, state, dispatch.parts(error)).deliverable())
     return True
 
 
-def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: str) -> Lane:
+def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: tuple[str, ...]) -> Lane:
     """Under the lane lock: write the exit of a relaunch whose agent could not start, which counts toward
     MAX_DELIVERIES, the lane being judged once none is left, and say it once. The lane as it is then."""
     delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]

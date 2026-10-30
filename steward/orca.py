@@ -235,10 +235,11 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
 
 
 def _said(out: str, err: str) -> Written | str:
-    """What Orca said, for a refusal: its stderr, or its stdout when that is blank, cut to its tail or
-    withheld whole when it holds a secret (#185)."""
+    """What Orca said, for a refusal: its stderr, or its stdout when that is blank, cut to its tail, which
+    starts after any token shape the whole lacks (`log.trimmed`, #276), or withheld whole when it holds a
+    secret (#185)."""
     said = err.strip() or out.strip()
-    said = said if log.unrecordable(said) else said[-500:]  # withheld whole, never a secret's tail
+    said = said if log.unrecordable(said) else log.trimmed(said[-500:], True, False)  # never a secret's tail
     return Written(said) if said else "no output"
 
 

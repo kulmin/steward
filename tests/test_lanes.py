@@ -2347,6 +2347,23 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not gitdir.exists(), retired.stderr
 
 
+@pytest.mark.parametrize("name", ["HEAD", "gitdir"])
+def test_retire_refuses_a_lane_that_took_its_own_trees_git_link_where_it_may_hold_work(either_lab, name):
+    # A lane that deleted its tree's directory and its git directory's HEAD or `gitdir`, before any removal of
+    # steward's took that link, leaves no receipt of one (`removing`): the rest of its git directory may hold
+    # work, its index's staged changes, so the retire refuses rather than delete it unchecked (#275).
+    lab = either_lab
+    lab.set_behaviour("echo new > new && git add new\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    shutil.rmtree(worktree)
+    (gitdir / name).unlink()
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and (gitdir / "index").is_file(), kept.stderr
+
+
 SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
 
 

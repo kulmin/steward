@@ -577,7 +577,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   index's staged changes standing for the uncommitted ones its files took with them. One whose git directory
   lost its HEAD or its `gitdir` to a removal a directory it could not delete stopped, steward's or the git
   Orca's runs, git lists no more and prunes: a retire removes it unchecked, as one whose git directory is
-  gone (#275).
+  gone, once the launch record holds that removal's receipt (`removing`); one a lane stripped so itself may
+  hold work in the rest, and is refused, as git cannot check it (#275).
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

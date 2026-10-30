@@ -359,12 +359,14 @@ def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
 
 
 def _row(line: bytes | None) -> tuple | None:
-    """The `events` row for a log line, or None when it is not one (or None, a line past the bound). Other
-    hosts' lines are foreign input."""
+    """The `events` row for a log line, or None when it is not one (or None, a line past the bound), as an
+    event whose id steward never makes is not (`events.ID`). Other hosts' lines are foreign input."""
     event = events.parsed(line)
     if not isinstance(event, dict) or not all(
         isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind")
     ):
+        return None
+    if not events.ID.fullmatch(event["id"]):  # steward's own events list ids: a relaunch's, a delivery's
         return None
     data = event.get("data")
     text = data.get("text") if isinstance(data, dict) else None

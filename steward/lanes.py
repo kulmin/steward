@@ -15,7 +15,6 @@ import contextlib
 import fcntl
 import json
 import os
-import re
 import sqlite3
 import sys
 from collections.abc import Collection, Iterator, Mapping
@@ -32,7 +31,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
+NAME = events.ID  # a lane id, also as a file name: never `../x`
 # Seconds a command waits for a lane's lock (`locked`) before it refuses: past any hold but a start's launch,
 # and within a coordinator's tool call (two minutes by default), which then reads a refusal, not a kill.
 LOCK_WAIT = 60.0
@@ -141,9 +140,9 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             continue
         if lane is None:
             continue
-        key = data["message"] if isinstance(data.get("message"), str) else row["id"]
+        key = message_id(row, data)
         if isinstance(data.get("message"), str):
-            lane.seen.add(key)
+            lane.seen.add(data["message"])
         lane.status = next_status(lane.status, kind, data, kind == "lane.exited" and bool(lane.open_ask()))
         if kind == "lane.done" and lane.outcome is None:
             lane.outcome = data.get("outcome")
@@ -186,6 +185,13 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.read.update(pending)  # the agent ran again after the relaunch, so it had its stdin
             pending = []
     return lane
+
+
+def message_id(row: sqlite3.Row, data: dict) -> str:
+    """The id a lane's reply, message or ask goes by: the Orca message its event records, else the event's
+    own. Never one of another shape (`events.ID`), which a lane may forge: a relaunch lists BATCH of them."""
+    message = data.get("message")
+    return message if isinstance(message, str) and events.ID.fullmatch(message) else row["id"]
 
 
 def event_data(row: sqlite3.Row) -> dict:

@@ -281,7 +281,8 @@ def _deliveries(
     root: Path, connection: sqlite3.Connection, *, pending: bool
 ) -> list[tuple[dict, list[sqlite3.Row | None]]]:
     """Each delivery's data and entries, in log order, None for an entry (or the blob of an over-long entry
-    list) not synced here yet; with `pending`, only those not acknowledged."""
+    list) not synced here yet; with `pending`, only those not acknowledged. One whose id steward never makes
+    (`events.ID`), which a lane may forge, is none, so no ack lists it."""
     acked = set()
     for row in cache.query(connection, kind="inbox.acked"):
         with contextlib.suppress(blobs.BlobError, OSError):  # its blob not synced yet: nothing acked yet
@@ -290,7 +291,8 @@ def _deliveries(
     found = []
     for row in cache.query(connection, kind="inbox.delivery"):
         data = lanes.event_data(row)
-        if isinstance(data.get("id"), str) and not (pending and data["id"] in acked):
+        known = isinstance(data.get("id"), str) and events.ID.fullmatch(data["id"])
+        if known and not (pending and data["id"] in acked):
             try:
                 data["entries"] = _list(root, row, "entries")
                 found.append((data, [entries.get(key) for key in data["entries"]]))
@@ -325,7 +327,7 @@ def _describe(root: Path, row: sqlite3.Row) -> str:
     if kind == "lane.done":
         return f"{lane} worker_done {data.get('outcome')}: {_text(root, data.get('body'))}"
     if kind == "lane.ask":
-        ask = data["message"] if isinstance(data.get("message"), str) else row["id"]
+        ask = lanes.message_id(row, data)
         options = _list(root, row, "options")
         choose = f" [{', '.join(options)}]" if options else ""
         return f"{lane} question {ask}: {_text(root, data.get('question'))}{choose}"

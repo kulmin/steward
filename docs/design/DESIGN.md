@@ -1092,6 +1092,11 @@ merged. **So the database is never synced.**
   still take a line past 4 KB (as its JSON), so lines stay small and no field's size can make a write fail.
   The Orca pull keeps only the shapes steward reads (a heartbeat's `phase` as text, a question's `options` as
   a list's strings) and reads a payload it cannot decode as empty, so no lane's message can either.
+  An id a line holds, an event's own or one it names (an Orca message, an expectation, a delivery, a pin), is
+  read only in the shape steward and Orca make, of at most 31 characters: steward writes such ids back into
+  its own events (a relaunch's `delivered`, a delivery's entries, `expect.closed`'s subject), which a
+  forged one would take past 4 KB. A line whose own id is of another shape is invalid, and an id it names of
+  another shape is none (a message then goes by its event's id).
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
   directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.

@@ -4980,6 +4980,7 @@ def test_a_removal_names_what_a_build_left_in_the_tree_first(tmp_path, recorded,
     (other / ".git").write_text(f"gitdir: {gitdir}\n")
     (tree / ".git").write_text(f"gitdir: {gitdir}\n")
     own = recorded == "its own tree"
+    (gitdir / "HEAD").write_text("ref: refs/heads/lane\n")  # as every tree's git directory holds
     (gitdir / "gitdir").write_text(f"{(tree if own else other) / '.git'}\n")
     kept = tree if unwritable == "top" else tree / "build"
     kept.chmod(0o555)

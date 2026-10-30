@@ -664,47 +664,46 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
     assert exited["code"] == 1 and "did not act on its unread messages" in exited["reason"]
 
 
-@pytest.mark.parametrize(
-    ("pattern", "secret", "kept"),
-    [
-        # The cut splits the token, leaving a prefix too short for its pattern.
-        ("GitHub token", "ghp_" + "A1b2" * 9, 19),
-        # The cut makes the match: AKIA and 20 fails the pattern's right guard, AKIA and 16 holds it.
-        ("AWS access key id", "AKIAABCDEFGHIJKLMNOPQRST", 20),
-    ],
-    ids=["cut-splits", "cut-makes"],
-)
-def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, pattern, secret, kept):
-    # The error's cut keeps the line's first `head` bytes, which end in the first `kept` characters of the
-    # secret, and its last.
+def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
+    # The error's cut keeps the line's first `head` bytes, which end in the token's first 19 characters, a
+    # prefix too short for its pattern, and its last: the line is withheld by the whole.
     head = (plain.ERROR_BYTES - len(plain.CUT.encode())) // 2
-    lab.set_behaviour(f"printf '%0{head - 1 - kept}d {secret} %0{plain.ERROR_BYTES}d\\n' 0 0; exit 1")
+    lab.set_behaviour(f"printf '%0{head - 20}d {GITHUB_TOKEN} %0{plain.ERROR_BYTES}d\\n' 0 0; exit 1")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
-    assert pattern in exited["error"] and secret[:4] not in exited["error"]
+    assert "GitHub token" in exited["error"] and "ghp_" not in exited["error"]
     assert lab.status(lane) == "exited"
 
 
+CUT_KEEPS = (plain.ERROR_BYTES - 30) // 2  # of a line's start and of its end, beside a 27-byte cause and CUT
+
+
 @pytest.mark.parametrize(
-    "error",
-    # The cut makes the match right after a byte that is not UTF-8, whose escape's last digit would hide it:
-    # beside the cause's 27 bytes and the mark's 3, the cut keeps half the line, which ends in the escape's 5
-    # (JSON doubles its backslash) and AKIA and 16.
+    "line",
     [
-        os.fsdecode(
-            b"a" * ((plain.ERROR_BYTES - 30) // 2 - 25)
-            + b"\xffAKIA"
-            + b"ABCDEFGHIJKLMNOPQ"
-            + b"a" * plain.ERROR_BYTES
-        )
+        # Its first and last ERROR_BYTES characters, joined, would make a GitHub token of two harmless words.
+        "x" * 1991 + " ghp_A1b2" + " " * 1000 + "A1b2" * 8 + " " + "y" * 1967,
+        # The start the cut keeps would end in AKIA and 16, the mark meeting the pattern's right guard.
+        "a" * (CUT_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * plain.ERROR_BYTES,
+        # The same right after a byte that is not UTF-8, whose escape is 5 bytes in JSON.
+        os.fsdecode(b"a" * (CUT_KEEPS - 25) + b"\xffAKIAABCDEFGHIJKLMNOPQ" + b"a" * plain.ERROR_BYTES),
+        # The end the cut keeps would start a GitHub token, the mark meeting its left guard.
+        "b" * plain.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (CUT_KEEPS - len(GITHUB_TOKEN)),
     ],
-    ids=["cut-makes-after-an-escape"],
+    ids=["first-and-last", "start-ends-a-token", "after-an-escape", "end-starts-a-token"],
 )
-def test_an_error_cut_to_its_escape_is_recorded_without_a_secret_the_cut_makes(error):
-    said = "the agent could not start: withheld"
-    withheld = WITHHELD.replace("GitHub token", "AWS access key id") + said
-    assert plain._recordable("the agent could not start: ", dispatch.Written(error)) == withheld
+def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
+    cause = "the agent could not start: "
+    said = plain._recordable(cause, dispatch.Written(line))
+    assert log.unrecordable(line) is None and log.unrecordable(said) is None
+    assert said.startswith(cause + line[:9]) and plain.CUT in said and said.endswith(line[-9:])
+
+
+def test_the_cut_of_a_line_withholds_a_secret_where_it_cuts_the_line():
+    line = "x" * plain.ERROR_BYTES + " " + GITHUB_TOKEN + " " + "y" * plain.ERROR_BYTES
+    said = "the agent could not start: "
+    assert plain._recordable(said, dispatch.Written(line)) == WITHHELD + said + "withheld"
 
 
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
@@ -4457,20 +4456,38 @@ def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(
 
 
 @pytest.mark.parametrize(
-    "target", ["./" * 700 + ".", "./" * 1000 + GITHUB_TOKEN + "/." * 1000], ids=["shown", "secret"]
+    ("dirs", "target"),
+    [
+        (8, "x" * 4000),
+        (12, "x" * 2400),
+        (12, chr(0x1F600) * 1000),
+        (1, chr(1) * 3000),  # each 6 bytes in JSON
+        (8, "x" * 10),
+        (1, "./" * 3000),
+        (12, "./" * 1000 + GITHUB_TOKEN + "/." * 1000),
+    ],
+    ids=["2008-and-4000", "3012-and-2400", "wide", "escaped", "path-only", "target-only", "secret"],
 )
-def test_an_exit_whose_own_part_is_long_is_cut_to_one_line(target):
-    # Steward's own part may be long too, as a project's path: its middle is cut, and the cause, the rest and
-    # a target that fits still show. A target that holds a secret, longer than the path, is withheld before
-    # any cut, which could split the secret.
-    cause, project = "the agent could not start: its brief cannot be read: ", "/" + "/".join(["p" * 250] * 12)
+def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs, target):
+    # However long each part, a project's path of `dirs` 250-character directories or a target, each that is
+    # cut keeps its start and its end around the mark, so the cause, the words around the target and the
+    # remedy still show; a target that holds a secret is withheld before any cut, which could split it.
+    cause = "the agent could not start: its brief cannot be read: "
+    project = "/" + "/".join(["p" * 250] * dirs)
     rest = f"', so steward does not use it: {REMEDY}"
-    said = plain._recordable(cause, f"{project}/state/blobs is a link to '", dispatch.Written(target), rest)
+    parts = (cause, f"{project}/state/blobs is a link to '", dispatch.Written(target), rest)
+    said = plain._recordable(*parts)
     assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
-    opened, shown = (WITHHELD, "withheld") if GITHUB_TOKEN in target else ("", target)
-    assert said.startswith(f"{opened}{cause}/ppp") and said.endswith(
-        f"/state/blobs is a link to '{shown}{rest}"
-    )
+    assert cause in said and "/state/blobs is a link to '" in said and said.endswith(rest)
+    for part in lanecmd.withheld(*parts):
+        if said.startswith(part):
+            said = said[len(part) :]
+            continue
+        start, cut, said = said.partition(plain.CUT)
+        end = next((said[:size] for size in range(len(said), 0, -1) if part.endswith(said[:size])), "")
+        assert cut and start and end and part.startswith(start)
+        said = said[len(end) :]
+    assert not said
 
 
 def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_next(monkeypatch, capsys):

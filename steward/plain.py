@@ -46,6 +46,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
+from steward.log import unrecordable
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
@@ -592,8 +593,9 @@ def _run(
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
     a Codex session from its `thread.started` line. Returns its exit code and its last line of output, the
     error should it have failed, as parts: `claude -p`'s final result's message (`Not logged in · Please run
-    /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19). An agent that could not
-    start has no code, only the error."""
+    /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19), that line already
+    `_recordable`: it may be tens of MB, and its scan must not hold the lane lock, which `lane reply` and
+    `lane send` wait for. An agent that could not start has no code, only the error."""
     try:
         child = subprocess.Popen(
             argv,
@@ -632,34 +634,46 @@ def _run(
                 lanes.update_record(root, lane, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
-    return child.wait(), (Written(last.decode(errors="replace").strip()),)
+    return child.wait(), (_recordable(Written(last.decode(errors="replace").strip())),)
 
 
 def _recordable(*parts: str) -> str:
     """The error `parts` make as `lane.exited` records it (`lanecmd.recordable`): only what steward did not
-    write (`Written`) withheld, should it hold a secret, so the path and the remedy still show (#264). Cut to
-    ERROR_BYTES, so the exit needs no blob, whose store a lane may have planted: the middle of its longest
-    part goes, marked, and of the next while it is still too long, a lane's long or wide text or steward's own
-    (a long project's path), so each part's start and end, and the other parts, still show. Withheld before
-    the cut, which could leave a prefix of a secret the scrub no longer reads; a secret the cut makes, the
-    scrub of the cut parts reads."""
-    from steward.lanecmd import recordable, withheld  # which imports this module
+    write (`Written`) withheld, should the whole hold a secret, so the path and the remedy still show (#264).
+    Cut to ERROR_BYTES, so the exit needs no blob, whose store a lane may have planted: each part longer than
+    an even share of what the shorter parts leave keeps that share, its start and its end around CUT, so a
+    lane's long or wide text and steward's own (a long project's path) both show their ends, and steward's
+    cause and remedy, each shorter, show whole. Withheld before the cut, which could split a secret. A cut's
+    joint never makes one either: a token shape the parts lack can only start right after a CUT or end right
+    before it (the scrub's guards read one character), so each text between two CUTs gives up a character at
+    its cut ends until the scrub reads none. An unbounded part is cut outside the lane lock (`_run`)."""
+    from steward.lanecmd import withheld  # which imports this module
 
-    # Only each part's first and last ERROR_BYTES characters can show: so a long last line is not read char
-    # by char.
-    parts = [
-        type(part)(part[:ERROR_BYTES] + part[max(ERROR_BYTES, len(part) - ERROR_BYTES) :])
-        for part in withheld(*parts)
-    ]
-    while (excess := _size(said := recordable(*parts)) - ERROR_BYTES) > 0:
-        longest = max(range(len(parts)), key=lambda index: _size(parts[index]))
-        part = parts[longest]
-        room = _size(part) - excess - _size(CUT)  # beside the mark: half for its start, half for its end
-        sizes = [_size(char) for char in part]
-        head = sum(size <= room // 2 for size in itertools.accumulate(sizes))
-        tail = sum(size <= room - room // 2 for size in itertools.accumulate(reversed(sizes)))
-        parts[longest] = type(part)(part[:head] + CUT + part[len(part) - tail :] if room > 0 else "")
-    return said
+    def fit(chars, room: int) -> int:  # how many of `chars`, from the first, fit `room` bytes
+        return sum(1 for _ in itertools.takewhile(room.__ge__, itertools.accumulate(map(_size, chars))))
+
+    parts = withheld(*parts)
+    sizes = [_size(part) for part in parts]
+    budget, long = ERROR_BYTES, len(parts)
+    for size in sorted(sizes):  # the parts that fit an even share of what the shorter ones leave
+        if size > budget // long:
+            break
+        budget, long = budget - size, long - 1
+    room = budget // long - _size(CUT) if long else 0
+    texts, text = [], ""  # the texts between the CUTs
+    for part, size in zip(parts, sizes, strict=True):
+        if long and size > budget // long:
+            texts.append(text + part[: fit(part, room // 2)])
+            text = part[len(part) - fit(reversed(part), room - room // 2) :]
+        else:
+            text += part
+    texts.append(text)
+    for index, text in enumerate(texts):
+        start, end = index > 0, index < len(texts) - 1  # whether a CUT is before it, after it
+        while unrecordable(CUT * start + text + CUT * end):
+            text = text[start : len(text) - end]
+        texts[index] = text
+    return escaped(CUT.join(texts))
 
 
 def _size(text: str) -> int:

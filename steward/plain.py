@@ -69,7 +69,8 @@ TMUX_AGAIN = {
 }
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a session id, never an option: the lane may write it
 # Of an event's outside text as its line holds it (`fitted`), so the line, with a `lane.exited`'s BATCH
-# delivered ids or a refusal's other fields, fits MAX_LINE
+# delivered ids or a `lane.refused`'s refs and Orca dispatch id (a `lane.stopped` has no other field), fits
+# MAX_LINE
 ERROR_BYTES = 2000
 CUT = "…"  # where `fitted` cut a part's middle out
 

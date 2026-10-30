@@ -539,8 +539,7 @@ def _hand_over(
         else:
             reason += (": its worktree is detached at ", tip, f", and its branch {branch} handed over")
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
-            data = {"reason": plain.fitted(*reason), "worktree": str(worktree)}
-            lanes.append(root, lane, "lane.stopped", data, environ, by="root")
+            lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
             expect.close_lane(root, environ, lane)
     return branch, tip
 
@@ -564,14 +563,15 @@ def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> list[str]:
 
 def recordable(*parts: str) -> str:
     """The reason `parts` make, which may name a lane's paths and what git, Orca or the owner wrote, as the
-    record lands and shows no secret: the one form of every refusal a lane command prints (`run`), `lane
-    start`, `lane retire` and `lane start --resume` record, and of each text of a message read from Orca
-    (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash
-    escapes. When it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may
-    hold one), which no record can (`log.unrecordable`), every part steward did not write (`Written`) is
-    withheld, whole: what is left of a text once a secret is cut out can complete another. Steward's own parts
-    stay in place, so the owner still reads the reason and the remedy the caller wrote. Only when those hold
-    one too, a fixed reason that holds nothing of it, and so no caller's remedy."""
+    record lands and shows no secret: the one form of every refusal a lane command prints (`run`), which
+    `lane start`, `lane retire` and `lane start --resume` record cut to fit (`plain.fitted`), and of each text
+    of a message read from Orca (`orcabackend._scrubbed`). A path's bytes that are not UTF-8 (surrogate
+    escapes) show as backslash escapes. When it holds a secret-shaped string, or a surrogate that stands for
+    no byte (Orca's JSON may hold one), which no record can (`log.unrecordable`), every part steward did not
+    write (`Written`) is withheld, whole: what is left of a text once a secret is cut out can complete
+    another. Steward's own parts stay in place, so the owner still reads the reason and the remedy the
+    caller wrote. Only when those hold one too, a fixed reason that holds nothing of it, and so no caller's
+    remedy."""
     return dispatch.escaped("".join(withheld(*parts)))
 
 
@@ -917,8 +917,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             reasons = [("could not remove ", *what) for what in _remove(root, lane, environ, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = _joined(reasons)
-            data = {"reason": plain.fitted(*reason), "worktree": launch.get("worktree")}
-            lanes.append(root, lane, "lane.stopped", data, environ, by="root")
+            lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
             said = recordable(*reason)
             print(log.inert(f"steward lane retire: stopped {lane}, not retired: {said}"), file=sys.stderr)
             return 1

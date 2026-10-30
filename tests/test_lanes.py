@@ -896,11 +896,13 @@ def test_stewards_git_directory_that_cannot_be_made_withholds_only_the_os_errors
     assert lanecmd.recordable(*dispatch.parts(refused.value)) == WITHHELD + said
 
 
-def planted_store(root):
-    """A lane made the blob store a link to a directory of its own, so no event's field can move to a blob."""
-    store = root / "state" / "blobs"
-    store.rename(store.with_name("elsewhere"))
-    store.symlink_to("elsewhere")
+def test_a_launch_record_change_it_cannot_hold_withholds_only_the_value(tmp_path):
+    # An id from Orca or a session from an agent that UTF-8 cannot take is refused, naming the field it was
+    # for; a secret-shaped one withholds that value alone (#273).
+    with pytest.raises(dispatch.Refused) as refused:
+        lanes.update_record(tmp_path, "lane_1", run=GITHUB_TOKEN + chr(0xDC80))
+    said = "lane lane_1's launch record cannot hold its run withheld"
+    assert lanecmd.recordable(*dispatch.parts(refused.value)) == WITHHELD + said
 
 
 def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_printed_whole(lab, monkeypatch):
@@ -921,24 +923,33 @@ def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_pr
     assert plain.CUT in reason and lab.kinds(lane)[-1] == "lane.retired"
 
 
-def test_a_retire_stopped_for_long_with_the_blob_store_planted_is_recorded_and_printed_whole(lab):
-    # A link at the end of a long path a lane made in its git directory keeps the tree: the stop is still
-    # recorded, cut to fit with no blob, while the retire prints it whole (#274).
+@pytest.mark.parametrize("by", ["retire", "resume"])
+def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal_printed_whole(lab, by):
+    # A link at the end of a long path a lane made in its git directory keeps the tree, the store a link to a
+    # directory of the lane's: the stop is still recorded, cut to fit with no blob, while the retire, or the
+    # resume, prints its own refusal whole (#274).
     lab.set_behaviour("exit 0")
-    lane = lab.started("--kind", "author")
+    lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
     lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
     deep = Path(*["d" * 250] * 14)
     (gitdir := Path(lanes.owned(lab.root, lane)["gitdir"]) / deep).mkdir(parents=True)
     (gitdir / "HEAD").symlink_to(lab.tmp)
-    planted_store(lab.root)
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    told = f"steward lane retire: stopped {lane}, not retired: "
+    store = lab.root / "state" / "blobs"
+    store.rename(store.with_name("elsewhere"))
+    store.symlink_to("elsewhere")
+    if by == "retire":
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        told, stop = f"steward lane retire: stopped {lane}, not retired: ", ""
+    else:
+        kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        told, stop = "steward lane start: ", "stopped for `lane start --resume`, which refused: "
     assert kept.returncode == 1 and kept.stderr.startswith(told), kept.stderr
     said = kept.stderr.removeprefix(told).removesuffix("\n")
-    assert f"{deep}/HEAD is a link" in said and said.endswith("; clear that, then retire the lane")
+    remedy = "; clear that, then " + ("retire the lane" if by == "retire" else "resume it")
+    assert f"{deep}/HEAD is a link" in said and said.endswith(remedy)
     reason = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.stopped")["reason"]
-    assert plain.CUT in reason and reason.startswith(said[:300]) and reason.endswith(said[-300:])
+    assert plain.CUT in reason and reason.startswith(stop + said[:300]) and reason.endswith(said[-300:])
 
 
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
@@ -4593,6 +4604,24 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     assert resumed == [[first["id"]], [message["id"]]]
     lab.wait(lambda: lab.call(3), what="the relaunched agent", lane=lane)
     assert text in lab.call(3)["stdin"]
+
+
+def test_a_relaunch_held_for_a_message_whose_id_holds_a_token_withholds_only_the_id(lab, monkeypatch, capsys):
+    # A message's id is Orca's, or a field of a line a lane forged: a secret-shaped one is withheld alone,
+    # never the cause or the remedy the watcher names (#273).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    sha = "0" * 64  # a blob that never synced here
+    with monkeypatch.context() as forged:  # a line no append of steward's scrubbed
+        forged.setattr(scrub, "check", lambda text: None)
+        data = {"text": blobs.PREFIX + sha, "message": GITHUB_TOKEN}
+        lanes.append(lab.root, lane, "lane.message", data, os.environ, by="root")
+    capsys.readouterr()
+    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    said = "its relaunch waits, however long, for message withheld's blob to sync here (retire the lane"
+    assert capsys.readouterr().err.startswith(f"steward watch lanes: {lane}: {WITHHELD}{said}")
 
 
 @pytest.mark.parametrize(

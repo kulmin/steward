@@ -211,7 +211,8 @@ class DispatchBackend(abc.ABC):
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the lane's agent, so nothing writes to its worktree after this returns None; else why its
         agent may still write, as a refusal's parts, once it stopped what it could. `agent_stopped`: the owner
-        stopped an agent this backend has no record of (`lane retire --agent-stopped`)."""
+        stopped the lane's agent, which this backend could not stop or nothing on record names (`lane retire
+        --agent-stopped`)."""
 
 
 def lane_env(environ: Mapping[str, str]) -> dict[str, str]:

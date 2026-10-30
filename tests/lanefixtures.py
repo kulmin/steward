@@ -159,10 +159,10 @@ class Lab:
                 said = f"timed out waiting for {what} after {now - began:.0f} s"
                 if lane is None:
                     raise AssertionError(said)
-                record = lanes.record(self.root, lane) or {}
+                worker = self.worker(lanes.record(self.root, lane) or {}) or {}
                 logs = [
                     dispatch.worktrees_dir(self.root) / f"{lane}.log",
-                    self.tmp / "orca" / f"{record.get('terminal')}.log",
+                    self.tmp / "orca" / f"{worker.get('terminal')}.log",
                 ]
                 output = "".join(log.read_text(errors="replace") for log in logs if log.exists())
                 still = ", while the lane still runs" if self.running(lane) else ""
@@ -174,18 +174,21 @@ class Lab:
         self.wait(lambda: self.kinds(lane).count(kind) >= count, what=f"{count} of {kind}", lane=lane)
 
     def running(self, lane):
-        """Whether the lane's plain supervisor or the fake Orca's worker of it still runs."""
+        """Whether the lane's plain supervisor (as steward judges it) or the fake Orca's worker of it still
+        runs, from the moment the lane exists, though its record names no supervisor pid or dispatch yet."""
         record = lanes.record(self.root, lane) or {}
-        supervisor = record.get("supervisor") or {}
-        if process.alive(supervisor.get("pid"), supervisor.get("pid_start")):
-            return True
+        worker = self.worker(record)
+        return plain.running(record) or (worker is not None and process.start_time(worker["pid"]) is not None)
+
+    def worker(self, record):
+        """The fake Orca's last worker in the launch record's worktree, which Orca knows before the record
+        names its dispatch."""
         state = self.tmp / "orca" / "state.json"
-        worker = (
-            json.loads(state.read_text())["dispatches"].get(record.get("dispatch"))
-            if state.exists()
-            else None
+        workers = json.loads(state.read_text())["dispatches"].values() if state.exists() else []
+        return next(
+            (worker for worker in reversed(list(workers)) if worker["worktree"] == record.get("worktree")),
+            None,
         )
-        return worker is not None and process.start_time(worker["pid"]) is not None
 
     def lane_env(self, lane):
         return {"STEWARD_PROJECT": str(self.root), "STEWARD_LANE": lane}

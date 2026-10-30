@@ -831,7 +831,7 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
         (commits, "lane.exited"),
     ):
         lab.wait_kind(lane, kind)
-    lab.wait(lambda: len(os.listdir(lab.calls)) == 6, what="every agent")
+    lab.wait(lambda: len(os.listdir(lab.calls)) == 6, what="every agent", lane=hangs)
     assert lab.status(fails) == "exited"  # never running: nothing runs an agent that failed
 
     def supervisor(lane):

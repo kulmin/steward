@@ -20,6 +20,10 @@ from helpers import ORCA_FAKES, steward, write_script
 from steward import cache, dispatch, lanes, plain, process
 
 HAS_TMUX = shutil.which("tmux") is not None
+# How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
+# lane runs: twice the 30 s every healthy row met before #279, and short enough that a row whose agent hangs
+# fails well inside CI's 8-minute job, whose suite takes about 6 min 40 s.
+WAIT, WAIT_CAP = 30, 60
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
 
 GIT_ENV = {
@@ -141,17 +145,50 @@ class Lab:
         path = self.calls / f"{number}.json"
         return json.loads(path.read_text()) if path.exists() else None
 
-    def wait(self, predicate, timeout=30, what="the condition"):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            value = predicate()
-            if value:
-                return value
+    def wait(self, predicate, what="the condition", lane=None):
+        """Wait WAIT until `predicate` holds. On what a `lane`'s agent or supervisor writes, a deadline that
+        finds either still running gives it another WAIT, so load never cuts them short, up to WAIT_CAP in
+        all, so one that runs on without writing still fails, and shows what the agent wrote (#279)."""
+        began = time.monotonic()
+        deadline = began + WAIT
+        while not (value := predicate()):
+            now = time.monotonic()
+            if now >= deadline and lane and self.running(lane):
+                deadline = now + WAIT
+            if now >= min(deadline, began + WAIT_CAP):
+                said = f"timed out waiting for {what} after {now - began:.0f} s"
+                if lane is None:
+                    raise AssertionError(said)
+                worker = self.worker(lanes.record(self.root, lane) or {}) or {}
+                logs = [
+                    dispatch.worktrees_dir(self.root) / f"{lane}.log",
+                    self.tmp / "orca" / f"{worker.get('terminal')}.log",
+                ]
+                output = "".join(log.read_text(errors="replace") for log in logs if log.exists())
+                still = ", while the lane still runs" if self.running(lane) else ""
+                raise AssertionError(f"{said}{still}; the lane's agent wrote:\n{output}")
             time.sleep(0.05)
-        raise AssertionError(f"timed out waiting for {what}")
+        return value
 
     def wait_kind(self, lane, kind, count=1):
-        self.wait(lambda: self.kinds(lane).count(kind) >= count, what=f"{count} of {kind}")
+        self.wait(lambda: self.kinds(lane).count(kind) >= count, what=f"{count} of {kind}", lane=lane)
+
+    def running(self, lane):
+        """Whether the lane's plain supervisor (as steward judges it) or the fake Orca's worker of it still
+        runs, from the moment the lane exists, though its record names no supervisor pid or dispatch yet."""
+        record = lanes.record(self.root, lane) or {}
+        worker = self.worker(record)
+        return plain.running(record) or (worker is not None and process.start_time(worker["pid"]) is not None)
+
+    def worker(self, record):
+        """The fake Orca's last worker in the launch record's worktree, which Orca knows before the record
+        names its dispatch."""
+        state = self.tmp / "orca" / "state.json"
+        workers = json.loads(state.read_text())["dispatches"].values() if state.exists() else []
+        return next(
+            (worker for worker in reversed(list(workers)) if worker["worktree"] == record.get("worktree")),
+            None,
+        )
 
     def lane_env(self, lane):
         return {"STEWARD_PROJECT": str(self.root), "STEWARD_LANE": lane}

@@ -1553,9 +1553,12 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
 
 
 @pytest.mark.parametrize("command", ["retire", "resume"])
-def test_a_retire_or_resume_refused_before_any_orca_call_leaves_the_lane_running(lab, command):
-    # Typed in a tmux session the coordinator's terminal started, or with no Orca CLI, steward refuses the
-    # worker-stop before calling Orca: nothing stopped, so nothing is recorded and the lane goes on (#115).
+def test_a_retire_or_resume_whose_worker_stop_never_ran_leaves_the_lane_running(lab, command):
+    # No Orca process started for the worker-stop, so nothing stopped: nothing is recorded and the lane goes
+    # on (#115). Steward refuses it with no coordinator evidence (typed in a tmux session the coordinator's
+    # terminal started) or no Orca CLI on PATH; Popen starts none for a CLI that cannot exec (no shebang, or
+    # one naming no interpreter) or a dispatch id holding a NUL. A resume's `require` refuses all but the
+    # first before its stop, as Orca does not answer, so the resume runs that one alone.
     finish = lab.tmp / "finish"
     lab.set_behaviour(
         f"while [ ! -e {finish} ]; do sleep 0.1; done; steward lane done --outcome succeeded --body done"
@@ -1563,11 +1566,22 @@ def test_a_retire_or_resume_refused_before_any_orca_call_leaves_the_lane_running
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait(lambda: lab.running(lane), what="the worker", lane=lane)
     kinds, status, before = lab.kinds(lane), lab.status(lane), len(orca_calls(lab))
+    dispatched = lanes.owned(lab.root, lane)["dispatch"]
+    unexecutable, uninterpreted = lab.tmp / "no-shebang", lab.tmp / "no-interpreter"
+    unexecutable.write_text("echo never\n")
+    uninterpreted.write_text("#!/nonexistent/interpreter\n")
+    for path in (unexecutable, uninterpreted):
+        path.chmod(0o755)
+    stop = "Orca: orchestration worker-stop: "  # only the stop says it so
     refusals = [
-        ({"TMUX": f"{lab.tmp}/no-tmux,1,0"}, "ORCA_* inherited through tmux"),
-        ({"ORCA_CLI_COMMAND": "orca-gone"}, "is not on PATH"),
+        ({"TMUX": f"{lab.tmp}/no-tmux,1,0"}, dispatched, f"{stop}refused: this is no coordinator's"),
+        ({"ORCA_CLI_COMMAND": "orca-gone"}, dispatched, "Orca: the Orca CLI orca-gone is not on PATH"),
+        ({"ORCA_CLI_COMMAND": str(unexecutable)}, dispatched, f"{stop}[Errno 8] Exec format error"),
+        ({"ORCA_CLI_COMMAND": str(uninterpreted)}, dispatched, f"{stop}[Errno 2] No such file"),
+        ({}, dispatched + chr(0), f"{stop}embedded null byte"),
     ]
-    for env, why in refusals:
+    for env, dispatch_id, why in refusals[:1] if command == "resume" else refusals:
+        lanes.update_record(lab.root, lane, dispatch=dispatch_id)
         if command == "retire":
             refused = steward("lane", "retire", lane, cwd=lab.root, env=env)
         else:
@@ -1575,8 +1589,42 @@ def test_a_retire_or_resume_refused_before_any_orca_call_leaves_the_lane_running
         assert refused.returncode == 1 and why in refused.stderr, refused.stderr
         assert "worker-stop" not in str(orca_calls(lab)[before:])
         assert lab.kinds(lane) == kinds and lab.status(lane) == status and lab.running(lane)
+    lanes.update_record(lab.root, lane, dispatch=dispatched)
     finish.touch()
     lab.wait_kind(lane, "lane.done")
+
+
+@pytest.mark.parametrize(
+    "ran, failing",
+    [
+        ("orchestration worker-stop", "orchestration worker-release"),
+        ("orchestration worker-release", "terminal show"),
+    ],
+)
+def test_a_stop_whose_later_orca_call_never_ran_records_the_lane_stopped(
+    lab, fake_bin, monkeypatch, ran, failing
+):
+    # Once `worker-stop` ran, the worker may be stopped, so a later call Popen cannot start (the CLI replaced
+    # by one with no shebang, as an update might leave it) fails the stop like any other, recorded (#115).
+    lab.set_behaviour("steward lane done --outcome succeeded --body paused; exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.done")
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
+    cli, broken = fake_bin / "orca-breaks", lab.tmp / "broken"
+    write_script(
+        cli,
+        f'''"{fake_bin / "orca-ide"}" "$@"; code=$?
+        if [ "$1 $2" = "{ran}" ]; then echo never > {broken}; chmod 755 {broken}; mv {broken} {cli}; fi
+        exit $code''',
+    )
+    monkeypatch.setenv("ORCA_CLI_COMMAND", str(cli))
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")  # so the stop reads its terminal
+    before = len(orca_calls(lab))
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    said = f"Orca could not stop lane {lane}'s worker ({failing}: [Errno 8] Exec format error"
+    assert refused.returncode == 1 and said in refused.stderr, refused.stderr
+    assert lab.kinds(lane)[-1] == "lane.stopped" and said in data_of(lab, lane, "lane.stopped")["reason"]
+    assert commands(lab)[before:][-1] == ran and worktree.is_dir()
 
 
 @pytest.mark.parametrize("start", ["failed", "malformed", "malformed, Orca's answer shaped like a key"])

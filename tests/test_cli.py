@@ -6,7 +6,7 @@ import sys
 import types
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, steward
 
 from steward import __version__, cli
 
@@ -37,7 +37,9 @@ EXECS = (
 )
 def test_steward_runs_in_utf8_mode_and_execs_for_it_only_under_a_locale_that_is_not_utf8(env, execs):
     command = [sys.executable, "-c", EXECS, CHECKOUT / "bin" / "steward", "--version"]
-    result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, **env})
+    result = subprocess.run(
+        command, capture_output=True, text=True, env={**os.environ, **env}, timeout=TIMEOUT
+    )
     assert (result.returncode, result.stdout) == (0, f"steward {__version__}\n"), result.stderr
     assert result.stderr == "exec\n" * execs
 
@@ -109,7 +111,11 @@ def test_registered_subcommand_runs_with_global_project(frobnicate, argv):
 def test_a_cwd_or_project_that_does_not_resolve_fails_on_one_line(tmp_path, script, command, says):
     (tmp_path / "gone").mkdir()
     result = subprocess.run(
-        ["sh", "-c", script, CHECKOUT / "bin" / "steward"], cwd=tmp_path, capture_output=True, text=True
+        ["sh", "-c", script, CHECKOUT / "bin" / "steward"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
     )
     assert result.returncode == 1
     assert result.stderr.startswith(f"steward {command}: ") and result.stderr.count("\n") == 1, result.stderr

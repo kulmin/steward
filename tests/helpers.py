@@ -8,6 +8,10 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 FIXTURES = CHECKOUT / "tests" / "fixtures"
+# The most a steward command a test runs may take unless the row says otherwise: about eight times the slowest
+# whole row in CI (7.7 s), and short enough that a command that hangs fails by name inside CI's 8-minute job,
+# whose suite takes about 6 min 50 s, rather than have the job cancelled with no row named (#284).
+TIMEOUT = 60
 # The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, answer it in a
 # byte that is not UTF-8, or hang; or be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the
 # real CLI (Node) does, reads and writes UTF-8 under any locale.
@@ -44,7 +48,7 @@ def chained(directory: Path, end: Path) -> Path:
     return links[0]
 
 
-def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=None):
+def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
     """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment."""
     return subprocess.run(
         [CHECKOUT / "bin" / "steward", *args],

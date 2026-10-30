@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, fed_after, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, steward
 
 from steward import cache, clock, dispatch, events, lanecmd, lanes
 from steward.clock import Hlc
@@ -525,6 +525,7 @@ def test_a_refresh_that_runs_out_of_disk_reports_that_error(project, command):
         text=True,
         cwd=project,
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
+        timeout=TIMEOUT,
     )
     assert (result.returncode, result.stderr) == (1, f"steward {' '.join(command)}: disk I/O error\n")
 
@@ -595,6 +596,7 @@ def test_a_day_file_past_memory_reads_its_long_line_as_malformed(project):
         text=True,
         cwd=project,
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (2**29, 2**29)),
+        timeout=TIMEOUT,
     )
     assert result.returncode == 0, result.stderr
     assert [json.loads(line)["id"] for line in result.stdout.splitlines()] == ["01A", "01B"]

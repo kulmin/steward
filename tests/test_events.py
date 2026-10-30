@@ -5,11 +5,12 @@ import multiprocessing
 import os
 import sqlite3
 import threading
+import time
 import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import chained, steward
+from helpers import TIMEOUT, chained, steward
 
 from steward import cache, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
 from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
@@ -34,9 +35,11 @@ def test_concurrent_appenders_never_interleave_and_their_clock_only_rises(projec
     workers = [context.Process(target=_append_many, args=(str(project), 200)) for _ in range(8)]
     for worker in workers:
         worker.start()
+    deadline = time.monotonic() + TIMEOUT  # one bound for all: a deadlocked lock holds every worker
     for worker in workers:
-        worker.join()
-    assert [worker.exitcode for worker in workers] == [0] * 8
+        worker.join(deadline - time.monotonic())
+    exits = [worker.exitcode for worker in workers]
+    assert exits == [0] * 8, f"the appenders' exits after at most {TIMEOUT} s, None for one still appending"
 
     files = events.log_files(project)
     lines = [line for file in files for line in file.read_bytes().split(b"\n")[:-1]]

@@ -17,7 +17,17 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, chained, fed_after, skill, steward, write_script
+from helpers import (
+    CHECKOUT,
+    GITHUB_TOKEN,
+    TIMEOUT,
+    WITHHELD,
+    chained,
+    fed_after,
+    skill,
+    steward,
+    write_script,
+)
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
@@ -2682,7 +2692,7 @@ def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
     packed.write_text("\n".join([*refs, *tips]) + "\n")  # no header, so git sorts them
     small_stack = ["sh", "-c", 'ulimit -s 512 && exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
     retired = subprocess.run(
-        [*small_stack, "lane", "retire", lane], cwd=lab.root, capture_output=True, text=True
+        [*small_stack, "lane", "retire", lane], cwd=lab.root, capture_output=True, text=True, timeout=TIMEOUT
     )
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
@@ -3748,7 +3758,12 @@ tree = {"gitdir": str(Path("src/r/.git/worktrees/t").absolute()), "worktree": Pa
 lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
     checked = subprocess.run(
-        ["sh", "-ec", tree, "sh", *gitlinks], cwd=tmp_path, capture_output=True, text=True, env=env
+        ["sh", "-ec", tree, "sh", *gitlinks],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=TIMEOUT,
     )
     if held is None:
         assert checked.returncode == 0, checked.stderr
@@ -4788,7 +4803,11 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
 
         few_files = ["sh", "-c", 'ulimit -n 256 && exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
         retired = subprocess.run(
-            [*few_files, "lane", "retire", lane], cwd=lab.root, capture_output=True, text=True
+            [*few_files, "lane", "retire", lane],
+            cwd=lab.root,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
         )
         assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
     finally:  # bottom up, as pytest's own cleanup recurses on 3.11

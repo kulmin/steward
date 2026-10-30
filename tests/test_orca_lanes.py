@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import FIXTURES, ORCA_FAKES, WITHHELD, skill, steward, write_script
+from helpers import FIXTURES, ORCA_FAKES, TIMEOUT, WITHHELD, skill, steward, write_script
 from lanefixtures import HAS_TMUX, RULE, UNCARRIED, WAIT_CAP, git, orca_lab
 
 from steward import (
@@ -611,7 +611,9 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
 def init(target, cwd, env):
     """`steward init` with exactly `env`, as `env -i` or `env -u` leave it."""
     launcher = dispatch.CHECKOUT / "bin" / "steward"
-    return subprocess.run([launcher, "init", str(target)], capture_output=True, text=True, cwd=cwd, env=env)
+    return subprocess.run(
+        [launcher, "init", str(target)], capture_output=True, text=True, cwd=cwd, env=env, timeout=TIMEOUT
+    )
 
 
 def test_an_orca_gate_checks_out_exactly_its_head_and_refuses_any_other_before_dispatch(lab):

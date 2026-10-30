@@ -1531,7 +1531,7 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
 ):
     # A retire or a resume's hand-over that cannot stop the worker records the lane stopped with why, as
     # for a terminal it cannot close, and prints the same; what Orca said is withheld alone, as it holds a key
-    # (#115).
+    # (#115). Once the owner stopped the agent and says so, it goes on, Orca failing still, as plain (#298).
     lab.set_behaviour("steward lane done --outcome succeeded --body paused; exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.done")
@@ -1550,6 +1550,38 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
     reason = data_of(lab, lane, "lane.stopped")["reason"]
     assert reason.startswith(KEY_WITHHELD) and said in reason and KEY not in json.dumps(lab.events())
     assert commands(lab)[before:][-1] == failing and worktree.is_dir()
+
+    if command == "retire":
+        done = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
+        assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr
+    else:
+        done = lab.start("--kind", "author", "--pr", "7", "--resume", lane, "--agent-stopped")
+        assert done.returncode == 0 and lanes.owned(lab.root, lane).get("resumed_by"), done.stderr
+
+
+@pytest.mark.parametrize("command", ["retire", "resume"])
+def test_a_dispatch_orca_has_no_record_of_is_stopped_once_the_terminal_orca_still_shows_is_closed(
+    lab, command
+):
+    # Orca restarted or forgot the dispatch, so `worker-stop` answers `dispatch_not_found` on every try: no
+    # worker of it runs, so the retire or resume goes on without `--agent-stopped`, closing the agent's
+    # terminal Orca still shows at the lane's worktree first (#298).
+    lab.set_behaviour("steward lane done --outcome succeeded --body paused; exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.done")
+    launch = lanes.owned(lab.root, lane)
+    worktree, dispatched = Path(launch["worktree"]), launch["dispatch"]
+    lanes.update_record(lab.root, lane, dispatch="ctx_000000000000")
+    before = len(orca_calls(lab))
+    if command == "retire":
+        done = steward("lane", "retire", lane, cwd=lab.root)
+        assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr
+        retire = commands(lab)[before:]  # closed before the checks that follow, not by Orca's removal
+        assert retire.index("terminal close") < retire.index("worktree rm")
+    else:
+        done = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        assert done.returncode == 0 and lanes.owned(lab.root, lane).get("resumed_by"), done.stderr
+    assert json.loads((lab.orca / "state.json").read_text())["dispatches"][dispatched].get("closed")
 
 
 @pytest.mark.parametrize("command", ["retire", "resume"])
@@ -1941,7 +1973,8 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     lab, monkeypatch, case
 ):
     # The retire closes only the terminal on the lane's launch record, and only while Orca shows it at the
-    # lane's worktree; one it cannot close it names in one line, and the lane stays stopped with its tree.
+    # lane's worktree; one it cannot close it names in one line, and the lane stays stopped with its tree
+    # until the owner stopped the agent and says so.
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.done")
@@ -1962,6 +1995,8 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     assert lab.status(lane) == "stopped" and "worktree rm" not in commands(lab)
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     assert not any(entry.get("closed") for entry in dispatches if entry["terminal"] == terminal)
+    retired = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)  # as on plain (#298)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
     if case == "the record names another lane's":
         assert "terminal close" not in commands(lab)[before:]
 

@@ -124,7 +124,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument(
         "--agent-stopped",
         action="store_true",
-        help="with --resume: you stopped the lane's agent that nothing on record here names",
+        help="with --resume: you stopped its agent, which steward could not stop or nothing here names",
     )
     start.add_argument(
         "--due", help="when the lane's worker_done is due, as a duration (default: the kind's)"
@@ -155,16 +155,17 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "push or discard that work; one that holds submodules, which steward never checks, until you "
         "remove them yourself; otherwise the worktree is removed and the lane retired. A lane whose "
         "start may have launched an agent that nothing on record here names is refused, and one whose "
-        "worker's terminal Orca kept with none on record here is stopped, until you stop that agent "
-        "yourself and pass --agent-stopped. A lane with no launch record on this host (started elsewhere, "
-        "or by an older steward) is refused: steward never acts on a lane from its events alone. Stop its "
-        "agent and remove its worktree yourself, then pass --by-hand.",
+        "agent steward could not stop (tmux or Orca failed, or Orca kept its terminal with none on record "
+        "here) is stopped, until you stop that agent yourself and pass --agent-stopped. A lane with no "
+        "launch record on this host (started elsewhere, or by an older steward) is refused: steward never "
+        "acts on a lane from its events alone. Stop its agent and remove its worktree yourself, then pass "
+        "--by-hand.",
     )
     retire.add_argument("lane", help=LANE_HELP)
     retire.add_argument(
         "--agent-stopped",
         action="store_true",
-        help="you stopped the agent that no dispatch or recorded terminal names",
+        help="you stopped the lane's agent, which steward could not stop or nothing here names",
     )
     retire.add_argument(
         "--by-hand",

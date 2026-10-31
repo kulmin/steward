@@ -16,6 +16,7 @@ import secrets
 import socket
 import stat
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -68,13 +69,21 @@ def log_dir(root: Path) -> Path:
 
 
 def host_id(environ: Mapping[str, str]) -> str:
-    """This machine's id, generated once into `~/.config/steward/host-id`: the name of its log directory."""
+    """This machine's id, generated once into `~/.config/steward/host-id`: the name of its log directory. A
+    first run links it there from a name it removes at once (`_create_host_id`), so a second name there
+    (`linked`) refuses only once it has outlasted that, a second."""
     path = registry_path(environ).with_name("host-id")
-    try:
-        file = _opened(path, whose="steward")
-    except FileNotFoundError:
-        _create_host_id(path)
-        file = _opened(path, whose="steward")
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            file = _opened(path, whose="steward")
+            break
+        except FileNotFoundError:
+            _create_host_id(path)
+        except OSError:
+            if os.lstat(path).st_nlink == 1 or time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
     with file:  # every append reads it, so not `contents`, which makes room for MAX_FILE
         text = file.read(MAX_LINE).decode().strip()
     if not HOST_ID.fullmatch(text):
@@ -297,7 +306,7 @@ def planted(path: Path | str, whose: Literal["steward", "owner"] = "steward") ->
     return Planted(f"{path} is a link to '", Written(target), f"', so steward does not use it: {remedy}")
 
 
-def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
+def linked(path: Path | str, kind: Literal["cache", "data", "lock", "owner"]) -> OSError:
     """The refusal of a regular file with another name too at `path` where steward makes its own (#238), with
     the remedy of its `kind`, which recovers steward in both cases: a lane linked a file of the owner's there,
     through which steward would write it, or steward's own was given a second name elsewhere (a lane's `ln`,
@@ -307,12 +316,15 @@ def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
       (CACHE_REMEDY);
     - data, a day file of the event log or a lane's log: copied, so both names keep its lines, as removing
       steward's own would lose them (a day's events, on every host it syncs to);
-    - a lock, which holds nothing: removed, so steward makes it anew."""
+    - a lock, which holds nothing: removed, so steward makes it anew;
+    - a file only the owner writes (`project.toml`, a rule snippet): the project's own in its place (#225)."""
     remedy = {
         "cache": f"{CACHE_REMEDY}; the other name keeps its contents",
         "data": "copy it to a new file beside it and rename the copy over this name; both names keep its"
         " contents, and this one is steward's alone",
         "lock": "remove it, and steward makes it anew; the other name keeps its contents",
+        "owner": f"replace it with the project's own {Path(path).name}, a file of this name alone; the other"
+        " name keeps its contents",
     }[kind]
     return OSError(
         f"{path} has another name too, so steward does not use it: while no steward process or lane runs,"
@@ -324,8 +336,13 @@ def _opened(
     path: Path, *, follow: bool = False, whose: Literal["steward", "owner"] | None = None
 ) -> BinaryIO:
     """The file at `path` open for reading (`regular`, of `whose` making), refused too for a link unless it
-    may `follow` one."""
-    return os.fdopen(regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW), whose=whose), "rb")
+    may `follow` one. A name of `whose` making is read only as a file of that name alone: one with another
+    name too refuses (`linked`), so no read goes through a hard link a lane planted there either (#225)."""
+    descriptor = regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW), whose=whose)
+    if whose and os.fstat(descriptor).st_nlink != 1:
+        os.close(descriptor)
+        raise linked(path, "data" if whose == "steward" else "owner")
+    return os.fdopen(descriptor, "rb")
 
 
 def contents(path: Path, *, follow: bool = False, whose: Literal["steward", "owner"] | None = None) -> bytes:

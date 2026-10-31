@@ -58,8 +58,8 @@ def registry_path(environ: Mapping[str, str]) -> Path:
 
 def registered(environ: Mapping[str, str]) -> list[Path]:
     """The project roots `steward init` registered on this machine. A link, a FIFO or any other file a lane
-    planted at the registry's name refuses (`events.planted`), so no command hangs on it or reads through
-    it."""
+    planted at the registry's name refuses (`events.planted`), as does a file with another name too
+    (`events.linked`), so no command hangs on it or reads through it."""
     from steward.events import contents  # which imports this module
 
     path = registry_path(environ)
@@ -67,7 +67,7 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
         data = tomllib.loads(contents(path, whose="steward").decode())
     except FileNotFoundError:
         return []
-    except OSError as error:  # a planted file's refusal, which has no strerror, names the path itself
+    except OSError as error:  # planted's line names the path itself and keeps its parts (`dispatch.parts`)
         raise ProjectError(f"{path}: {error}" if error.strerror else str(error)) from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error

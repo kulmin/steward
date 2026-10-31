@@ -903,7 +903,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                         raise Refusal(
                             f"lane {lane}'s record names no GitHub repo, and project.toml has none for "
                             f"{launch['repo']}: ",
-                            Written(str(error)),
+                            *dispatch.parts(error),
                         ) from None
                     source = root / "src" / launch["repo"]
                     _no_submodules(source, lane, launch, slug)

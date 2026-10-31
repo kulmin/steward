@@ -11,9 +11,10 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import TIMEOUT, chained, steward
+from helpers import GITHUB_TOKEN, TIMEOUT, chained, steward
 
 from steward import cache, config, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
+from steward.lanecmd import recordable
 from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
 
 
@@ -352,19 +353,24 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
 @pytest.mark.parametrize(
     ("reader", "planted"),
     [
-        *itertools.product(["registry", "host id", "project.toml", "rule snippet"], ["fifo", "link"]),
-        ("watcher lock", "link"),  # a FIFO there read as free on main already (#206, test_cache)
+        *itertools.product(
+            ["registry", "host id", "project.toml", "rule snippet"],
+            ["fifo", "link", "hard link", "link to a secret-shaped name"],
+        ),
+        # a FIFO, a socket or a FIFO at mode 000 there: test_cache's row of `now` (#206)
+        ("watcher lock", "link"),
+        ("watcher lock", "hard link"),
     ],
 )
-def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_is_read_through(
-    tmp_path, reader, planted
-):
+def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_through(tmp_path, reader, planted):
     # a4d8378 opened each plainly: a FIFO hung every command that read the registry, the host id, the
-    # project's config or a rule snippet, and through a link each read what it named, or probed its lock
-    # (#225). Each refuses in one line with its remedy (the owner's own file at a name only the owner writes),
-    # but a planted lock, which no watcher can hold (`watch.locked` refuses it), reads as free, so `now`,
-    # `doctor` and the viewer still finish (#206): never as the lock of what it names, held here.
-    root, outside = tmp_path / "root", tmp_path / "outside"
+    # project's config or a rule snippet, and through a link, a hard one too, each read what it named, or
+    # probed its lock (#225). Each refuses in one line with its remedy (the owner's own file at a name only
+    # the owner writes), whose secret-shaped target alone is withheld (#261). A planted lock, which no
+    # watcher can hold (`watch.locked` refuses it), reads as free, so `now`, `doctor` and the viewer still
+    # finish (#206): never as the lock of what it names, held here.
+    secret = planted.endswith("secret-shaped name")
+    root, outside = tmp_path / "root", tmp_path / (GITHUB_TOKEN if secret else "outside")
     path, read, whose = {
         "registry": (registry_path(os.environ), lambda: registered(os.environ), "steward"),
         "host id": (
@@ -384,7 +390,12 @@ def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_i
     if reader == "rule snippet":
         (root / "project.toml").write_text('[rules]\nauthor = ["cpu"]\n')
     outside.write_text("")
-    os.mkfifo(path) if planted == "fifo" else path.symlink_to(outside)
+    if planted == "fifo":
+        os.mkfifo(path)
+    elif planted == "hard link":
+        os.link(outside, path)
+    else:
+        path.symlink_to(outside)
     raised, returned = [], []
 
     def run():
@@ -409,15 +420,36 @@ def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_i
         f"replace it with the project's own {path.name} as a regular file; steward never follows a link there"
         " or reads anything but a regular file"
     )
-    line = (
-        f"{path} is a link to '{outside}', so steward does not use it: "
-        f"{events.REMEDY if whose == 'steward' else remedy}"
-        if planted == "link"
-        else f"{path} is a link, a FIFO or another file steward did not make: "
-        f"{'remove it, and steward makes it anew' if whose == 'steward' else remedy}"
-    )
-    prefix = f"the author rule snippet cpu cannot be read: {path}: " if reader == "rule snippet" else ""
-    assert [str(error) for error in raised] == [prefix + line]
+    if planted == "hard link":
+        line = str(events.linked(path, "data" if whose == "steward" else "owner"))
+    elif planted == "fifo":
+        line = f"{path} is a link, a FIFO or another file steward did not make: " + (
+            "remove it, and steward makes it anew" if whose == "steward" else remedy
+        )
+    else:
+        line = f"{path} is a link to '{'withheld' if secret else outside}', so steward does not use it: " + (
+            events.REMEDY if whose == "steward" else remedy
+        )
+    if reader == "rule snippet":
+        line = f"the author rule snippet cpu cannot be read: {path}: {line}"
+    if secret:
+        withheld = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token)"
+        line = f"{withheld}: {line}"
+    assert [recordable(*dispatch.parts(error)) for error in raised] == [line]
+
+
+def test_a_host_id_a_first_run_still_links_in_from_its_other_name_is_read_once_that_name_goes():
+    # `_create_host_id` links the id in from a name it then removes, so a run that reads it in between finds
+    # it with a second name: a lane's hard link refuses there (#225), but this one is waited out.
+    path = registry_path(os.environ).with_name("host-id")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("host-0123abcd\n")
+    staging = path.with_name(".host-id.0123456789abcdef")
+    os.link(path, staging)
+    removal = threading.Timer(0.2, staging.unlink)
+    removal.start()
+    assert events.host_id(os.environ) == "host-0123abcd"
+    removal.join()
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

@@ -12,12 +12,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
-import errno
 import fcntl
 import json
 import math
 import os
 import signal
+import stat
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -122,18 +122,19 @@ def held(path: Path) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
     process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
-    before it refuses. A link, a FIFO or any other file a lane planted there is held by no watcher, as
-    `locked` refuses it (`events.own_file`), so it reads as free and is never probed through, which would read
-    another file's lock (#225)."""
+    before it refuses. Only a regular file of that name alone is probed: a link, a FIFO, a socket or any other
+    file a lane planted there, or a regular file with another name too, is held by no watcher, as `locked`
+    refuses each (`events.own_file`), so it reads as free, never probed through to another file's lock
+    (#225), and `now`, `doctor` and the viewer finish (#206)."""
     try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
         descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:  # nothing ever took it
         return False
-    except OSError as error:
-        if error.errno in (errno.ELOOP, errno.EINVAL):  # a link, or no regular file (`events.regular`)
-            return False
-        raise
     try:
+        if os.fstat(descriptor).st_nlink != 1:
+            return False
         fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:

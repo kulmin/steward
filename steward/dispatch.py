@@ -141,8 +141,11 @@ class Planted(Parted, OSError):
 
 
 def parts(error: Exception) -> tuple[str, ...]:
-    """`error`'s message as a refusal's parts: a `Parted` error's own (a `Refusal`, an `orca.OrcaError`); any
-    other's whole, as `Written`, since nothing in it marks what steward wrote."""
+    """`error`'s message as a refusal's parts: a `Parted` error's own (a `Refusal`, an `orca.OrcaError`), also
+    when another error raised from it passes on its message alone (a `ConfigError` or `ProjectError` of
+    `events.planted`, #225); any other's whole, as `Written`, since nothing in it marks what steward wrote."""
+    if isinstance(error.__cause__, Parted) and str(error) == str(error.__cause__):
+        error = error.__cause__
     return error.args if isinstance(error, Parted) else (Written(str(error)),)
 
 

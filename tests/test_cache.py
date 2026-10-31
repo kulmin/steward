@@ -6,6 +6,7 @@ import os
 import re
 import resource
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -94,15 +95,20 @@ def test_a_local_file_steward_cannot_use_reads_as_one_steward_did_not_write(proj
         connection.close()
 
 
-@pytest.mark.parametrize("unusable", ["fifo", "link to /dev/zero"])
+@pytest.mark.parametrize("unusable", ["fifo", "link to /dev/zero", "socket", "fifo at mode 000"])
 def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_finishes(project, unusable):
     # A lane can make one under `local/`: main read a FIFO blocking, so every refresh and command hung, and a
-    # link to `/dev/zero` without end (#206). The launch record reads as none, the watcher file gives no row,
-    # and the lock holds no watcher.
+    # link to `/dev/zero` without end (#206); a socket or a FIFO at mode 000 at the lock raised (#225). The
+    # launch record reads as none, the watcher file gives no row, and the lock holds no watcher.
     monitors = cache.monitors_dir(project)
+    make = {
+        "fifo": os.mkfifo,
+        "fifo at mode 000": lambda path: os.mkfifo(path, 0),
+        "socket": lambda path: os.mknod(path, stat.S_IFSOCK | 0o600),
+    }.get(unusable, lambda path: path.symlink_to("/dev/zero"))
     for path in (lanes.record_path(project, "lane_1"), monitors / "x.json", monitors / "inbox.lock"):
         path.parent.mkdir(parents=True, exist_ok=True)
-        os.mkfifo(path) if unusable == "fifo" else path.symlink_to("/dev/zero")
+        make(path)
     shown = steward("now", cwd=project, timeout=30)
     assert shown.returncode == 0, shown.stderr
     assert lanes.record(project, "lane_1") is None

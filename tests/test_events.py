@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from helpers import TIMEOUT, chained, steward
 
-from steward import cache, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
+from steward import cache, config, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
 from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
 
 
@@ -346,6 +346,69 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     assert all(remedy in refusal for refusal in said), said
     assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
     assert said or planted != "hard link"
+
+
+@pytest.mark.parametrize("planted", ["fifo", "link"])
+@pytest.mark.parametrize("reader", ["registry", "host id", "watcher lock", "project.toml", "rule snippet"])
+def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_is_read_through(
+    tmp_path, reader, planted
+):
+    # a4d8378 opened each plainly: a FIFO hung every command that read the registry, the host id, the
+    # project's config or a rule snippet, and through a link each read what it named, or probed its lock
+    # (#225). Each refuses in one line with its remedy: the owner's own file at a name only the owner writes.
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    path, read, whose = {
+        "registry": (registry_path(os.environ), lambda: registered(os.environ), "steward"),
+        "host id": (
+            registry_path(os.environ).with_name("host-id"),
+            lambda: events.host_id(os.environ),
+            "steward",
+        ),
+        "watcher lock": (
+            cache.monitors_dir(root) / "inbox.lock",
+            lambda: watch.running(root, "inbox"),
+            "steward",
+        ),
+        "project.toml": (root / "project.toml", lambda: config.read(root), "owner"),
+        "rule snippet": (
+            root / "rules" / "cpu.md",
+            lambda: dispatch.snippets(config.load(root), "author"),
+            "owner",
+        ),
+    }[reader]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if reader == "rule snippet":
+        (root / "project.toml").write_text('[rules]\nauthor = ["cpu"]\n')
+    outside.write_text("")
+    os.mkfifo(path) if planted == "fifo" else path.symlink_to(outside)
+    raised = []
+
+    def run():
+        try:
+            read()
+        except BaseException as error:
+            raised.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(5)
+    if hung := thread.is_alive():  # free it: a writer that opens and closes the FIFO ends its read
+        os.close(os.open(path, os.O_RDWR))
+        thread.join(5)
+    assert not hung
+    remedy = (
+        f"replace it with the project's own {path.name} as a regular file; steward never follows a link there"
+        " or reads anything but a regular file"
+    )
+    line = (
+        f"{path} is a link to '{outside}', so steward does not use it: "
+        f"{events.REMEDY if whose == 'steward' else remedy}"
+        if planted == "link"
+        else f"{path} is a link, a FIFO or another file steward did not make: "
+        f"{'remove it, and steward makes it anew' if whose == 'steward' else remedy}"
+    )
+    prefix = f"the author rule snippet cpu cannot be read: {path}: " if reader == "rule snippet" else ""
+    assert [str(error) for error in raised] == [prefix + line]
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

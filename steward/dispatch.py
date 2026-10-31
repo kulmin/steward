@@ -1245,7 +1245,7 @@ def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
     for name in config.rules[kind]:
         path = config.root / "rules" / f"{name}.md"
         try:
-            found.append((name, path.read_text(encoding="utf-8")))
+            found.append((name, events.contents(path, whose="owner").decode()))
         except (OSError, UnicodeDecodeError) as error:
             raise Refusal(f"the {kind} rule snippet {name} cannot be read: {path}: ", *parts(error)) from None
     return found

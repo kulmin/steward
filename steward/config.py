@@ -121,13 +121,15 @@ class _Table:
 
 
 def read(root: Path) -> dict:
-    """`<root>/project.toml` parsed, not validated."""
+    """`<root>/project.toml` parsed, not validated. The owner writes it, so a link, a FIFO or any other file
+    there refuses with the owner's remedy (`events.planted`)."""
+    from steward.events import contents  # which imports this module
+
     path = root / "project.toml"
     try:
-        with path.open("rb") as file:
-            return tomllib.load(file)
-    except OSError as error:
-        raise ConfigError(f"{path}: {error.strerror}") from error
+        return tomllib.loads(contents(path, whose="owner").decode())
+    except OSError as error:  # a planted file's refusal, which has no strerror, names the path itself
+        raise ConfigError(f"{path}: {error.strerror}" if error.strerror else str(error)) from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: {error}") from error
 

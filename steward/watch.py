@@ -121,9 +121,10 @@ def held(path: Path) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
     process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
-    before it refuses."""
+    before it refuses. A link, a FIFO or any other file a lane planted there refuses, as `locked` refuses it
+    (`events.regular`), so no link makes it probe another file's lock."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO there opens at once too
+        descriptor = events.regular(path, os.O_RDONLY, whose="steward")
     except FileNotFoundError:  # nothing ever took it
         return False
     try:

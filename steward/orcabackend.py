@@ -182,7 +182,8 @@ class OrcaBackend(DispatchBackend):
 
     def start(self, lane: str) -> None:
         record = lanes.owned(self.root, lane)
-        brief = blobs.get(self.root, record["brief"]).decode()
+        # Its bytes as they are, UTF-8 or not (surrogate escapes, which argv carries), as plain's agent gets
+        brief = blobs.get(self.root, record["brief"]).decode(errors="surrogateescape")
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
         task, run = self._orca(orca.create_task, brief, title)

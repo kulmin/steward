@@ -719,6 +719,23 @@ def test_a_base_the_agents_input_cannot_carry_refuses_the_start_before_any_orca_
     assert lab.events() == [] and commands(lab) == []
 
 
+def test_a_brief_that_is_not_utf8_reaches_orca_as_its_bytes_as_plain_gives_them_its_agent(lab, monkeypatch):
+    # Steward writes each brief as UTF-8; one that is not still starts, its bytes the task's spec (#306).
+    put = blobs.put
+
+    def undecodable(root, data):
+        return put(root, data + b"\xff" if data.startswith(b"# Steward lane") else data)
+
+    monkeypatch.setattr(blobs, "put", undecodable)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 0
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    brief = blobs.get(lab.root, data_of(lab, lane, "lane.started")["brief"])
+    (create,) = [call["argv"] for call in orca_calls(lab) if "task-create" in call["argv"]]
+    assert brief.endswith(b"\xff") and os.fsencode(flag(create, "--spec")) == brief
+
+
 def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
     error = FIXTURES / "orca" / "error.json"
     refuses = f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac'

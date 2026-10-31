@@ -1016,10 +1016,11 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     git said. A held gitlink path, or a tree git cannot list, goes to the owner, who removes the tree and its
     git directory (`_by_hand`) once the refusal named the work that removal deletes (`_work`); only `modules`
     gets a step of its own, its words naming only the launch record's paths, never a lane's, and the lane's
-    own retire or resume then checks and removes the rest, through its backend. Whatever else refuses, the
-    refusal names what `modules` holds, which that retire removes with the git directory. Each component costs
-    one call, so nothing a lane writes costs more than time and memory linear in it. Once the tree's directory
-    is gone, so is whatever was at its gitlink paths, and only `modules` is checked."""
+    own retire or resume then checks and removes the rest, through its backend, and so does a tree root the
+    owner cannot read or search, which no git runs in: a chmod, which keeps the lane (#104). Whatever else
+    refuses, the refusal names what `modules` holds, which that retire removes with the git directory. Each
+    component costs one call, so nothing a lane writes costs more than time and memory linear in it. Once the
+    tree's directory is gone, so is whatever was at its gitlink paths, and only `modules` is checked."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     held, named, modules, trouble = set(), set(), gitdir / "modules", None
 
@@ -1043,10 +1044,17 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
 
     found = [(f"submodules' git directories in {modules} (", shown(named), ")")] if named else []
     found += [(f"{modules}, {trouble}",)] if trouble else []
+    holds = ("; it holds ", *_joined(found)) if found else ()
+    if worktree.is_dir() and not os.access(worktree, os.R_OK | os.X_OK):
+        raise Refusal(
+            f"lane {lane}'s worktree {worktree} is not readable and searchable by you",
+            *holds,
+            "; make it readable, writable and searchable by you (u+rwx), "
+            "then retire or resume the lane again",
+        )
     try:
         listed = dispatch.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:
-        holds = ("; it holds ", *_joined(found)) if found else ()
         raise Refusal(
             f"steward cannot list lane {lane}'s worktree {worktree}: ",
             *dispatch.parts(error),

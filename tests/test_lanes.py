@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -5110,6 +5111,37 @@ def test_a_retire_refuses_in_one_line_a_tree_the_lane_made_unsearchable(lab):
     refused = f"steward lane retire: stopped {lane}, not retired: "
     assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
     assert str(worktree) in kept.stderr and kept.stderr.count("\n") == 1 and "lane.stopped" in lab.kinds(lane)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+@pytest.mark.parametrize("command", ["retire", "resume"])
+def test_a_tree_root_the_lane_made_unreadable_refuses_with_a_remedy_that_keeps_the_lane(lab, command):
+    # A lane may take every bit off its own tree root (#104): a retire or a resume refuses in one line naming
+    # that and a remedy short of the tree's removal, which would end a lane a resume takes over; followed, it
+    # lets the retry go on.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.exited")
+    worktree = Path(worktree_of(lab, paused))
+    mode = worktree.stat().st_mode
+    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
+    retry = ("lane", "retire", paused) if command == "retire" else resume
+    worktree.chmod(0o000)
+    try:
+        kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
+    finally:
+        worktree.chmod(mode | stat.S_IRWXU)  # the remedy
+    assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
+    remedy = "make it readable, writable and searchable by you (u+rwx), then retire or resume the lane again"
+    assert f"{worktree} is not readable and searchable by you; {remedy}\n" in kept.stderr, kept.stderr
+    assert lab.kinds(paused)[-1] == "lane.stopped"
+    lab.set_behaviour("exec sleep 60")
+    again = steward(*retry, cwd=lab.root, stdin="Do the thing.")
+    assert again.returncode == 0, again.stderr
+    if command == "retire":
+        assert not worktree.exists() and lab.status(paused) == "retired"
+    else:
+        assert lanes.owned(lab.root, paused).get("resumed_by") == again.stdout.strip()
 
 
 def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):

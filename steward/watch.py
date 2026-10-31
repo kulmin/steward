@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import errno
 import fcntl
 import json
 import math
@@ -121,12 +122,17 @@ def held(path: Path) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
     process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
-    before it refuses. A link, a FIFO or any other file a lane planted there refuses, as `locked` refuses it
-    (`events.regular`), so no link makes it probe another file's lock."""
+    before it refuses. A link, a FIFO or any other file a lane planted there is held by no watcher, as
+    `locked` refuses it (`events.own_file`), so it reads as free and is never probed through, which would read
+    another file's lock (#225)."""
     try:
-        descriptor = events.regular(path, os.O_RDONLY, whose="steward")
+        descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:  # nothing ever took it
         return False
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EINVAL):  # a link, or no regular file (`events.regular`)
+            return False
+        raise
     try:
         fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False

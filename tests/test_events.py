@@ -1,4 +1,5 @@
 import errno
+import fcntl
 import itertools
 import json
 import multiprocessing
@@ -348,14 +349,21 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     assert said or planted != "hard link"
 
 
-@pytest.mark.parametrize("planted", ["fifo", "link"])
-@pytest.mark.parametrize("reader", ["registry", "host id", "watcher lock", "project.toml", "rule snippet"])
+@pytest.mark.parametrize(
+    ("reader", "planted"),
+    [
+        *itertools.product(["registry", "host id", "project.toml", "rule snippet"], ["fifo", "link"]),
+        ("watcher lock", "link"),  # a FIFO there read as free on main already (#206, test_cache)
+    ],
+)
 def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_is_read_through(
     tmp_path, reader, planted
 ):
     # a4d8378 opened each plainly: a FIFO hung every command that read the registry, the host id, the
     # project's config or a rule snippet, and through a link each read what it named, or probed its lock
-    # (#225). Each refuses in one line with its remedy: the owner's own file at a name only the owner writes.
+    # (#225). Each refuses in one line with its remedy (the owner's own file at a name only the owner writes),
+    # but a planted lock, which no watcher can hold (`watch.locked` refuses it), reads as free, so `now`,
+    # `doctor` and the viewer still finish (#206): never as the lock of what it names, held here.
     root, outside = tmp_path / "root", tmp_path / "outside"
     path, read, whose = {
         "registry": (registry_path(os.environ), lambda: registered(os.environ), "steward"),
@@ -364,11 +372,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_i
             lambda: events.host_id(os.environ),
             "steward",
         ),
-        "watcher lock": (
-            cache.monitors_dir(root) / "inbox.lock",
-            lambda: watch.running(root, "inbox"),
-            "steward",
-        ),
+        "watcher lock": (cache.monitors_dir(root) / "inbox.lock", lambda: watch.running(root, "inbox"), None),
         "project.toml": (root / "project.toml", lambda: config.read(root), "owner"),
         "rule snippet": (
             root / "rules" / "cpu.md",
@@ -381,21 +385,26 @@ def test_a_fifo_or_link_planted_at_a_file_steward_only_reads_neither_hangs_nor_i
         (root / "project.toml").write_text('[rules]\nauthor = ["cpu"]\n')
     outside.write_text("")
     os.mkfifo(path) if planted == "fifo" else path.symlink_to(outside)
-    raised = []
+    raised, returned = [], []
 
     def run():
         try:
-            read()
+            returned.append(read())
         except BaseException as error:
             raised.append(error)
 
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(5)
-    if hung := thread.is_alive():  # free it: a writer that opens and closes the FIFO ends its read
-        os.close(os.open(path, os.O_RDWR))
+    with open(outside, "rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)  # another process's lock on what the link names
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
         thread.join(5)
+        if hung := thread.is_alive():  # free it: a writer that opens and closes the FIFO ends its read
+            os.close(os.open(path, os.O_RDWR))
+            thread.join(5)
     assert not hung
+    if whose is None:
+        assert (raised, returned) == ([], [False])
+        return
     remedy = (
         f"replace it with the project's own {path.name} as a regular file; steward never follows a link there"
         " or reads anything but a regular file"

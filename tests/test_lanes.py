@@ -985,6 +985,38 @@ def test_an_expectation_a_lane_forged_under_a_long_id_neither_fails_a_retire_nor
     assert steward("expect", "list", cwd=lab.root).stdout == ""  # the lane's own expectation is closed
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
+@pytest.mark.parametrize("command", ["retire", "resume"])
+@pytest.mark.parametrize("mode", ["000", "300", "600"])
+def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_its_work(lab, command, mode):
+    # git status only warns of a directory in the tree it cannot read, exits 0 and lists nothing in it, so a
+    # retire took a tree whose untracked file a lane hid there as clean and deleted it (#310). The retire or
+    # resume refuses first, naming the directory, and once the owner gives the bits back, sees the work.
+    hide = f"mkdir -p sub/d && echo precious > sub/d/f && chmod {mode} sub"
+    lab.set_behaviour(f"{hide} && steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(worktree_of(lab, lane))
+    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
+    retry = ("lane", "retire", lane) if command == "retire" else resume
+    try:
+        kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
+    finally:
+        (worktree / "sub").chmod(0o700)  # the remedy
+    unseen = f"git cannot read all of the worktree {worktree}, so it may hide work there: {worktree / 'sub'}"
+    remedy = (
+        " is not readable and searchable by you; make it and all in it readable and writable by you, each "
+        "directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane again\n"
+    )
+    assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
+    assert kept.stderr.endswith(unseen + remedy), kept.stderr
+    assert (worktree / ".git").is_file() and lab.kinds(lane)[-1] == "lane.stopped"
+    again = steward(*retry, cwd=lab.root, stdin="Do the thing.")
+    work = " holds work; " if command == "retire" else "'s worktree has uncommitted changes"
+    assert again.returncode == 1 and work in again.stderr, again.stderr
+    assert (worktree / "sub" / "d" / "f").read_text() == "precious\n"
+
+
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
 def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     tmp_path, monkeypatch, object_format
@@ -3861,6 +3893,10 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env=env)
         resume = ("--kind", "author", "--pr", "7", "--resume", lane)
         kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
+        if work.endswith("chmod 000 a"):  # what git cannot read, its step first (#310), and then the rest
+            assert f"{worktree}/a is not readable and searchable by you" in kept.stderr, kept.stderr
+            subprocess.run(["chmod", "u+rwx", "a"], cwd=worktree, check=True)
+            kept = steward("lane", "retire", lane, cwd=lab.root)
         assert kept.returncode == 1 and named in kept.stderr, kept.stderr
         assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
         shown = kept.stderr + json.dumps(lab.events(lane))

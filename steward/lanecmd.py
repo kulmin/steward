@@ -521,6 +521,7 @@ def _hand_over(
                 raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, "; clear that, then resume it")
             branch, source = launch["branch"], root / "src" / repo.name
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
+            _all_read(launch)  # as `_work`
             if any(dispatch.lane_git(source, launch, *each) for each in CHANGES):
                 raise Refusal(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
@@ -590,15 +591,45 @@ def withheld(*parts: str) -> tuple[str, ...]:
     return (f"steward withheld the reason, which holds {what}",)
 
 
+def _all_read(launch: dict) -> None:
+    """Refuse a lane's tree that holds a directory the owner cannot read and search: git status only warns of
+    one, exits 0 and lists nothing in it, so its uncommitted changes would count as none (#310). The first
+    found is named, with the step after which git lists what it holds. Walked as `dispatch.directories`
+    walks, never through a link, and never into a directory that cannot be searched, which is named instead,
+    so it costs time linear in the tree, and stops at the first it finds."""
+    worktree = launch["worktree"]
+    for at, fd, _, error, lookup in dispatch.directories(worktree):
+        if lookup:  # not opened: looked up by its name in the one above it, once that can be searched
+            name, parent = lookup
+            closed = (
+                not isinstance(error, (FileNotFoundError, NotADirectoryError))
+                and (parent is None or os.access(".", os.X_OK, dir_fd=parent))
+                and not os.access(name, os.R_OK | os.X_OK, dir_fd=parent, follow_symlinks=False)
+            )
+        else:
+            closed = fd is not None and not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)
+        if closed:
+            raise Refusal(
+                f"git cannot read all of the worktree {worktree}, so it may hide work there: ",
+                Written(at()),
+                " is not readable and searchable by you; make it and all in it readable and writable by you, "
+                "each directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane "
+                "again",
+            )
+
+
 def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
-    git cannot read it, and its work, each as a refusal's parts: uncommitted changes (`CHANGES`), the commits
-    on HEAD that origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and
-    each of those git cannot check, with what it said. Read through the launch record's git directory, never
-    the tree's own `.git` nor a submodule's git, so it reads the same whether the tree holds submodules, lost
-    its git link or lost its directory, which leaves only what the index stages."""
+    git cannot read it, and its work, each as a refusal's parts: uncommitted changes (`CHANGES`, refused first
+    while git cannot read all of the tree, `_all_read`), the commits on HEAD that origin, GitHub's repo
+    `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and each of those git cannot check,
+    with what it said. Read through the launch record's git directory, never the tree's own `.git` nor a
+    submodule's git, so it reads the same whether the tree holds submodules, lost its git link or lost its
+    directory, which leaves only what the index stages."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
+    if worktree.is_dir():
+        _all_read(launch)
     try:
         checks = CHANGES if worktree.is_dir() else CHANGES[:1]
         if any(dispatch.lane_git(source, launch, *each) for each in checks):

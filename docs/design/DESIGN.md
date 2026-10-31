@@ -577,7 +577,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   its directory gone too, save what the receipt above covers and what has no git directory: the checks read
   through the launch record's git directory, whatever is left of it, whose HEAD, index and `modules` the
   removal would delete, its index's staged changes standing for the uncommitted ones a gone directory took
-  with it, and what they cannot read counts as work (#275).
+  with it, and what they cannot read counts as work (#275). A directory in the tree the owner cannot read and
+  search, of which `git status` only warns, listing nothing in it, refuses a retire or a resume before
+  anything is removed or handed over, found by a walk that follows no link: the refusal names it, and its
+  step makes it and all in it readable and writable by the owner, each directory searchable too, after which
+  the checks see what it holds (#310).
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

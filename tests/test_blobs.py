@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import hashlib
 import os
 import re
@@ -161,6 +162,25 @@ def test_a_staging_file_removed_before_its_rename_refuses_in_one_line(project, m
     assert fan_out.is_dir() and stored(project) == {}
 
 
+def test_a_staging_file_steward_cannot_write_out_refuses_in_one_line_and_is_removed(project, monkeypatch):
+    # A full or failing disk often surfaces only at the fsync; no row covered its refusal before #301.
+    sha = hashlib.sha256(b"the plan").hexdigest()
+    fan_out = blobs.path(project, sha).parent
+
+    def full(descriptor):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(blobs.BlobError) as refused:
+        blobs.put(project, b"the plan")
+    (staging,) = re.findall(r"\.[0-9a-f]{12}\.[0-9a-f]{16}\.tmp", str(refused.value))
+    assert str(refused.value) == (
+        f"steward cannot read or make {fan_out / staging} (No space left on device): clear that, and run the"
+        " command again"
+    )
+    assert os.listdir(fan_out) == []
+
+
 def test_a_directory_under_the_hash_is_refused_in_one_line_and_leaks_no_descriptor(project):
     # de334c1 handed the directory's descriptor to fdopen, which refused it unclosed: one leaked per get and
     # put, and get let out a bare IsADirectoryError.
@@ -200,25 +220,30 @@ def test_a_socket_or_fifo_under_a_blobs_hash_is_refused_as_not_a_regular_file(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and writes a mode-000 file")
 @pytest.mark.parametrize(
-    ("action", "locked"), [("get", "blob"), ("get", "fan-out"), ("put", "store"), ("put", "fan-out")]
+    ("action", "locked"),
+    [("get", "blob"), ("get", "fan-out"), ("put", "root"), ("put", "store"), ("put", "fan-out")],
 )
 def test_a_store_entry_steward_cannot_read_or_make_is_refused_naming_it_and_its_remedy_clears_it(
     project, action, locked
 ):
     # be00096 let out a bare PermissionError naming only the hash, the fan-out's two characters or the staging
     # file, and no BlobError (#262); d5f3616's remedy left out search, so a directory followed it and still
-    # refused. A store or fan-out steward may read but not write refuses `put` alone.
+    # refused. A store or fan-out steward may read but not write refuses `put` alone, and a project root it
+    # may read but not write refuses `put` when `state/` is missing (#301).
     sha = hashlib.sha256(b"the plan").hexdigest()
     blob = blobs.path(project, sha)
     if action == "get":
         blobs.put(project, b"the plan")
     elif locked == "fan-out":
         blob.parent.mkdir()
-    path = {"blob": blob, "fan-out": blob.parent, "store": blob.parent.parent}[locked]
+    elif locked == "root":
+        shutil.rmtree(project / "state")
+    path = {"blob": blob, "fan-out": blob.parent, "store": blob.parent.parent, "root": project}[locked]
     path.chmod(0 if action == "get" else 0o555)
     named, access = {
         ("get", "blob"): (blob, "read"),
         ("get", "fan-out"): (blob.parent, "read, write and search"),
+        ("put", "root"): (project / "state", "read, write and search"),  # which the root refuses to make
         ("put", "store"): (blob.parent, "read, write and search"),  # which the store refuses to make
         ("put", "fan-out"): (blob.parent / "<staging>", "read"),  # which the fan-out refuses to make
     }[action, locked]

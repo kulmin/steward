@@ -49,7 +49,11 @@ def put(root: Path, content: bytes) -> str:
     refused (`_directory`), and so is a directory under the hash; a file under the hash that is a symlink or
     holds other bytes is replaced. The staging file is made, written and renamed relative to the fan-out
     directory steward opened, so a lane that swaps either directory for a link afterwards redirects nothing
-    (#220). Content over MAX_BLOB is refused before anything is written.
+    (#220). Content over MAX_BLOB is refused before anything is written. Content holding a secret-shaped
+    string is refused as `scrub.check`'s SecretError, and a store or fan-out that is a link or not a directory
+    (`_directory`), or a directory under the hash, as `events.planted`'s OSError; every other refusal is a
+    BlobError. Every caller handles that OSError, as any I/O may raise one; a link's keeps its target
+    `Written`.
     """
     if len(content) > MAX_BLOB:
         raise BlobError(f"{len(content)} bytes is over the {MAX_BLOB} a blob may hold, so it is refused")
@@ -115,7 +119,8 @@ def get(root: Path, ref: str) -> bytes:
     The blob tree is synced, so foreign input: a store or fan-out directory that is a link or not a directory
     is refused (`_directory`), and so is a blob that is a link or anything but a regular file, so a read never
     leaves the store. A Codex lane may write the store, so content that is not its hash's is refused too, and
-    so is content over MAX_BLOB, before more of it is read.
+    so is content over MAX_BLOB, before more of it is read. Every refusal is a BlobError but `_directory`'s of
+    a store or fan-out that is a link or not a directory, which is `events.planted`'s OSError, as in `put`.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):

@@ -5096,44 +5096,40 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
                 at = at.parent
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
-def test_a_retire_refuses_in_one_line_a_tree_the_lane_made_unsearchable(lab):
-    # A lane may take the search bit off its own tree, so not even its `.git` can be looked up, which
-    # `Path.exists` raises on before Python 3.14: the retire refuses in one line, naming it, its agent gone.
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
-    worktree = Path(worktree_of(lab, lane))
-    worktree.chmod(0o600)
-    try:
-        kept = steward("lane", "retire", lane, cwd=lab.root)
-    finally:
-        worktree.chmod(0o700)
-    refused = f"steward lane retire: stopped {lane}, not retired: "
-    assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
-    assert str(worktree) in kept.stderr and kept.stderr.count("\n") == 1 and "lane.stopped" in lab.kinds(lane)
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
 @pytest.mark.parametrize("command", ["retire", "resume"])
-def test_a_tree_root_the_lane_made_unreadable_refuses_with_a_remedy_that_keeps_the_lane(lab, command):
-    # A lane may take every bit off its own tree root (#104): a retire or a resume refuses in one line naming
-    # that and a remedy short of the tree's removal, which would end a lane a resume takes over; followed, it
-    # lets the retry go on.
+@pytest.mark.parametrize(
+    ("what", "mode"),
+    [("tree", 0o000), ("tree", 0o600), ("git directory", 0o000), ("git directory", 0o600), ("index", 0o000)],
+    ids=["tree-000", "tree-600", "gitdir-000", "gitdir-600", "index-000"],
+)
+def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lane(lab, command, what, mode):
+    # A lane may take bits off its own tree's directory, its git directory or what that holds, which git reads
+    # (#104): a retire or a resume refuses in one line naming that and a remedy short of the tree's removal,
+    # which would end a lane a resume takes over; followed, it lets the retry go on.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.exited")
-    worktree = Path(worktree_of(lab, paused))
-    mode = worktree.stat().st_mode
+    launch = lanes.owned(lab.root, paused)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    at = {"tree": worktree, "git directory": gitdir, "index": gitdir / "index"}[what]
+    bits = at.stat().st_mode
     resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
     retry = ("lane", "retire", paused) if command == "retire" else resume
-    worktree.chmod(0o000)
+    at.chmod(mode)
     try:
         kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     finally:
-        worktree.chmod(mode | stat.S_IRWXU)  # the remedy
+        at.chmod(bits | (stat.S_IRUSR | stat.S_IWUSR if what == "index" else stat.S_IRWXU))  # the remedy
     assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
-    remedy = "make it readable, writable and searchable by you (u+rwx), then retire or resume the lane again"
-    assert f"{worktree} is not readable and searchable by you; {remedy}\n" in kept.stderr, kept.stderr
+    cause = f"{at} is not readable" + ("" if what == "index" else " and searchable") + " by you"
+    remedy = (
+        f"make the tree's directory, its git directory {gitdir} and all in that readable and writable by "
+        "you, each directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane "
+        "again"
+    )
+    refused = f"git cannot read lane {paused}'s worktree {worktree}: {cause}; {remedy}\n"
+    assert refused in kept.stderr, kept.stderr
     assert lab.kinds(paused)[-1] == "lane.stopped"
     lab.set_behaviour("exec sleep 60")
     again = steward(*retry, cwd=lab.root, stdin="Do the thing.")

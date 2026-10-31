@@ -1,4 +1,5 @@
 import errno
+import fcntl
 import itertools
 import json
 import multiprocessing
@@ -10,9 +11,11 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import TIMEOUT, chained, steward
+from helpers import GITHUB_TOKEN, TIMEOUT, chained, steward
 
-from steward import cache, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
+from steward import cache, config, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
+from steward.lanecmd import recordable
+from steward.orcabackend import OrcaBackend
 from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
 
 
@@ -346,6 +349,138 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     assert all(remedy in refusal for refusal in said), said
     assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
     assert said or planted != "hard link"
+
+
+@pytest.mark.parametrize(
+    ("reader", "planted"),
+    [
+        *itertools.product(
+            ["registry", "host id", "project.toml", "rule snippet"],
+            ["fifo", "link", "hard link", "link to a secret-shaped name"],
+        ),
+        # a FIFO, a socket or a FIFO at mode 000 there: test_cache's row of `now` (#206)
+        ("watcher lock", "link"),
+        ("watcher lock", "hard link"),
+        ("lane lock", "hard link"),
+    ],
+)
+def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_through(tmp_path, reader, planted):
+    # a4d8378 opened each plainly: a FIFO hung every command that read the registry, the host id, the
+    # project's config or a rule snippet, and through a link, a hard one too, each read what it named, or
+    # probed its lock (#225). Each refuses in one line with its remedy (the owner's own file at a name only
+    # the owner writes), whose secret-shaped target alone is withheld (#261). A planted link at a lock, which
+    # no watcher can hold (`watch.locked` refuses it), reads as free, so `now`, `doctor` and the viewer still
+    # finish (#206): never as the lock of what it names, held here. A held lock with a second name is held:
+    # b2e2a15 read it as free, so `inbox drain` and `lane retire` pulled beside the live inbox watcher, and
+    # the inbox missed a lane start still in `worker-start` (`OrcaBackend._dispatching`).
+    secret = planted.endswith("secret-shaped name")
+    root, outside = tmp_path / "root", tmp_path / (GITHUB_TOKEN if secret else "outside")
+    path, read, whose = {
+        "registry": (registry_path(os.environ), lambda: registered(os.environ), "steward"),
+        "host id": (
+            registry_path(os.environ).with_name("host-id"),
+            lambda: events.host_id(os.environ),
+            "steward",
+        ),
+        "watcher lock": (cache.monitors_dir(root) / "inbox.lock", lambda: watch.running(root, "inbox"), None),
+        "lane lock": (
+            lanes.state_dir(root) / "lane_1.lock",
+            OrcaBackend(root, os.environ)._dispatching,
+            None,
+        ),
+        "project.toml": (root / "project.toml", lambda: config.read(root), "owner"),
+        "rule snippet": (
+            root / "rules" / "cpu.md",
+            lambda: dispatch.snippets(config.load(root), "author"),
+            "owner",
+        ),
+    }[reader]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if reader == "rule snippet":
+        (root / "project.toml").write_text('[rules]\nauthor = ["cpu"]\n')
+    elif reader == "lane lock":  # as `lane start` records it before its `worker-start`
+        lanes.record_path(root, "lane_1").write_text(json.dumps({"backend": "orca", "run": "run_1"}))
+    outside.write_text("")
+    if planted == "fifo":
+        os.mkfifo(path)
+    elif planted == "hard link":
+        os.link(outside, path)
+    else:
+        path.symlink_to(outside)
+    raised, returned = [], []
+
+    def run():
+        try:
+            returned.append(read())
+        except BaseException as error:
+            raised.append(error)
+
+    with open(outside, "rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)  # another process's lock on what the link names
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(5)
+        if hung := thread.is_alive():  # free it: a writer that opens and closes the FIFO ends its read
+            os.close(os.open(path, os.O_RDWR))
+            thread.join(5)
+    assert not hung
+    if whose is None:
+        assert (raised, returned) == ([], [planted == "hard link"])
+        return
+    remedy = (
+        f"replace it with the project's own {path.name} as a regular file; steward never follows a link there"
+        " or reads anything but a regular file"
+    )
+    if planted == "hard link":
+        line = str(events.linked(path, "data" if whose == "steward" else "owner"))
+    elif planted == "fifo":
+        line = f"{path} is a link, a FIFO or another file steward did not make: " + (
+            "remove it, and steward makes it anew" if whose == "steward" else remedy
+        )
+    else:
+        line = f"{path} is a link to '{'withheld' if secret else outside}', so steward does not use it: " + (
+            events.REMEDY if whose == "steward" else remedy
+        )
+    if reader == "rule snippet":
+        line = f"the author rule snippet cpu cannot be read: {path}: {line}"
+    if secret:
+        withheld = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token)"
+        line = f"{withheld}: {line}"
+    assert [recordable(*dispatch.parts(error)) for error in raised] == [line]
+
+
+@pytest.mark.parametrize("goes", ["after a while", "the other name, as it refuses", "host-id, as it refuses"])
+def test_a_host_id_a_first_run_still_links_in_from_its_other_name_is_read_once_that_name_goes(
+    monkeypatch, goes
+):
+    # `_create_host_id` links the id in from a name it then removes, so a run that reads it in between finds
+    # it with a second name: a lane's hard link refuses there (#225), but this one is waited out. b2e2a15
+    # decided by a second look at the name: removed just after the read refused, the other name raised the
+    # stale refusal for a valid id, and host-id's own escaped as FileNotFoundError; once it goes, a new id
+    # is made, as on a first run.
+    path = registry_path(os.environ).with_name("host-id")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("host-0123abcd\n")
+    staging = path.with_name(".host-id.0123456789abcdef")
+    os.link(path, staging)
+    if goes == "after a while":
+        removal = threading.Timer(0.2, staging.unlink)
+        removal.start()
+        assert events.host_id(os.environ) == "host-0123abcd"
+        removal.join()
+        return
+    linked, gone = events.linked, staging if goes.startswith("the other") else path
+
+    def refused_then_gone(name, kind):
+        gone.unlink(missing_ok=True)
+        return linked(name, kind)
+
+    monkeypatch.setattr(events, "linked", refused_then_gone)
+    read = events.host_id(os.environ)
+    if gone == staging:
+        assert read == "host-0123abcd"
+    else:
+        assert events.HOST_ID.fullmatch(read) and read != "host-0123abcd"
 
 
 def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):

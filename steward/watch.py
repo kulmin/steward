@@ -17,6 +17,7 @@ import json
 import math
 import os
 import signal
+import stat
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -121,9 +122,16 @@ def held(path: Path) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
     process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
-    before it refuses."""
+    before it refuses. Only a regular file is probed: a link, a FIFO, a socket or any other file a lane
+    planted there is held by no watcher, as `locked` refuses each (`events.own_file`), so it reads as free,
+    never probed through to another file's lock (#225), and `now`, `doctor` and the viewer finish (#206). A
+    regular file is probed whatever other names it has: its lock is the same under each, and a name added
+    after a watcher took it (a lane's `ln`, the owner's `cp -al`) leaves it held, so no pull runs beside
+    it."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO there opens at once too
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:  # nothing ever took it
         return False
     try:

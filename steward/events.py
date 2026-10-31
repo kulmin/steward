@@ -16,6 +16,7 @@ import secrets
 import socket
 import stat
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -63,23 +64,39 @@ class EventError(Exception):
     """An event cannot be written: a bad kind or host id, or a line too long even with its fields in blobs."""
 
 
+class Linked(OSError):
+    """A regular file with another name too where steward makes its own or reads the owner's (`linked`)."""
+
+
 def log_dir(root: Path) -> Path:
     return root / "state" / "log"
 
 
 def host_id(environ: Mapping[str, str]) -> str:
-    """This machine's id, generated once into `~/.config/steward/host-id`: the name of its log directory."""
+    """This machine's id, generated once into `~/.config/steward/host-id`: the name of its log directory. A
+    first run links it there from a name it removes at once (`_create_host_id`), so a second name there
+    refuses (`Linked`) only once it has outlasted that, a second. Each try decides by its own refusal alone,
+    never by a second look at the name, which that removal or the name's own may have changed since."""
     path = registry_path(environ).with_name("host-id")
-    try:
-        text = path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        text = _create_host_id(path)
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            file = _opened(path, whose="steward")
+            break
+        except FileNotFoundError:
+            _create_host_id(path)
+        except Linked:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+    with file:  # every append reads it, so not `contents`, which makes room for MAX_FILE
+        text = file.read(MAX_LINE).decode().strip()
     if not HOST_ID.fullmatch(text):
         raise EventError(f"{path}: not a host id: {text!r}")
     return text
 
 
-def _create_host_id(path: Path) -> str:
+def _create_host_id(path: Path) -> None:
     name = re.sub(r"[^a-z0-9]+", "-", socket.gethostname().partition(".")[0].lower()).strip("-") or "host"
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.with_name(f".host-id.{secrets.token_hex(8)}")
@@ -91,7 +108,6 @@ def _create_host_id(path: Path) -> str:
         pass
     finally:
         staging.unlink()
-    return path.read_text(encoding="utf-8").strip()
 
 
 def ulid(moment_ms: int) -> str:
@@ -233,16 +249,25 @@ def real(path: Path | str) -> str:
             return os.fspath(path)
 
 
-def regular(path: Path, flags: int, mode: int = 0o644) -> int:
+def regular(
+    path: Path, flags: int, mode: int = 0o644, *, whose: Literal["steward", "owner"] | None = None
+) -> int:
     """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
     directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
     a regular file, so the open never blocks (a FIFO no writer or reader holds), no read runs without end
     (`/dev/zero`) and no write lands where no reader looks. The check is on the descriptor, opened
-    non-blocking, so what is read or written is what was checked."""
-    descriptor = os.open(path, flags | os.O_NONBLOCK, mode)
+    non-blocking, so what is read or written is what was checked. A name of `whose` making, steward's or the
+    owner's, is opened never through a link, and a link, a FIFO or any other file there refuses with its
+    remedy (`planted`)."""
+    try:
+        descriptor = os.open(path, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode)
+    except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EACCES for one at mode 000
+        if whose and os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise planted(path, whose) from None
+        raise
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
-        raise OSError(errno.EINVAL, "not a regular file", str(path))
+        raise planted(path, whose) if whose else OSError(errno.EINVAL, "not a regular file", str(path))
     return descriptor
 
 
@@ -253,38 +278,40 @@ def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> in
     planted at its name refuses (`planted`), and a regular file with another name too refuses as well
     (`linked`). The cache's files `cache.connect` guards, as SQLite opens them."""
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT if kind == "data" else os.O_RDWR | os.O_CREAT
-    try:
-        descriptor = regular(path, flags | os.O_NOFOLLOW, mode)
-    except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EINVAL for the rest (`regular`)
-        if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
-            raise planted(path) from None
-        raise
+    descriptor = regular(path, flags, mode, whose="steward")
     if os.fstat(descriptor).st_nlink != 1:
         os.close(descriptor)
         raise linked(path, kind)
     return descriptor
 
 
-def planted(path: Path | str) -> OSError:
+def planted(path: Path | str, whose: Literal["steward", "owner"] = "steward") -> OSError:
     """The refusal of a link, a FIFO or any other file at `path` where steward makes its own, as a lane may
-    plant one (#208), with its remedy: once it is removed, steward makes its own again. A link names its
-    target, as the lane wrote it, whether or not it resolves: the line is chosen by `readlink` alone, never a
-    stat through the link, which may block on a hung mount or start an automount (#266). The target is the
-    one part of the line that is `Written`, so a secret-shaped target withholds that alone
-    (`lanecmd.recordable`), never the path or the remedy (`REMEDY`)."""
+    plant one (#208), with its remedy: once it is removed, steward makes its own again. At a name only the
+    owner writes (`project.toml`, a rule snippet), steward makes nothing anew, so the remedy there is the
+    owner's own file in its place, a regular one (#225). A link names its target, as the lane wrote it,
+    whether or not it resolves: the line is chosen by `readlink` alone, never a stat through the link, which
+    may block on a hung mount or start an automount (#266). The target is the one part of the line that is
+    `Written`, so a secret-shaped target withholds that alone (`lanecmd.recordable`), never the path or the
+    remedy (`REMEDY`)."""
     from steward.dispatch import Planted, Written  # which imports this module
 
+    remedy = (
+        REMEDY
+        if whose == "steward"
+        else f"replace it with the project's own {Path(path).name} as a regular file; steward never follows a"
+        " link there or reads anything but a regular file"
+    )
     try:
         target = os.readlink(path)
     except OSError:  # no link, or no longer one
-        return OSError(
-            f"{path} is a link, a FIFO or another file steward did not make: remove it, and steward makes it"
-            " anew"
-        )
-    return Planted(f"{path} is a link to '", Written(target), f"', so steward does not use it: {REMEDY}")
+        if whose == "steward":
+            remedy = "remove it, and steward makes it anew"
+        return OSError(f"{path} is a link, a FIFO or another file steward did not make: {remedy}")
+    return Planted(f"{path} is a link to '", Written(target), f"', so steward does not use it: {remedy}")
 
 
-def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
+def linked(path: Path | str, kind: Literal["cache", "data", "lock", "owner"]) -> Linked:
     """The refusal of a regular file with another name too at `path` where steward makes its own (#238), with
     the remedy of its `kind`, which recovers steward in both cases: a lane linked a file of the owner's there,
     through which steward would write it, or steward's own was given a second name elsewhere (a lane's `ln`,
@@ -292,29 +319,41 @@ def linked(path: Path | str, kind: Literal["cache", "data", "lock"]) -> OSError:
     lands on the one this name then leaves:
     - the cache, its database and every file SQLite opens beside it (`cache.connect`): removed together
       (CACHE_REMEDY);
-    - data, a day file of the event log or a lane's log: copied, so both names keep its lines, as removing
-      steward's own would lose them (a day's events, on every host it syncs to);
-    - a lock, which holds nothing: removed, so steward makes it anew."""
+    - data, a day file of the event log or a lane's log, or a file of steward's it reads (`_opened`), the
+      registry or host-id: copied, so both names keep its contents, as removing steward's own would lose them
+      (a day's events, on every host it syncs to; the projects registered, or this host's id);
+    - a lock, which holds nothing: removed, so steward makes it anew;
+    - a file only the owner writes (`project.toml`, a rule snippet): the project's own in its place (#225)."""
     remedy = {
         "cache": f"{CACHE_REMEDY}; the other name keeps its contents",
         "data": "copy it to a new file beside it and rename the copy over this name; both names keep its"
         " contents, and this one is steward's alone",
         "lock": "remove it, and steward makes it anew; the other name keeps its contents",
+        "owner": f"replace it with the project's own {Path(path).name}, a file of this name alone; the other"
+        " name keeps its contents",
     }[kind]
-    return OSError(
+    return Linked(
         f"{path} has another name too, so steward does not use it: while no steward process or lane runs,"
         f" {remedy}"
     )
 
 
-def _opened(path: Path, *, follow: bool = False) -> BinaryIO:
-    """The file at `path` open for reading (`regular`), refused too for a link unless it may `follow` one."""
-    return os.fdopen(regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW)), "rb")
+def _opened(
+    path: Path, *, follow: bool = False, whose: Literal["steward", "owner"] | None = None
+) -> BinaryIO:
+    """The file at `path` open for reading (`regular`, of `whose` making), refused too for a link unless it
+    may `follow` one. A name of `whose` making is read only as a file of that name alone: one with another
+    name too refuses (`linked`), so no read goes through a hard link a lane planted there either (#225)."""
+    descriptor = regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW), whose=whose)
+    if whose and os.fstat(descriptor).st_nlink != 1:
+        os.close(descriptor)
+        raise linked(path, "data" if whose == "steward" else "owner")
+    return os.fdopen(descriptor, "rb")
 
 
-def contents(path: Path, *, follow: bool = False) -> bytes:
+def contents(path: Path, *, follow: bool = False, whose: Literal["steward", "owner"] | None = None) -> bytes:
     """The bytes of the file at `path` (`_opened`), refused (OSError) too when it holds over MAX_FILE."""
-    with _opened(path, follow=follow) as file:
+    with _opened(path, follow=follow, whose=whose) as file:
         content = file.read(MAX_FILE + 1)
     if len(content) > MAX_FILE:
         raise OSError(errno.EFBIG, f"over {MAX_FILE} bytes", str(path))

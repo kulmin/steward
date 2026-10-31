@@ -518,7 +518,8 @@ def _hand_over(
             # there, the checkout the tree and its reflog line (#183): refused here, before `_no_submodules`
             # reads the tree, so the refusal names its remedy.
             if cause := dispatch.followed(launch):
-                raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, "; clear that, then resume it")
+                fix = "" if cause[-1] == dispatch.RESTORE else "; clear that"
+                raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, f"{fix}, then resume it")
             branch, source = launch["branch"], root / "src" / repo.name
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
             if any(dispatch.lane_git(source, launch, *each) for each in CHANGES):
@@ -993,7 +994,8 @@ def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None)
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
     # Before anything here reads through one, `dispatch.left` too, and Orca's `worktree rm` every registration
     if cause := dispatch.followed(launch, registrations=True):
-        return [(f"the worktree {worktree}: ", *cause, "; clear that, then retire the lane")]
+        fix = "" if cause[-1] == dispatch.RESTORE else "; clear that"
+        return [(f"the worktree {worktree}: ", *cause, f"{fix}, then retire the lane")]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
@@ -1083,9 +1085,9 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
             f"git cannot read lane {lane}'s worktree {worktree}: ",
             *cause,
             *(holds if os.access(gitdir, os.X_OK) else ()),  # else `modules` is not known to be there
-            f"; make the tree's directory, its git directory {gitdir} and all in that readable and writable "
-            "by you, each directory searchable too (u+rw, u+rwx on a directory), then retire or resume the "
-            "lane again",
+            f"; make {worktree if cause[0] == str(worktree) else gitdir}",
+            dispatch.RESTORE,
+            ", then retire or resume the lane again",
         )
     try:
         listed = dispatch.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")

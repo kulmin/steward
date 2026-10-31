@@ -101,6 +101,12 @@ DEEP_FIX = (
 # looks may read through one swapped in before they find it, but delete nothing through one (#277).
 FOUND = ", and steward deletes nothing through it"
 HIDDEN = ", so it may hide a link, and steward touches nothing through one"
+# What clears a refusal of a path steward cannot read or search for a permission bit, which a lane may take
+# off what it writes (`git_dirs`), said after the directory it names (`restore`): the owner's bits back,
+# which keep the lane, where removing what it names would end one a resume takes over (#104).
+RESTORE = (
+    " and all in it readable and writable by you, each directory searchable too (u+rw, u+rwx on a directory)"
+)
 # What of the shared repository every git of steward's reads, through a link too, and a sandboxed lane writes
 # (`git_dirs`): its loose refs, its reftable and its objects (`planted`, #216).
 STORE = ("refs", "reftable", "objects")
@@ -476,10 +482,8 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         except (FileNotFoundError, NotADirectoryError):  # no tree left, which git deletes it for
             held = []
         except OSError as error:
-            return (
-                Written(str(common / "worktrees")),
-                f" cannot be read ({error.strerror}){HIDDEN}",
-            )
+            registered = Written(str(common / "worktrees"))
+            return (registered, f" cannot be read ({error.strerror}){HIDDEN}", *restore(registered, error))
         for registration, link in held:
             if link:
                 return (Written(registration), f" is a link{FOUND}")
@@ -489,7 +493,8 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             try:  # the ref store git resolves that tree's HEAD in, as git reads it
                 led = _commondir(registration)
             except OSError as error:
-                return (commondir, f" cannot be read as git reads it ({error.strerror})")
+                why = f" cannot be read as git reads it ({error.strerror})"
+                return (commondir, why, *restore(registration, error))
             if led is None:  # git then takes the registration itself, just walked, for it
                 continue
             if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
@@ -1044,7 +1049,8 @@ def walked(gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[s
     """Why a git would follow a link inside the git directory `gitdir`, which a sandboxed lane writes
     (`git_dirs`): a lane's tree's registration (`followed`), or the shared one's refs, reftable or objects
     (`planted`), read to at most `most` entries, past which `under` says what brings it back under; as a
-    refusal's parts, or None. A git directory that is gone, or is no directory, holds none. Never raises."""
+    refusal's parts, each that a permission bit caused with its remedy (`restore`), or None. A git directory
+    that is gone, or is no directory, holds none. Never raises."""
     hiding, gone = None, (FileNotFoundError, NotADirectoryError)
     for at, _, entries, error, lookup in directories(gitdir, most, DEEPEST):
         if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
@@ -1068,12 +1074,20 @@ def walked(gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[s
         if lookup:  # not one that is gone, or is no directory, nor one git cannot search: none hides a link
             name, parent = lookup  # searched in the one above it: a cost that never grows with the depth
             if hiding is None and not isinstance(error, gone):
-                hiding = at() if os.access(name, os.X_OK, dir_fd=parent, follow_symlinks=False) else None
+                searchable = os.access(name, os.X_OK, dir_fd=parent, follow_symlinks=False)
+                hiding = (at(), error) if searchable else None
         elif error:  # listed in part, or an entry that cannot be read
-            return (Written(at()), f" cannot be read{HIDDEN}")
+            return (Written(at()), f" cannot be read ({error.strerror}){HIDDEN}", *restore(gitdir, error))
     if hiding:
-        return (Written(hiding), f" cannot be listed{HIDDEN}")
+        path, error = hiding
+        return (Written(path), f" cannot be listed ({error.strerror}){HIDDEN}", *restore(gitdir, error))
     return None
+
+
+def restore(top: str, error: OSError) -> tuple[str, ...]:
+    """What clears `error`, as a refusal's last parts, when a permission bit at or below the directory `top`
+    caused it: the owner's bits back (`RESTORE`); else nothing, so the caller says what does."""
+    return ("; make ", top, RESTORE) if isinstance(error, PermissionError) else ()
 
 
 class Bounded(OSError):

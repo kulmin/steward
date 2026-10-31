@@ -432,61 +432,71 @@ class OrcaBackend(DispatchBackend):
         )
 
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
-        """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. An
-        Orca call that fails (`worker-stop`, `worker-release`, `terminal show`), or a terminal still running
-        that steward cannot close, is why the agent may still write: the retire keeps the tree, and the retire
-        or resume that asked records the lane stopped (#115). A `worker-stop` that never ran (`orca.Uncalled`)
-        refuses, as nothing stopped; once it ran, any later failure is recorded, `Uncalled` too."""
+        """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. It
+        goes on only once Orca shows the agent gone: the release closed its terminal, or the terminal on
+        record is gone or closed here. An Orca call that fails (`worker-stop`, `worker-release`, `terminal
+        show`), a terminal still running that steward cannot close, or none on record is why the agent may
+        still write: the retire keeps the tree, and the retire or resume that asked records the lane stopped
+        (#115), unless the owner stopped the agent (`agent_stopped`), as on plain (#231). A `worker-stop` that
+        never ran (`orca.Uncalled`) refuses, as nothing stopped; once it ran, any later failure is recorded,
+        `Uncalled` too. One that Orca answers `dispatch_not_found` (Orca restarted, or forgot it) leaves no
+        worker to release, but its agent's terminal may still run (#298)."""
         record = lanes.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if not dispatch:
             return None
+        kept: tuple[str, ...] | None = None
         try:
             try:
                 orca.stop_worker(self.environ, dispatch)
             except orca.Uncalled as error:  # no Orca call ran, so nothing stopped: the lane stays as it is
                 raise Refusal("Orca: ", *parts(error)) from None
-            # A settled worker's agent still idles in its terminal, which only the release closes. Orca keeps
-            # one it does not close (retained, pending) as such even once it is gone, so the retire closes
-            # that terminal itself while it still runs (`_close`); with no terminal on record (an older failed
-            # start's, or one Orca's answer did not name), it keeps the tree until the owner closed it.
-            released = orca.release_worker(self.environ, dispatch)
-            if released in RELEASED:
-                return None
-            if terminal is None and not agent_stopped:
-                return (
+            except orca.OrcaError as error:
+                if error.code != orca.NO_DISPATCH:
+                    raise
+                answer = parts(error)  # no worker to release: only its agent's terminal may still run
+            else:
+                # A settled worker's agent still idles in its terminal, which only the release closes. Orca
+                # keeps one it does not close (retained, pending) as such even once it is gone, so the retire
+                # closes that terminal itself while it still runs (`_close`).
+                released = orca.release_worker(self.environ, dispatch)
+                if released in RELEASED:
+                    return None
+                answer = ("worker-release: ", Written(released))
+            if terminal is None:  # an older failed start's, or one Orca's answer did not name: none to show
+                kept = (
                     f"Orca did not close the terminal of lane {lane}'s worker (dispatch ",
                     Written(dispatch),
-                    ", worker-release: ",
-                    Written(released),
+                    ", ",
+                    *answer,
                     "), and no terminal of it is on record here; close it yourself, then retire or resume "
                     f"{lane} again with `--agent-stopped`",
                 )
-            if terminal is not None and (at := orca.terminal_worktree(self.environ, terminal)) is not None:
-                return self._close(lane, record, terminal, released, at)
+            elif (at := orca.terminal_worktree(self.environ, terminal)) is not None:
+                kept = self._close(lane, record, terminal, answer, at)
         except orca.OrcaError as error:
-            return (
+            kept = (
                 f"Orca could not stop lane {lane}'s worker (",
                 *parts(error),
-                f"); retire or resume {lane} again",
+                f"); retire or resume {lane} again, with `--agent-stopped` once you stopped its agent",
             )
-        return None
+        return None if agent_stopped else kept
 
     def _close(
-        self, lane: str, record: dict, terminal: str, released: str, at: str
+        self, lane: str, record: dict, terminal: str, answer: tuple[str, ...], at: str
     ) -> tuple[str, ...] | None:
         """Close the worker's terminal that Orca kept and that still runs `at` a worktree (#241), as its owner
         would: only the one on the lane's launch record, and only while Orca shows it at the lane's recorded
         worktree, so a retire never closes another terminal. None once it is gone, else why it stays, as a
-        refusal's parts."""
+        refusal's parts; `answer` is what Orca answered the release, or the stop of a dispatch it forgot."""
         kept = (
             "Orca did not close the worker's terminal ",
             Written(terminal),
-            f" of lane {lane} (worker-release: ",
-            Written(released),
+            f" of lane {lane} (",
+            *answer,
             ")",
         )
-        remedy = f"; close it, then retire or resume {lane} again"
+        remedy = f"; close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"
         if at not in (record.get("worktree"), record.get("resolved")):
             where = Written(at) if at else "no worktree"
             return (

@@ -35,6 +35,7 @@ ASK_TIMEOUT_MS = 100  # the first `ask` returns its message id at once, timed ou
 ASK_MARGIN = 10.0
 SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
+NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
 
 
 class OrcaError(Parted):

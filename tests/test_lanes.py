@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -1009,11 +1010,9 @@ def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_
         kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     finally:
         (worktree / AS_STEP).chmod(0o700)  # the remedy
-    unseen = (
-        f"git cannot read all of the worktree {worktree}, so it may hide work there: a directory in it is "
-        "not readable and searchable by you; make that directory and all in it readable and writable by you, "
-        "each directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane again. "
-        f"The directory: {worktree / AS_STEP}\n"
+    cause = f"{worktree} or a directory in it is not readable and searchable by you"
+    unseen = f"git cannot read all of the worktree {worktree}, so it may hide work there: " + denied(
+        cause, worktree, ", then retire or resume the lane again", worktree / AS_STEP
     )
     assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
     assert kept.stderr.endswith(unseen), kept.stderr
@@ -3009,6 +3008,15 @@ def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_dir
 # What every link refusal says steward does about the link, or what may hide one, naming no follower (#277)
 FOUND = ", and steward deletes nothing through it"
 HIDDEN = ", so it may hide a link, and steward touches nothing through one"
+RESTORE = (
+    " and all in it readable and writable by you, each directory searchable too (u+rw, u+rwx on a directory)"
+)
+
+
+def denied(cause, top, then, path, marker="The directory"):
+    """How a refusal a permission bit caused ends (#104): steward's cause and whole step, then the path a
+    lane's names chose, behind its fixed marker (#311)."""
+    return f"{cause}; make {top}{RESTORE}{then}. {marker}: {path}\n"
 
 
 @pytest.mark.parametrize("place", ["local", "local/worktrees", "tree", ".git", ".git/worktrees", "gitdir"])
@@ -3368,20 +3376,34 @@ def test_a_first_start_makes_no_common_directory_of_stewards_it_cannot_tie_to_th
 
 @pytest.mark.parametrize(
     "by, held",
-    [("start", "a link"), ("retire", "a link"), ("start", "a linked registration"), ("start", "unreadable")],
+    [
+        ("start", "a link"),
+        ("retire", "a link"),
+        ("start", "a linked registration"),
+        ("start", "unreadable"),
+        ("start", "an unreadable commondir"),
+        ("start", "a secret-named unreadable commondir"),
+        ("start", "a step-named unreadable commondir"),
+    ],
 )
 def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_in_one(lab, by, held):
     # A fetch, `worktree add` and `worktree remove`, as Orca's `worktree rm`, read every tree's registration
     # in the repository's common directory (its HEAD, gitdir, rebase and bisect state), and a sandboxed lane
     # writes its own (`git_dirs`): through a link there, or a registration that is one, the start's or the
     # retire's git would read out of the repository. Each refuses in one line, naming the link, before that
-    # git runs; and so for a `worktrees` directory steward cannot list, which may hide one.
+    # git runs; and so for a `worktrees` directory steward cannot list, which may hide one. A registration's
+    # name is any lane's to choose: a secret-shaped one is withheld alone, never the cause or the remedy, and
+    # one that reads as a step shows only after steward's whole step, behind its marker (#311).
     if by == "retire":
         lab.set_behaviour("steward lane done --outcome succeeded --body done")
         lane = lab.started("--kind", "author")
         lab.wait_kind(lane, "lane.exited")
-    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
+    another = "ghp_" + "A1b2" * 9 if held.startswith("a secret") else "another"  # a stand-in secret
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / another), cwd=lab.source)  # another lane's
     worktrees = Path(os.path.realpath(lab.source / ".git")) / "worktrees"
+    if held.startswith("a step-named"):  # renamed by the lane, as git makes no such name
+        (worktrees / another).rename(worktrees / AS_STEP)
+        another = AS_STEP
     if held == "a link":
         at = worktrees / "another" / "HEAD"
         (lab.tmp / "victim").write_text("ref: refs/heads/victim\n")
@@ -3391,20 +3413,28 @@ def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_i
         at = worktrees / "another"
         shutil.move(at, lab.tmp / "outside")
         at.symlink_to(lab.tmp / "outside")
-    else:
+    else:  # another lane's bits, which the owner gives back, never a removal, which would end that lane
         if os.geteuid() == 0:
-            pytest.skip("root lists a mode-300 directory")
-        worktrees.chmod(0o300)
+            pytest.skip("root reads any file and lists a mode-300 directory")
+        at = worktrees if held == "unreadable" else worktrees / another / "commondir"
+        bits = at.stat().st_mode
+        at.chmod(0o300 if held == "unreadable" else 0o000)
     try:
         retire = ("lane", "retire", lane) if by == "retire" else ()
         kept = steward(*retire, cwd=lab.root) if retire else lab.start("--kind", "author")
     finally:
-        worktrees.chmod(0o755)
-    told = (
-        f"{worktrees} cannot be read (Permission denied){HIDDEN}"
-        if held == "unreadable"
-        else f"{at} is a link{FOUND}"
-    )
+        if not at.is_symlink():  # whose target a chmod would change
+            at.chmod(bits)
+    unread = "the commondir of a tree's registration in {} cannot be read as git reads it (Permission denied)"
+    told = {
+        "unreadable": f"{worktrees} cannot be read (Permission denied){HIDDEN}; make {worktrees}{RESTORE}\n",
+        "an unreadable commondir": denied(unread.format(worktrees), worktrees, "", at, "The file"),
+        "a secret-named unreadable commondir": (
+            "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
+            + denied(unread.format("withheld"), "withheld", "", "withheld", "The file")
+        ),
+        "a step-named unreadable commondir": denied(unread.format(worktrees), worktrees, "", at, "The file"),
+    }.get(held, f"{at} is a link{FOUND}")
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
 
 
@@ -3756,8 +3786,10 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
     kept = lab.start(*resume)
     if place == "unlisted":
         at.parent.chmod(0o700)
-    link = f"{at.parent} cannot be listed" if place == "unlisted" else f"{at} is a link"
+    link = f"cannot be listed (Permission denied){HIDDEN}" if place == "unlisted" else f"{at} is a link"
     assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+    if place == "unlisted":  # its path behind the marker (#311)
+        assert kept.stderr.endswith(f". The directory: {at.parent}\n"), kept.stderr
     # A link at src/app/.git or in it, which the start's own git would follow first, before the stop
     early = place in (".git", ".git/worktrees")
     assert held and {path: path.read_bytes() for path in held} == held
@@ -4096,6 +4128,29 @@ lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
         assert checked.returncode == 0, checked.stderr
     else:
         assert f"not readable, empty directories {held}; no step" in checked.stderr, checked.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
+@pytest.mark.parametrize("what", ["tree", "git directory"])
+def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the_step(tmp_path, what):
+    # Whatever else refuses, the refusal names the submodules' git directories in `modules`, which the retire
+    # removes with the git directory: so for a directory git cannot read in the tree or in the git directory
+    # (#104), whose step keeps the lane. Their names a lane chose, one that reads as a step too, so they show
+    # only after steward's step and its marker (#311).
+    worktree, gitdir = tmp_path / "tree", tmp_path / "gitdir"
+    modules, at = gitdir / "modules", {"tree": worktree, "git directory": gitdir / "refs"}[what]
+    (modules / AS_STEP).mkdir(parents=True)
+    at.mkdir()
+    at.chmod(0)
+    try:
+        with pytest.raises(dispatch.Refusal) as refused:
+            lanecmd._no_submodules(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
+    finally:
+        at.chmod(0o700)
+    top = worktree if what == "tree" else gitdir
+    step = f"; make {top}{RESTORE}, then retire or resume the lane again"
+    held = f"Also there: submodules' git directories in {modules} ({AS_STEP})"
+    assert str(refused.value).endswith(f"searchable by you{step}. The directory: {at}. {held}"), refused.value
 
 
 def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
@@ -5252,21 +5307,127 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
                 at = at.parent
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
-def test_a_retire_refuses_in_one_line_a_tree_the_lane_made_unsearchable(lab):
-    # A lane may take the search bit off its own tree, so not even its `.git` can be looked up, which
-    # `Path.exists` raises on before Python 3.14: the retire refuses in one line, naming it, its agent gone.
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
-    worktree = Path(worktree_of(lab, lane))
-    worktree.chmod(0o600)
+# An agent that takes the owner's bits off a path (argv 1, to the octal mode argv 2) as it is stopped: once
+# its SIGTERM handler is in place (argv 3 made), the handler's chmod, then the end of the agent's group.
+TAKES_BITS = """\
+import os, signal, sys, time
+
+at, mode, ready = sys.argv[1:]
+
+
+def stopped(number, frame):
+    os.chmod(at, int(mode, 8))
+    os.killpg(0, signal.SIGKILL)
+
+
+signal.signal(signal.SIGTERM, stopped)
+open(ready, "w").close()
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
+@pytest.mark.parametrize("command", ["retire", "resume"])
+@pytest.mark.parametrize(
+    ("what", "mode"),
+    [
+        *(("tree", 0o000), ("tree", 0o600), ("git directory", 0o000), ("git directory", 0o600)),
+        *(("git directory", 0o300), ("git directory", 0o100), ("logs", 0o300), ("index", 0o000)),
+        *(("refs", 0o000), ("objects", 0o600), ("refs/heads", 0o000)),
+        *(("refs as it stops", 0o000), ("refs/heads as it stops", 0o000)),
+        *(("git directory/step", 0o000), ("git directory/step", 0o300), ("refs/step", 0o000)),
+    ],
+    ids=[
+        *("tree-000", "tree-600", "gitdir-000", "gitdir-600"),
+        *("gitdir-300", "gitdir-100", "logs-300", "index-000"),
+        *("refs-000", "objects-600", "heads-000"),
+        *("refs-000-as-it-stops", "heads-000-as-it-stops"),
+        *("step-named-in-gitdir-000", "step-named-in-gitdir-300", "step-named-in-refs-000"),
+    ],
+)
+def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lane(lab, command, what, mode):
+    # A lane may take bits off its own tree's directory, its git directory or what that holds, which git reads
+    # (#104): a retire or a resume refuses in one line naming that and a remedy short of the tree's removal,
+    # which would end a lane a resume takes over; followed, it lets the retry go on. So for a directory git
+    # can search but steward cannot list, which may hide a link git would follow (`dispatch.walked`); and
+    # for the shared store's refs and objects, which the lane writes too (`git_dirs`): refused before any git,
+    # which would find no repository there, at the start's first on a resume (`dispatch.unreadable_store`);
+    # and so for its agent taking them off as it stops, which a walk only after the stop finds. A path a
+    # lane's names chose, one that reads as a step too (`/step`), shows only after steward's step (#311).
+    stops = what.endswith(" as it stops")
+    what = what.removesuffix(" as it stops")
+    if stops:
+        # Its group ignores SIGTERM, as a background job's may, so the agent's handler alone ends it, once its
+        # chmod is done: the chmod lands within the stop, which waits for the group's leader, every run.
+        agent, ready = lab.tmp / "takes-bits.py", lab.tmp / "ready"
+        agent.write_text(TAKES_BITS)
+        args = shlex.join(
+            [sys.executable, str(agent), str(lab.source / ".git" / what), f"{mode:o}", str(ready)]
+        )
+        lab.set_behaviour(f"exec {args}\n")
+        # ignored here, so the lane's supervisor and agent inherit it
+        ignored = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            paused = lab.started("--kind", "author", "--pr", "7")
+        finally:
+            signal.signal(signal.SIGTERM, ignored)
+        lab.wait(ready.exists, "the agent's SIGTERM handler", lane=paused)
+    else:
+        lab.set_behaviour("steward lane done --outcome succeeded --body done")
+        paused = lab.started("--kind", "author", "--pr", "7")
+        lab.wait_kind(paused, "lane.exited")
+    launch = lanes.owned(lab.root, paused)
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    common = gitdir.parent.parent
+    at = {"tree": worktree, "git directory": gitdir, "logs": gitdir / "logs", "index": gitdir / "index"}.get(
+        what, common / what
+    )
+    if what.endswith("/step"):
+        at = (gitdir if what.startswith("git directory") else common / "refs") / AS_STEP
+        at.mkdir()
+    bits = at.stat().st_mode
+    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
+    retry = ("lane", "retire", paused) if command == "retire" else resume
+    if not stops:
+        at.chmod(mode)
     try:
-        kept = steward("lane", "retire", lane, cwd=lab.root)
+        kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     finally:
-        worktree.chmod(0o700)
-    refused = f"steward lane retire: stopped {lane}, not retired: "
-    assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
-    assert str(worktree) in kept.stderr and kept.stderr.count("\n") == 1 and "lane.stopped" in lab.kinds(lane)
+        at.chmod(bits | (stat.S_IRUSR | stat.S_IWUSR if what == "index" else stat.S_IRWXU))  # the remedy
+    assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
+    store = what.startswith(("refs", "objects"))
+    early = store and command == "resume" and not stops  # refused at the start's first git, before the stop
+    then = ", then retire the lane" if command == "retire" else ", then resume it"
+    if store:
+        top = common / what.split("/")[0]
+        cause = f"{top} or a directory in it is not readable and searchable by you"
+        refused = denied(cause, top, "" if early else then, at)
+        refused = f"steward lane start: {refused}" if early else f"worktree {worktree}: {refused}"
+    elif mode & stat.S_IXUSR:  # a retire walks every tree's registration, its name not steward's, first
+        top = gitdir.parent if command == "retire" else gitdir
+        cause = f"{top} or a directory in it cannot be listed (Permission denied){HIDDEN}"
+        refused = f"worktree {worktree}: " + denied(cause, top, then, at)
+    elif what == "tree":
+        cause = f"{worktree} or a directory in it is not readable and searchable by you"
+        tree = f"git cannot read all of the worktree {worktree}, so it may hide work there: "
+        refused = tree + denied(cause, worktree, ", then retire or resume the lane again", at)
+    else:
+        cause = f"{gitdir} or a directory in it is not readable and searchable by you"
+        marker = "The directory"
+        if what == "index":
+            cause, marker = f"{gitdir} holds a file that is not readable by you", "The file"
+        refused = f"git cannot read lane {paused}'s worktree {worktree}: "
+        refused += denied(cause, gitdir, ", then retire or resume the lane again", at, marker)
+    assert kept.stderr.endswith(refused), kept.stderr
+    # stopped, but by a resume refused before it stops the lane: which keeps it all the same
+    assert lab.kinds(paused)[-1] == ("lane.exited" if early else "lane.stopped")
+    lab.set_behaviour("exec sleep 60")
+    again = steward(*retry, cwd=lab.root, stdin="Do the thing.")
+    assert again.returncode == 0, again.stderr
+    if command == "retire":
+        assert not worktree.exists() and lab.status(paused) == "retired"
+    else:
+        assert lanes.owned(lab.root, paused).get("resumed_by") == again.stdout.strip()
 
 
 def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
@@ -5540,14 +5701,14 @@ def test_the_link_check_resolves_no_path_per_directory_it_cannot_open(tmp_path, 
     finally:
         for name in range(closed):
             (bottom / f"c{name}").chmod(0o700)
-    assert cause and cause[0] == str(bottom / f"c{closed // 2}") and "cannot be listed" in cause[1], cause
+    assert cause and cause[-1] == str(bottom / f"c{closed // 2}") and "cannot be listed" in cause[1], cause
     assert below == [] and sum(names) < 2 * (levels + closed), (below[:3], sum(names))
     gitdir.chmod(0o100)
     try:
         cause = dispatch.followed(launch)
     finally:
         gitdir.chmod(0o700)
-    assert cause and cause[0] == str(gitdir) and "cannot be listed" in cause[1], cause
+    assert cause and cause[-1] == str(gitdir) and "cannot be listed" in cause[1], cause
 
 
 @pytest.mark.parametrize("by", ["the removal", "the link check"])
@@ -5582,14 +5743,16 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
         )
 
 
-@pytest.mark.parametrize("code", [errno.ESTALE, errno.EMFILE])
+@pytest.mark.parametrize("code", [errno.ESTALE, errno.EMFILE, errno.EACCES])
 def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(tmp_path, monkeypatch, code):
     # A network filesystem (NFS, FUSE) may answer ESTALE as steward lists a directory removed on the server:
     # the link check names that directory's path, as for any it cannot read, never what the call was given;
-    # steward's own limit (open files) stopping it is named as that, never as the lane's.
+    # steward's own limit (open files) stopping it is named as that, never as the lane's. A permission bit,
+    # as a filesystem that reads an entry's type with `lstat` meets in a directory it cannot search, is
+    # named with the owner's bits back as its remedy (#104).
     real = Path(os.path.realpath(tmp_path))
-    (real / "gitdir" / "sub").mkdir(parents=True)
-    sub, scandir = os.stat(real / "gitdir" / "sub"), os.scandir
+    (real / "gitdir" / AS_STEP).mkdir(parents=True)  # a name a lane chose, shown after steward's step (#311)
+    sub, scandir = os.stat(real / "gitdir" / AS_STEP), os.scandir
 
     def stale(path):
         if isinstance(path, int) and os.path.samestat(os.fstat(path), sub):
@@ -5598,12 +5761,44 @@ def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(t
 
     monkeypatch.setattr(os, "scandir", stale)
     launch = {"worktree": str(real), "resolved": str(real), "gitdir": str(real / "gitdir")}
-    at = str(real / "gitdir" / "sub")
+    at = str(real / "gitdir" / AS_STEP)
     if code == errno.EMFILE:
         told = ("steward could not read ", at, f" (Too many open files){HIDDEN}")
+    elif code == errno.EACCES:
+        gitdir = str(real / "gitdir")
+        cause = f" or a directory in it cannot be read (Permission denied){HIDDEN}"
+        told = (gitdir, cause, "; make ", gitdir, RESTORE, ". The directory: ", at)
     else:
-        told = (at, f" cannot be read{HIDDEN}")
+        told = (at, f" cannot be read (Stale file handle){HIDDEN}")
     assert dispatch.followed(launch) == told
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 directory")
+@pytest.mark.parametrize("what", ["lock", "directory"])
+def test_what_a_live_git_renames_or_removes_as_a_retire_reads_the_store_is_gone_never_unreadable(
+    tmp_path, monkeypatch, what
+):
+    # A live lane's git writes the shared store while a retire or a resume reads it (`unreadable_store`): it
+    # commits a ref by writing `<ref>.lock` and renaming it into place, and removes what it is done with. What
+    # it moves between the walk's listing and its check is gone, never refused as unreadable (#104): here the
+    # lock renamed, or a directory the walk could not open removed, just before the check.
+    heads = tmp_path / ".git" / "refs" / "heads"
+    heads.mkdir(parents=True)
+    at = heads / ("feature.lock" if what == "lock" else "feature")
+    if what == "lock":
+        at.write_text("0" * 40 + "\n")
+    else:
+        at.mkdir(mode=0o000)
+    access = os.access
+
+    def git(path, mode, **options):  # the concurrent writer, in step with the walk
+        if path == at.name and os.path.lexists(at):
+            at.rename(heads / "feature") if what == "lock" else at.rmdir()
+        return access(path, mode, **options)
+
+    monkeypatch.setattr(os, "access", git)
+    assert dispatch.unreadable_store(tmp_path) is None
+    assert not os.path.lexists(at)  # the writer ran
 
 
 @pytest.mark.parametrize("directory", ["there", "gone"])

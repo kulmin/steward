@@ -101,8 +101,15 @@ DEEP_FIX = (
 # looks may read through one swapped in before they find it, but delete nothing through one (#277).
 FOUND = ", and steward deletes nothing through it"
 HIDDEN = ", so it may hide a link, and steward touches nothing through one"
+# What clears a refusal of a path steward cannot read or search for a permission bit, which a lane may take
+# off what it writes (`git_dirs`), said after the directory it names (`Denied`): the owner's bits back,
+# which keep the lane, where removing what it names would end one a resume takes over (#104).
+RESTORE = (
+    " and all in it readable and writable by you, each directory searchable too (u+rw, u+rwx on a directory)"
+)
 # What of the shared repository every git of steward's reads, through a link too, and a sandboxed lane writes
-# (`git_dirs`): its loose refs, its reftable and its objects (`planted`, #216).
+# (`git_dirs`): its loose refs, its reftable and its objects, where a lane may make a link (`planted`, #216)
+# or take a bit off what git reads (`unreadable_store`, #104).
 STORE = ("refs", "reftable", "objects")
 # The link check's bound on the entries it reads of each: one per loose ref and loose object, some thousands
 # in a repository nobody packs, at about 1 µs each (DESIGN).
@@ -117,6 +124,23 @@ class Refused(Exception):
 class Written(str):
     """Text in a refusal that steward did not write: what git, Orca or any other command said, and what was
     read from a lane's tree or git directory. The one part of a refusal `lanecmd.recordable` withholds."""
+
+
+class Denied(tuple):
+    """The parts of a refusal a permission bit caused (#104), in the one form every such refusal takes:
+    steward's cause, which names no path a lane chose, and its step, the owner's bits back on a directory
+    steward names (`RESTORE`), then whatever step its caller adds (`then`), and only then, behind a fixed
+    marker (`The directory: `, `The file: `), the path a lane's names chose, `Written`, so none of it can read
+    as a step of steward's (#310, #311). Without such a path, the step ends it."""
+
+    def __new__(cls, cause: tuple[str, ...], top: str, marker: str = "", path: str = "") -> Denied:
+        named = (f". {marker}: ", Written(path)) if marker else ()
+        return super().__new__(cls, (*cause, "; make ", top, RESTORE, *named))
+
+    def then(self, step: str) -> tuple[str, ...]:
+        """The parts with `step`, what to do once the bits are back (`, then resume it`), after the chmod."""
+        cut = len(self) if self[-1] is RESTORE else len(self) - 2
+        return (*self[:cut], step, *self[cut:])
 
 
 class Parted(Exception):
@@ -480,6 +504,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             )
         if not registrations:
             return None
+        registered = Written(str(common / "worktrees"))  # where a step names any tree's registration
         try:
             with os.scandir(common / "worktrees") as listing:  # what is no directory, git ignores
                 held = [
@@ -490,20 +515,24 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         except (FileNotFoundError, NotADirectoryError):  # no tree left, which git deletes it for
             held = []
         except OSError as error:
-            return (
-                Written(str(common / "worktrees")),
-                f" cannot be read ({error.strerror}){HIDDEN}",
-            )
+            if isinstance(error, PermissionError):
+                return Denied((registered, f" cannot be read ({error.strerror}){HIDDEN}"), registered)
+            return (registered, f" cannot be read ({error.strerror}){HIDDEN}")
         for registration, link in held:
             if link:
                 return (Written(registration), f" is a link{FOUND}")
-            if cause := walked(Written(registration)):  # its name, any tree's, as not steward's
+            # its name, any tree's, as not steward's: a step names their directory, never it
+            if cause := walked(Written(registration), restored=registered):
                 return cause
             commondir = Written(os.path.join(registration, "commondir"))
             try:  # the ref store git resolves that tree's HEAD in, as git reads it
                 led = _commondir(registration)
             except OSError as error:
-                return (commondir, f" cannot be read as git reads it ({error.strerror})")
+                why = f" cannot be read as git reads it ({error.strerror})"
+                if isinstance(error, PermissionError):
+                    cause = ("the commondir of a tree's registration in ", registered, why)
+                    return Denied(cause, registered, "The file", commondir)
+                return (commondir, why)
             if led is None:  # git then takes the registration itself, just walked, for it
                 continue
             if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
@@ -1056,12 +1085,25 @@ def linked(paths: list[Path]) -> Path | None:
     return next((path for path in [*above, *paths] if os.path.islink(path)), None)
 
 
-def walked(gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[str, ...] | None:
+def walked(
+    gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "", restored: str | None = None
+) -> tuple[str, ...] | None:
     """Why a git would follow a link inside the git directory `gitdir`, which a sandboxed lane writes
     (`git_dirs`): a lane's tree's registration (`followed`), or the shared one's refs, reftable or objects
     (`planted`), read to at most `most` entries, past which `under` says what brings it back under; as a
-    refusal's parts, or None. A git directory that is gone, or is no directory, holds none. Never raises."""
+    refusal's parts, each that a permission bit caused as `Denied`, naming `restored` (`gitdir` when not
+    given) as what holds it and its step the owner's bits back there, or None. A git directory that is gone,
+    or is no directory, holds none. Never raises."""
     hiding, gone = None, (FileNotFoundError, NotADirectoryError)
+
+    def denied(path: str, why: str, error: OSError) -> tuple[str, ...]:
+        """The refusal of the directory `path` that cannot be read, `why`: `Denied` when a permission bit
+        caused it; else the path and why, for the caller to say what clears it."""
+        if isinstance(error, PermissionError):
+            held = restored or gitdir
+            return Denied((held, f" or a directory in it {why}"), held, "The directory", path)
+        return (Written(path), f" {why}")
+
     for at, _, entries, error, lookup in directories(gitdir, most, DEEPEST):
         if isinstance(error, Bounded):  # steward's own text alone: no path of the lane's
             what = f" holds {error}, past which steward reads no further"
@@ -1084,11 +1126,79 @@ def walked(gitdir: str, most: int = GIT_DIR_ENTRIES, under: str = "") -> tuple[s
         if lookup:  # not one that is gone, or is no directory, nor one git cannot search: none hides a link
             name, parent = lookup  # searched in the one above it: a cost that never grows with the depth
             if hiding is None and not isinstance(error, gone):
-                hiding = at() if os.access(name, os.X_OK, dir_fd=parent, follow_symlinks=False) else None
+                searchable = os.access(name, os.X_OK, dir_fd=parent, follow_symlinks=False)
+                hiding = (at(), error) if searchable else None
         elif error:  # listed in part, or an entry that cannot be read
-            return (Written(at()), f" cannot be read{HIDDEN}")
+            return denied(at(), f"cannot be read ({error.strerror}){HIDDEN}", error)
     if hiding:
-        return (Written(hiding), f" cannot be listed{HIDDEN}")
+        path, error = hiding
+        return denied(path, f"cannot be listed ({error.strerror}){HIDDEN}", error)
+    return None
+
+
+def unreadable(top: str, most: int | None, but: str = "") -> Denied | None:
+    """What git reads in the directory `top` and the owner cannot, as a refusal's parts (`Denied`, with the
+    owner's bits back on `top`), or None: `top` is one a lane writes and every git of steward's reads, a
+    lane's tree or git directory (`lanecmd._no_submodules`) or the shared store's refs, reftable or objects
+    (`unreadable_store`), so a lane may take its bits off; a directory there, `top` too, not readable and
+    searchable by them, or a file not readable, the first found; never the directory `but`, nor what lies in
+    a directory that cannot be searched, which is named instead, so the walk (`directories`, within `most`
+    entries, unbounded when None) joins at most two paths, that and `but`. Run once `walked` found no link
+    there, and through none; what is gone holds nothing to read, and so does what a git removes or renames
+    as the walk reads it (`denied`). Never raises."""
+
+    def denied(name: str, dir_fd: int | None, bits: int) -> bool:
+        """Whether the owner lacks the permission `bits` (`os.R_OK`, `os.X_OK`) on `name` in `dir_fd`, never
+        through a link. `os.access` says no of an entry that is gone too, so the entry's mode, read in one
+        call, decides, or a permission error reading it: an entry a live lane's git removes or renames
+        meanwhile (a `.lock`, a `tmp_obj_`) is gone, never unreadable, and one it makes in its place has the
+        owner's bits, as git's always do."""
+        if os.access(name, bits, dir_fd=dir_fd, follow_symlinks=False):
+            return False
+        try:
+            mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        except OSError as error:  # gone, or no directory any more, holds nothing to read
+            return isinstance(error, PermissionError)
+        return mode >> 6 & bits != bits  # the owner's bits
+
+    for at, fd, entries, error, lookup in directories(top, most, DEEPEST):
+        if lookup:  # not opened: looked up by its name in the one above it, once that can be searched
+            name, parent = lookup
+            closed = (
+                not isinstance(error, (FileNotFoundError, NotADirectoryError))
+                and (parent is None or os.access(".", os.X_OK, dir_fd=parent))
+                and denied(name, parent, os.R_OK | os.X_OK)
+            )
+        elif fd is None:
+            continue
+        # through its descriptor, so one removed meanwhile is still checked by its own bits, never as gone
+        elif not (closed := not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)):
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False) and denied(entry.name, fd, os.R_OK):
+                    path = os.path.join(at(), entry.name)
+                    return Denied((top, " holds a file that is not readable by you"), top, "The file", path)
+        if closed and (path := at()) != but:
+            cause = (top, " or a directory in it is not readable and searchable by you")
+            return Denied(cause, top, "The directory", path)
+    return None
+
+
+def unreadable_store(source: Path) -> Denied | None:
+    """What of the shared store (`STORE`) of the source checkout `source` git reads and the owner cannot
+    (`unreadable`), with the owner's bits back on that store directory as its step (`Denied`), or None. Run
+    by a retire and a resume only, once the lane's agent is stopped and before the first git that reads the
+    store, the last moment the lane can change it; and by a resume before its first git too, ahead of the
+    stop, once `planted` found no link there (#104): a lane may take its bits off what it writes there
+    (`git_dirs`), which every git of steward's then fails on. A live lane's git writes there as it runs, and
+    what it removes or renames meanwhile is gone, never unreadable, while what it makes has the owner's bits,
+    so only a lane's chmod refuses. Never raises."""
+    try:
+        common = _common(source)
+    except OSError:  # no repository steward can find: its git says so
+        return None
+    for name in STORE:
+        if cause := unreadable(Written(os.path.join(common, name)), STORE_ENTRIES):
+            return cause
     return None
 
 

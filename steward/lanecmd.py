@@ -1019,7 +1019,8 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     git directory (`_by_hand`) once the refusal named the work that removal deletes (`_work`); only `modules`
     gets a step of its own, its words naming only the launch record's paths, never a lane's, and the lane's
     own retire or resume then checks and removes the rest, through its backend. So does what git reads there
-    and the owner cannot (`unreadable`), refused before any git runs: its step, the chmod that gives the
+    and the owner cannot, the tree's directory or what its git directory holds (`dispatch.unreadable`, as for
+    the shared store, `dispatch.planted`), refused before any git runs: its step, the chmod that gives the
     owner back their bits, keeps the lane, where the tree's removal would end one a resume takes over (#104).
     Whatever else refuses, the refusal names what `modules` holds, which that retire removes with the git
     directory. Each component costs one call, so nothing a lane writes costs more than time and memory linear
@@ -1050,42 +1051,17 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     found += [(f"{modules}, {trouble}",)] if trouble else []
     holds = ("; it holds ", *_joined(found)) if found else ()
 
-    def unreadable() -> tuple[str, ...] | None:
-        """What git reads that the owner cannot, as a refusal's parts, or None: the tree's directory, its git
-        directory, or a directory or file in that, each directory to read and search; never `modules` itself,
-        which no git of steward's reads, nor what lies in a directory that cannot be searched, which is named
-        instead, the first found; so the walk (`dispatch.directories`) joins at most two paths, that and
-        `modules`. A link there `followed` has refused already, and what is gone holds nothing to read."""
-        if worktree.is_dir() and not os.access(worktree, os.R_OK | os.X_OK):
-            return (str(worktree), " is not readable and searchable by you")
-        for at, fd, entries, error, lookup in dispatch.directories(
-            str(gitdir), dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
-        ):
-            if lookup:  # not opened: looked up by its name in the one above it, once that can be searched
-                name, parent = lookup
-                closed = (
-                    not isinstance(error, (FileNotFoundError, NotADirectoryError))
-                    and (parent is None or os.access(".", os.X_OK, dir_fd=parent))
-                    and not os.access(name, os.R_OK | os.X_OK, dir_fd=parent, follow_symlinks=False)
-                )
-            elif fd is None:
-                continue
-            elif not (closed := not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)):
-                for entry in entries:
-                    if not entry.is_dir(follow_symlinks=False) and not os.access(
-                        entry.name, os.R_OK, dir_fd=fd, follow_symlinks=False
-                    ):
-                        return (Written(os.path.join(at(), entry.name)), " is not readable by you")
-            if closed and (path := at()) != str(modules):
-                return (Written(path), " is not readable and searchable by you")
-        return None
-
-    if cause := unreadable():
+    # The shared store's part of what git reads that the owner cannot, `followed` (`planted`) refused already
+    if worktree.is_dir() and not os.access(worktree, os.R_OK | os.X_OK):
+        top, cause = worktree, (str(worktree), " is not readable and searchable by you")
+    else:  # `modules` itself no git of steward's reads
+        top, cause = gitdir, dispatch.unreadable(str(gitdir), dispatch.GIT_DIR_ENTRIES, str(modules))
+    if cause:
         raise Refusal(
             f"git cannot read lane {lane}'s worktree {worktree}: ",
             *cause,
             *(holds if os.access(gitdir, os.X_OK) else ()),  # else `modules` is not known to be there
-            f"; make {worktree if cause[0] == str(worktree) else gitdir}",
+            f"; make {top}",
             dispatch.RESTORE,
             ", then retire or resume the lane again",
         )

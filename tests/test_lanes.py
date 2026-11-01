@@ -3797,19 +3797,27 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
     assert not lanes.owned(lab.root, paused).get("resumed_by")
 
 
-@pytest.mark.parametrize("gone", ["deleted", "a file"])
-def test_a_resume_refuses_a_lane_whose_git_directory_is_gone_naming_that(lab, gone):
+@pytest.mark.parametrize(
+    ("what", "gone"), [("gitdir", "deleted"), ("gitdir", "a file"), ("worktree", "a file")]
+)
+def test_a_resume_refuses_a_lane_whose_tree_or_git_directory_is_gone_naming_that(lab, what, gone):
     # The owner deleted the stopped lane's git directory by hand, or a file is in its place: no chmod brings
-    # back its commits, and the refusal says why rather than ask for a readable directory (#183).
+    # back its commits, and the refusal says why rather than ask for a readable directory (#183). A file in
+    # place of its tree leaves no tree for the resume's checkout, which git would run in the git directory
+    # instead, so it refuses as for a tree that is gone (#314).
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
-    gitdir = Path(lanes.owned(lab.root, paused)["gitdir"])
-    shutil.rmtree(gitdir)
+    path = Path(lanes.owned(lab.root, paused)[what])
+    shutil.rmtree(path)
     if gone == "a file":
-        gitdir.write_text("a file\n")
+        path.write_text("a file\n")
     kept = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
-    assert kept.returncode == 1 and f"{gitdir} is gone or is not a directory" in kept.stderr, kept.stderr
+    said = {
+        "gitdir": f"{path} is gone or is not a directory",
+        "worktree": f"lane {paused} has no worktree whose commits a lane could take over",
+    }[what]
+    assert kept.returncode == 1 and said in kept.stderr, kept.stderr
     assert not lanes.owned(lab.root, paused).get("resumed_by")
 
 
@@ -4127,7 +4135,7 @@ lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     if held is None:
         assert checked.returncode == 0, checked.stderr
     else:
-        assert f"not readable, empty directories {held}; no step" in checked.stderr, checked.stderr
+        assert f"It holds: gitlink paths that are not readable, empty directories {held}" in checked.stderr
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
@@ -4151,6 +4159,40 @@ def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the
     step = f"; make {top}{RESTORE}, then retire or resume the lane again"
     held = f"Also there: submodules' git directories in {modules} ({AS_STEP})"
     assert str(refused.value).endswith(f"searchable by you{step}. The directory: {at}. {held}"), refused.value
+
+
+@pytest.mark.parametrize("refusal", ["held", "in modules", "unlisted", "unseen"])
+def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tmp_path, monkeypatch, refusal):
+    # A tree that holds a gitlink path that is no empty directory, or submodules' git directories, refuses
+    # with steward's cause and whole step first, and only then, behind a fixed marker, the names a lane chose,
+    # one that reads as a step too (#311): so too when git cannot list the tree, and when git cannot see all
+    # of it (`Unseen`), which names them still (#314).
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    repo, tree = tmp_path / "src" / "r", tmp_path / "t"
+    git("init", "--quiet", str(repo), cwd=tmp_path)
+    git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
+    git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
+    gitdir = repo / ".git" / "worktrees" / "t"
+    if refusal in ("held", "unseen"):
+        head = git("rev-parse", "HEAD", cwd=repo)
+        git("update-index", "--add", "--cacheinfo", f"160000,{head},{AS_STEP}", cwd=tree)
+        (tree / AS_STEP / "d").mkdir(parents=True)
+        held = f"gitlink paths that are not readable, empty directories ({AS_STEP})"
+    else:
+        (gitdir / "modules" / AS_STEP).mkdir(parents=True)
+        held = f"submodules' git directories in {gitdir / 'modules'} ({AS_STEP})"
+    if refusal == "unlisted":  # an index extension git must understand to read it, and does not
+        index = (gitdir / "index").read_bytes()[:-20] + b"\xe9abc" + bytes(4)
+        (gitdir / "index").write_bytes(index + hashlib.sha1(index).digest())
+    if refusal == "unseen":
+        git("update-ref", "refs/tags/HEAD", "HEAD", cwd=tree)  # of which git status warns
+    with pytest.raises(dispatch.Refusal) as refused:
+        lanecmd._no_submodules(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
+    marker = ". It holds: " if refusal in ("held", "in modules") else ". Also there: "
+    step, _, names = str(refused.value).partition(marker)
+    assert AS_STEP not in step and names == held, refused.value
+    assert isinstance(refused.value, lanecmd.Unseen) == (refusal == "unseen"), refused.value
 
 
 def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):

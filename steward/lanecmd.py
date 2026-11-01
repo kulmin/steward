@@ -509,7 +509,8 @@ def _hand_over(
         # Its start launches under this lock, so a start that has not launched yet never launches after this.
         if not launch.get("launched", True):
             raise Refused(f"lane {lane}'s start has launched no agent, so it has no commits to take over")
-        if worktree is None or not worktree.exists() or not launch.get("gitdir"):
+        # Not a directory there neither: the checkout below would run in the git directory as its tree
+        if worktree is None or not worktree.is_dir() or not launch.get("gitdir"):
             raise Refused(f"lane {lane} has no worktree whose commits a lane could take over")
         if not (gitdir := Path(launch["gitdir"])).is_dir():
             gone = f"lane {lane}'s git directory {gitdir} is gone or is not a directory"
@@ -1078,17 +1079,14 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     as for the shared store, `dispatch.unreadable_store`), refused before any git runs: its step, the chmod
     that gives the owner back their bits, keeps the lane, where the tree's removal would end one a resume
     takes over (#104).
-    Whatever else refuses, the refusal names what `modules` holds, which that retire removes with the git
-    directory. Each component costs one call, so nothing a lane writes costs more than time and memory linear
-    in it. Once the tree's directory is gone, so is whatever was at its gitlink paths, and only `modules` is
-    checked."""
+    Each refusal gives steward's cause and whole step first, and only then, behind a fixed marker, what it
+    found there and what git said, so no name a lane chose reads as a step of steward's (#311). Whatever else
+    refuses, a part of the tree git cannot see (`Unseen`) too, the refusal names what `modules` holds, which
+    that retire removes with the git directory. Each component costs one call, so nothing a lane writes costs
+    more than time and memory linear in it. Once the tree's directory is gone, so is whatever was at its
+    gitlink paths, and only `modules` is checked."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     held, named, modules, trouble = set(), set(), gitdir / "modules", None
-
-    def by_hand() -> tuple[str, ...]:
-        work = _work(source, launch, slug)[1]
-        return "; no step short of the tree's removal clears that; ", *_by_hand(launch, work)
-
     try:
         if stat.S_ISDIR(os.lstat(modules).st_mode):  # a link there is never followed, only removed
             named = set(os.listdir(modules))  # git directories, by submodule name
@@ -1105,13 +1103,25 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
 
     found = [(f"submodules' git directories in {modules} (", shown(named), ")")] if named else []
     found += [(f"{modules}, {trouble}",)] if trouble else []
-    holds = ("; it holds ", *_joined(found)) if found else ()
+
+    def there(marker: str) -> tuple[str, ...]:
+        """What `found` names, names a lane chose among it, behind `marker`, after steward's whole step."""
+        return (marker, *_joined(found)) if found else ()
+
+    def by_hand() -> tuple[str, ...]:
+        """The step that removes the tree, after the work its removal deletes (`_work`); or, while git
+        cannot see all of the tree, that refusal (`Unseen`), naming what `found` names too."""
+        try:
+            work = _work(source, launch, slug)[1]
+        except Unseen as unseen:
+            raise Unseen(*unseen.args, *there(". Also there: ")) from None
+        return "; no step short of the tree's removal clears that; ", *_by_hand(launch, work)
 
     # What git reads that the owner cannot, before any git: all of the tree, git only warning of a directory
     # it cannot open and listing nothing in it (#310), then the git directory but `modules`, which no git of
     # steward's reads. The shared store's part the retire or resume refused already.
     again = ", then retire or resume the lane again"
-    also = (". Also there: ", *_joined(found)) if found and os.access(gitdir, os.X_OK) else ()
+    also = there(". Also there: ") if os.access(gitdir, os.X_OK) else ()
     if worktree.is_dir() and (cause := dispatch.unreadable(str(worktree), None)):
         what = f"git cannot read all of the worktree {worktree}, so it may hide work there: "
         raise Refusal(what, *cause.then(again), *also)
@@ -1121,10 +1131,11 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         listed = dispatch.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:
         raise Refusal(
-            f"steward cannot list lane {lane}'s worktree {worktree}: ",
-            *dispatch.parts(error),
-            *holds,
+            f"steward cannot list lane {lane}'s worktree {worktree}",
             *by_hand(),
+            ". The cause: ",
+            *dispatch.parts(error),
+            *there(". Also there: "),
         ) from None
 
     def clear(path: str) -> bool:
@@ -1154,13 +1165,13 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         found.insert(0, ("gitlink paths that are not readable, empty directories (", shown(held), ")"))
     if not found:
         return
-    holds = (f"lane {lane}'s worktree {worktree} holds ", *_joined(found))
+    holds = f"lane {lane}'s worktree {worktree} holds submodules, which steward does not check"
     if held:
-        raise Refusal(*holds, *by_hand())
+        raise Refusal(holds, *by_hand(), *there(". It holds: "))
     raise Refusal(
-        *holds,
-        ", and steward does not check submodules; inspect them and keep what you need; "
-        f"{_removal([modules])}; then retire or resume the lane again",
+        f"{holds}; inspect them and keep what you need; {_removal([modules])}; then retire or resume the "
+        "lane again",
+        *there(". It holds: "),
     )
 
 

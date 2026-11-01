@@ -528,7 +528,7 @@ def _hand_over(
                 fix = "" if cause[-1] == dispatch.RESTORE else "; clear that"
                 raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, f"{fix}, then resume it")
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
-            if any(dispatch.lane_git(source, launch, *each) for each in CHANGES):
+            if _changed(source, launch):  # as `_work`
                 raise Refusal(
                     f"lane {lane}'s worktree has uncommitted changes, which a resume would not carry"
                 )
@@ -597,19 +597,75 @@ def withheld(*parts: str) -> tuple[str, ...]:
     return (f"steward withheld the reason, which holds {what}",)
 
 
+class Unseen(Refusal):
+    """Part of a lane's tree steward's git cannot see (`_changed`): refused alone, with the step that clears
+    it, never counted as work a check could not make, whose step deletes the tree with what it hides."""
+
+
+def _changed(source: Path, launch: dict) -> bool:
+    """Whether git lists uncommitted changes in a lane's tree (`CHANGES`), refused (`Unseen`) while git
+    cannot see all of the tree, whatever the reason, before any other check can answer: git only warns of a
+    directory it cannot open, exits 0 and lists nothing in it, so what that holds would count as no work, or
+    a staged change would answer first and send the owner to a step that deletes what git cannot see (#310).
+    Each refusal says the cause and the step that clears it first, whole, and only then, behind a fixed
+    marker, what a lane's names chose (a path, git's words), so none of it can read as steward's step.
+    First a directory the owner cannot read and search, named with the step that gives the bits back: found
+    by a walk as `dispatch.directories` walks, never through a link, and never into a directory that cannot
+    be searched, so it costs time linear in the tree, and stops at the first it finds. Then whatever `git
+    status` warns of (`quiet`), such as a path past PATH_MAX, a chain deeper than its open files reach, a ref
+    named HEAD or an excludes file it cannot read: quoted whole, in git's words, with no path steward reads
+    out of them, which a name a lane chose can make say anything, and a step that only says to clear it. A
+    gone tree hides nothing, so only what its index stages is read, of which a warning is no refusal. A check
+    git cannot make refuses as git does."""
+    worktree = launch["worktree"]
+    staged, status = CHANGES
+    if not Path(worktree).is_dir():
+        return bool(dispatch.lane_git(source, launch, *staged))
+    for at, fd, _, error, lookup in dispatch.directories(worktree):
+        if lookup:  # not opened: looked up by its name in the one above it, once that can be searched
+            name, parent = lookup
+            closed = (
+                not isinstance(error, (FileNotFoundError, NotADirectoryError))
+                and (parent is None or os.access(".", os.X_OK, dir_fd=parent))
+                and not os.access(name, os.R_OK | os.X_OK, dir_fd=parent, follow_symlinks=False)
+            )
+        else:
+            closed = fd is not None and not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)
+        if closed:
+            raise Unseen(
+                f"git cannot read all of the worktree {worktree}, so it may hide work there: a directory in "
+                "it is not readable and searchable by you; make that directory and all in it readable and "
+                "writable by you, each directory searchable too (u+rw, u+rwx on a directory), then retire or "
+                "resume the lane again. The directory: ",
+                Written(at()),
+            )
+    try:
+        listed = dispatch.lane_git(source, launch, *status, quiet=True)
+    except dispatch.Warned as warned:
+        raise Unseen(
+            f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git says "
+            "(make a part it cannot read readable by you, or move what you need out of a part too deep for "
+            "it and delete that by hand), then retire or resume the lane again. Git said: ",
+            warned.args[-1],
+        ) from None
+    return bool(listed) or bool(dispatch.lane_git(source, launch, *staged))
+
+
 def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
-    git cannot read it, and its work, each as a refusal's parts: uncommitted changes (`CHANGES`), the commits
-    on HEAD that origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and
-    each of those git cannot check, with what it said. Read through the launch record's git directory, never
-    the tree's own `.git` nor a submodule's git, so it reads the same whether the tree holds submodules, lost
-    its git link or lost its directory, which leaves only what the index stages."""
-    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    git cannot read it, and its work, each as a refusal's parts: uncommitted changes (`CHANGES`, refused
+    first while git cannot see all of the tree, `_changed`), the commits on HEAD that origin, GitHub's repo
+    `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and each of those git cannot check,
+    with what it said. Read through the launch record's git directory, never the tree's own `.git` nor a
+    submodule's git, so it reads the same whether the tree holds submodules, lost its git link or lost its
+    directory, which leaves only what the index stages."""
+    gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     try:
-        checks = CHANGES if worktree.is_dir() else CHANGES[:1]
-        if any(dispatch.lane_git(source, launch, *each) for each in checks):
+        if _changed(source, launch):
             work.append(("uncommitted changes",))
+    except Unseen:
+        raise
     except Refused as error:
         work.append(("uncommitted changes steward could not check (", *dispatch.parts(error), ")"))
     try:

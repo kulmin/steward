@@ -138,6 +138,10 @@ class Refusal(Refused, Parted):
     """A refusal as its parts."""
 
 
+class Warned(Refusal):
+    """A `quiet` git's refusal (`git`): its last part is what git said on stderr."""
+
+
 class Planted(Parted, OSError):
     """A file steward does not use at a name it makes its own (`events.planted`), as its parts: an OSError, as
     is each refusal of a file steward opens."""
@@ -250,6 +254,7 @@ def git(
     stdin: str = "",
     remote: str | None = None,
     wait: int | None = None,
+    quiet: bool = False,
 ) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory that
     is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the project
@@ -276,7 +281,9 @@ def git(
     checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
     left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
     takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
-    without it (#229). A git that cannot be set up refuses in one line too."""
+    without it (#229). A git that cannot be set up refuses in one line too. A `quiet` call refuses as `Warned`
+    on whatever git says on stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so
+    its caller can quote them."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -284,6 +291,8 @@ def git(
         "GIT_LFS_SKIP_SMUDGE": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
     }
+    if quiet:
+        fixed["LC_ALL"] = "C"
     if remote:
         fixed |= {
             "GIT_TERMINAL_PROMPT": "0",
@@ -323,6 +332,8 @@ def git(
     if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
         raise Refusal("git ", *command, " failed: ", Written(said))
+    if quiet and (warned := stderr.decode(errors="surrogateescape").strip()):
+        raise Warned("git ", *command, " warned: ", Written(warned))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return stdout.decode(errors=errors).removesuffix("\n")
 
@@ -982,7 +993,9 @@ def git_dirs(gitdir: Path) -> list[Path]:
     return [*shared, *reftable, gitdir]
 
 
-def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", stdin: str = "") -> str:
+def lane_git(
+    source: Path, launch: dict, *args: str, errors: str = "replace", stdin: str = "", quiet: bool = False
+) -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
     run in the tree it has just made, before any agent ran there (`add_worktree`'s checkout and the start's
@@ -1001,7 +1014,7 @@ def lane_git(source: Path, launch: dict, *args: str, errors: str = "replace", st
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
-    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin)
+    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, quiet=quiet)
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

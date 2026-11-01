@@ -1017,6 +1017,82 @@ def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_
     assert (worktree / "sub" / "d" / "f").read_text() == "precious\n"
 
 
+def unseen(refused, worktree):
+    """What a refusal of a tree git cannot see all of names to delete by hand, below `worktree`."""
+    step = f"; move what you need out of {worktree}/"
+    assert refused.returncode == 1 and refused.stderr.count("\n") == 1, refused.stderr
+    _, found, named = refused.stderr.partition(step)
+    named, _, rest = named.partition(" and delete it by hand")
+    assert found, refused.stderr
+    assert rest == ", then retire or resume the lane again\n", refused.stderr
+    return named
+
+
+@pytest.mark.parametrize("command", ["retire", "resume"])
+@pytest.mark.parametrize(
+    ("name", "depth", "files"),
+    [("dddddddddd", 420, None), ("a", 300, 256)],
+    ids=["a path past PATH_MAX", "a chain past the open-file limit"],
+)
+def test_a_directory_git_cannot_open_whatever_the_reason_refuses_until_the_owner_deletes_it(
+    lab, command, name, depth, files
+):
+    # git status only warns of a directory it cannot open, exits 0 and lists nothing in it, for reasons no
+    # chmod clears too: a relative path past PATH_MAX, or a chain deeper than its open files reach, under a
+    # limit as low as macOS's default (#310). The retire or resume refuses before any deletion, naming what
+    # git cannot open, and once the owner moves the work out and deletes that, it goes on.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(worktree_of(lab, lane))
+    limit = f"ulimit -n {files} && " if files else ""
+    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
+    argv = ["sh", "-c", limit + 'exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
+    argv += ["lane", "retire", lane] if command == "retire" else resume
+    run = {"cwd": lab.root, "capture_output": True, "text": True, "input": "Do the thing."}
+    fds = [os.open(worktree, os.O_RDONLY)]
+    try:
+        for _ in range(depth):  # one level at a time, by descriptor, so no path past PATH_MAX is named
+            os.mkdir(name, dir_fd=fds[-1])
+            fds.append(os.open(name, os.O_RDONLY, dir_fd=fds[-1]))
+        precious = os.open("precious", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fds[-1])
+        os.write(precious, b"precious\n")
+        os.close(precious)
+        kept = subprocess.run(argv, **run, timeout=TIMEOUT)
+        levels = unseen(kept, worktree).split("/")
+        assert set(levels) == {name} and len(levels) < depth, kept.stderr  # above `precious`, in the chain
+        assert (worktree / ".git").is_file() and lab.kinds(lane)[-1] == "lane.stopped"
+        os.rename("precious", lab.tmp / "precious", src_dir_fd=fds[-1])  # the work moved out
+        for level in range(depth, len(levels) - 1, -1):  # and what git cannot open deleted, bottom up
+            os.rmdir(name, dir_fd=fds[level - 1])
+    finally:
+        for fd in fds:
+            os.close(fd)
+    assert (lab.tmp / "precious").read_text() == "precious\n"
+    lab.set_behaviour("exec sleep 60")
+    passed = subprocess.run(argv, **run, timeout=TIMEOUT)
+    assert passed.returncode == 0 and worktree.exists() == (command == "resume"), passed.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_retire_refuses_while_git_warns_of_what_is_not_in_the_tree_until_that_is_cleared(lab):
+    # git warns of what is not in the tree too, such as an excludes file of the owner's it cannot read: the
+    # retire refuses in git's words, never naming a path in the tree to delete, and passes once it is cleared.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    ignore = lab.tmp / "config" / "git" / "ignore"  # git's default excludes file
+    ignore.parent.mkdir(parents=True)
+    ignore.touch(mode=0)
+    env = {"XDG_CONFIG_HOME": str(lab.tmp / "config")}
+    kept = steward("lane", "retire", lane, cwd=lab.root, env=env)
+    said = f"'{ignore}': Permission denied; clear what it says, then retire or resume the lane again\n"
+    assert kept.returncode == 1 and kept.stderr.endswith(said), kept.stderr
+    ignore.chmod(0o600)
+    retired = steward("lane", "retire", lane, cwd=lab.root, env=env)
+    assert retired.returncode == 0 and not os.path.exists(worktree_of(lab, lane)), retired.stderr
+
+
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
 def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     tmp_path, monkeypatch, object_format
@@ -3893,7 +3969,7 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         subprocess.run(["sh", "-ec", work], cwd=worktree, check=True, env=env)
         resume = ("--kind", "author", "--pr", "7", "--resume", lane)
         kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
-        if work.endswith("chmod 000 a"):  # what git cannot read, its step first (#310), and then the rest
+        if work.endswith("chmod 000 a") and os.geteuid() != 0:  # its step first (#310), then the rest
             assert f"{worktree}/a is not readable and searchable by you" in kept.stderr, kept.stderr
             subprocess.run(["chmod", "u+rwx", "a"], cwd=worktree, check=True)
             kept = steward("lane", "retire", lane, cwd=lab.root)
@@ -5115,13 +5191,14 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
             (gitdir / "gitdir").write_text("a" * 300 + "\n")
 
         few_files = ["sh", "-c", 'ulimit -n 256 && exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
-        retired = subprocess.run(
-            [*few_files, "lane", "retire", lane],
-            cwd=lab.root,
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT,
-        )
+        retire = [*few_files, "lane", "retire", lane]
+        retired = subprocess.run(retire, cwd=lab.root, capture_output=True, text=True, timeout=TIMEOUT)
+        if what == "a chain past the recursion limit":  # deeper than git's open files reach: refused (#310)
+            named = worktree / unseen(retired, worktree)
+            while deepest[worktree] != named.parent:  # the step: what it names deleted, bottom up
+                deepest[worktree].rmdir()
+                deepest[worktree] = deepest[worktree].parent
+            retired = subprocess.run(retire, cwd=lab.root, capture_output=True, text=True, timeout=TIMEOUT)
         assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
     finally:  # bottom up, as pytest's own cleanup recurses on 3.11
         for top, at in deepest.items():

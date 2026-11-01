@@ -581,7 +581,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   search, of which `git status` only warns, listing nothing in it, refuses a retire or a resume before
   anything is removed or handed over, found by a walk that follows no link: the refusal names it, and its
   step makes it and all in it readable and writable by the owner, each directory searchable too, after which
-  the checks see what it holds (#310).
+  the checks see what it holds (#310). Nor does git list what is in a directory it cannot open for a reason no
+  chmod clears, a relative path past PATH_MAX or a chain deeper than its open files reach, of which it only
+  warns: so whatever git warns of as it reads the tree refuses too, in its words, naming the directory it
+  names, or the deepest it names whole on a line it cuts short, for the owner to move what they need out of
+  and delete by hand, after which the check runs again.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

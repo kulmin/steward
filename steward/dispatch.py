@@ -276,7 +276,7 @@ def git(
     takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
     without it (#229). A git that cannot be set up refuses in one line too. A `quiet` call refuses as `Warned`
     on whatever git says on stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so
-    its caller can read what they name."""
+    its caller can quote them."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",

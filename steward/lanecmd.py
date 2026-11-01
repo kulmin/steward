@@ -595,17 +595,23 @@ class Unseen(Refusal):
     it, never counted as work a check could not make, whose step deletes the tree with what it hides."""
 
 
-def _changed(source: Path, launch: dict, checks: tuple[tuple[str, ...], ...] = CHANGES) -> bool:
-    """Whether git lists uncommitted changes in a lane's tree, as `checks` (of `CHANGES`) read them, refused
-    (`Unseen`) while git cannot see all of the tree, whatever the reason: it only warns of a directory it
-    cannot open, exits 0 and lists nothing in it, so what that holds would count as no work (#310). First a
-    directory the owner cannot read and search, named with the step that gives the bits back: found by a walk
-    as `dispatch.directories` walks, never through a link, and never into a directory that cannot be
-    searched, so it costs time linear in the tree, and stops at the first it finds. Then whatever else git
-    warns of (`quiet`), such as a path past PATH_MAX or a chain deeper than git's open files reach, which no
-    chmod clears: the directory git names, or the deepest it names whole on a line it cuts short, is to be
-    deleted by hand once what is needed is moved out. A check git cannot make refuses as git does."""
+def _changed(source: Path, launch: dict) -> bool:
+    """Whether git lists uncommitted changes in a lane's tree (`CHANGES`), refused (`Unseen`) while git
+    cannot see all of the tree, whatever the reason, before any other check can answer: git only warns of a
+    directory it cannot open, exits 0 and lists nothing in it, so what that holds would count as no work, or
+    a staged change would answer first and send the owner to a step that deletes what git cannot see (#310).
+    First a directory the owner cannot read and search, named with the step that gives the bits back: found
+    by a walk as `dispatch.directories` walks, never through a link, and never into a directory that cannot
+    be searched, so it costs time linear in the tree, and stops at the first it finds. Then whatever `git
+    status` warns of (`quiet`), such as a path past PATH_MAX, a chain deeper than its open files reach, a ref
+    named HEAD or an excludes file it cannot read: quoted whole, in git's words, with no path steward reads
+    out of them, which a name a lane chose can make say anything, and a step that only says to clear it. A
+    gone tree hides nothing, so only what its index stages is read, of which a warning is no refusal. A check
+    git cannot make refuses as git does."""
     worktree = launch["worktree"]
+    staged, status = CHANGES
+    if not Path(worktree).is_dir():
+        return bool(dispatch.lane_git(source, launch, *staged))
     for at, fd, _, error, lookup in dispatch.directories(worktree):
         if lookup:  # not opened: looked up by its name in the one above it, once that can be searched
             name, parent = lookup
@@ -625,18 +631,15 @@ def _changed(source: Path, launch: dict, checks: tuple[tuple[str, ...], ...] = C
                 "again",
             )
     try:
-        return any(dispatch.lane_git(source, launch, *each, quiet=True) for each in checks)
+        listed = dispatch.lane_git(source, launch, *status, quiet=True)
     except dispatch.Warned as warned:
-        said = warned.args[-1].splitlines()[0]
-        _, quote, named = said.partition("'")
-        # its reason cut off, which may hold a / (Input/output error), save on a line git cut short itself
-        named = named.rpartition("': ")[0] or named
-        step: tuple[str, ...] = ("clear what it says",)
-        if quote and not named.startswith("/"):  # a path in the tree, of which a chmod may clear nothing
-            named = named.rpartition("/")[0] or named  # `d/`, `d/.gitignore` or a cut `d/x`: `d`
-            step = (f"move what you need out of {worktree}/", Written(named), " and delete it by hand")
-        seen = f"git cannot see all of the worktree {worktree}, so it may hide work there: it says "
-        raise Unseen(seen, Written(said), "; ", *step, ", then retire or resume the lane again") from None
+        raise Unseen(
+            f"git cannot see all of the worktree {worktree}, so it may hide work there: it says ",
+            warned.args[-1],
+            "; clear what it says (make a part it cannot read readable by you, or move what you need out of "
+            "a part too deep for it and delete that by hand), then retire or resume the lane again",
+        ) from None
+    return bool(listed) or bool(dispatch.lane_git(source, launch, *staged))
 
 
 def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple[str, ...]]]:
@@ -647,10 +650,10 @@ def _work(source: Path, launch: dict, slug: str) -> tuple[str | None, list[tuple
     with what it said. Read through the launch record's git directory, never the tree's own `.git` nor a
     submodule's git, so it reads the same whether the tree holds submodules, lost its git link or lost its
     directory, which leaves only what the index stages."""
-    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     try:
-        if _changed(source, launch, CHANGES if worktree.is_dir() else CHANGES[:1]):
+        if _changed(source, launch):
             work.append(("uncommitted changes",))
     except Unseen:
         raise

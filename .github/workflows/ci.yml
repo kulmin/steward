@@ -16,7 +16,10 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The suite is CPU-bound work, not waiting: at its 2 workers the runner's CPUs are 82% busy, and 4 workers are
+    # only 7% faster at 99% (#312). Runners vary about 1.6x in speed, so the same suite takes from under 5 to
+    # about 7.5 minutes; 10 leaves a slow runner room, and a hung row still fails by name within it (TIMEOUT).
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -45,50 +48,7 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      - run: |
-          cat > tests/cpuprobe.py <<'EOF'
-          import os, resource, time
-          import pytest
-          def cpu():
-              mine, kids = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
-              return mine.ru_utime + mine.ru_stime, kids.ru_utime + kids.ru_stime
-          @pytest.hookimpl(hookwrapper=True)
-          def pytest_runtest_protocol(item, nextitem):
-              began, (mine, kids) = time.monotonic(), cpu()
-              yield
-              wall, (mine2, kids2) = time.monotonic() - began, cpu()
-              with open(os.path.join(os.environ["RUNNER_TEMP"], f"cpu-{os.getpid()}.tsv"), "a") as out:
-                  out.write(f"{wall:.3f}\t{mine2 - mine:.3f}\t{kids2 - kids:.3f}\t{item.nodeid}\n")
-          EOF
-          head -1 /proc/stat
-          time pytest -p tests.cpuprobe -p no:cacheprovider -q --durations=10
-          head -1 /proc/stat
-          python - "$RUNNER_TEMP" <<'EOF'
-          import collections, glob, sys
-          rows = []
-          for path in glob.glob(f"{sys.argv[1]}/cpu-*.tsv"):
-              for line in open(path):
-                  wall, mine, kids, node = line.rstrip("\n").split("\t")
-                  rows.append((float(wall), float(mine), float(kids), node))
-          wall, mine, kids = (sum(r[i] for r in rows) for i in range(3))
-          print(f"rows {len(rows)} wall {wall:.0f} s, pytest's own cpu {mine:.0f} s, its children's {kids:.0f} s")
-          files = collections.defaultdict(lambda: [0.0, 0.0, 0.0, 0])
-          for w, m, k, node in rows:
-              f = files[node.split("::")[0]]
-              f[0] += w; f[1] += m; f[2] += k; f[3] += 1
-          for name, (w, m, k, n) in sorted(files.items(), key=lambda x: -x[1][0]):
-              print(f"{w:7.1f} wall {m:6.1f} own {k:6.1f} kids {n:5d} rows  {name}")
-          families = collections.defaultdict(lambda: [0.0, 0.0, 0.0, 0])
-          for w, m, k, node in rows:
-              f = families[node.split("[")[0]]
-              f[0] += w; f[1] += m; f[2] += k; f[3] += 1
-          print("== families by wall minus cpu")
-          for name, (w, m, k, n) in sorted(families.items(), key=lambda x: -(x[1][0] - x[1][1] - x[1][2]))[:50]:
-              print(f"{w - m - k:6.1f} idle {w:6.1f} wall {m:5.1f} own {k:5.1f} kids {n:3d}  {name}")
-          print("== families by pytest's own cpu")
-          for name, (w, m, k, n) in sorted(families.items(), key=lambda x: -x[1][1])[:25]:
-              print(f"{m:6.1f} own {w:6.1f} wall {k:5.1f} kids {n:3d}  {name}")
-          EOF
+      - run: pytest --durations=40
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

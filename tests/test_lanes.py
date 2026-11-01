@@ -2909,7 +2909,7 @@ def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_say
     # the group (a transport's `setsid` child, say). Cut short, the call kills that member, its leader gone or
     # not, and ends on time, never waiting for the other to let go. Cut short by a watcher's stop, whatever
     # the call meets then (its time up) is no failure of the tick, which says nothing of it. The fake writes
-    # its member long before the call's 5 s are up: the time up, and the stop that waits for it, come later.
+    # its member long before the call's 2 s are up: the time up, and the stop that waits for it, come later.
     # Both outlive the row's wait for the member's end, so only the kill ends the member within it.
     member, escaped, lasting = tmp_path / "member", tmp_path / "escaped", f"sleep {2 * WAIT}"
     write_script(
@@ -2917,12 +2917,12 @@ def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_say
         f"setsid {lasting} & echo $! > {escaped}\n{lasting} & echo $! > {member}.new\n"
         f"mv {member}.new {member}",
     )
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 5)
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 2)
     monkeypatch.setattr(process, "cancelled", False)
     calls = {
         "git": lambda: dispatch.git("status", cwd=tmp_path),
         "checkout's git": lambda: remote_slug(tmp_path),
-        "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=5),
+        "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=2),
     }
 
     def stop():  # as the watcher's handler does, once the call is under way

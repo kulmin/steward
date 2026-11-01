@@ -45,7 +45,7 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      - run: pytest --durations=40
+      - run: time pytest --durations=0
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

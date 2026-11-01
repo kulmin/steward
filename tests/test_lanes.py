@@ -4734,12 +4734,16 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     lab, monkeypatch, capsys, launch
 ):
     # A lane may rewrite the blob store between `lane start` storing the brief and its supervisor reading it,
-    # which then ended in a traceback with no exit and nothing said (#245). Spawned again as a first launch.
+    # which then ended in a traceback with no exit and nothing said (#245). Spawned again as a first launch,
+    # once the first one's session is gone, as no first launch meets one.
     if launch == "tmux":
         use_tmux(monkeypatch, lab)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
+    if launch == "tmux":
+        gone = ["tmux", "-S", lab.tmux_socket, "has-session", "-t", f"=steward-{lane}"]
+        lab.wait(lambda: subprocess.run(gone, capture_output=True).returncode, what="the session's end")
     sha = lanes.owned(lab.root, lane)["brief"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
     with lanes.locked(lab.root, lane):

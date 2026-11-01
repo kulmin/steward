@@ -1111,11 +1111,11 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     # it cannot open and listing nothing in it (#310), then the git directory but `modules`, which no git of
     # steward's reads. The shared store's part the retire or resume refused already.
     again = ", then retire or resume the lane again"
+    also = (". Also there: ", *_joined(found)) if found and os.access(gitdir, os.X_OK) else ()
     if worktree.is_dir() and (cause := dispatch.unreadable(str(worktree), None)):
         what = f"git cannot read all of the worktree {worktree}, so it may hide work there: "
-        raise Refusal(what, *cause.then(again))
+        raise Refusal(what, *cause.then(again), *also)
     if cause := dispatch.unreadable(str(gitdir), dispatch.GIT_DIR_ENTRIES, str(modules)):
-        also = (". Also there: ", *_joined(found)) if found and os.access(gitdir, os.X_OK) else ()
         raise Refusal(f"git cannot read lane {lane}'s worktree {worktree}: ", *cause.then(again), *also)
     try:
         listed = dispatch.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")

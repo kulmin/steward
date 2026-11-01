@@ -4130,6 +4130,29 @@ lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
         assert f"not readable, empty directories {held}; no step" in checked.stderr, checked.stderr
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
+@pytest.mark.parametrize("what", ["tree", "git directory"])
+def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the_step(tmp_path, what):
+    # Whatever else refuses, the refusal names the submodules' git directories in `modules`, which the retire
+    # removes with the git directory: so for a directory git cannot read in the tree or in the git directory
+    # (#104), whose step keeps the lane. Their names a lane chose, one that reads as a step too, so they show
+    # only after steward's step and its marker (#311).
+    worktree, gitdir = tmp_path / "tree", tmp_path / "gitdir"
+    modules, at = gitdir / "modules", {"tree": worktree, "git directory": gitdir / "refs"}[what]
+    (modules / AS_STEP).mkdir(parents=True)
+    at.mkdir()
+    at.chmod(0)
+    try:
+        with pytest.raises(dispatch.Refusal) as refused:
+            lanecmd._no_submodules(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
+    finally:
+        at.chmod(0o700)
+    top = worktree if what == "tree" else gitdir
+    step = f"; make {top}{RESTORE}, then retire or resume the lane again"
+    held = f"Also there: submodules' git directories in {modules} ({AS_STEP})"
+    assert str(refused.value).endswith(f"searchable by you{step}. The directory: {at}. {held}"), refused.value
+
+
 def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
     # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, 1,900 deep, nothing at
     # them, cost the coordinator's retire or resume about what `git status` costs there, never a lookup of

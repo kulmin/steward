@@ -590,7 +590,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   anything, so steward reads no path to delete out of them. Both refusals say steward's cause and whole step
   first, and only then, behind a fixed marker (`The directory:`, `Git said:`), the path or git's words, so a
   name a lane chose cannot read as a step of steward's. A tree whose directory is gone hides nothing, so a
-  warning while its index is read refuses nothing.
+  warning while its index is read refuses nothing. Every refusal a permission bit causes on a retire or a
+  resume takes that form (#104): in the tree, its git directory, the shared store's refs, reftable and
+  objects (walked after the lane's agent is stopped, and on a resume before its first git too), and the
+  registrations a retire's removal reads. Its step gives the owner's bits back on a directory steward names,
+  which keeps the lane, and only then, behind `The directory:` or `The file:`, comes the path.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

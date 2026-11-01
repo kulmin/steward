@@ -16,7 +16,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -45,7 +45,13 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      - run: time pytest --durations=0
+      - run: |
+          nproc
+          head -1 /proc/stat
+          time pytest -n 2 --durations=0
+          head -1 /proc/stat
+          time pytest -n 4 --durations=0 -p no:cacheprovider
+          head -1 /proc/stat
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

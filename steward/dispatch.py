@@ -109,7 +109,7 @@ RESTORE = (
 )
 # What of the shared repository every git of steward's reads, through a link too, and a sandboxed lane writes
 # (`git_dirs`): its loose refs, its reftable and its objects, where a lane may make a link (`planted`, #216)
-# or take a bit off what git reads (`unreadable`, #104).
+# or take a bit off what git reads (`unreadable_store`, #104).
 STORE = ("refs", "reftable", "objects")
 # The link check's bound on the entries it reads of each: one per loose ref and loose object, some thousands
 # in a repository nobody packs, at about 1 µs each (DESIGN).
@@ -410,11 +410,9 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
     each of `refs` (`logs/<ref>`, each as its parts, which the git writes), which git appends to through one;
     a link anywhere in what every git of its reads and writes (`STORE`), a loose ref or object, a pack, a
     table, a directory of them, or an `alternates` file, which names other object stores (#216), each refusal
-    with its remedy; a directory or file there the owner cannot read or search (`unreadable`), which a lane
-    may make so and git fails on, before any git runs, with the owner's bits back (`RESTORE`, #104); and,
-    for a git that reads every tree's registration (`registrations`: a fetch, `worktree list`,
-    `worktree add` and `worktree remove` read each one's HEAD, gitdir, rebase and bisect state; what is no
-    directory there, git ignores), a link in one; or a `commondir` in a registration that
+    with its remedy; and, for a git that reads every tree's registration (`registrations`: a fetch,
+    `worktree list`, `worktree add` and `worktree remove` read each one's HEAD, gitdir, rebase and bisect
+    state; what is no directory there, git ignores), a link in one; or a `commondir` in a registration that
     leads, as git reads it (`_commondir`), elsewhere than to the common directory or through a link, whose
     refs that tree's HEAD would resolve in, each walk within its bounds (`walked`). Each path read from a
     link or `.git` is `Written`. Before steward's links are made, only the first. Never raises, on any input
@@ -465,10 +463,8 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             "which brings all git made there back under the bound"
         )
         for name in STORE:
-            if cause := walked(store := Written(str(common / name)), STORE_ENTRIES, packed):
+            if cause := walked(Written(str(common / name)), STORE_ENTRIES, packed):
                 return cause
-            if cause := unreadable(store, STORE_ENTRIES):  # a lane's bits, before any git fails on them
-                return (*cause, "; make ", store, RESTORE)
         if os.path.lexists(alternates := common / "objects" / "info" / "alternates"):
             return (  # whoever made it: once a git wrote there, what it found through it is not copied in
                 Written(str(alternates)),
@@ -1101,30 +1097,62 @@ def restore(top: str, error: OSError) -> tuple[str, ...]:
 def unreadable(top: str, most: int, but: str = "") -> tuple[str, ...] | None:
     """What git reads in the directory `top` and the owner cannot, as a refusal's parts, or None: `top` is
     one a sandboxed lane writes (`git_dirs`) and every git of steward's reads, a lane's git directory
-    (`lanecmd._no_submodules`) or the shared store's refs, reftable or objects (`STORE`, `planted`), so a lane
+    (`lanecmd._no_submodules`) or the shared store's refs, reftable or objects (`unreadable_store`), so a lane
     may take its bits off; a directory there, `top` too, not readable and searchable by them, or a file not
     readable, the first found; never the directory `but`, nor what lies in a directory that cannot be
     searched, which is named instead, so the walk (`directories`, within `most` entries) joins at most two
     paths, that and `but`. Run once `walked` found no link there, and through none; what is gone holds
-    nothing to read. Never raises."""
+    nothing to read, and so does what a git removes or renames as the walk reads it (`denied`). Never
+    raises."""
+
+    def denied(name: str, dir_fd: int | None, bits: int) -> bool:
+        """Whether the owner lacks the permission `bits` (`os.R_OK`, `os.X_OK`) on `name` in `dir_fd`, never
+        through a link. `os.access` says no of an entry that is gone too, so the entry's mode, read in one
+        call, decides, or a permission error reading it: an entry a live lane's git removes or renames
+        meanwhile (a `.lock`, a `tmp_obj_`) is gone, never unreadable, and one it makes in its place has the
+        owner's bits, as git's always do."""
+        if os.access(name, bits, dir_fd=dir_fd, follow_symlinks=False):
+            return False
+        try:
+            mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        except OSError as error:  # gone, or no directory any more, holds nothing to read
+            return isinstance(error, PermissionError)
+        return mode >> 6 & bits != bits  # the owner's bits
+
     for at, fd, entries, error, lookup in directories(top, most, DEEPEST):
         if lookup:  # not opened: looked up by its name in the one above it, once that can be searched
             name, parent = lookup
             closed = (
                 not isinstance(error, (FileNotFoundError, NotADirectoryError))
                 and (parent is None or os.access(".", os.X_OK, dir_fd=parent))
-                and not os.access(name, os.R_OK | os.X_OK, dir_fd=parent, follow_symlinks=False)
+                and denied(name, parent, os.R_OK | os.X_OK)
             )
         elif fd is None:
             continue
+        # through its descriptor, so one removed meanwhile is still checked by its own bits, never as gone
         elif not (closed := not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)):
             for entry in entries:
-                if not entry.is_dir(follow_symlinks=False) and not os.access(
-                    entry.name, os.R_OK, dir_fd=fd, follow_symlinks=False
-                ):
+                if not entry.is_dir(follow_symlinks=False) and denied(entry.name, fd, os.R_OK):
                     return (Written(os.path.join(at(), entry.name)), " is not readable by you")
         if closed and (path := at()) != but:
             return (Written(path), " is not readable and searchable by you")
+    return None
+
+
+def unreadable_store(source: Path) -> tuple[str, ...] | None:
+    """What of the shared store (`STORE`) of the source checkout `source` git reads and the owner cannot
+    (`unreadable`), with the owner's bits back as its remedy (`RESTORE`), as a refusal's parts, or None. Run
+    by a retire and a resume only, before their first git, once `planted` found no link there (#104): a lane
+    may take its bits off what it writes there (`git_dirs`), which every git of steward's then fails on. A
+    live lane's git writes there as it runs, and what it removes or renames meanwhile is gone, never
+    unreadable, while what it makes has the owner's bits, so only a lane's chmod refuses. Never raises."""
+    try:
+        common = _common(source)
+    except OSError:  # no repository steward can find: its git says so
+        return None
+    for name in STORE:
+        if cause := unreadable(store := Written(os.path.join(common, name)), STORE_ENTRIES):
+            return (*cause, "; make ", store, RESTORE)
     return None
 
 

@@ -281,6 +281,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # Not `Path.exists`, which raises on Python 3.11 on a path it cannot search
     if not os.path.exists(source / ".git"):
         raise Refused(f"{source} is not a checkout of {repo.slug}")
+    # A resume's gits, this one first, read the shared store, where a lane may take bits off what git reads:
+    # refused before them with the owner's bits back, which keep the lane, once no link is there (#104).
+    if args.resume and (cause := dispatch.planted(source) or dispatch.unreadable_store(source)):
+        raise Refusal(*cause)
     # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
     url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
     # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
@@ -864,6 +868,14 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # than at its start, is never read, as no git of steward's runs there (`lane_git`): its removal
         # refuses, naming why (`_remove`).
         followed = worktree is not None and dispatch.followed(launch) is not None
+        # What of the shared store git reads and the owner cannot, before any git of the retire's, as a resume
+        if (
+            not reasons
+            and worktree
+            and not followed
+            and (cause := dispatch.unreadable_store(root / "src" / launch["repo"]))
+        ):
+            reasons.append((f"the worktree {worktree}: ", *cause, ", then retire the lane"))
         present = not followed and worktree is not None and worktree.exists()
         # A tree whose directory is gone took its files with it, but its git directory (recorded only once the
         # tree is), while steward counts it as a worktree's, holds its HEAD, its index and its submodules' git
@@ -1020,8 +1032,9 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     gets a step of its own, its words naming only the launch record's paths, never a lane's, and the lane's
     own retire or resume then checks and removes the rest, through its backend. So does what git reads there
     and the owner cannot, the tree's directory or what its git directory holds (`dispatch.unreadable`, as for
-    the shared store, `dispatch.planted`), refused before any git runs: its step, the chmod that gives the
-    owner back their bits, keeps the lane, where the tree's removal would end one a resume takes over (#104).
+    the shared store, `dispatch.unreadable_store`), refused before any git runs: its step, the chmod that
+    gives the owner back their bits, keeps the lane, where the tree's removal would end one a resume takes
+    over (#104).
     Whatever else refuses, the refusal names what `modules` holds, which that retire removes with the git
     directory. Each component costs one call, so nothing a lane writes costs more than time and memory linear
     in it. Once the tree's directory is gone, so is whatever was at its gitlink paths, and only `modules` is
@@ -1051,7 +1064,7 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     found += [(f"{modules}, {trouble}",)] if trouble else []
     holds = ("; it holds ", *_joined(found)) if found else ()
 
-    # The shared store's part of what git reads that the owner cannot, `followed` (`planted`) refused already
+    # The shared store's part of what git reads that the owner cannot, the retire or resume refused already
     if worktree.is_dir() and not os.access(worktree, os.R_OK | os.X_OK):
         top, cause = worktree, (str(worktree), " is not readable and searchable by you")
     else:  # `modules` itself no git of steward's reads

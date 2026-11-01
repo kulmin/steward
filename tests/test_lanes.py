@@ -5137,7 +5137,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
     # which would end a lane a resume takes over; followed, it lets the retry go on. So for a directory git
     # can search but steward cannot list, which may hide a link git would follow (`dispatch.walked`); and
     # for the shared store's refs and objects, which the lane writes too (`git_dirs`): refused before any git,
-    # which would find no repository there, at the start's first on a resume (`dispatch.planted`).
+    # which would find no repository there, at the start's first on a resume (`dispatch.unreadable_store`).
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.exited")
@@ -5520,6 +5520,34 @@ def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(t
     else:
         told = (at, f" cannot be read (Stale file handle){HIDDEN}")
     assert dispatch.followed(launch) == told
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 directory")
+@pytest.mark.parametrize("what", ["lock", "directory"])
+def test_what_a_live_git_renames_or_removes_as_a_retire_reads_the_store_is_gone_never_unreadable(
+    tmp_path, monkeypatch, what
+):
+    # A live lane's git writes the shared store while a retire or a resume reads it (`unreadable_store`): it
+    # commits a ref by writing `<ref>.lock` and renaming it into place, and removes what it is done with. What
+    # it moves between the walk's listing and its check is gone, never refused as unreadable (#104): here the
+    # lock renamed, or a directory the walk could not open removed, just before the check.
+    heads = tmp_path / ".git" / "refs" / "heads"
+    heads.mkdir(parents=True)
+    at = heads / ("feature.lock" if what == "lock" else "feature")
+    if what == "lock":
+        at.write_text("0" * 40 + "\n")
+    else:
+        at.mkdir(mode=0o000)
+    access = os.access
+
+    def git(path, mode, **options):  # the concurrent writer, in step with the walk
+        if path == at.name and os.path.lexists(at):
+            at.rename(heads / "feature") if what == "lock" else at.rmdir()
+        return access(path, mode, **options)
+
+    monkeypatch.setattr(os, "access", git)
+    assert dispatch.unreadable_store(tmp_path) is None
+    assert not os.path.lexists(at)  # the writer ran
 
 
 @pytest.mark.parametrize("directory", ["there", "gone"])

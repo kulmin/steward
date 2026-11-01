@@ -282,7 +282,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if not os.path.exists(source / ".git"):
         raise Refused(f"{source} is not a checkout of {repo.slug}")
     # A resume's gits, this one first, read the shared store, where a lane may take bits off what git reads:
-    # refused before them with the owner's bits back, which keep the lane, once no link is there (#104).
+    # refused before them with the owner's bits back, which keep the lane, once no link is there (#104); and
+    # again once the lane is stopped (`_hand_over`), as its agent may take them off as it stops.
     if args.resume and (cause := dispatch.planted(source) or dispatch.unreadable_store(source)):
         raise Refusal(*cause)
     # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
@@ -519,12 +520,13 @@ def _hand_over(
             if kept:
                 raise Refusal(*kept)
             # No git of the resume's runs through a lane's link (`lane_git`), `git status` writing the index
-            # there, the checkout the tree and its reflog line (#183): refused here, before `_no_submodules`
-            # reads the tree, so the refusal names its remedy.
-            if cause := dispatch.followed(launch):
+            # there, the checkout the tree and its reflog line (#183), nor on what of the shared store its
+            # agent made unreadable as it stopped, which the walk before the stop missed (#104): refused here,
+            # before `_no_submodules` reads the tree, so the refusal names its remedy.
+            branch, source = launch["branch"], root / "src" / repo.name
+            if cause := dispatch.followed(launch) or dispatch.unreadable_store(source):
                 fix = "" if cause[-1] == dispatch.RESTORE else "; clear that"
                 raise Refusal(f"lane {lane}'s worktree {worktree}: ", *cause, f"{fix}, then resume it")
-            branch, source = launch["branch"], root / "src" / repo.name
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
             if any(dispatch.lane_git(source, launch, *each) for each in CHANGES):
                 raise Refusal(
@@ -868,7 +870,8 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # than at its start, is never read, as no git of steward's runs there (`lane_git`): its removal
         # refuses, naming why (`_remove`).
         followed = worktree is not None and dispatch.followed(launch) is not None
-        # What of the shared store git reads and the owner cannot, before any git of the retire's, as a resume
+        # What of the shared store git reads and the owner cannot, after the stop above and before any git of
+        # the retire's, as a resume (#104)
         if (
             not reasons
             and worktree

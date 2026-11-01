@@ -1142,10 +1142,12 @@ def unreadable(top: str, most: int, but: str = "") -> tuple[str, ...] | None:
 def unreadable_store(source: Path) -> tuple[str, ...] | None:
     """What of the shared store (`STORE`) of the source checkout `source` git reads and the owner cannot
     (`unreadable`), with the owner's bits back as its remedy (`RESTORE`), as a refusal's parts, or None. Run
-    by a retire and a resume only, before their first git, once `planted` found no link there (#104): a lane
-    may take its bits off what it writes there (`git_dirs`), which every git of steward's then fails on. A
-    live lane's git writes there as it runs, and what it removes or renames meanwhile is gone, never
-    unreadable, while what it makes has the owner's bits, so only a lane's chmod refuses. Never raises."""
+    by a retire and a resume only, once the lane's agent is stopped and before the first git that reads the
+    store, the last moment the lane can change it; and by a resume before its first git too, ahead of the
+    stop, once `planted` found no link there (#104): a lane may take its bits off what it writes there
+    (`git_dirs`), which every git of steward's then fails on. A live lane's git writes there as it runs, and
+    what it removes or renames meanwhile is gone, never unreadable, while what it makes has the owner's bits,
+    so only a lane's chmod refuses. Never raises."""
     try:
         common = _common(source)
     except OSError:  # no repository steward can find: its git says so

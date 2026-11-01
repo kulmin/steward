@@ -5116,6 +5116,25 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
                 at = at.parent
 
 
+# An agent that takes the owner's bits off a path (argv 1, to the octal mode argv 2) as it is stopped: once
+# its SIGTERM handler is in place (argv 3 made), the handler's chmod, then the end of the agent's group.
+TAKES_BITS = """\
+import os, signal, sys, time
+
+at, mode, ready = sys.argv[1:]
+
+
+def stopped(number, frame):
+    os.chmod(at, int(mode, 8))
+    os.killpg(0, signal.SIGKILL)
+
+
+signal.signal(signal.SIGTERM, stopped)
+open(ready, "w").close()
+time.sleep(60)
+"""
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
 @pytest.mark.parametrize("command", ["retire", "resume"])
 @pytest.mark.parametrize(
@@ -5124,11 +5143,13 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
         *(("tree", 0o000), ("tree", 0o600), ("git directory", 0o000), ("git directory", 0o600)),
         *(("git directory", 0o300), ("git directory", 0o100), ("logs", 0o300), ("index", 0o000)),
         *(("refs", 0o000), ("objects", 0o600), ("refs/heads", 0o000)),
+        *(("refs as it stops", 0o000), ("refs/heads as it stops", 0o000)),
     ],
     ids=[
         *("tree-000", "tree-600", "gitdir-000", "gitdir-600"),
         *("gitdir-300", "gitdir-100", "logs-300", "index-000"),
         *("refs-000", "objects-600", "heads-000"),
+        *("refs-000-as-it-stops", "heads-000-as-it-stops"),
     ],
 )
 def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lane(lab, command, what, mode):
@@ -5137,10 +5158,30 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
     # which would end a lane a resume takes over; followed, it lets the retry go on. So for a directory git
     # can search but steward cannot list, which may hide a link git would follow (`dispatch.walked`); and
     # for the shared store's refs and objects, which the lane writes too (`git_dirs`): refused before any git,
-    # which would find no repository there, at the start's first on a resume (`dispatch.unreadable_store`).
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    paused = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(paused, "lane.exited")
+    # which would find no repository there, at the start's first on a resume (`dispatch.unreadable_store`);
+    # and so for its agent taking them off as it stops, which a walk only after the stop finds.
+    stops = what.endswith(" as it stops")
+    what = what.removesuffix(" as it stops")
+    if stops:
+        # Its group ignores SIGTERM, as a background job's may, so the agent's handler alone ends it, once its
+        # chmod is done: the chmod lands within the stop, which waits for the group's leader, every run.
+        agent, ready = lab.tmp / "takes-bits.py", lab.tmp / "ready"
+        agent.write_text(TAKES_BITS)
+        args = shlex.join(
+            [sys.executable, str(agent), str(lab.source / ".git" / what), f"{mode:o}", str(ready)]
+        )
+        lab.set_behaviour(f"exec {args}\n")
+        # ignored here, so the lane's supervisor and agent inherit it
+        ignored = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            paused = lab.started("--kind", "author", "--pr", "7")
+        finally:
+            signal.signal(signal.SIGTERM, ignored)
+        lab.wait(ready.exists, "the agent's SIGTERM handler", lane=paused)
+    else:
+        lab.set_behaviour("steward lane done --outcome succeeded --body done")
+        paused = lab.started("--kind", "author", "--pr", "7")
+        lab.wait_kind(paused, "lane.exited")
     launch = lanes.owned(lab.root, paused)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     common = gitdir.parent.parent
@@ -5150,17 +5191,19 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
     bits = at.stat().st_mode
     resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
     retry = ("lane", "retire", paused) if command == "retire" else resume
-    at.chmod(mode)
+    if not stops:
+        at.chmod(mode)
     try:
         kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     finally:
         at.chmod(bits | (stat.S_IRUSR | stat.S_IWUSR if what == "index" else stat.S_IRWXU))  # the remedy
     assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
     store = what.startswith(("refs", "objects"))
+    early = store and command == "resume" and not stops  # refused at the start's first git, before the stop
     if store:
-        then = ", then retire the lane" if command == "retire" else ""
+        then = ", then retire the lane" if command == "retire" else "" if early else ", then resume it"
         cause = f"{at} is not readable and searchable by you; make {common / what.split('/')[0]}"
-        refused = f"worktree {worktree}: {cause}" if command == "retire" else f"steward lane start: {cause}"
+        refused = f"steward lane start: {cause}" if early else f"worktree {worktree}: {cause}"
     elif mode & stat.S_IXUSR:
         then = ", then retire the lane" if command == "retire" else ", then resume it"
         refused = f"worktree {worktree}: {at} cannot be listed (Permission denied){HIDDEN}; make {gitdir}"
@@ -5171,7 +5214,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
         refused = f"git cannot read lane {paused}'s worktree {worktree}: {cause}; make {top}"
     assert f"{refused}{RESTORE}{then}\n" in kept.stderr, kept.stderr
     # stopped, but by a resume refused before it stops the lane: which keeps it all the same
-    assert lab.kinds(paused)[-1] == ("lane.exited" if store and command == "resume" else "lane.stopped")
+    assert lab.kinds(paused)[-1] == ("lane.exited" if early else "lane.stopped")
     lab.set_behaviour("exec sleep 60")
     again = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     assert again.returncode == 0, again.stderr

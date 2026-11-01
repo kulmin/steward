@@ -46,12 +46,52 @@ jobs:
           '
       - run: ruff format --check
       - run: |
-          nproc
+          python - <<'EOF'
+          import resource, subprocess, time
+          def cost(argv, n=20):
+              before, began = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic()
+              for _ in range(n):
+                  subprocess.run(argv, capture_output=True)
+              after = resource.getrusage(resource.RUSAGE_CHILDREN)
+              cpu = (after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime) / n
+              print(f"{cpu * 1000:7.1f} ms cpu {(time.monotonic() - began) / n * 1000:7.1f} ms wall  {argv}")
+          cost(["python", "-c", "pass"])
+          cost(["python", "-I", "-S", "-c", "pass"])
+          cost(["python", "-c", "import steward.cli"])
+          cost(["python", "-c", "import steward.cli, steward.lanecmd, steward.plain, steward.orcabackend, steward.watch"])
+          cost(["bin/steward", "--version"])
+          cost(["python", "tests/fakeorca.py", "--version"])
+          cost(["git", "rev-parse", "HEAD"])
+          cost(["git", "status", "--porcelain"])
+          cost(["sh", "-c", ":"])
+          cost(["tmux", "-V"])
+          EOF
+          python -X importtime -c "import steward.cli, steward.lanecmd, steward.plain, steward.orcabackend" 2>&1 | sort -t'|' -k2 -n | tail -30
+          which strace || sudo apt-get install -y -qq strace > /dev/null
           head -1 /proc/stat
-          time pytest -n 2 --durations=0
+          time strace -f -qq -s 256 --seccomp-bpf -e trace=execve -e signal=none -o "$RUNNER_TEMP/exec.txt" pytest -n 2 -p no:cacheprovider -q --durations=20 || true
           head -1 /proc/stat
-          time pytest -n 4 --durations=0 -p no:cacheprovider
-          head -1 /proc/stat
+          python - "$RUNNER_TEMP/exec.txt" <<'EOF'
+          import collections, re, sys
+          programs, steward, fake = collections.Counter(), collections.Counter(), collections.Counter()
+          for line in open(sys.argv[1], errors="replace"):
+              found = re.match(r'\d+ +execve\("([^"]*)", \[(.*?)\](?:, 0x| /\*)', line)
+              if not found or not line.rstrip().endswith("= 0"):
+                  continue
+              path, argv = found[1], re.findall(r'"((?:[^"\\]|\\.)*)"', found[2])
+              programs[path.rsplit("/", 1)[-1]] += 1
+              if not path.rsplit("/", 1)[-1].startswith("python"):
+                  continue
+              for end, counter in (("bin/steward", steward), ("fakeorca.py", fake)):
+                  at = next((i for i, w in enumerate(argv) if w.endswith(end)), None)
+                  if at is not None:
+                      words = [w for w in argv[at + 1 :] if not w.startswith("-") and "/" not in w]
+                      counter[" ".join(words[:2])] += 1
+          for name, counter in (("programs", programs), ("steward under python", steward), ("fakeorca", fake)):
+              print(f"== {name}: {sum(counter.values())}")
+              for key, count in counter.most_common(40):
+                  print(f"{count:7d} {key}")
+          EOF
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

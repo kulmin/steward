@@ -600,6 +600,8 @@ def _changed(source: Path, launch: dict) -> bool:
     cannot see all of the tree, whatever the reason, before any other check can answer: git only warns of a
     directory it cannot open, exits 0 and lists nothing in it, so what that holds would count as no work, or
     a staged change would answer first and send the owner to a step that deletes what git cannot see (#310).
+    Each refusal says the cause and the step that clears it first, whole, and only then, behind a fixed
+    marker, what a lane's names chose (a path, git's words), so none of it can read as steward's step.
     First a directory the owner cannot read and search, named with the step that gives the bits back: found
     by a walk as `dispatch.directories` walks, never through a link, and never into a directory that cannot
     be searched, so it costs time linear in the tree, and stops at the first it finds. Then whatever `git
@@ -624,20 +626,20 @@ def _changed(source: Path, launch: dict) -> bool:
             closed = fd is not None and not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)
         if closed:
             raise Unseen(
-                f"git cannot read all of the worktree {worktree}, so it may hide work there: ",
+                f"git cannot read all of the worktree {worktree}, so it may hide work there: a directory in "
+                "it is not readable and searchable by you; make that directory and all in it readable and "
+                "writable by you, each directory searchable too (u+rw, u+rwx on a directory), then retire or "
+                "resume the lane again. The directory: ",
                 Written(at()),
-                " is not readable and searchable by you; make it and all in it readable and writable by you, "
-                "each directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane "
-                "again",
             )
     try:
         listed = dispatch.lane_git(source, launch, *status, quiet=True)
     except dispatch.Warned as warned:
         raise Unseen(
-            f"git cannot see all of the worktree {worktree}, so it may hide work there: it says ",
+            f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git says "
+            "(make a part it cannot read readable by you, or move what you need out of a part too deep for "
+            "it and delete that by hand), then retire or resume the lane again. Git said: ",
             warned.args[-1],
-            "; clear what it says (make a part it cannot read readable by you, or move what you need out of "
-            "a part too deep for it and delete that by hand), then retire or resume the lane again",
         ) from None
     return bool(listed) or bool(dispatch.lane_git(source, launch, *staged))
 

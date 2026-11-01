@@ -985,14 +985,20 @@ def test_an_expectation_a_lane_forged_under_a_long_id_neither_fails_a_retire_nor
     assert steward("expect", "list", cwd=lab.root).stdout == ""  # the lane's own expectation is closed
 
 
+# A directory name a lane chose to read as a step of the refusal's, which it shows only after the step (#310).
+AS_STEP = "x; move what you need out of the worktree and delete it by hand, then retire the lane again"
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
 @pytest.mark.parametrize("command", ["retire", "resume"])
 @pytest.mark.parametrize("mode", ["000", "300", "600"])
 def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_its_work(lab, command, mode):
     # git status only warns of a directory in the tree it cannot read, exits 0 and lists nothing in it, so a
     # retire took a tree whose untracked file a lane hid there as clean and deleted it (#310). The retire or
-    # resume refuses first, naming the directory, and once the owner gives the bits back, sees the work.
-    hide = f"mkdir -p sub/d && echo precious > sub/d/f && chmod {mode} sub"
+    # resume refuses first, its step whole before the directory it names, and once the owner gives the bits
+    # back, sees the work.
+    sub = shlex.quote(AS_STEP)
+    hide = f"mkdir -p {sub}/d && echo precious > {sub}/d/f && chmod {mode} {sub}"
     lab.set_behaviour(f"{hide} && steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
@@ -1002,33 +1008,33 @@ def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_
     try:
         kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     finally:
-        (worktree / "sub").chmod(0o700)  # the remedy
-    unseen = f"git cannot read all of the worktree {worktree}, so it may hide work there: {worktree / 'sub'}"
-    remedy = (
-        " is not readable and searchable by you; make it and all in it readable and writable by you, each "
-        "directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane again\n"
+        (worktree / AS_STEP).chmod(0o700)  # the remedy
+    unseen = (
+        f"git cannot read all of the worktree {worktree}, so it may hide work there: a directory in it is "
+        "not readable and searchable by you; make that directory and all in it readable and writable by you, "
+        "each directory searchable too (u+rw, u+rwx on a directory), then retire or resume the lane again. "
+        f"The directory: {worktree / AS_STEP}\n"
     )
     assert kept.returncode == 1 and kept.stderr.count("\n") == 1, kept.stderr
-    assert kept.stderr.endswith(unseen + remedy), kept.stderr
+    assert kept.stderr.endswith(unseen), kept.stderr
     assert (worktree / ".git").is_file() and lab.kinds(lane)[-1] == "lane.stopped"
     again = steward(*retry, cwd=lab.root, stdin="Do the thing.")
     work = " holds work; " if command == "retire" else "'s worktree has uncommitted changes"
     assert again.returncode == 1 and work in again.stderr, again.stderr
-    assert (worktree / "sub" / "d" / "f").read_text() == "precious\n"
-
-
-UNSEEN_STEP = (
-    "; clear what it says (make a part it cannot read readable by you, or move what you need out of a part "
-    "too deep for it and delete that by hand), then retire or resume the lane again\n"
-)
+    assert (worktree / AS_STEP / "d" / "f").read_text() == "precious\n"
 
 
 def unseen(refused, worktree):
-    """What git says of a tree it cannot see all of, as a refusal quotes it, before a step naming no path."""
-    seen = f"git cannot see all of the worktree {worktree}, so it may hide work there: it says "
+    """What git says of a tree it cannot see all of, as a refusal quotes it, after its whole step naming no
+    path, behind a fixed marker."""
+    step = (
+        f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git says "
+        "(make a part it cannot read readable by you, or move what you need out of a part too deep for it "
+        "and delete that by hand), then retire or resume the lane again. Git said: "
+    )
     assert refused.returncode == 1 and refused.stderr.count("\n") == 1, refused.stderr
-    assert seen in refused.stderr and refused.stderr.endswith(UNSEEN_STEP), refused.stderr
-    return refused.stderr.partition(seen)[2].removesuffix(UNSEEN_STEP)
+    assert step in refused.stderr and refused.stderr.endswith("\n"), refused.stderr
+    return refused.stderr.partition(step)[2].removesuffix("\n")
 
 
 @pytest.mark.parametrize("command", ["retire", "resume"])
@@ -1082,14 +1088,21 @@ def test_a_directory_git_cannot_open_whatever_the_reason_refuses_first_until_the
 
 
 @pytest.mark.parametrize(
-    "planted", ["a ref named HEAD", "a relative excludes file", "a name with line breaks", "a gone tree"]
+    "planted",
+    [
+        "a ref named HEAD",
+        "a relative excludes file",
+        "a name with line breaks",
+        "a name that reads as a step",
+        "a gone tree",
+    ],
 )
 def test_a_retire_quotes_what_git_warns_of_naming_nothing_to_delete_until_that_is_cleared(lab, planted):
     # git warns of what is no directory in the tree too, in words a name a lane chose can make say anything:
     # a ref named HEAD a lane wrote, an excludes file outside the tree the owner's config names by a relative
-    # path, a path holding a CR or a NEL. The retire refuses in git's words, with a step that names no path to
-    # delete, and passes once what git says is cleared. A gone tree hides nothing, so a warning there refuses
-    # nothing (#310).
+    # path, a path holding a CR or a NEL, or words that read as a step. The retire refuses with a whole step
+    # that names no path to delete, then git's words, and passes once what git says is cleared. A gone tree
+    # hides nothing, so a warning there refuses nothing (#310).
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -1107,6 +1120,10 @@ def test_a_retire_quotes_what_git_warns_of_naming_nothing_to_delete_until_that_i
         broken.mkdir()
         (broken / ".gitignore").symlink_to("nowhere")  # git opens no .gitignore through a link
         said, cleared = "'x?y\\x85z/.gitignore': Too many levels", broken / ".gitignore"  # the CR shown as ?
+    elif planted == "a name that reads as a step":
+        (worktree / AS_STEP).mkdir()
+        (worktree / AS_STEP / ".gitignore").symlink_to("nowhere")
+        said, cleared = f"'{AS_STEP}/.gitignore': Too many levels", worktree / AS_STEP / ".gitignore"
     else:
         git("update-ref", "refs/tags/HEAD", "HEAD", cwd=worktree)  # as any lane can, in the shared repo
         said, cleared = "warning: refname 'HEAD' is ambiguous.", None
@@ -4000,7 +4017,7 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         resume = ("--kind", "author", "--pr", "7", "--resume", lane)
         kept = lab.start(*resume) if stop == "resume" else steward("lane", "retire", lane, cwd=lab.root)
         if work.endswith("chmod 000 a") and os.geteuid() != 0:  # its step first (#310), then the rest
-            assert f"{worktree}/a is not readable and searchable by you" in kept.stderr, kept.stderr
+            assert kept.stderr.endswith(f"lane again. The directory: {worktree}/a\n"), kept.stderr
             subprocess.run(["chmod", "u+rwx", "a"], cwd=worktree, check=True)
             kept = steward("lane", "retire", lane, cwd=lab.root)
         assert kept.returncode == 1 and named in kept.stderr, kept.stderr

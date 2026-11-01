@@ -587,7 +587,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (a staged change would send the owner to the step that deletes the tree), quoted whole in git's words. Its
   step only says to clear what git says, making a part readable or moving what is needed out of one too deep
   and deleting that by hand, and names no path: git's words are free text a lane's names can make say
-  anything, so steward reads no path to delete out of them. A tree whose directory is gone hides nothing, so a
+  anything, so steward reads no path to delete out of them. Both refusals say steward's cause and whole step
+  first, and only then, behind a fixed marker (`The directory:`, `Git said:`), the path or git's words, so a
+  name a lane chose cannot read as a step of steward's. A tree whose directory is gone hides nothing, so a
   warning while its index is read refuses nothing.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no

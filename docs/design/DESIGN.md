@@ -614,8 +614,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   link leads, comes only after the whole step, behind `The link:`, `The directory:`, `The file:` or `It
   leads to:`.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
-  `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
-  agent ran in, what its start checked out (`checked_out`). Nor does what counts depend on a file a lane can
+  `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
+  and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).
+  Nor does what counts depend on a file a lane can
   write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
   the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So
   `git status` runs against an index steward builds from HEAD's tree, which hashes each file, never trusting
@@ -624,10 +625,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   names HEAD's directory). Each index of steward's is whole in its file: no split index, whose shared part
   git would write into the lane's git directory. What `git status` never shows counts as well, each named by its kind and count: an
   ignored file, unless the rule that decides it (`git check-ignore`, each path given as `./<path>`, so none
-  reads as pathspec magic) ignores it from a `.gitignore` HEAD holds and the tree holds unchanged (as pushed,
-  else its commit counts) or from the owner's own excludes file, as git names it, outside every lane's tree
-  and the shared git directory, so a `!` rule, a `.gitignore` HEAD lacks or
-  the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
+  reads as pathspec magic, and none matched against the index as a glob, `--no-index`) ignores it from a
+  `.gitignore` HEAD holds and the tree holds unchanged (as pushed, else its commit counts) or from the
+  owner's own excludes file, as git names it, outside every lane's tree and the shared git directory, so a
+  `!` rule, a `.gitignore` HEAD lacks or the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
   git never looks into, below the tree's top or as a directory in place of its git link, unless such a rule
   ignores it (a clone in an ignored venv). The shared config's settings, `core.fileMode` and
   `core.excludesFile` among them, steward's git never reads (below). The cost: what the owner puts in

@@ -545,10 +545,10 @@ def _hand_over(
         try:
             if kept:
                 raise Refusal(*kept)
-            # No git of the resume's runs through a lane's link (`lane_git`), `git status` writing the index
-            # there, the checkout the tree and its reflog line (#183), nor on what of the shared store its
-            # agent made unreadable as it stopped, which the walk before the stop missed (#104): refused here,
-            # before `_no_submodules` reads the tree, so the refusal names its remedy.
+            # No git of the resume's runs through a lane's link (`lane_git`), the checkout writing the tree
+            # and its reflog line there (#183), nor on what of the shared store its agent made unreadable as
+            # it stopped, which the walk before the stop missed (#104): refused here, before `_no_submodules`
+            # reads the tree, so the refusal names its remedy.
             branch, source = launch["branch"], root / "src" / repo.name
             if cause := dispatch.followed(launch) or dispatch.unreadable_store(source):
                 raise Refusal(f"lane {lane}'s worktree {worktree}: ", *_cleared(cause, ", then resume it"))
@@ -736,11 +736,15 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         trusted = {*tracked.split("\0"), excludes} - {"", *changed}
         # The rule that decides each, as `source NUL line NUL pattern NUL path NUL`, every path given as
         # `./<path>`, so git reads none as pathspec magic, and echoed so: empty when no rule matches (`-n`), a
-        # `!` pattern when its rule takes the path back in. A path counts unless a trusted rule ignores it, so
-        # one with no record, or a record steward does not read, counts too; a git that fails refuses (1 says
-        # only that no rule matched).
+        # `!` pattern when its rule takes the path back in. None is matched against the index (`--no-index`),
+        # where git reads it as a glob, so `[id].log` passes for a tracked `i.log`; none is in HEAD's anyway,
+        # an ignored one being untracked and git indexing no entry named .git. A path counts unless a trusted
+        # rule ignores it, so one with no record, or a record steward does not read, counts too; a git that
+        # fails refuses (1 says only that no rule matched).
         paths = "\0".join(f"./{path}" for path in asked)
-        said = lane("check-ignore", "-v", "-n", "-z", "--stdin", stdin=paths, index=head, ok=(0, 1))
+        said = lane(
+            "check-ignore", "-v", "-n", "-z", "--no-index", "--stdin", stdin=paths, index=head, ok=(0, 1)
+        )
     records = said.split("\0")
     kept = {
         path

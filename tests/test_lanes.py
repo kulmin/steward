@@ -1290,10 +1290,11 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
         owned.parent.mkdir(parents=True)
     owned.write_text("*.swp\n.venv/\n")
     lab.set_behaviour(
-        "printf '/build/\\n' > .gitignore && mkdir sub && printf 'out/\\n' > sub/.gitignore\n"
-        "git add .gitignore sub && git commit --quiet -m ignore && git push --quiet\n"
+        "printf '/build/\\n*.log\\n' > .gitignore && mkdir sub && printf 'out/\\n' > sub/.gitignore\n"
+        "echo x > i.log && git add .gitignore sub && git add -f i.log && git commit --quiet -m ignore\n"
+        "git push --quiet\n"
         "mkdir -p build sub/out .venv/src/x && echo out > build/out && echo out > sub/out/x\n"
-        "echo x > notes.swp\n"
+        "echo x > notes.swp && echo x > '[id].log'\n"
         "echo gitdir: x > build/.git && echo gitdir: x > .venv/src/x/.git\n"
         "printf '*\\n' > .venv/.gitignore && echo x > \"$(printf '\\377').swp\"\n"
         "steward lane done --outcome succeeded --body done"
@@ -4153,9 +4154,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            # the submodule's own .git too, which git never looks into, nor check-ignore in a gitlink (#121)
-            "the work there (uncommitted changes steward could not check (git check-ignore -v -n -z --stdin "
-            "failed), 1 commits not pushed, at HEAD ",
+            # the submodule's own .git too, which git never looks into (#121)
+            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
+            "pushed, at HEAD ",
         ),
         (
             "retire",
@@ -4237,9 +4238,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            # the submodule's own .git too, which git never looks into, nor check-ignore in a gitlink (#121)
-            "the work there (uncommitted changes steward could not check (git check-ignore -v -n -z --stdin "
-            "failed), 1 commits not pushed, at HEAD ",
+            # the submodule's own .git too, which git never looks into (#121)
+            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
+            "pushed, at HEAD ",
         ),
     ],
     ids=[

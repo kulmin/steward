@@ -111,6 +111,9 @@ RESTORE = (
 # (`git_dirs`): its loose refs, its reftable and its objects, where a lane may make a link (`planted`, #216)
 # or take a bit off what git reads (`unreadable_store`, #104).
 STORE = ("refs", "reftable", "objects")
+# And what of it a start's gits read and write: the store, and the reflogs `worktree add -b` appends to,
+# walked for a bit a lane took off only once one of them failed (`lanecmd._denied`, #313).
+STARTED = (*STORE, "logs")
 # The link check's bound on the entries it reads of each: one per loose ref and loose object, some thousands
 # in a repository nobody packs, at about 1 µs each (DESIGN).
 STORE_ENTRIES = 100_000
@@ -137,10 +140,10 @@ class Denied(tuple):
         named = (f". {marker}: ", Written(path)) if marker else ()
         return super().__new__(cls, (*cause, "; make ", top, RESTORE, *named))
 
-    def then(self, step: str) -> tuple[str, ...]:
+    def then(self, *step: str) -> tuple[str, ...]:
         """The parts with `step`, what to do once the bits are back (`, then resume it`), after the chmod."""
         cut = len(self) if self[-1] is RESTORE else len(self) - 2
-        return (*self[:cut], step, *self[cut:])
+        return (*self[:cut], *step, *self[cut:])
 
 
 class Parted(Exception):
@@ -153,6 +156,11 @@ class Parted(Exception):
 
 class Refusal(Refused, Parted):
     """A refusal as its parts."""
+
+
+class Failed(Refusal):
+    """A git of steward's that ran and exited non-zero (`git`): the one refusal a bit a lane took off the
+    shared store can cause (`lanecmd._denied`)."""
 
 
 class Warned(Refusal):
@@ -298,9 +306,9 @@ def git(
     checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
     left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
     takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
-    without it (#229). A git that cannot be set up refuses in one line too. A `quiet` call refuses as `Warned`
-    on whatever git says on stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so
-    its caller can quote them."""
+    without it (#229). One that exits non-zero refuses as `Failed`, on git's words. A git that cannot be set
+    up refuses in one line too. A `quiet` call refuses as `Warned` on whatever git says on stderr, even when
+    it succeeds, in git's own untranslated words (`LC_ALL=C`), so its caller can quote them."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -348,7 +356,7 @@ def git(
         raise Refusal("git ", *command, f" could not be set up in {cwd}: ", Written(str(error))) from None
     if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
-        raise Refusal("git ", *command, " failed: ", Written(said))
+        raise Failed("git ", *command, " failed: ", Written(said))
     if quiet and (warned := stderr.decode(errors="surrogateescape").strip()):
         raise Warned("git ", *command, " warned: ", Written(warned))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
@@ -1183,20 +1191,23 @@ def unreadable(top: str, most: int | None, but: str = "") -> Denied | None:
     return None
 
 
-def unreadable_store(source: Path) -> Denied | None:
-    """What of the shared store (`STORE`) of the source checkout `source` git reads and the owner cannot
-    (`unreadable`), with the owner's bits back on that store directory as its step (`Denied`), or None. Run
-    by a retire and a resume only, once the lane's agent is stopped and before the first git that reads the
-    store, the last moment the lane can change it; and by a resume before its first git too, ahead of the
-    stop, once `planted` found no link there (#104): a lane may take its bits off what it writes there
-    (`git_dirs`), which every git of steward's then fails on. A live lane's git writes there as it runs, and
-    what it removes or renames meanwhile is gone, never unreadable, while what it makes has the owner's bits,
-    so only a lane's chmod refuses. Never raises."""
+def unreadable_store(source: Path, names: tuple[str, ...] = STORE) -> Denied | None:
+    """What of the shared store's directories `names` of the source checkout `source` git reads and the
+    owner cannot (`unreadable`), with the owner's bits back on that directory as its step (`Denied`), or
+    None. Run by a retire and a resume, once the lane's agent is stopped and before the first git that reads
+    the store, the last moment the lane can change it; by a resume before its first git too, ahead of the
+    stop, once `planted` found no link there (#104); and by a start only once one of its gits failed, with
+    the reflogs too (`STARTED`, #313): a lane may take its bits off what it writes there (`git_dirs`), which
+    every git of steward's then fails on. A live lane's git writes there as it runs, and what it removes or
+    renames meanwhile is gone, never unreadable, while what it makes has the owner's bits, so only a lane's
+    chmod refuses. Never raises."""
     try:
         common = _common(source)
-    except OSError:  # no repository steward can find: its git says so
+    # No repository steward can find, or a `.git` Python raises on (a NUL, a chain of links Python 3.11's
+    # `realpath` recurses through): its git, or `planted`, says so.
+    except (OSError, ValueError, RecursionError):
         return None
-    for name in STORE:
+    for name in names:
         if cause := unreadable(Written(os.path.join(common, name)), STORE_ENTRIES):
             return cause
     return None

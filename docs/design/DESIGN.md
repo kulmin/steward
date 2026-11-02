@@ -835,7 +835,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (internal), which runs the agent and:
   - tees the agent's stdout to `<lane>.log` next to the worktree and records the session id in a
     `lane.session` event: Claude's is the `--session-id` steward passes, and Codex's is the `thread.started`
-    id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path;
+    id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path. The tee
+    ends when the agent exits, with every line it wrote (what its output holds then), never at the output's
+    end: a child the agent left that still holds it (`server &`, a `nohup` job) never delays the steps below.
+    Steward guarantees nothing about such a leftover. A retire, a resume, and every relaunch of an exited
+    lane by a new supervisor (`spawn` with `relaunch`: a `lane reply` or `lane send` to it, or the
+    watcher's) end the supervisor's process group (`process.stop_group`) when steward can still identify it;
+    #337 names the cases where it cannot. A leftover may outlive the supervisor's read of the agent's output,
+    the pane, or everything steward does. A leftover that writes once the supervisor no longer reads may lose
+    that output or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process
+    it starts before `lane done`, and must not rely on a leftover;
   - when the agent exits, takes the lane's lock and either relaunches it resumed in that session, with every
     unread `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing
     is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not

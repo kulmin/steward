@@ -20,13 +20,14 @@ import itertools
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
@@ -597,11 +598,12 @@ def _run(
     root, lane, agent, argv, worktree: str, stdin: bytes, environ, output
 ) -> tuple[int | None, tuple[str, ...]]:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
-    a Codex session from its `thread.started` line. Returns its exit code and, should it have failed, its
-    last line of output, the error, as parts: `claude -p`'s final result's message (`Not logged in · Please
-    run /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19), that line already
-    `fitted`: it may be tens of MB, and its scan must not hold the lane lock, which `lane reply` and
-    `lane send` wait for. An agent that could not start has no code, only the error."""
+    a Codex session from its `thread.started` line, until the agent exits (`_lines`). Returns its exit code
+    and, should it have failed, its last line of output, the error, as parts: `claude -p`'s final result's
+    message (`Not logged in · Please run /login`) or `codex exec --json`'s `turn.failed` event (both verified
+    2026-10-19), that line already `fitted`: it may be tens of MB, and its scan must not hold the lane lock,
+    which `lane reply` and `lane send` wait for. An agent that could not start has no code, only the
+    error."""
     try:
         child = subprocess.Popen(
             argv,
@@ -627,7 +629,7 @@ def _run(
     writer.start()
     pane = sys.stdout.buffer if sys.stdout.isatty() else None
     session, last = None, b""
-    for line in child.stdout:
+    for line in _lines(child):
         output.write(line)
         output.flush()
         if pane:
@@ -642,6 +644,30 @@ def _run(
     writer.join()
     code = child.wait()  # only a failure records the line, so only a failure scans it
     return code, (fitted(Written(last.decode(errors="replace").strip())),) if code else ()
+
+
+def _lines(child: subprocess.Popen) -> Iterator[bytes]:
+    """The agent's output line by line, as `for line in child.stdout` gives it, but ending once the agent has
+    exited, with what its pipe holds then (`process.held`), never at the pipe's end: a child the agent left
+    that still holds its output (`server &`, a `nohup` job) keeps it open as long as it lives (#330). No one
+    reads that child's output after, so a lane must not rely on it; DESIGN §2, where the supervisor tees the
+    agent's output, says what ends such a child."""
+    fd, rest, ended = child.stdout.fileno(), bytearray(), False
+    while not ended:
+        if ended := child.poll() is not None:
+            said = process.held(fd)
+        elif select.select([fd], [], [], process.TICK)[0]:
+            said = os.read(fd, 32768)
+            ended = not said
+        else:
+            continue
+        *lines, tail = said.split(b"\n")
+        for line in lines:
+            yield bytes(rest) + line + b"\n"
+            rest.clear()
+        rest += tail
+    if rest:
+        yield bytes(rest)
 
 
 def fitted(*parts: str) -> str:

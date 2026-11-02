@@ -783,12 +783,12 @@ def _work(
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
     (`CHANGES`, refused first while git cannot see all of the tree, `_changed`), the commits on HEAD that
-    origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and each of
-    those git cannot check (`_unchecked`); and, apart, what git said of each it cannot, which a lane's files
-    can make say anything (a line it writes in the shared repository's `shallow`), for `_by_hand` to quote
-    after its step. Read through the launch record's git directory, never the tree's own `.git` nor a
-    submodule's git, so it reads the same whether the tree holds submodules, lost its git link or lost its
-    directory, which leaves only what the index stages."""
+    origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, those that only
+    refs and reflogs private to the tree hold, and each of those git cannot check (`_unchecked`); and, apart,
+    what git said of each it cannot, which a lane's files can make say anything (a line it writes in the
+    shared repository's `shallow`), for `_by_hand` to quote after its step. Read through the launch record's
+    git directory, never the tree's own `.git` nor a submodule's git, so it reads the same whether the tree
+    holds submodules, lost its git link or lost its directory, which leaves only what the index stages."""
     gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
@@ -815,15 +815,41 @@ def _work(
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.
         tips = sorted({line.partition("\t")[0] for line in listed if line})
-        revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
-        counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
-        unpushed = int(dispatch.lane_git(source, launch, *counted, stdin=revisions))
         head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
+        # What still holds a commit once the tree is gone, steward's own git in the owner's checkout reads: a
+        # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref
+        # holds nothing, as a lane may point one, or a chain of them, into a tree's own refs or HEAD, where it
+        # dangles once they go; one into a shared ref holds as that ref. So each tip is read once, a symref's
+        # left out, and a symref's tip is that of the ref its chain ends at (`%(symref)`) only when that is a
+        # shared one. Only tips are counted, never a ref by its name, a resumed lane's branch neither
+        # (`dispatch.unpushed`): of HEAD's commits, what neither that branch nor origin holds is not pushed.
+        refs = dispatch.source_git(source, "for-each-ref", "--format=%(refname) %(symref) %(objectname)")
+        rows = [line.split(" ") for line in refs.split("\n") if line]
+        shared = {name: tip for name, symref, tip in rows if not symref}
+        links = {name: shared.get(symref, "") for name, symref, _ in rows if symref}
+        _, *held = dispatch.unpushed(launch, shared | links)
+        pushed = [*held, *(f"^{tip}" for tip in tips)]
+        counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
+        unpushed = int(dispatch.source_git(source, *counted, stdin="\n".join([head, *pushed])))
+        # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
+        # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
+        # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
+        # counts as work (`quiet`). Of those, what neither HEAD, counted above, nor a tip or reflog there,
+        # nor origin holds goes with the tree. A commit only a shared reflog holds survives the retire, but
+        # expires there as git's gc expires reflogs.
+        reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
+        named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
+        kept = [*named, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]
+        reflogs = [*counted, "--single-worktree", "--not", "--reflog"]
+        private = int(dispatch.source_git(source, *reflogs, stdin="\n".join(kept)))
     except Refused as error:
         unchecked, quoted = _unchecked("commits steward could not check", error)
         return None, [*work, unchecked], [*said, quoted]
-    pushed = [*work, (f"{unpushed} commits not pushed, at HEAD ", Written(head))] if unpushed else work
-    return head, pushed, said
+    if unpushed:
+        work.append((f"{unpushed} commits not pushed, at HEAD ", Written(head)))
+    if private:
+        work.append((f"{private} commits not pushed that only the worktree's own refs and reflogs hold",))
+    return head, work, said
 
 
 def _unchecked(what: str, error: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:

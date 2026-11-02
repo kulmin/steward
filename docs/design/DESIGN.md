@@ -641,6 +641,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
   and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).
+  So do the commits that only refs private to the tree hold, which its removal deletes with its git
+  directory: `refs/worktree/*`, `refs/bisect/*`, `refs/rewritten/*` and the tree's reflogs, HEAD's too,
+  unless origin, HEAD, a shared ref or reflog, or the owner's checkout also holds them, and a private ref git
+  cannot read counts as work (#328). A shared symref holds nothing, a resumed lane's branch as one neither:
+  a lane may point one, or a chain, into a tree's own refs or HEAD, where it dangles once they go; one into
+  a shared ref holds as that ref, and its own reflog as a shared reflog. The cost: a commit only a shared
+  reflog holds, one amended or rebased before its push, say, survives the retire but expires there as git's
+  gc expires reflogs; and a commit only HEAD's reflog holds is work, so a fixup or autosquash rebase onto a
+  moved base, which leaves the pre-fixup pick there, makes the retire refuse even after a clean push.
+  ORIG_HEAD and the other pseudo-refs hold nothing git keeps, so nothing there counts.
   Nor does what counts depend on a file a lane can
   write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
   the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So

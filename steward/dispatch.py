@@ -652,6 +652,7 @@ def source_git(
     remote: str | None = None,
     writes: Iterable[tuple[str, ...]] = (),
     registrations: bool = False,
+    stdin: str = "",
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
     never through a link a lane made there, nor on the way to a ref of `writes` or its reflog, nor, for a git
@@ -659,7 +660,7 @@ def source_git(
     own = {"GIT_COMMON_DIR": str(own_common(source))}
     if cause := planted(source, *writes, registrations=registrations):
         raise Refusal(*cause)
-    return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote)
+    return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote, stdin=stdin)
 
 
 @dataclass(frozen=True)
@@ -1410,16 +1411,20 @@ def resolved(launch: dict) -> list[Path]:
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 
-def unpushed(record: dict) -> list[str]:
+def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:
     """The revisions of a lane's work, for `lane_git`, less what the caller counts as a remote's: its HEAD's
     commits that are not on its branch once a lane resumed it (`resumed_by`) and holds it now, which steward
     never deletes, nor, while no agent was launched (`launched`), in what its start checked out
     (`checked_out`), as a resume's stopped lane's tip, so only commits made there since count. Each is one
-    revision, so they read the same on argv and on `--stdin`."""
-    held = [f"refs/heads/{record['branch']}"] if record.get("resumed_by") else []
+    revision, so they read the same on argv and on `--stdin`. Given `tips`, each ref's tip by its name, the
+    branch is its tip there, never its name, so it holds nothing where `tips` has none."""
+    held = []
+    if record.get("resumed_by"):
+        branch = f"refs/heads/{record['branch']}"
+        held.append(branch if tips is None else tips.get(branch, ""))
     if not record.get("launched", True) and record.get("checked_out"):  # an older steward's record has none
         held.append(record["checked_out"])
-    return ["HEAD", *(f"^{revision}" for revision in held)]
+    return ["HEAD", *(f"^{revision}" for revision in held if revision)]
 
 
 def write_mcp_config(root: Path, worktree: Path) -> Path:

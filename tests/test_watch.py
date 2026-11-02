@@ -596,6 +596,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
     report(project, "lane_done", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    # A start refused before its lane.started, which retired itself, is no unfinished start (#47 F11, M19).
+    lanes.write_record(project, "lane_gone", {"backend": "plain", "kind": "author", "retired": True})
     # A synced line's time is foreign input: a naive one shows no age rather than ending `now`.
     other = project / "state" / "log" / "otherhost-0badc0de"
     other.mkdir()

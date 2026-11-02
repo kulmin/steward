@@ -588,6 +588,15 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
 
     assert orca_project("orca") == ("OK", f"{project}, registered now")
     assert orca_project("orca") == ("OK", str(project))
+    # A lock doctor cannot take is a check line too, never a traceback (#47 F7).
+    local = project / "local"
+    (local / "orca.lock").unlink()
+    local.chmod(0o500)
+    try:
+        status, detail = orca_project("orca")
+    finally:
+        local.chmod(0o700)
+    assert status == "WARN" and detail == f"[Errno 13] Permission denied: '{local / 'orca.lock'}'"
     shutil.rmtree(project / ".git")  # Orca hosts only a git repository
     status, detail = orca_project("fresh-orca")
     assert status == "WARN" and f"`steward init '{project}'`" in detail

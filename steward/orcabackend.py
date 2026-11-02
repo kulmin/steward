@@ -57,6 +57,7 @@ RELEASED = ("released", "already_released")  # worker-release states in which th
 # only between two waits, so the longer each is, the rarer that gap (DESIGN §2).
 WAITS = 12
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
+RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
 # plain.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
@@ -164,19 +165,19 @@ class OrcaBackend(DispatchBackend):
             except orca.OrcaError as error:
                 if error.code != orca.NOT_FOUND:  # whole, as Orca keeps it, or without the git link it took
                     failed = Marked(("Orca's `worktree rm` failed (", *said(error))).then(")")
-                    return [left(worktree, gitdir, *failed)]
+                    return [left(worktree, gitdir, *failed, remedy=_retried(error))]
                 pending = False
             deadline = time.monotonic() + REMOVAL_WAIT
             while pending and counts_as_worktrees(gitdir):
                 if time.monotonic() > deadline:
                     late = f"Orca was still removing it {REMOVAL_WAIT:g} s after its `worktree rm`"
-                    return [left(worktree, gitdir, late)]
+                    return [left(worktree, gitdir, late, remedy=RETRY)]
                 time.sleep(0.5)
                 try:
                     pending = orca.removing(self.environ, source, worktree)
                 except orca.OrcaError as error:
                     failed = Marked(("Orca's `worktree list` failed (", *said(error))).then(")")
-                    return [left(worktree, gitdir, *failed)]
+                    return [left(worktree, gitdir, *failed, remedy=_retried(error))]
         return remove_worktree(launch)  # what Orca left
 
     # The coordinator's side.
@@ -632,10 +633,19 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
 def said(error: orca.OrcaError) -> Marked:
     """`error`'s parts in the one form (`Marked`, #322): steward's words up to its first part steward did not
     write (`Written`), which name the Orca call that failed, then, from that part on, behind `Orca said`,
-    what Orca answered, so a refusal adds its step before Orca's words (`Marked.then`), never after them."""
+    what Orca answered, so a refusal adds its step before Orca's words (`Marked.then`), never after them.
+    An `Uncalled` error holds no word of Orca's, which was never called, so it stays as it is."""
     told = parts(error)
+    if isinstance(error, orca.Uncalled):
+        return Marked(told)
     cut = next((at for at, part in enumerate(told) if isinstance(part, Written)), len(told))
     return Marked(("".join(told[:cut]).removesuffix(": "),)).marked("Orca said", *told[cut:])
+
+
+def _retried(error: orca.OrcaError) -> str:
+    """The step for a removal `error` stopped: wait for Orca, then retry, when Orca gave no answer steward
+    reads (`Unanswered`, #71); else clear what it names."""
+    return RETRY if isinstance(error, orca.Unanswered) else "clear that"
 
 
 def _release(released: str) -> Marked:

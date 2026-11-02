@@ -900,12 +900,13 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-@pytest.mark.parametrize("unknown", ["late", "unlisted"])
+@pytest.mark.parametrize("unknown", ["late", "unlisted", "unanswered"])
 def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeypatch, unknown):
     # Orca removes the tree in the background, and later than the removal waits, or its `worktree list` fails
-    # meanwhile: it names the tree and leaves it to Orca, as were it to take the tree itself, Orca's own
-    # removal would find none and prune every tree whose directory is gone, here the owner's, with the commit
-    # only its HEAD holds (#118). Orca's removal waits until the row has its answer, however slow the host.
+    # or gives no answer meanwhile: it names the tree and leaves it to Orca, as were it to take the tree
+    # itself, Orca's own removal would find none and prune every tree whose directory is gone, here the
+    # owner's, with the commit only its HEAD holds (#118). Orca's removal waits until the row has its answer,
+    # however slow the host. Where Orca is late or gave no answer, the step is to retry once it is done (#71).
     removed = lab.tmp / "removed"
     monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
     monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2 if unknown == "late" else 60)
@@ -923,18 +924,48 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
 
     if unknown == "unlisted":
         monkeypatch.setenv("FAKE_ORCA_FAILS", f"worktree list: {STEP}")
+    elif unknown == "unanswered":
+
+        def unanswered(*_):
+            raise orca.Unanswered("worktree list did not answer within 120 s")
+
+        monkeypatch.setattr(orca, "removing", unanswered)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
-    why = (
-        "Orca was still removing it 0.2 s after its `worktree rm`"
-        if unknown == "late"
-        else "Orca's `worktree list` failed (worktree list)"
-    )
-    named = f"the worktree {worktree}, its git link whole: {why}; clear that, then retire the lane"
+    why, step = {
+        "late": ("Orca was still removing it 0.2 s after its `worktree rm`", orcabackend.RETRY),
+        "unlisted": ("Orca's `worktree list` failed (worktree list)", "clear that"),
+        "unanswered": (
+            "Orca's `worktree list` failed (worktree list did not answer within 120 s)",
+            "wait until Orca answers and is done removing it",
+        ),
+    }[unknown]
+    named = f"the worktree {worktree}, its git link whole: {why}; {step}, then retire the lane"
     said = f". Orca said: fake_failure: {STEP}" if unknown == "unlisted" else ""  # last, behind its marker
     assert "".join(left) == named + said
     removed.touch()
     lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
+
+
+def test_a_worktree_rm_orca_never_answered_is_retried_not_cleared(lab, monkeypatch):
+    # Orca gave no answer to `worktree rm` in time: nothing needs clearing, so the step is to retry once Orca
+    # answers, and the retire then removes the tree (#71, item 8).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
+
+    def unanswered(*_):
+        raise orca.Unanswered("worktree rm did not answer within 120 s")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "remove_worktree", unanswered)
+        (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, lanes.owned(lab.root, lane))
+    assert "".join(left) == (
+        f"the worktree {worktree}, its git link whole: Orca's `worktree rm` failed (worktree rm did not "
+        "answer within 120 s); wait until Orca answers and is done removing it, then retire the lane"
+    )
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), retired.stderr
 
 
 def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monkeypatch):
@@ -1739,9 +1770,8 @@ def test_a_stop_whose_later_orca_call_never_ran_records_the_lane_stopped(
     monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")  # so the stop reads its terminal
     before = len(orca_calls(lab))
     refused = steward("lane", "retire", lane, cwd=lab.root)
-    said = f"Orca could not stop lane {lane}'s worker ({failing}); retire"
+    said = f"Orca could not stop lane {lane}'s worker ({failing}: [Errno 8] Exec format error"
     assert refused.returncode == 1 and said in refused.stderr, refused.stderr
-    assert ". Orca said: [Errno 8] Exec format error" in refused.stderr.partition(said)[2], refused.stderr
     assert lab.kinds(lane)[-1] == "lane.stopped" and said in data_of(lab, lane, "lane.stopped")["reason"]
     assert commands(lab)[before:][-1] == ran and worktree.is_dir()
 
@@ -2209,9 +2239,9 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     before = len(orca_calls(lab))
     refused = steward("lane", "retire", lane, cwd=lab.root)
     assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
-    assert (
-        f"terminal {terminal} of lane {lane}" in refused.stderr and "close it, then retire" in refused.stderr
-    )
+    told = f"Orca did not close the terminal of lane {lane}'s worker (worker-release), "
+    assert told in refused.stderr and "close it, then retire" in refused.stderr
+    assert f". The terminal: {terminal}" in refused.stderr
     assert lab.status(lane) == "stopped" and "worktree rm" not in commands(lab)
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     assert not any(entry.get("closed") for entry in dispatches if entry["terminal"] == terminal)

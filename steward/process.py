@@ -80,6 +80,10 @@ class Remains(Exception):
     user's): their PIDs."""
 
 
+class Unlisted(Exception):
+    """steward cannot list a group's processes, as ps is missing or failed: what the system or ps said."""
+
+
 def stop_group(
     pid: int, started: str | None, grace: float = 5.0, *, runs: tuple[str, ...] = (), marker: str = ""
 ) -> bool:
@@ -95,8 +99,9 @@ def stop_group(
     leader is gone and whose number another group took since, is not identified: Unidentified, and nothing is
     signalled. A live PID with a start time other than the recorded one means nothing of the recorded group
     is left: a PID is not handed out again while a group of its number exists. The group is ended only once
-    no live process is left in it within REAP_WAIT seconds of the SIGKILL; else Remains. PermissionError when
-    killpg refuses, as for a group whose every process is another user's.
+    no live process is left in it within REAP_WAIT seconds of the SIGKILL; else Remains. Unlisted when ps
+    cannot list the group's processes, never "nothing left" (#339). PermissionError when killpg refuses, as
+    for a group whose every process is another user's.
     """
     leads = alive(pid, started)
     if leads and (shown := command(pid)) and not all(part in shown for part in runs):
@@ -124,8 +129,14 @@ def stop_group(
 
 
 def _members(pgid: int) -> list[int]:
-    """The PIDs of the live processes in the process group, those ended but not reaped yet (Z) aside."""
-    listed = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True)
+    """The PIDs of the live processes in the process group, those ended but not reaped yet (Z) aside; Unlisted
+    when ps is missing or fails, as its empty output would read as no process at all (#339)."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True)
+    except OSError as error:
+        raise Unlisted(str(error)) from None
+    if listed.returncode:
+        raise Unlisted(listed.stderr.strip() or f"ps exited with status {listed.returncode}")
     rows = (line.split() for line in listed.stdout.splitlines())
     return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
 

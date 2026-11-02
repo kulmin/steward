@@ -407,9 +407,9 @@ def end_supervisor(lane: str, record: dict) -> None:
     """End the process group of the lane's last supervisor on its launch record (`process.stop_group`), or
     refuse, saying why steward cannot (#337): no pid of a supervisor that may have run is on record (a tmux
     one whose new-session gave no answer and that recorded its exit, or one a start that was cut off never
-    recorded), a group of its number is left that steward cannot identify as its, or the group still holds
-    processes after steward's signals. A tmux server older than the send that answers without the session
-    ran none (`resolve`), so nothing is left to end."""
+    recorded), a group of its number is left that steward cannot identify as its, the group still holds
+    processes after steward's signals, or ps cannot list its processes (#339). A tmux server older than the
+    send that answers without the session ran none (`resolve`), so nothing is left to end."""
     started = record.get("supervisor") or {}
     remedy = f"then retire or resume {lane} with `--agent-stopped`"
     if not started.get("pid"):
@@ -436,6 +436,9 @@ def end_supervisor(lane: str, record: dict) -> None:
     except PermissionError as error:
         said = Marked((f"{group} holds a process steward may not signal; {step}",))
         raise Refusal(*said.marked("The system said", Written(str(error)))) from None
+    except process.Unlisted as error:
+        said = Marked((f"steward cannot list the processes in {group}, so cannot tell what is left; {step}",))
+        raise Refusal(*said.marked("The system said", Written(*error.args))) from None
 
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:

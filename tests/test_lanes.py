@@ -5435,6 +5435,47 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
         group.wait()
 
 
+@pytest.mark.parametrize("ps", ["fails", "missing"])
+def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, monkeypatch, tmp_path):
+    # A ps that exits non-zero, or none on PATH, lists no process: steward refuses, its step first and what
+    # it was told behind its marker, never "nothing left" while the lane's orphaned agent runs, and never a
+    # traceback (#339).
+    if not sys.platform.startswith("linux"):
+        pytest.skip("steward reads a process's start time through /proc only on Linux, not through ps")
+    environ = {**os.environ, "STEWARD_LANE": "lane_x"}
+    leaving = ["sh", "-c", "sleep 60 & echo $!; read x"]
+    group = subprocess.Popen(
+        leaving, start_new_session=True, env=environ, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
+    try:
+        member = int(group.stdout.readline())
+        record = {
+            "supervisor": {"via": "background", "pid": group.pid, "pid_start": process.start_time(group.pid)}
+        }
+        group.stdin.close()
+        group.wait()
+        if ps == "fails":
+            (tmp_path / "ps").write_text("#!/bin/sh\necho 'ps: no /proc' >&2\nexit 1\n")
+            (tmp_path / "ps").chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        with pytest.raises(dispatch.Refused) as refused:
+            plain.end_supervisor("lane_x", record)
+        told = "ps: no /proc" if ps == "fails" else "[Errno 2] No such file or directory: 'ps'"
+        step = (
+            f"steward cannot list the processes in lane lane_x's supervisor's process group {group.pid}, so "
+            "cannot tell what is left; stop the lane's agent and whatever it left yourself, then retire or "
+            f"resume lane_x with `--agent-stopped`. The system said: {told}"
+        )
+        assert str(refused.value) == step
+        assert process.start_time(member) is not None, "steward signalled a group it could not list"
+    finally:
+        monkeypatch.undo()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group.pid, signal.SIGKILL)
+        group.stdout.close()
+        group.wait()
+
+
 def test_a_group_left_holding_a_process_after_the_signals_is_a_refusal(monkeypatch):
     # kill(-group) succeeds once it signalled any process of the group, so a process of another user's in it
     # outlives the SIGKILL unseen: the group is not ended, and steward refuses, its step first (#337). Only

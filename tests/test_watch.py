@@ -951,7 +951,7 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
 
     monkeypatch.setattr(subprocess, "Popen", recorded)
     written = []
-    with pytest.raises(watch.Refused, match="is a link"):
+    with pytest.raises(watch.Refused, match="holds a link"):
         watch._unpushed(
             lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind)
         )

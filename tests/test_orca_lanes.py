@@ -836,7 +836,9 @@ def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes
     result = steward("lane", "retire", lane, cwd=lab.root)
     whole = f"worktree {worktree}, its git link whole: git could not detach it from its branch"
     assert result.returncode == 1 and whole in result.stderr
-    assert re.search(re.escape(whole) + r" \(.*\); clear that, then retire the lane\n", result.stderr)
+    # git's words behind their marker, after steward's whole step (#320)
+    step = r": git checkout --quiet --detach failed; clear that, then retire the lane\. Git said: .+\n\Z"
+    assert re.search(re.escape(whole) + step, result.stderr), result.stderr
     assert "worktree rm" not in commands(lab) and lab.status(lane) == "stopped" and worktree.is_dir()
 
     stale.unlink()
@@ -1334,8 +1336,10 @@ def test_an_orca_retire_runs_no_git_through_a_link_inside_the_lane_git_directory
     at.symlink_to(other / place)
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    told = f"{at} is a link, and steward deletes nothing through it"
+    # the walk of every tree's registration names their directory, the link behind its marker (#318)
+    told = f"{gitdir.parent} holds a link, and steward deletes nothing through it"
     assert kept.returncode == 1 and told in kept.stderr, kept.stderr
+    assert kept.stderr.endswith(f"; clear that, then retire the lane. The link: {at}\n"), kept.stderr
     assert held and {path: path.read_bytes() for path in held} == held
     assert lab.status(lane) == "stopped"
 

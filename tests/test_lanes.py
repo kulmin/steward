@@ -1259,8 +1259,8 @@ UNSHOWN = {
         "uncommitted changes",
     ),
     "a file core.excludesFile hides": (
-        'echo notes > "$(git rev-parse --git-dir)/ignore" && git config core.excludesFile '
-        '"$(git rev-parse --git-dir)/ignore" && echo draft > notes',
+        'mine="$(git rev-parse --path-format=absolute --git-common-dir)/ignore" && echo notes > "$mine" && '
+        'git config core.excludesFile "$mine" && echo draft > notes',
         "uncommitted changes",
     ),
 }
@@ -2878,54 +2878,101 @@ DIVERGED = (
     "echo b > README && git commit --quiet -am b && git push --quiet origin HEAD:refs/heads/b && "
     "echo mine > mine && git add mine"
 )
+# A staged new file, and a merge that stopped before its commit, which put it aside in its autostash.
+MERGED = (
+    "echo mine > mine && git add mine && git merge --quiet --autostash --no-ff --no-commit "
+    '"$(git commit-tree -m other -p HEAD HEAD^{tree})"'
+)
+
+
+def ref_format(lab, name):
+    """The lab's repo in the ref format `name`: a reftable one migrated before any lane starts, or the row
+    skipped where git cannot (`git refs migrate`, git 2.46)."""
+    migrate = ["git", "refs", "migrate", f"--ref-format={name}"]
+    if name == "reftable" and subprocess.run(migrate, cwd=lab.source, capture_output=True).returncode:
+        pytest.skip("this git cannot migrate a repository to the reftable format")
 
 
 @pytest.mark.parametrize(
-    ("work", "held", "refused"),
+    ("work", "fmt", "held"),
     [
         (
             f'{DIVERGED} && git rebase --quiet --merge --autostash "$a"; git reset --quiet --hard',
-            "rebase-merge/autostash",
-            "uncommitted changes a pending rebase put aside",
+            "files",
+            "rebase-merge",
         ),
         (
             f'{DIVERGED} && git rebase --quiet --apply --autostash "$a"; git reset --quiet --hard',
+            "files",
             "rebase-apply",
-            "the patches and autostash of a pending am or rebase",
         ),
-        (
-            "echo mine > mine && git add mine && git merge --quiet --autostash --no-ff --no-commit "
-            '"$(git commit-tree -m other -p HEAD HEAD^{tree})"',
-            "MERGE_AUTOSTASH",
-            "uncommitted changes a pending merge put aside",
-        ),
+        (MERGED, "files", "MERGE_AUTOSTASH"),
+        (MERGED, "reftable", "MERGE_AUTOSTASH"),
         (
             r"printf 'From: t <t@e>\nSubject: mine\n\n---\ndiff --git a/mine b/mine\n--- a/mine\n+++ b/mine\n"
             r"@@ -1 +1 @@\n-a\n+b\n' | git am --quiet",
+            "files",
             "rebase-apply",
-            "the patches and autostash of a pending am or rebase",
         ),
+        (
+            "git notes add -m ours HEAD && git notes --ref other add -m theirs HEAD && "
+            "{ git notes merge other; "
+            'echo mine > "$(git rev-parse --git-path NOTES_MERGE_WORKTREE)/$(git rev-parse HEAD)"; }',
+            "files",
+            "NOTES_MERGE_WORKTREE",
+        ),
+        ('echo mine > "$(git rev-parse --git-dir)/WIP"', "files", "WIP"),
     ],
     ids=[
         "a rebase's autostash",
         "an apply-backend rebase's autostash",
         "a merge's autostash",
+        "a merge's autostash in a reftable",
         "the patch of an am that stopped",
+        "the resolution of a notes merge that stopped",
+        "an entry no git names",
     ],
 )
-def test_retire_counts_what_a_pending_operation_holds_that_git_status_never_shows(lab, work, held, refused):
-    # A rebase or merge with --autostash puts the uncommitted changes aside in a stash only its state file in
-    # the tree's git directory names, and an am that stops keeps its patches there: once the rebase stopped
-    # and its conflict was reset away, or the merge stopped before its commit, or the am could not apply its
-    # patch, `git status` shows nothing. A retire counts each as work and keeps the tree (#334).
+def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, work, fmt, held):
+    # A rebase or merge with --autostash puts the uncommitted changes aside in a stash only its state in the
+    # tree's git directory names, a file or, in a reftable, a root ref there; an am that stops keeps its
+    # patches there, and a notes merge that stops its resolution: once the rebase stopped and its conflict
+    # was reset away, or the merge stopped before its commit, `git status` shows nothing. Whatever the git
+    # directory holds beyond a clean tree's counts as work, an entry no git names too, and the retire keeps
+    # the tree (#334).
+    ref_format(lab, fmt)
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
     gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
     assert git("status", "--porcelain", cwd=worktree_of(lab, lane)) == ""
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and f"there ({refused} ({gitdir / held})); " in kept.stderr, kept.stderr
-    assert lab.status(lane) == "stopped" and os.path.lexists(gitdir / held)
+    counted = f"there (what its git directory {gitdir} holds beyond a clean tree's); "
+    names = kept.stderr.partition("Beyond a clean tree's, its git directory holds: ")[2]
+    assert kept.returncode == 1 and counted in kept.stderr, kept.stderr
+    assert held in re.split(r", |\n", names), kept.stderr
+    assert lab.status(lane) == "stopped" and gitdir.is_dir()
+
+
+@pytest.mark.parametrize("fmt", ["files", "reftable"])
+def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab, fmt):
+    # A commit, a fetch, a rebase onto a moved base and a push leave COMMIT_EDITMSG, FETCH_HEAD, ORIG_HEAD and
+    # AUTO_MERGE in the tree's git directory, files or root refs in its reftable, and a worktree's own config
+    # its config.worktree: none holds work, so the retire removes the clean tree (#334).
+    ref_format(lab, fmt)
+    lab.set_behaviour(
+        "echo x > x && git add x && git commit --quiet -m x && git fetch --quiet origin && "
+        "git rebase --quiet origin/feature && git push --quiet origin HEAD:refs/heads/clean && "
+        "git config extensions.worktreeConfig true && git config --worktree user.name lane\n"
+        "steward lane done --outcome succeeded --body done"
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    tree = worktree_of(lab, lane)
+    assert git("status", "--porcelain", cwd=tree) == ""
+    assert git("rev-parse", "--verify", "AUTO_MERGE", cwd=tree)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
 @pytest.mark.parametrize(
@@ -5872,10 +5919,9 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         elsewhere = lab.tmp / "moved"
         git("worktree", "move", str(worktree), str(elsewhere), cwd=lab.source)
         shutil.rmtree(elsewhere)
-        if where == "undeletable":
-            (gitdir / "kept").mkdir()
-            (gitdir / "kept" / "file").write_text("")
-            (gitdir / "kept").chmod(0o500)
+        if where == "undeletable":  # in its own refs, where an empty directory holds no work
+            (gitdir / "refs" / "kept" / "empty").mkdir(parents=True)
+            (gitdir / "refs" / "kept").chmod(0o500)
     elif where == "nowhere, its record empty":
         (gitdir / "gitdir").write_text("\n")
     else:
@@ -5887,7 +5933,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         retired = steward("lane", "retire", lane, cwd=lab.root)
     finally:
         if where == "undeletable":
-            (gitdir / "kept").chmod(0o700)
+            (gitdir / "refs" / "kept").chmod(0o700)
     assert not worktree.exists()
     if where in ("moved, the copy gone", "nowhere, its record empty"):
         assert retired.returncode == 0 and not gitdir.exists(), retired.stderr  # the registration
@@ -5936,13 +5982,17 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     # refused and named (#214).
     lab = either_lab
     lab.ignore("cache/")
-    build = "cache" if kept == "the tree" else '"$(git rev-parse --absolute-git-dir)"/cache'
+    # In the git directory, in its own refs, where empty directories hold no work.
+    build = "cache" if kept == "the tree" else '"$(git rev-parse --absolute-git-dir)"/refs/cache'
     top = " ." if kept == "both" else ""  # the tree's own top too, which keeps its `.git`
-    lab.set_behaviour(f"mkdir -p {build} && touch {build}/module && chmod 555 {build}{top}; exec sleep 60")
+    lab.set_behaviour(f"mkdir -p {build}/module && chmod 555 {build}{top}; exec sleep 60")
     lane = lab.started("--kind", "author")
     launch = lanes.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    readonly = [(worktree if kept == "the tree" else gitdir) / "cache", *([worktree] if top else [])]
+    readonly = [
+        worktree / "cache" if kept == "the tree" else gitdir / "refs" / "cache",
+        *([worktree] if top else []),
+    ]
     lab.wait((readonly[0] / "module").exists, what="the lane's build", lane=lane)
     try:
         stopped = steward("lane", "retire", lane, cwd=lab.root)
@@ -5998,11 +6048,12 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
     Path(worktree, ".git").write_text("gitdir: /nowhere\n")
     deepest = {}
     try:
-        if what == "a chain past the recursion limit":  # not in the tree, which git cannot then see (#310)
-            deepest[gitdir] = gitdir
+        if what == "a chain past the recursion limit":  # in its own refs: git sees none in the tree (#310)
+            refs = gitdir / "refs"
+            deepest[refs] = refs
             for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
-                deepest[gitdir] /= "a"
-                deepest[gitdir].mkdir()
+                deepest[refs] /= "a"
+                deepest[refs].mkdir()
         else:
             (gitdir / "gitdir").write_text("a" * 300 + "\n")
 
@@ -6094,7 +6145,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
         what, common / what
     )
     if what.endswith("/step"):
-        at = (gitdir if what.startswith("git directory") else common / "refs") / AS_STEP
+        at = (gitdir if what.startswith("git directory") else common) / "refs" / AS_STEP
         at.mkdir()
     bits = at.stat().st_mode
     resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)

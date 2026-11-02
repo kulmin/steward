@@ -650,16 +650,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   reflog holds, one amended or rebased before its push, say, survives the retire but expires there as git's
   gc expires reflogs; and a commit only HEAD's reflog holds is work, so a fixup or autosquash rebase onto a
   moved base, which leaves the pre-fixup pick there, makes the retire refuse even after a clean push.
-  ORIG_HEAD and the other pseudo-refs hold nothing git keeps, so nothing there counts.
-  What a pending operation holds in the tree's git directory, which `git status` never shows, counts as well
-  (#334): the autostash of a rebase (`rebase-merge/autostash`) or of a merge (`MERGE_AUTOSTASH`), the
-  uncommitted changes it put aside, and all of `rebase-apply`, an am's patches with an apply-backend rebase's
-  autostash, as git tells an am from such a rebase only by a file the lane writes. Each counts as the
-  filesystem reports it, whatever it holds, and any error but its absence refuses the retire. The cost: a
-  pending apply-backend rebase refuses even with no autostash. What else a pending operation keeps there only
-  names commits and words, as ORIG_HEAD does: a merge's, cherry-pick's or revert's head, todo and message, a
-  rebase's original head, which HEAD's reflog holds too, and a bisect's start and log, whose marks are its
-  `refs/bisect`; so none of it counts.
+  What the tree's git directory holds beyond a clean tree's counts as well (#334), as `git status` never
+  shows it: an allowlist, never a list of the states known to hold work, which misses the next one (a notes
+  merge's resolution in `NOTES_MERGE_WORKTREE`, a merge's autostash that a reftable keeps as a ref). A clean
+  tree's, as plain git and steward leave it on either ref format (`lanecmd.CLEAN`): `HEAD`, `ORIG_HEAD`,
+  `FETCH_HEAD` and `AUTO_MERGE`, which name commits and the tree a merge, a rebase or a stash pop wrote out,
+  `COMMIT_EDITMSG`, the last commit's message, `index`, `commondir`, `gitdir`, `config.worktree`, and `refs`,
+  `logs` and `reftable`, the tree's own refs, counted by the commits they hold (above); and what steward
+  refuses on apart, `modules` (submodules, below), `locked` (a tree git keeps) and a stale `index.lock`,
+  which no git reads and a detach names. Anything else counts, as the filesystem lists the git directory,
+  whatever an entry holds: a pending rebase's, merge's, am's, cherry-pick's, revert's, bisect's or notes
+  merge's state, the autostash or patches in it too, and whatever no git names. So do the root refs a
+  reftable keeps there, `MERGE_AUTOSTASH` among them, which the lane's git lists (`for-each-ref
+  --include-root-refs`, git 2.46; a name git takes for no root ref is a shared ref, kept). Any error but the
+  directory's absence, a git too old to list them too, counts as work. The cost: an entry steward does not
+  know, a pending merge with nothing put aside or a stopped cherry-pick or bisect, refuses the retire until
+  the owner clears it, by the operation's own `--abort` or `--quit`, or by the step that removes the tree.
   Nor does what counts depend on a file a lane can
   write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
   the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So

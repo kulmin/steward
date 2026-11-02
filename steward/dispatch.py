@@ -1058,6 +1058,7 @@ def lane_git(
     *args: str,
     errors: str = "replace",
     index: str | None = None,
+    common: Path | None = None,
     ok: tuple[int, ...] = (0,),
     stdin: str = "",
     quiet: bool = False,
@@ -1075,12 +1076,17 @@ def lane_git(
     the lane configured, nor by a command it names. Once the worktree's directory is gone, git runs in the git
     directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
     worktree's path. An `index` file steward made stands in for the lane's own index, whole in that file: no
-    split index, whose shared part git writes into, and reads from, the lane's git directory."""
+    split index, whose shared part git writes into, and reads from, the lane's git directory. A `common`
+    directory steward made, linked to its own, stands in for that one."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
-    pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
+    pinned = {
+        "GIT_DIR": str(gitdir),
+        "GIT_COMMON_DIR": str(common or own_common(source)),
+        "GIT_WORK_TREE": str(tree),
+    }
     if index:
         pinned |= {
             "GIT_INDEX_FILE": index,

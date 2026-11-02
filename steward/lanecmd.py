@@ -648,15 +648,16 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     """The uncommitted changes in a lane's tree, each as a refusal's parts in steward's words, none when there
     are none, decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules the owner
     trusts, so whatever git cannot answer, or answers in a form steward does not read, counts (#121): what git
-    lists (`CHANGES`), each file hashed against HEAD, never by what the lane's index says of it (its stat
-    data, its skip-worktree and assume-unchanged flags), and what that index stages: its entries, a gitlink's
-    commit too, against HEAD's tree, never through its extensions (a cache-tree); ignored files that no rule
-    keeps out, as the rule that decides each says (`check-ignore`): only one in a `.gitignore` of HEAD's the
-    tree holds unchanged, or in the owner's own excludes file, where git finds it, outside what a lane writes,
-    that ignores the file (no `!` rule) keeps it out, so one in a `.gitignore` HEAD lacks, in the repository's
-    `info/exclude` (which steward's own git directory links to, `dispatch.LINKED`) or in an excludes file a
-    lane can write counts; and entries named `.git`, which git never looks into, a directory in place of the
-    tree's git link too, unless such a rule ignores them, found by a walk that counts what it could not read.
+    lists (`CHANGES`), each file hashed against HEAD, `ident` unset, never by what the lane's index says of it
+    (its stat data, its skip-worktree and assume-unchanged flags), and what that index stages: its entries, a
+    gitlink's commit too, against HEAD's tree, never through its extensions (a cache-tree); ignored files that
+    no rule keeps out, as the rule that decides each says (`check-ignore`): only one in a `.gitignore` of
+    HEAD's the tree holds byte for byte, or in the owner's own excludes file, where git finds it, outside what
+    a lane writes, that ignores the file (no `!` rule) keeps it out, so one in a `.gitignore` HEAD lacks, in
+    the repository's `info/exclude` (which steward's own git directory links to, `dispatch.LINKED`) or in an
+    excludes file a lane can write counts; and entries named `.git`, which git never looks into, a directory
+    in place of the tree's git link too, unless such a rule ignores them, found by a walk that counts what it
+    could not read.
     Refused (`Unseen`) while git cannot see all of the tree, whatever the reason, before any other check can
     answer, so a staged change never answers first and sends the owner to a step that deletes what git cannot
     see (#310). Run once `_no_submodules` found every directory and file of the tree readable by the owner
@@ -667,12 +668,22 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     clear it, whole, behind a fixed marker, so none of it can read as steward's step. A gone tree hides
     nothing, so only what its index stages is read, of which a warning is no refusal. A check git cannot make
     refuses as git does."""
-    worktree = launch["worktree"]
+    worktree, own = launch["worktree"], dispatch.own_common(source)
     # An index of HEAD's tree, outside every lane's sandbox, in place of the lane's, whose stat data, flags
     # and extensions a lane writes: git hashes each file it compares (#121).
-    with tempfile.TemporaryDirectory(prefix=".index.", dir=dispatch.own_common(source).parent) as scratch:
+    with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
+        # And a common directory of the check's own, beside it: steward's, linked, with an `info/attributes`
+        # that unsets `ident`, the one conversion by which git takes other text for HEAD's (`$Id: … $` for
+        # `$Id$`), so no attribute the tree or HEAD sets hides an edit there.
+        common = Path(scratch, "common")
+        (common / "info").mkdir(parents=True)
+        for name in ("config", *dispatch.LINKED.split()):
+            if not os.path.lexists(own / name):
+                raise Refused(f"steward's git directory {own} has no {name}, so its git cannot read the tree")
+            (common / name).symlink_to(own / name)
+        (common / "info" / "attributes").write_text("* -ident\n")
         # Each git with its paths read as the names they are.
-        lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape")
+        lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
         if not gone:
             lane("read-tree", "HEAD", index=head)
@@ -715,11 +726,18 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
             found.append(("what steward could not read of the tree, where an entry named .git may be",))
         if not (asked := [*ignored, *dotted]):
             return found
-        # The rules that may keep a file out: a .gitignore of HEAD's that the tree holds unchanged, and the
-        # owner's own excludes file, named as git names it (`--path`, else built as git builds it, a doubled
-        # slash kept), at an absolute path outside every lane's tree and the shared git directory, which a
-        # lane writes (git reads a relative one from the tree's top).
-        tracked = lane("ls-files", "-z", "--", ".gitignore", "*/.gitignore", index=head)
+        # The rules that may keep a file out: a .gitignore file of HEAD's that the tree holds byte for byte,
+        # as git reads its rules, never as a checkout converts it (`--no-filters`), and the owner's own
+        # excludes file, named as git names it (`--path`, else built as git builds it, a doubled slash kept),
+        # at an absolute path outside every lane's tree and the shared git directory, which a lane writes (git
+        # reads a relative one from the tree's top).
+        rules = {
+            match[2]: match[1]
+            for entry in tree
+            if (match := re.fullmatch(r"100(?:644|755) blob (\w+)\t((?:.*/)?\.gitignore)", entry, re.DOTALL))
+            and match[2] not in changed
+        }
+        hashed = lane("hash-object", "--no-filters", "--", *rules).split() if rules else []
         configured = lane("config", "-z", "--path", "--get", "core.excludesFile", ok=(0, 1))
         xdg, home = os.environ.get("XDG_CONFIG_HOME"), os.environ.get("HOME")
         if configured:
@@ -733,7 +751,8 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
             Path(os.path.realpath(excludes)).is_relative_to(os.path.realpath(at)) for at in written
         ):
             excludes = ""
-        trusted = {*tracked.split("\0"), excludes} - {"", *changed}
+        compared = zip(rules.items(), hashed, strict=False)
+        trusted = {path for (path, oid), raw in compared if raw == oid} | ({excludes} - {""})
         # The rule that decides each, as `source NUL line NUL pattern NUL path NUL`, every path given as
         # `./<path>`, so git reads none as pathspec magic, and echoed so: empty when no rule matches (`-n`), a
         # `!` pattern when its rule takes the path back in. None is matched against the index (`--no-index`),

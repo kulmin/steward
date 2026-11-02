@@ -623,10 +623,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the stat data or the skip-worktree and assume-unchanged flags of the lane's own index, and what that index
   stages counts too, read as its entries against HEAD's, never through its extensions (a cache-tree that
   names HEAD's directory). Each index of steward's is whole in its file: no split index, whose shared part
-  git would write into the lane's git directory. What `git status` never shows counts as well, each named by its kind and count: an
-  ignored file, unless the rule that decides it (`git check-ignore`, each path given as `./<path>`, so none
-  reads as pathspec magic, and none matched against the index as a glob, `--no-index`) ignores it from a
-  `.gitignore` HEAD holds and the tree holds unchanged (as pushed, else its commit counts) or from the
+  git would write into the lane's git directory. Each file is read with `ident` unset, the one conversion
+  by which git takes other text for HEAD's (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets
+  hides an edit: by an `info/attributes` of `* -ident` in a common directory the check makes in its own
+  scratch, outside every lane's sandbox, linked to steward's own and removed with it, so no checkout reads
+  it. What `git status` never shows counts as well, each named by its kind and count: an ignored file,
+  unless the rule that decides it (`git check-ignore`, each path given as `./<path>`, so none reads as
+  pathspec magic, and none matched against the index as a glob, `--no-index`) ignores it from a
+  `.gitignore` file HEAD holds and the tree holds byte for byte, as git reads its rules, never as a
+  checkout converts it (`hash-object --no-filters`; as pushed, else its commit counts), or from the
   owner's own excludes file, as git names it, outside every lane's tree and the shared git directory, so a
   `!` rule, a `.gitignore` HEAD lacks or the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
   git never looks into, below the tree's top or as a directory in place of its git link, unless such a rule
@@ -642,8 +647,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`.venv/`). Unless the repository's tracked `.gitignore` lists them, every retire and resume of a lane that
   ran such a tool, or whose setup made such a venv, refuses until the owner deletes them; steward's own lists
   `.pytest_cache/`, `.ruff_cache/` and `.venv/` (it runs no mypy). A sparse checkout's absent files count as
-  deleted, and a `.git` in a checked-out submodule, which `check-ignore` refuses to check, as a check steward
-  could not make, after the submodule refusal below. A tree that holds submodules is refused first, since
+  deleted, and a `.git` in a checked-out submodule as an entry named `.git`, after the submodule refusal
+  below. Every file `ident` applies to, which a checkout expands, reads as changed, so a repository whose
+  `.gitattributes` sets it refuses every retire and resume; a `.gitignore` a checkout converts (`eol=crlf`,
+  an encoding) keeps nothing out; and a change of line endings alone under `text` does not count, as git
+  would not commit it either. A tree that holds submodules is refused first, since
   steward never checks inside one (below): a gitlink path that is anything
   but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
   file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through

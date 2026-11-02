@@ -1225,6 +1225,19 @@ UNSHOWN = {
         f"{WIDENED} && git add .gitignore && echo draft > notes",
         f"uncommitted changes, 1 {IGNORED}",
     ),
+    # Pushed attributes by which git takes a file's other text for HEAD's: `ident`, which reads `$Id: … $` as
+    # `$Id$`, and an encoding by which a .gitignore's bytes, the rules git reads, are not HEAD's blob.
+    "an edit an ident attribute hides": (
+        "printf 'README ident\\n' > .gitattributes && printf '$Id$\\n' > README && git add .gitattributes "
+        "README && git commit -qm x && git push -q && printf '$Id: draft $\\n' > README",
+        "uncommitted changes",
+    ),
+    "a rule an encoding hides": (
+        "printf '.gitignore working-tree-encoding=UTF-16LE\\n' > .gitattributes && "
+        "printf 'notes\\n' > .gitignore && git add .gitattributes .gitignore && git commit -qm x && "
+        "git push -q && echo draft > notes",
+        f"1 {IGNORED}",
+    ),
     # Which git reads from the tree's top.
     "an owner's excludes file named relative to the tree": (
         f"{EXCLUDES} .mine && echo '*' > .mine && echo draft > notes",

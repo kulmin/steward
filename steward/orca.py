@@ -548,16 +548,20 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
     return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
 
 
-def terminal_prompt(environ: Mapping[str, str], terminal: str) -> tuple[int | float | None, Written] | None:
+def terminal_prompt(
+    environ: Mapping[str, str], terminal: str
+) -> tuple[int | float | None, Written] | bool | None:
     """While Orca shows the terminal's agent waiting on an input prompt (`agentWait`, which Orca reads from
     the screen, the terminal's title or the agent's hook): when that wait began, as Orca stamps it (`since`;
-    none for a wait read from the title), and the terminal's last lines as Orca shows them (`preview`: its
-    last six lines with text, at most 300 characters). Else None: Orca answers `agentWait` null when it finds
-    no wait and leaves it out when it cannot tell (`terminal-show.json`), and a terminal that no longer runs
-    waits on none (`_running_terminal`)."""
+    none for a wait read from the title, or from the screen before Orca stamps it), and the terminal's last
+    lines as Orca shows them (`preview`: its last six lines with text, at most 300 characters). False when
+    Orca finds no wait (`agentWait` null, `terminal-show.json`); None when it cannot tell: it leaves
+    `agentWait` out, or the terminal no longer runs (`_running_terminal`)."""
     shown = _running_terminal(environ, terminal)
-    if shown is None or _get(shown, "terminal.agentWait", dict, "terminal show", optional=True) is None:
+    if shown is None or "agentWait" not in _get(shown, "terminal", dict, "terminal show"):
         return None
+    if _get(shown, "terminal.agentWait", dict, "terminal show", optional=True) is None:
+        return False
     since = _get(shown, "terminal.agentWait.since", (int, float), "terminal show", optional=True)
     return since, Written(_get(shown, "terminal.preview", str, "terminal show"))
 

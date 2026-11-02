@@ -1268,13 +1268,19 @@ and never repeats an unchanged state:
   its oldest commit no remote has is 30 minutes old. It prints `PROMPT` when the agent of a lane not settled,
   one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
   terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
-  from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`) and stamps when it
-  began (`since`), which keys the wait; one it reads from the title has no stamp, and is one wait until the
-  lane's next sign of life. A wait said, which the `PROMPT`'s event records, is never said again, after a
-  restart too, and a new one is said even when no tick saw the last one end; a terminal show that cannot tell
-  (no `agentWait`), a refusal or a terminal that no longer runs says nothing and ends no wait. A plain lane's
-  agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked` with
-  no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the
+  from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it
+  began (`since`) for most. The rule:
+  - A read that finds no wait (`agentWait` null) ends the wait, stamped or not. One that cannot tell (no
+    `agentWait`, a refusal, no answer, a terminal that no longer runs) says nothing and ends no wait.
+  - A stamped wait is the one its stamp names. An unstamped one (read from the title, or from the screen
+    before Orca stamps it) is the one since the last read that found no wait or a stamped one, or since the
+    lane's last sign of life, whichever came later. The watcher keys it in memory when it first reads it, so
+    a restart during one says it once more, never not at all.
+  - One `PROMPT` per wait: its event records the wait's key, so a wait said is never said again, after a
+    restart too, and a new one is said even when no tick saw the last one end.
+
+  A plain lane's agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked`
+  with no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the
   lane's lock on the lane's events read again there, so a heartbeat that lands meanwhile counts as the sign
   of life it is; a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
   removal) it leaves to a later tick, never waiting for it. `DEAD`, `UNPUSHED` and

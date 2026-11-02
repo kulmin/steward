@@ -437,7 +437,7 @@ class OrcaBackend(DispatchBackend):
             worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
         )
 
-    def prompt(self, lane: str) -> tuple[int | float | None, str] | None:
+    def prompt(self, lane: str) -> tuple[int | float | None, str] | bool | None:
         terminal = lanes.owned(self.root, lane).get("terminal")
         return self._orca(orca.terminal_prompt, terminal) if terminal else None
 

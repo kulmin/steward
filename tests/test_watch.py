@@ -1355,13 +1355,19 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
     ("steps", "said"),
     [
         # A wait Orca stamped (`since`) is said once, whatever a tick in between finds (a refusal, a terminal
-        # show that cannot tell, no wait), and after a sign of life or a restart too.
-        ((1, 1, "refused", 1, "unknown", 1, None, 2, 2, "heartbeat", 2, "restart", 2), 2),
-        # A new wait is said, one that begins before any tick saw the last one end, or after a restart; one
-        # Orca stamps nothing for (read from the title) is one until the lane's next sign of life.
-        ((1, 2, None, "restart", 3, "title", "title", "heartbeat", "title"), 5),
+        # show that cannot tell, no wait), and after a sign of life or a restart too; one it stamped none for,
+        # whatever a read that cannot tell finds.
+        ("1 1 refused 1 unknown 1 null 2 2 heartbeat 2 restart 2 title refused unknown stale title", 3),
+        # A new wait is said, one that begins before any tick saw the last one end, or after a restart. One
+        # Orca stamps nothing for (read from the title, or from the screen before Orca stamps it) is new after
+        # a read that finds no wait or a stamped one, or after the lane's next sign of life.
+        (
+            "1 2 null restart 3 title title heartbeat title null title null text text null text"
+            " null title 4 title null restart title",
+            12,
+        ),
         # A lane that asked goes on working, and may meet a prompt too.
-        (("ask", 1), 1),
+        ("ask 1", 1),
     ],
     ids=["once per wait", "each new wait", "an asked lane"],
 )
@@ -1380,17 +1386,23 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
         assert args == ("terminal", "show", "--terminal", "term_1")
         if step == "refused":
             raise inbox.orca.Unanswered("terminal show did not answer within 120 s")
+        if step == "stale":
+            raise inbox.orca.OrcaError("terminal show", "unknown handle", code="terminal_handle_stale")
         shown = {"handle": "term_1", "preview": preview}
         if step != "unknown":  # left out while Orca cannot tell
-            waits = {None: None, "title": {"source": "title"}}
-            shown["agentWait"] = waits.get(step, {"source": "prompt-text", "reason": "x", "since": step})
+            waits = {
+                "null": None,
+                "title": {"source": "title"},
+                "text": {"source": "prompt-text", "reason": "x"},
+            }
+            shown["agentWait"] = waits[step] if step in waits else {**waits["text"], "since": int(step)}
         return {"terminal": shown}
 
     monkeypatch.setattr(inbox.orca, "call", terminal_show)
     backend = OrcaBackend(project, os.environ)
     backend.alive = lambda lane: True
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    for step in steps:
+    for step in steps.split():
         if step == "restart":  # a new watcher process: none of the last one's memory
             for name, value in list(vars(watch).items()):
                 if name.startswith("_") and not name.startswith("__") and isinstance(value, set | dict):

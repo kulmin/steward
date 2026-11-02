@@ -397,10 +397,10 @@ class PlainBackend(DispatchBackend):
     def alive(self, lane: str) -> bool:
         return running(lanes.owned(self.root, lane))
 
-    def prompt(self, lane: str) -> None:
-        """None: the agent runs headless (`launch_args`), its stdin a pipe closed once its input is written,
+    def prompt(self, lane: str) -> bool:
+        """False: the agent runs headless (`launch_args`), its stdin a pipe closed once its input is written,
         so it never shows an input prompt to wait on."""
-        return None
+        return False
 
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the supervisor's group (`end_supervisor`), an `unresolved` one's once tmux names it, then end

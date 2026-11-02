@@ -41,6 +41,7 @@ _HELD: dict[str, str] = {}  # and the message whose blob each one's relaunch las
 _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each one's supervisor runs, said
 _UNTOLD: set[str] = set()  # and those whose agent it last could not tell runs (ps or Orca), which it said
 _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show, which it said once
+_UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: its sign of life, its key
 
 
 @dataclass(frozen=True)
@@ -335,7 +336,9 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             quiet = now - datetime.datetime.fromisoformat(last).timestamp()
             record = lanes.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
-            live = current.status in ("starting", "running", "exited")  # not settled since the snapshot
+            # STALL and DEAD judge a lane starting, running or exited in the snapshot and still so: one asked
+            # then may run now on a reply whose relaunch has no supervisor on record yet.
+            live = {state.status, current.status} <= {"starting", "running", "exited"}
             gone = live and launched and not _told(state.id, lambda: backend.alive(state.id), True, _UNTOLD)
             # A lane still starting is DEAD only once a later tick finds it gone again (#27).
             judged = gone and (current.status != "starting" or state.id in _GONE)
@@ -349,16 +352,25 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
                 stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
                 write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
             # PROMPT once per wait on an input prompt: an agent that waits sends no sign of life, so STALL
-            # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332). A
-            # wait is the one Orca stamps (`since`), or, for one read from the terminal's title, which Orca
-            # stamps none, the stretch since the lane's last sign of life. One said, as the lane's events
-            # hold, is never said again, after a restart too; a new one is said whether or not a tick saw the
-            # last one end, and what Orca cannot tell ends none.
+            # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332).
+            # - A read that finds no wait (False) ends the wait, stamped or not. One that cannot tell (None:
+            #   no `agentWait`, a refusal, no answer, a terminal that no longer runs) ends none.
+            # - A wait Orca stamps is the one its stamp (`since`) names. One it stamps none for is the one
+            #   since the last read that found no wait or a stamped one, or since the lane's last sign of
+            #   life. Its key is minted in memory at the first read of it, so a restart during it says it
+            #   once more, never not at all.
+            # - One PROMPT per wait: the lane's events hold each said wait's key, after a restart too.
             if current.status not in lanes.TERMINAL and launched and not gone:
                 shown = _told(state.id, lambda: backend.prompt(state.id), None, _UNSHOWN)
-                if shown is not None:
+                if shown is False or (shown and shown[0] is not None):
+                    _UNSTAMPED.pop(state.id, None)
+                if shown:
                     stamp, screen = shown
-                    wait = rows[life]["id"] if stamp is None else stamp
+                    wait = stamp
+                    if stamp is None:
+                        if _UNSTAMPED.get(state.id, (None,))[0] != rows[life]["id"]:
+                            _UNSTAMPED[state.id] = (rows[life]["id"], events.ulid(int(now * 1000)))
+                        wait = _UNSTAMPED[state.id][1]
                     said = [lanes.event_data(row).get("wait") for row in rows if row["kind"] == "lane.prompt"]
                     if wait not in said:
                         waits = "its agent waits on an input prompt; its terminal shows: "

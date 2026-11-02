@@ -275,10 +275,10 @@ class DispatchBackend(abc.ABC):
         """Whether the lane's process (or worker) runs."""
 
     @abc.abstractmethod
-    def prompt(self, lane: str) -> tuple[object, str] | None:
+    def prompt(self, lane: str) -> tuple[object, str] | bool | None:
         """While the lane's agent waits on an input prompt, when that wait began, as the backend stamps it
-        (None when it stamps none), and what its terminal shows (`Written`); None while it waits on none, or
-        where the backend cannot tell."""
+        (None when it stamps none), and what its terminal shows (`Written`); False while it waits on none;
+        None where the backend cannot tell."""
 
     @abc.abstractmethod
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:

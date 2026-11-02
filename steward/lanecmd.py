@@ -670,7 +670,9 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     refuses as git does."""
     worktree, own = launch["worktree"], dispatch.own_common(source)
     # An index of HEAD's tree, outside every lane's sandbox, in place of the lane's, whose stat data, flags
-    # and extensions a lane writes: git hashes each file it compares (#121).
+    # and extensions a lane writes: git hashes each file it compares (#121). Its directory is reached with no
+    # link on the way (`events.beneath`); what follows goes by path after the walk (DESIGN §2).
+    os.close(events.beneath(events.local_dir(source.parent.parent), own.parent))
     with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
         # And a common directory of the check's own, beside it: steward's, linked, with an `info/attributes`
         # that unsets `ident`, the one conversion by which git takes other text for HEAD's (`$Id: … $` for

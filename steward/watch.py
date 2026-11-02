@@ -321,11 +321,12 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     record = lanes.record(root, state.id)
     relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
     if state.status not in lanes.TERMINAL and not relaunched:
-        # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
-        # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
-        # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
-        # life, not a STALL. The watcher never waits for that lock: a lane another holds it for, a retire
-        # while Orca removes its tree among them, is checked on a later tick (#127).
+        # Decided and written under the lane's lock, on the lane's events as they are now, never as the
+        # snapshot had them: an ask, exit, reply, `lane send` or relaunch since is judged as it left the lane
+        # (#351), `lane retire` settles the lane under the lock, and a heartbeat the lane wrote since the
+        # snapshot (without the lock) is a sign of life, not a STALL. The watcher never waits for that lock: a
+        # lane another holds it for, a retire while Orca removes its tree among them, is checked on a later
+        # tick (#127).
         with lanes.locked(root, state.id, wait=0) as free:
             if not free:
                 return
@@ -336,14 +337,13 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             quiet = now - datetime.datetime.fromisoformat(last).timestamp()
             record = lanes.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
-            # STALL and DEAD judge a lane starting, running or exited in the snapshot and still so: one asked
-            # then may run now on a reply whose relaunch has no supervisor on record yet.
-            live = {state.status, current.status} <= {"starting", "running", "exited"}
+            live = current.status in ("starting", "running", "exited")
             gone = live and launched and not _told(state.id, lambda: backend.alive(state.id), True, _UNTOLD)
             # A lane still starting is DEAD only once a later tick finds it gone again (#27).
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
-            if judged and "lane.dead" not in since:
+            # A plain lane left a reply or message to deliver is relaunched on the next tick, not DEAD first.
+            if judged and not _due(record, current) and "lane.dead" not in since:
                 # A lane may forge its exit's error, or its phase, a few KB long: cut to fit, with no blob,
                 # whose store a lane may have planted (#291).
                 what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
@@ -402,6 +402,12 @@ def _life(rows: list) -> tuple[int, set[str]]:
     return life, {row["kind"] for row in rows[life + 1 :]}
 
 
+def _due(record: dict, state: Lane) -> bool:
+    """Whether the watcher relaunches the lane once nothing runs it: it has a reply or message to deliver and
+    a session to resume, which only a plain lane's launch record holds."""
+    return plain.resumable(record.get("session")) and bool(state.deliverable())
+
+
 def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
@@ -433,8 +439,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         state, record = lanes.read(root, state.id), lanes.owned(root, state.id)
         if (
             state.status in lanes.TERMINAL
-            or not plain.resumable(record.get("session"))
-            or not state.deliverable()
+            or not _due(record, state)
             or _told(state.id, lambda: plain.running(record), True, _UNTOLD)
         ):
             return False

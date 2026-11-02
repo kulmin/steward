@@ -651,6 +651,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   gc expires reflogs; and a commit only HEAD's reflog holds is work, so a fixup or autosquash rebase onto a
   moved base, which leaves the pre-fixup pick there, makes the retire refuse even after a clean push.
   ORIG_HEAD and the other pseudo-refs hold nothing git keeps, so nothing there counts.
+  What a pending operation holds in the tree's git directory, which `git status` never shows, counts as well
+  (#334): the autostash of a rebase (`rebase-merge/autostash`) or of a merge (`MERGE_AUTOSTASH`), the
+  uncommitted changes it put aside, and all of `rebase-apply`, an am's patches with an apply-backend rebase's
+  autostash, as git tells an am from such a rebase only by a file the lane writes. Each counts as the
+  filesystem reports it, whatever it holds, and any error but its absence refuses the retire. The cost: a
+  pending apply-backend rebase refuses even with no autostash. What else a pending operation keeps there only
+  names commits and words, as ORIG_HEAD does: a merge's, cherry-pick's or revert's head, todo and message, a
+  rebase's original head, which HEAD's reflog holds too, and a bisect's start and log, whose marks are its
+  `refs/bisect`; so none of it counts.
   Nor does what counts depend on a file a lane can
   write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
   the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So

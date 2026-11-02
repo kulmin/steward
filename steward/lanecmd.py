@@ -782,7 +782,8 @@ def _work(
 ) -> tuple[str | None, list[tuple[str, ...]], list[tuple[str, ...]]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
-    (`CHANGES`, refused first while git cannot see all of the tree, `_changed`), the commits on HEAD that
+    (`CHANGES`, refused first while git cannot see all of the tree, `_changed`), and those a pending rebase,
+    merge or am holds in its git directory (#334), the commits on HEAD that
     origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, those that only
     refs and reflogs private to the tree hold, and each of those git cannot check (`_unchecked`); and, apart,
     what git said of each it cannot, which a lane's files can make say anything (a line it writes in the
@@ -800,6 +801,21 @@ def _work(
         unchecked, quoted = _unchecked("uncommitted changes steward could not check", error)
         work.append(unchecked)
         said.append(quoted)
+    # What a pending operation holds that `git status` never shows, in the git directory the removal deletes
+    # (#334): the autostash of a rebase or a merge, the uncommitted changes it put aside, and the patches of
+    # an am, in `rebase-apply`, which an apply-backend rebase uses too, git telling the two apart only by a
+    # file the lane writes. Counted as the filesystem reports each, whatever it holds; any error but its
+    # absence refuses the retire, removing nothing.
+    for name, what in (
+        ("rebase-merge/autostash", "uncommitted changes a pending rebase put aside"),
+        ("rebase-apply", "the patches and autostash of a pending am or rebase"),
+        ("MERGE_AUTOSTASH", "uncommitted changes a pending merge put aside"),
+    ):
+        try:
+            os.lstat(gitdir / name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        work.append((f"{what} ({gitdir / name})",))
     try:
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites

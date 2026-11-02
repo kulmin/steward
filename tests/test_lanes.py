@@ -2871,6 +2871,63 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
         assert kept.returncode == 0 and lab.status(lane) == "retired", kept.stderr
 
 
+# Two pushed commits that conflict on README, HEAD at the second, the first's at $a, and a staged new file.
+DIVERGED = (
+    "git checkout --quiet --detach && echo a > README && git commit --quiet -am a && "
+    "git push --quiet origin HEAD:refs/heads/a && a=$(git rev-parse HEAD) && git checkout --quiet HEAD~1 && "
+    "echo b > README && git commit --quiet -am b && git push --quiet origin HEAD:refs/heads/b && "
+    "echo mine > mine && git add mine"
+)
+
+
+@pytest.mark.parametrize(
+    ("work", "held", "refused"),
+    [
+        (
+            f'{DIVERGED} && git rebase --quiet --merge --autostash "$a"; git reset --quiet --hard',
+            "rebase-merge/autostash",
+            "uncommitted changes a pending rebase put aside",
+        ),
+        (
+            f'{DIVERGED} && git rebase --quiet --apply --autostash "$a"; git reset --quiet --hard',
+            "rebase-apply",
+            "the patches and autostash of a pending am or rebase",
+        ),
+        (
+            "echo mine > mine && git add mine && git merge --quiet --autostash --no-ff --no-commit "
+            '"$(git commit-tree -m other -p HEAD HEAD^{tree})"',
+            "MERGE_AUTOSTASH",
+            "uncommitted changes a pending merge put aside",
+        ),
+        (
+            r"printf 'From: t <t@e>\nSubject: mine\n\n---\ndiff --git a/mine b/mine\n--- a/mine\n+++ b/mine\n"
+            r"@@ -1 +1 @@\n-a\n+b\n' | git am --quiet",
+            "rebase-apply",
+            "the patches and autostash of a pending am or rebase",
+        ),
+    ],
+    ids=[
+        "a rebase's autostash",
+        "an apply-backend rebase's autostash",
+        "a merge's autostash",
+        "the patch of an am that stopped",
+    ],
+)
+def test_retire_counts_what_a_pending_operation_holds_that_git_status_never_shows(lab, work, held, refused):
+    # A rebase or merge with --autostash puts the uncommitted changes aside in a stash only its state file in
+    # the tree's git directory names, and an am that stops keeps its patches there: once the rebase stopped
+    # and its conflict was reset away, or the merge stopped before its commit, or the am could not apply its
+    # patch, `git status` shows nothing. A retire counts each as work and keeps the tree (#334).
+    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    assert git("status", "--porcelain", cwd=worktree_of(lab, lane)) == ""
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and f"there ({refused} ({gitdir / held})); " in kept.stderr, kept.stderr
+    assert lab.status(lane) == "stopped" and os.path.lexists(gitdir / held)
+
+
 @pytest.mark.parametrize(
     ("work", "target", "refused"),
     [

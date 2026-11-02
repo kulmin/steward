@@ -461,8 +461,9 @@ def _say_unstarted(state: Lane) -> None:
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     """UNPUSHED once per head: the lane's commits no remote has (`dispatch.unpushed`), the oldest past
-    UNPUSHED. Read from the remote-tracking refs, which a tick can afford: a lane that forges one hides only
-    this alert, never work from a retire, which asks origin."""
+    UNPUSHED. Read from the remote-tracking refs, which a tick can afford: a lane that forges one, or points
+    its `commondir` at refs of its own (`lane_git`), hides only this alert, never work from a retire, which
+    asks origin, refuses a `commondir` that leads elsewhere and counts a ref planted in the git directory."""
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return

@@ -1077,17 +1077,24 @@ def lane_git(
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
     run in the tree it has just made, before any agent ran there (`add_worktree`'s checkout and the start's
     `rev-parse --absolute-git-dir`). That git runs as the owner, outside any sandbox, so it never runs while a
-    lane's link would lead it out of the tree and the repository (`followed`, #183), and it reads no git
-    directory or config a lane can redirect: the git directory is the launch record's, and the common one is
-    steward's own for the source checkout `source` (`own_common`), never what the worktree's `.git` pointer or
-    the git directory's `commondir` name (a live lane may flip either at any time), so it reads no config the
-    lane wrote, its own `config.worktree` neither. As every git of steward's, it runs no command and reaches
-    no host that config chose (`git`), so an object git lacks is never fetched lazily from a promisor remote
-    the lane configured, nor by a command it names. Once the worktree's directory is gone, git runs in the git
-    directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
-    worktree's path. An `index` file steward made stands in for the lane's own index, whole in that file: no
-    split index, whose shared part git writes into, and reads from, the lane's git directory. A `common`
-    directory steward made, linked to its own, stands in for that one."""
+    lane's link would lead it out of the tree and the repository (`followed`, #183). The git directory is the
+    launch record's, never the one the worktree's `.git` pointer names, and the common directory git takes
+    config, objects and the shallow file from is steward's own for the source checkout `source`
+    (`own_common`), never the one the git directory's `commondir` names (a live lane may flip either at any
+    time), so it reads no config the lane wrote, its own `config.worktree` neither. Refs are another matter:
+    git's ref store takes its common directory from the git directory's own `commondir` file, never from
+    GIT_COMMON_DIR, so a lane that rewrites or deletes that file makes this git read the shared refs and their
+    reflogs, the tip of the branch HEAD names too, from a store it chose; the tree's own refs and reflogs,
+    HEAD's among them, still come from the git directory. No caller loses work by it (#335): a forged tip
+    shows no more than the lane's own checkout of that commit would, the shared refs it adds to a retire's
+    count only count more, a retire's removal refuses a `commondir` that leads elsewhere (`followed`), and its
+    count a ref planted in the git directory (`lanecmd._unclean`). As every git of steward's, it runs no
+    command and reaches no host the lane's config chose (`git`), so an object git lacks is never fetched
+    lazily from a promisor remote the lane configured, nor by a command it names. Once the worktree's
+    directory is gone, git runs in the git directory as its work tree too, for what needs none (`update-ref`
+    on its HEAD), whatever is left of the worktree's path. An `index` file steward made stands in for the
+    lane's own index, whole in that file: no split index, whose shared part git writes into, and reads from,
+    the lane's git directory. A `common` directory steward made, linked to its own, stands in for that one."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)

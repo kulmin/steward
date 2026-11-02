@@ -4184,15 +4184,21 @@ lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
+@pytest.mark.parametrize("shape", ["a directory", "a file"])
 @pytest.mark.parametrize("what", ["tree", "git directory"])
-def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the_step(tmp_path, what):
+def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the_step(tmp_path, what, shape):
     # Whatever else refuses, the refusal names the submodules' git directories in `modules`, which the retire
     # removes with the git directory: so for a directory git cannot read in the tree or in the git directory
     # (#104), whose step keeps the lane. Their names a lane chose, one that reads as a step too, so they show
-    # only after steward's step and its marker (#311).
+    # only after steward's step and its marker (#311). A file planted as `modules` is steward's own finding,
+    # said before the marker, never after the path a lane chose (#314).
     worktree, gitdir = tmp_path / "tree", tmp_path / "gitdir"
     modules, at = gitdir / "modules", {"tree": worktree, "git directory": gitdir / "refs"}[what]
-    (modules / AS_STEP).mkdir(parents=True)
+    if shape == "a file":
+        gitdir.mkdir()
+        modules.write_text("a file\n")
+    else:
+        (modules / AS_STEP).mkdir(parents=True)
     at.mkdir()
     at.chmod(0)
     try:
@@ -4202,18 +4208,34 @@ def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the
         at.chmod(0o700)
     top = worktree if what == "tree" else gitdir
     step = f"; make {top}{RESTORE}, then retire or resume the lane again"
-    held = f"Also there: submodules' git directories in {modules} ({AS_STEP})"
-    assert str(refused.value).endswith(f"searchable by you{step}. The directory: {at}. {held}"), refused.value
+    held = f"The directory: {at}. Also there: submodules' git directories in {modules} ({AS_STEP})"
+    if shape == "a file":
+        held = f"{modules} is not a directory. The directory: {at}"
+    assert str(refused.value).endswith(f"searchable by you{step}. {held}"), refused.value
 
 
-@pytest.mark.parametrize("refusal", ["held", "in modules", "planted", "unlisted", "unseen"])
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "held",
+        "in modules",
+        "planted",
+        "unlisted",
+        "unseen",
+        "held, modules planted",
+        "unlisted, modules planted",
+        "unseen, modules planted",
+    ],
+)
 def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tmp_path, monkeypatch, refusal):
     # A tree that holds a gitlink path that is no empty directory, or submodules' git directories, refuses
     # with steward's cause and whole step first, and only then, behind a fixed marker, the names a lane chose,
     # one that reads as a step too (#311): so too when git cannot list the tree, and when git cannot see all
     # of it (`Unseen`), which names them still (#314). So too what git says checking the work the step
     # deletes, which a line a lane writes in the shared repository's `shallow` makes read as a step, in
-    # `git status` and `git rev-list` both (#314). A file planted as `modules` is steward's own cause.
+    # `git status` and `git rev-list` both (#314). A file planted as `modules` is steward's own cause, and
+    # beside another its own finding, before the first marker, never after git's words or a lane's names.
+    refusal, _, planted = refusal.partition(", ")
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     repo, tree, origin = tmp_path / "src" / "r", tmp_path / "t", tmp_path / "origin.git"
@@ -4238,6 +4260,8 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
             f"check submodules; inspect them and keep what you need; {lanecmd._removal([modules])}; then "
             "retire or resume the lane again"
         )
+    elif planted:  # nothing in `modules` to name
+        ends = f"bad shallow line: {AS_STEP}"
     else:
         (modules / AS_STEP).mkdir(parents=True)
         ends = f"{marker}submodules' git directories in {modules} ({AS_STEP})"
@@ -4248,11 +4272,14 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
         (repo / ".git" / "shallow").write_text(f"{AS_STEP}\n")
     if refusal == "unseen":
         git("update-ref", "refs/tags/HEAD", "HEAD", cwd=tree)  # of which git status warns
+    if planted:
+        modules.write_text("a file\n")
     with pytest.raises(dispatch.Refusal) as refused:
         lanecmd._no_submodules(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
     told = str(refused.value)
     first = min((told.find(m) for m in (". Git said: ", marker) if m in told), default=len(told))
     step = "then retire " + ("the lane" if refusal in ("held", "unlisted") else "or resume the lane again")
+    step += f". {modules} is not a directory" if planted else ""
     assert told[:first].endswith(step) and AS_STEP not in told[:first] and told.endswith(ends), told
     assert (f"bad shallow line: {AS_STEP}" in told) == (refusal in ("held", "unlisted")), told
     assert isinstance(refused.value, lanecmd.Unseen) == (refusal == "unseen"), told

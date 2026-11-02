@@ -623,7 +623,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   step is the same words for it alone, then a retire or resume of the lane, whose own checks and backend
   remove the tree; a held gitlink path, and an index steward cannot list, whatever refused, no step short of the tree's removal clears:
   the refusal names the cause, says so and gives that removal. Whatever refuses, the refusal names what
-  `modules` holds, which that retire removes with the git directory. Steward goes by what the filesystem
+  `modules` holds, which that retire removes with the git directory. Each of these refusals takes one form
+  (`dispatch.Marked`): steward's words, a `modules` that is no directory or cannot be read among them, before
+  the first marker, and a lane's names and git's words only behind one, so no word of steward's but a marker
+  follows a marker (#314). Steward goes by what the filesystem
   reports, opening each component in the one before, never by comparing names, which no rule makes agree with
   every filesystem (case, Unicode normalization); nothing a lane writes there costs steward more than time and
   memory linear in it. A refusal's text, which names a lane's paths and what git said of its files, is recorded

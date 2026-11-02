@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
@@ -305,19 +306,19 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     command a human or the coordinator runs, `inbox drain` among them, refuses as above (#127)."""
     from steward import watch  # which imports this module
 
-    path = _local(root, lane, ".lock")
+    lock = functools.partial(watch.locked, _local(root, lane, ".lock"), top=events.local_dir(root))
     if wait is not None:
-        with watch.locked(path, top=events.local_dir(root), timeout=wait) as free:
+        with lock(timeout=wait) as free:
             yield free
         return
-    with watch.locked(path, top=events.local_dir(root), timeout=0) as free:
+    with lock(timeout=0) as free:
         if free:
             yield True
             return
     held_by = "by its start until it launches or refuses, or by another steward command"
     if sys.stderr.isatty():
         print(f"steward: lane {lane} is locked, {held_by}; waiting up to {LOCK_WAIT:g} s", file=sys.stderr)
-    with watch.locked(path, top=events.local_dir(root), timeout=LOCK_WAIT) as free:
+    with lock(timeout=LOCK_WAIT) as free:
         if not free:
             raise Refused(f"lane {lane} is still locked after {LOCK_WAIT:g} s, {held_by}; try again later")
         yield True

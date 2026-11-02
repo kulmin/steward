@@ -212,8 +212,9 @@ then, and go by path after it, where a link swapped in after the walk still lead
 - git, which `lane start` runs in `local/worktrees/<lane>` and `local/git/<repo>`, and `lane start`'s own
   steps there: the record's real path of the new tree (`os.path.realpath`), and in `local/git` the partial
   common directory's `mkdtemp`, the `git config --file` into it, its `info` directory, its links to the
-  shared git directory and its rename into place (`dispatch.own_common`); `dispatch.planted` checks
-  `local/git` again before every git through those links.
+  shared git directory, its rename into place, the check, when that rename fails, that another steward made
+  it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
+  `dispatch.own_common`; `dispatch.planted` checks `local/git` again before every git through those links.
 
 Only a Claude lane can replace `local/cache`, `local/worktrees` or `local/git`, and it can write the owner's
 files anyway; closing these would need a SQLite that opens files relative to a descriptor and a git that

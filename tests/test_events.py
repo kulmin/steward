@@ -1,9 +1,11 @@
+import argparse
 import errno
 import fcntl
 import itertools
 import json
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -374,21 +376,32 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ("event", "state/log"),
         ("event", "state/log/<host>"),
         ("event", "state"),
+        # no log directory of its own yet: the lock's walk is the one guard against making it in the target
+        ("event, the first from this host", "state/log"),
         ("event, the host's directory swapped after its lock", "state/log/<host>"),
         # no day file there yet, so none is read under the lock: the day file's own open is the one guard
         ("event, the host's directory swapped after its lock, empty", "state/log/<host>"),
         ("blob", "state"),
         ("blob, read", "state"),
         ("lane lock", "local/lanes"),
+        ("lane lock, probed", "local/lanes"),
         ("launch record", "local/lanes"),
         ("launch record, updated", "local/lanes"),
         ("launch record, read", "local/lanes"),
         ("lane log", "local/worktrees"),
         ("mcp config", "local/worktrees"),
         ("kept runs", "local/monitors"),
+        ("kept runs, read", "local/monitors"),
+        ("inbox pull", "local/monitors"),
+        ("inbox delivery", "local/monitors"),
+        ("watcher", "local/monitors"),
         ("watcher's lock", "local/monitors"),
+        ("watcher's file, read", "local/monitors"),
         ("expectation's check", "local/monitors"),
+        ("expectation's check, added", "local/monitors"),
+        ("expectations' lock", "local/monitors"),
         ("cache", "local/cache"),
+        ("cache, another host's day file", "state/log"),
         ("another host's day file", "state/log/other-0000"),
     ],
 )
@@ -410,14 +423,21 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     (cache.monitors_dir(root) / "checks").mkdir(parents=True)
     (cache.monitors_dir(root) / "checks" / ident).write_text(f"touch '{ran}'")
     plain.worktrees_dir(root).mkdir()
+    # by hand, as `keep` would leave its lock there, which hides a lock taken through the link
+    (cache.monitors_dir(root) / inbox.KEPT).write_text('["run_kept"]')
+    beat = {"host": host, "pid": 1, "started_at": "2026-10-16T00:00:00Z", "last_beat": "2026-10-16T00:00:00Z"}
+    watch._save(root, cache.monitors_dir(root) / "inbox.json", beat)
+    if writer.endswith("from this host"):
+        shutil.rmtree(events.log_dir(root) / host)
     if writer.endswith("empty"):
         for file in directory.iterdir():
             file.unlink()
-    if writer == "another host's day file":
-        directory.mkdir()
+    if writer.endswith("another host's day file"):
+        other = events.log_dir(root) / "other-0000"
+        other.mkdir()
         forged = {"v": 1, "id": "01FORGED", "ts": "2026-10-16T00:00:00.000Z", "hlc": "1792097240990-0000"}
         forged |= {"host": "other-0000", "epoch": 0, "actor": "root", "kind": "note", "subject": ""}
-        (directory / "2026-10-16.jsonl").write_text(json.dumps(forged) + "\n")
+        (other / "2026-10-16.jsonl").write_text(json.dumps(forged) + "\n")
 
     def swap():
         directory.rename(outside)
@@ -437,23 +457,42 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         finally:
             connection.close()
 
+    def monitors():
+        connection = cache.refresh(root)
+        try:
+            return connection.execute("SELECT name FROM monitors").fetchall()
+        finally:
+            connection.close()
+
     act, taken = {  # what it does, and for a read, what it gives when it takes nothing from the link's target
         "event": (lambda: events.append(root, "note", actor="root", environ=os.environ), None),
         "blob": (lambda: blobs.put(root, b"another brief"), None),
         "blob, read": (lambda: blobs.get(root, blob), None),
         "lane lock": (lock, None),
+        "lane lock, probed": (lambda: lanes.held(root, "lane_a"), None),  # never "free" for a link's target
         "launch record": (lambda: lanes.write_record(root, "lane_b", {"backend": "plain"}), None),
         "launch record, updated": (lambda: lanes.update_record(root, "lane_a", session="s"), None),
         "launch record, read": (lambda: lanes.record(root, "lane_a"), [None]),
         "lane log": (lambda: plain.open_log(root, "lane_a").close(), None),
         "mcp config": (lambda: dispatch.write_mcp_config(root, plain.worktrees_dir(root) / "lane_a"), None),
         "kept runs": (lambda: inbox.keep(root, "run_a", True), None),
+        "kept runs, read": (lambda: inbox.kept(root), [set()]),
+        "inbox pull": (lambda: inbox.deliver(root, os.environ, actor="root"), None),
+        "inbox delivery": (lambda: inbox.deliver(root, os.environ, actor="root", pull=False), None),
+        "watcher": (lambda: watch._watch(root, "inbox", 0.1, dict(os.environ)), None),
         "watcher's lock": (lambda: watch.running(root, "inbox"), None),  # never "stopped" for a link's target
+        "watcher's file, read": (monitors, [[]]),
         "expectation's check": (
             lambda: expect._passes(root, expect._check_path(root, ident), os.environ),
             [False],
         ),
+        "expectation's check, added": (
+            lambda: expect.add(root, argparse.Namespace(lane=None, check="true", what="", due=9), os.environ),
+            None,
+        ),
+        "expectations' lock": (lambda: expect.close_lane(root, os.environ, "lane_a"), None),
         "cache": (lambda: cache.refresh(root).close(), None),
+        "cache, another host's day file": (lambda: cache.refresh(root).close(), None),
         "another host's day file": (ingested, [[]]),
     }[writer.partition(", the")[0]]
     if "after its lock" in writer:  # by a lane, once steward holds the host's lock

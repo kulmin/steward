@@ -184,6 +184,13 @@ class Lab:
     def wait_kind(self, lane, kind, count=1):
         self.wait(lambda: self.kinds(lane).count(kind) >= count, what=f"{count} of {kind}", lane=lane)
 
+    def wait_unlocked(self, lane, kind, count=1):
+        """Wait for the lane's `count`-th `kind`, then until the supervisor that wrote it under the lane's
+        lock lets go of it: a relaunch or a tick that finds the lock held does nothing (#324)."""
+        self.wait_kind(lane, kind, count)
+        with lanes.locked(self.root, lane):
+            pass
+
     def running(self, lane):
         """Whether the lane's plain supervisor (as steward judges it) or the fake Orca's worker of it still
         runs, from the moment the lane exists, though its record names no supervisor pid or dispatch yet."""

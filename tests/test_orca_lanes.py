@@ -418,7 +418,10 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
     raw("orchestration", "reply", "--id", ask_id, "--body", forged)
     # Orca keeps that answer, so steward refuses to log another one that the lane never gets.
     late = steward("lane", "reply", lane, "--ask", ask_id, "--body", "right", cwd=lab.root)
-    assert late.returncode == 1 and "already has an answer" in late.stderr
+    assert (late.returncode, late.stderr) == (
+        1,
+        "steward lane reply: Orca: reply: the ask already has an answer, which the lane gets instead\n",
+    )
     assert "lane.reply" not in lab.kinds(lane)
 
     go.touch()
@@ -900,13 +903,15 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-@pytest.mark.parametrize("unknown", ["late", "unlisted", "unanswered"])
+@pytest.mark.parametrize("unknown", ["late", "unlisted", "unanswered", "unread"])
 def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeypatch, unknown):
     # Orca removes the tree in the background, and later than the removal waits, or its `worktree list` fails
-    # or gives no answer meanwhile: it names the tree and leaves it to Orca, as were it to take the tree
-    # itself, Orca's own removal would find none and prune every tree whose directory is gone, here the
-    # owner's, with the commit only its HEAD holds (#118). Orca's removal waits until the row has its answer,
-    # however slow the host. Where Orca is late or gave no answer, the step is to retry once it is done (#71).
+    # or gives no answer, or one steward does not read, meanwhile: it names the tree and leaves it to Orca, as
+    # were it to take the tree itself, Orca's own removal would find none and prune every tree whose directory
+    # is gone, here the owner's, with the commit only its HEAD holds (#118). Orca's removal waits until the
+    # row has its answer, however slow the host. Where Orca is late or gave no answer, the step is to retry
+    # once it is done (#71); where its answer has a shape steward does not read, which a retry gets again, it
+    # is to run the Orca steward reads.
     removed = lab.tmp / "removed"
     monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
     monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2 if unknown == "late" else 60)
@@ -930,6 +935,12 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
             raise orca.Unanswered("worktree list did not answer within 120 s")
 
         monkeypatch.setattr(orca, "removing", unanswered)
+    elif unknown == "unread":
+
+        def unread(*_):
+            raise orca.ContractError("worktree list: result.worktrees is missing or not a list")
+
+        monkeypatch.setattr(orca, "removing", unread)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
     why, step = {
         "late": ("Orca was still removing it 0.2 s after its `worktree rm`", orcabackend.RETRY),
@@ -937,6 +948,10 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
         "unanswered": (
             "Orca's `worktree list` failed (worktree list did not answer within 120 s)",
             "wait until Orca answers and is done removing it",
+        ),
+        "unread": (
+            "Orca's `worktree list` failed (worktree list: result.worktrees is missing or not a list)",
+            "run orca-ide 1.4.223, whose answers steward reads, or a steward that reads this Orca's",
         ),
     }[unknown]
     named = f"the worktree {worktree}, its git link whole: {why}; {step}, then retire the lane"

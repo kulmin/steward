@@ -632,20 +632,21 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
 
 
 def said(error: orca.OrcaError) -> Marked:
-    """`error`'s parts in the one form (`Marked`, #322): steward's words up to its first part steward did not
-    write (`Written`), which name the Orca call that failed, then, from that part on, behind `Orca said`,
-    what Orca answered, so a refusal adds its step before Orca's words (`Marked.then`), never after them.
-    An `Uncalled` error holds no word of Orca's, which was never called, so it stays as it is."""
-    told = parts(error)
-    if isinstance(error, orca.Uncalled):
-        return Marked(told)
-    cut = next((at for at, part in enumerate(told) if isinstance(part, Written)), len(told))
-    return Marked(("".join(told[:cut]).removesuffix(": "),)).marked("Orca said", *told[cut:])
+    """`error`'s parts in the one form (`Marked`, #322): steward's words, which name the Orca call that
+    failed, then, behind `Orca said`, what Orca answered, the part its raiser named so (`OrcaError.said`),
+    so a refusal adds its step before Orca's words (`Marked.then`), never after them. An error without words
+    of Orca's (an `Uncalled` one, a timeout, a duplicate reply) stays as it is."""
+    if not isinstance(error.said, Written):
+        return Marked(error.args)
+    return Marked(("".join(error.args[:-1]).removesuffix(": "),)).marked("Orca said", error.said)
 
 
 def _retried(error: orca.OrcaError) -> str:
-    """The step for a removal `error` stopped: wait for Orca, then retry, when Orca gave no answer steward
-    reads (`Unanswered`, #71); else clear what it names."""
+    """The step for a removal `error` stopped: when Orca gave no answer (`Unanswered`, #71), wait for one,
+    then retry; when it answered in a shape steward does not read (`ContractError`), which every retry gets
+    again, run the Orca steward reads; else clear what it names."""
+    if isinstance(error, orca.ContractError):
+        return f"run {orca.READS}, whose answers steward reads, or a steward that reads this Orca's"
     return RETRY if isinstance(error, orca.Unanswered) else "clear that"
 
 

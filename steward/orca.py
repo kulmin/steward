@@ -36,15 +36,18 @@ ASK_MARGIN = 10.0
 SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
+READS = "orca-ide 1.4.223"  # the Orca whose answers steward reads, as recorded (the contract)
 
 
 class OrcaError(Parted):
-    """An Orca call failed; its parts name the command and Orca's reason, what Orca said and all else steward
-    did not write `Written`, and `code` is the error code Orca answered, if any."""
+    """An Orca call failed; its parts name the command and Orca's reason, all steward did not write `Written`.
+    `said`, when the call has an answer, ends them: Orca's own words, `Written`, or steward's for an answer of
+    none (`no output`). Its raiser names it, so a refusal puts Orca's words behind their marker
+    (`orcabackend.said`) without a guess at where they start. `code` is Orca's error code, if any."""
 
-    def __init__(self, *parts: str, code: object = None):
-        super().__init__(*parts)
-        self.code = code
+    def __init__(self, *parts: str, said: str | None = None, code: object = None):
+        super().__init__(*parts, *(() if said is None else (said,)))
+        self.said, self.code = said, code
 
 
 class Uncalled(OrcaError):
@@ -67,8 +70,8 @@ class StartFailed(OrcaError):
     """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
     leave behind, still running or holding the agent terminal `terminal`."""
 
-    def __init__(self, *parts: str, dispatch: str | None, terminal: str | None):
-        super().__init__(*parts)
+    def __init__(self, *parts: str, said: str | None = None, dispatch: str | None, terminal: str | None):
+        super().__init__(*parts, said=said)
         self.dispatch, self.terminal = dispatch, terminal
 
 
@@ -235,13 +238,13 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     try:
         document = json.loads(out)  # not `events.parsed`, whose None is also the answer `null`
     except (ValueError, RecursionError):  # not JSON, or nested deeper than the decoder reads
-        raise Unanswered(f"{verb} exited {code}: ", _said(out, err)) from None
+        raise Unanswered(f"{verb} exited {code}: ", said=_said(out, err)) from None
     if not isinstance(document, dict):
-        raise ContractError(f"{verb}: the output is not a JSON object: ", _said(out, err))
+        raise ContractError(f"{verb}: the output is not a JSON object: ", said=_said(out, err))
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
         said = f"{error.get('code', 'error')}: {error.get('message', 'no message')}"
-        raise OrcaError(f"{verb}: ", Written(said), code=error.get("code"))
+        raise OrcaError(f"{verb}: ", said=Written(said), code=error.get("code"))
     result = document.get("result")
     if not isinstance(result, dict):
         raise ContractError(f"{verb}: result is missing or not an object")
@@ -486,9 +489,9 @@ def start_worker(
         state = _get(result, "state", str, verb)
         if state != "ready":
             stage = result.get("failedStage") or result.get("stage")
-            said = (Written(state), " (stage ", Written(str(stage)), ")")
+            said = Written(f"{state} (stage {stage})")
             raise StartFailed(
-                f"{verb}: the worker is not ready: ", *said, dispatch=dispatch, terminal=terminal
+                f"{verb}: the worker is not ready: ", said=said, dispatch=dispatch, terminal=terminal
             )
         _get(result, "effects", list, verb)
         return Dispatched(
@@ -640,7 +643,7 @@ def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> st
     another machine), which the lane gets instead of this one."""
     result = call(environ, "orchestration", "reply", "--id", ask_id, "--body", body, "--run", run)
     if _get(result, "duplicate", bool, "reply"):
-        raise OrcaError("reply: ask ", Written(ask_id), " already has an answer, which the lane gets instead")
+        raise OrcaError("reply: the ask already has an answer, which the lane gets instead")
     return _get(result, "message.id", str, "reply")
 
 

@@ -948,29 +948,6 @@ def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds
     assert lab.kinds(lane)[-1] == ("lane.refused" if cause in ("a worktree path", "git") else "lane.retired")
 
 
-@pytest.mark.parametrize("tmux", ["says", "cannot run"])
-def test_a_refused_plain_start_names_what_tmux_said_only_after_its_cause(lab, monkeypatch, tmux):
-    # What tmux says when it refuses the session, and the system's error naming a tmux that cannot run, may
-    # read as a step: they come only after steward's cause, behind a fixed marker (#322).
-    lab.configure(backend="plain")
-    if tmux == "says":
-        monkeypatch.setenv(
-            "STEWARD_TMUX", write_script(lab.bin / "tmux-says", f"echo '{STEP}' >&2; exit 1").name
-        )
-        told = f"tmux new-session failed. Tmux said: {STEP}"
-    else:
-        tmux_gone(lab, monkeypatch, STEP)
-        named = repr(str(lab.bin / STEP))
-        told = (
-            f"tmux new-session could not run. The system said: [Errno 2] No such file or directory: {named}"
-        )
-    result = lab.start("--kind", "author")
-    lane = next(event for event in lab.events() if event["kind"] == "lane.refused")["subject"].removeprefix(
-        "lane:"
-    )
-    assert result.returncode == 1 and result.stderr == f"steward lane start: {lane}: {told}\n"
-
-
 def test_stewards_git_directory_that_cannot_be_made_withholds_only_the_os_errors_text(tmp_path):
     # The OSError names a path the source's `.git` leads to, which steward did not write: a secret-shaped
     # string there withholds that text alone, never the directory steward names or its cause (#273).

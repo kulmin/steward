@@ -300,7 +300,7 @@ def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:
         run = orca.current_run(environ)
     except orca.ContractError as error:
         unread = (
-            ": this Orca answers in a shape steward does not read (it reads orca-ide 1.4.223's), so "
+            f": this Orca answers in a shape steward does not read (it reads {orca.READS}'s), so "
             "`lane start` refuses too; run that orca-ide, or a steward that reads this one"
         )
         return "FAIL", *dispatch.parts(error), unread

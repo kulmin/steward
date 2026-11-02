@@ -5426,8 +5426,16 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
         else:
             with pytest.raises(dispatch.Refused) as refused:
                 plain.end_supervisor("lane_x", record)
-            said = f"steward cannot identify lane lane_x's supervisor's process group {group.pid}"
-            assert str(refused.value).startswith(said) and "--agent-stopped" in str(refused.value)
+            why = {
+                "another group's": "neither that supervisor nor a process it started is found in it",
+                "no start on record": "the supervisor's start time is not on record, so steward cannot tell "
+                "whether a process in it is that supervisor or one it started",
+            }[left]
+            assert str(refused.value) == (
+                f"steward cannot identify lane lane_x's supervisor's process group {group.pid}: {why}, so "
+                "nothing of it is signalled; stop the lane's agent and whatever it left yourself, then "
+                "retire or resume lane_x with `--agent-stopped`"
+            )
             assert process.start_time(member) is not None, "steward signalled a group it did not identify"
     finally:
         with contextlib.suppress(ProcessLookupError):
@@ -5440,6 +5448,7 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
     ("ps", "leader", "platform"),
     [
         ("fails", "gone", "linux"),
+        ("silent", "gone", "linux"),
         ("missing", "gone", "linux"),
         ("missing", "gone", "darwin"),
         ("unrunnable", "gone", "darwin"),
@@ -5448,10 +5457,10 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
     ],
 )
 def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, platform, monkeypatch, tmp_path):
-    # A ps that exits non-zero, one that cannot run, or none on PATH, lists no process: steward refuses, its
-    # step first and what it was told behind its marker, never "nothing left" while the lane's orphaned agent
-    # runs, never "ended" while a live supervisor's group may still hold a process after the signals, and
-    # never a traceback, on any system, whatever bytes ps writes (#339).
+    # A ps that exits non-zero, with a message or none, one that cannot run, or none on PATH, lists no
+    # process: steward refuses, its step first and what it was told behind its marker, never "nothing left"
+    # while the lane's orphaned agent runs, never "ended" while a live supervisor's group may still hold a
+    # process after the signals, and never a traceback, on any system, whatever bytes ps writes (#339).
     if not sys.platform.startswith("linux"):
         pytest.skip("steward reads a process's start time through /proc only on Linux, not through ps")
     environ = {**os.environ, "STEWARD_LANE": "lane_x"}
@@ -5468,8 +5477,9 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
             group.stdin.close()
             group.wait()
         if ps != "missing":
-            (tmp_path / "ps").write_bytes(b"#!/bin/sh\necho 'ps: ung\xfcltig' >&2\nexit 1\n")
-            (tmp_path / "ps").chmod(0o755 if ps == "fails" else 0o644)
+            said = b"" if ps == "silent" else b"echo 'ps: ung\xfcltig' >&2\n"
+            (tmp_path / "ps").write_bytes(b"#!/bin/sh\n" + said + b"exit 1\n")
+            (tmp_path / "ps").chmod(0o644 if ps == "unrunnable" else 0o755)
         monkeypatch.setenv("PATH", str(tmp_path))
         monkeypatch.setattr(sys, "platform", platform)
         with pytest.raises(dispatch.Refused) as refused:
@@ -5477,6 +5487,7 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
         monkeypatch.undo()
         told = {
             "fails": b"ps: ung\xfcltig".decode(locale.getpreferredencoding(False), "replace"),
+            "silent": "ps exited with status 1",
             "unrunnable": "[Errno 13] Permission denied: 'ps'",
             "missing": "[Errno 2] No such file or directory: 'ps'",
         }[ps]
@@ -5546,8 +5557,12 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
             assert record["supervisor"] == on_record
             with pytest.raises(dispatch.Refused) as refused:
                 plain.end_supervisor(lane, record)
-            group = f"lane {lane}'s supervisor's process group {supervisor.pid}"
-            assert str(refused.value).startswith(f"steward cannot identify {group}: ")
+            assert str(refused.value) == (
+                f"steward cannot identify lane {lane}'s supervisor's process group {supervisor.pid}: the "
+                "supervisor's start time is not on record, so steward cannot tell whether a process in it is "
+                "that supervisor or one it started, so nothing of it is signalled; stop the lane's agent and "
+                f"whatever it left yourself, then retire or resume {lane} with `--agent-stopped`"
+            )
             assert supervisor.poll() is None, "steward signalled a group it could not identify"
             patched.setenv("PATH", path)  # ps answers again
             assert plain.running(record)

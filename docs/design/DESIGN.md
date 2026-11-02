@@ -942,12 +942,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   recorded), when a group of the recorded number is left that steward cannot identify, when killpg refuses
   (EPERM: every process left is another user's), when processes are still left after the SIGKILL (one
   of another user's beside the lane's), and when ps cannot list what runs (missing, or failing, as a
-  status 1 with a message on stderr, which only an empty stderr makes "no such process"): never
-  "nothing left" or "ended". A tmux server older than the `new-session`'s send that answers without its
-  session is taken to run none (below), so nothing is left to end. Off Linux, a supervisor whose start time
-  ps cannot tell once it started is on record all the same, by its PID, marked `unlisted`: taken to run
-  while a process holds that PID, so neither judged DEAD nor relaunched, and once ps says none does, ended;
-  a stop refuses while its group holds a process.
+  status 1 with a message on stderr, which, for a query of one PID, only an empty stderr makes "no such
+  process"): never "nothing left" or "ended". A tmux server older than the `new-session`'s send that
+  answers without its session is taken to run none (below), so nothing is left to end. Off Linux, a
+  supervisor whose start time ps cannot tell once it started is on record all the same, by its PID, marked
+  `unlisted`: taken to run while a process holds that PID, so neither judged DEAD nor relaunched, and once
+  ps says none does, ended; a stop refuses while its group holds a process, saying that its start time is
+  not on record.
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
@@ -1218,6 +1219,8 @@ and never repeats an unchanged state:
   exit runs the lane no more, though its process may not have ended yet: `DEAD` and the relaunch read it
   alike, so such a lane is relaunched, never judged `DEAD` first, and its process ends before the relaunch,
   as on `lane send`.
+  While ps cannot tell whether a plain lane's supervisor runs (off Linux), it says why once while that
+  lasts and takes the lane to run: never `DEAD`, never relaunched, still judged `STALL` and `UNPUSHED`.
   A lane whose next message names a blob not here yet it holds
   back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
   unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds

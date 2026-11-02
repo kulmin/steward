@@ -441,9 +441,14 @@ def end_supervisor(lane: str, record: dict) -> None:
             pid, started.get("pid_start"), runs=supervisor(lane), marker=f"STEWARD_LANE={lane}"
         )
     except process.Unidentified:
+        why = (
+            "neither that supervisor nor a process it started is found in it"
+            if started.get("pid_start")
+            else "the supervisor's start time is not on record, so steward cannot tell whether a process in "
+            "it is that supervisor or one it started"
+        )
         raise Refusal(
-            f"steward cannot identify {group}: neither that supervisor nor a process it started is found "
-            f"in it, so nothing of it is signalled; {step}"
+            f"steward cannot identify {group}: {why}, so nothing of it is signalled; {step}"
         ) from None
     except process.Remains as error:
         said = Marked((f"{group} still holds processes after steward's SIGKILL; {step}",))

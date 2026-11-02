@@ -2947,13 +2947,13 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
         "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=bound),
     }
 
-    def stop():  # as the watcher's handler does, once the call is under way
+    def stop():  # once the call is under way, a signal whose handler cancels, as the watcher's does
         deadline = time.monotonic() + 10
         while not member.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        process.cancel()
+        os.kill(os.getpid(), signal.SIGUSR1)
 
-    stopping = threading.Thread(target=stop)
+    stopping, handler = threading.Thread(target=stop), signal.getsignal(signal.SIGUSR1)
     began = time.monotonic()
     try:
         if ended == "answered":
@@ -2962,6 +2962,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
             with pytest.raises((dispatch.Refusal, ProjectError, orca.Unanswered), match="answer"):
                 calls[call]()
         else:
+            signal.signal(signal.SIGUSR1, lambda *_: process.cancel())
             stopping.start()
             watch._attempt("inbox", calls[call])
             assert capsys.readouterr().err == ""
@@ -2979,6 +2980,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
     finally:
         if stopping.is_alive():
             stopping.join()
+        signal.signal(signal.SIGUSR1, handler)
         for held in (member, escaped):
             with contextlib.suppress(FileNotFoundError, ProcessLookupError):
                 os.kill(int(held.read_text()), signal.SIGKILL)

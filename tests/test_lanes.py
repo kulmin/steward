@@ -718,6 +718,44 @@ def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
     assert lab.status(lane) == "exited"
 
 
+def test_a_child_the_agent_left_holding_its_output_neither_holds_back_its_exit_nor_outlives_a_retire(lab):
+    # The supervisor waited for the pipe's end, which a child the agent left (`server &`) holds (#330). It
+    # stops while the agent writes and exits, so every line is still in the pipe when it reads again: more
+    # than its one read before it sees the exit takes, less than a pipe holds.
+    go, agent, leftover = lab.tmp / "go", lab.tmp / "agent", lab.tmp / "leftover"
+    lab.set_behaviour(
+        f"""
+        while [ ! -e {go} ]; do sleep 0.05; done
+        sleep 600 &
+        echo $! > {leftover}
+        seq 1 9000
+        printf 'the end'
+        echo $PPID > {agent}
+        exit 1
+        """
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
+    (supervisor,) = [event["data"]["pid"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
+    os.kill(supervisor, signal.SIGSTOP)
+    try:
+        go.touch()
+        pid = int(lab.wait(lambda: agent.exists() and agent.read_text().strip(), what="the agent's pid"))
+        lab.wait(lambda: process.start_time(pid) is None, what="the agent's exit")
+    finally:
+        os.kill(supervisor, signal.SIGCONT)
+    lab.wait_kind(lane, "lane.exited")
+    sleep = int(leftover.read_text())
+    assert process.start_time(sleep) is not None  # the exit never waited for it
+    log = (dispatch.worktrees_dir(lab.root) / f"{lane}.log").read_text()
+    assert "".join(f"{number}\n" for number in range(1, 9001)) + "the end" in log
+    exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
+    assert exited["code"] == 1 and exited["error"] == "the end"
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    lab.wait(lambda: process.start_time(sleep) is None, what="the leftover's end")
+
+
 CUT_KEEPS = (plain.ERROR_BYTES - 30) // 2  # of a line's start and of its end, beside a 27-byte cause and CUT
 
 

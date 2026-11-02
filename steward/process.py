@@ -194,11 +194,7 @@ class Leader(subprocess.Popen):
                             selector.unregister(self.stdin)
                             self.stdin.close()
                             continue
-                        held = fcntl.ioctl(key.fd, termios.FIONREAD, bytes(4))
-                        waiting = int.from_bytes(held, sys.byteorder)
-                        while waiting > 0 and (read := os.read(key.fd, waiting)):
-                            self._said[key.fileobj].append(read)
-                            waiting -= len(read)
+                        self._said[key.fileobj].append(held(key.fd))
                     ready = selector.select(0)  # which pipe is at its end
                 elif late:
                     raise subprocess.TimeoutExpired(self.args, timeout)
@@ -231,6 +227,17 @@ class Leader(subprocess.Popen):
             said = {pipe: read.decode(pipe.encoding, pipe.errors) for pipe, read in said.items()}
         self._unfinished = False
         return said.get(self.stdout), said.get(self.stderr)
+
+
+def held(fd: int) -> bytes:
+    """What the pipe `fd` holds now, all of it and no more: once its writer has exited, every byte that
+    writer wrote, whatever the clock says (`Leader.communicate`, and the lane supervisor's tee, #330)."""
+    waiting = int.from_bytes(fcntl.ioctl(fd, termios.FIONREAD, bytes(4)), sys.byteorder)
+    reads = []
+    while waiting > 0 and (read := os.read(fd, waiting)):
+        reads.append(read)
+        waiting -= len(read)
+    return b"".join(reads)
 
 
 def _kill(child: Leader) -> None:

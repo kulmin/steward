@@ -825,7 +825,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (internal), which runs the agent and:
   - tees the agent's stdout to `<lane>.log` next to the worktree and records the session id in a
     `lane.session` event: Claude's is the `--session-id` steward passes, and Codex's is the `thread.started`
-    id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path;
+    id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path. The tee
+    ends when the agent exits, with every line it wrote (what its output holds then), never at the output's
+    end: a child the agent left that still holds it (`server &`, a `nohup` job) never delays the steps below,
+    and stays in the supervisor's process group, which a retire ends;
   - when the agent exits, takes the lane's lock and either relaunches it resumed in that session, with every
     unread `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing
     is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not

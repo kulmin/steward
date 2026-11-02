@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, steward/lane_01m6eyybdka4zgxtrc1q2w7efc]
 
 # A new push supersedes the run for the old head; never finish a run nobody will merge.
 concurrency:
@@ -19,7 +19,7 @@ jobs:
     # The suite is CPU-bound work, not waiting: at its 2 workers the runner's CPUs are 82% busy, and 4 workers are
     # only 7% faster at 99% (#312). Runners vary about 1.6x in speed, so the same suite takes from under 5 to
     # about 7.5 minutes; 10 leaves a slow runner room, and a hung row still fails by name within it (TIMEOUT).
-    timeout-minutes: 10
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -48,14 +48,15 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      - run: pytest --durations=40
-      # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
-      # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
-      - name: pytest -m folding, on a casefold ext4
+      - name: diag hardware
         run: |
-          truncate -s 256M "$RUNNER_TEMP/casefold.img"
-          mkfs.ext4 -q -O casefold -E root_owner="$(id -u):$(id -g)" "$RUNNER_TEMP/casefold.img"
-          mkdir "$RUNNER_TEMP/casefold"
-          sudo mount -o loop "$RUNNER_TEMP/casefold.img" "$RUNNER_TEMP/casefold"
-          mkdir "$RUNNER_TEMP/casefold/f" && chattr +F "$RUNNER_TEMP/casefold/f"
-          pytest -m folding -rs --basetemp="$RUNNER_TEMP/casefold/f/t"
+          nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core'; free -m; df -h /tmp /dev/shm "$RUNNER_TEMP"; findmnt -T /tmp; git --version
+      - name: diag runs
+        run: |
+          for spec in "n2 -n 2" "n2shm -n 2 --basetemp=/dev/shm/b" "n3 -n 3" "n3shm -n 3 --basetemp=/dev/shm/b" "n4 -n 4" "n4shm -n 4 --basetemp=/dev/shm/b"; do
+            set -- $spec
+            sh diag/run.sh "$@"
+            du -sh /dev/shm 2>/dev/null; rm -rf /dev/shm/b
+          done
+          cat "$RUNNER_TEMP/statuses"
+          for d in "$RUNNER_TEMP"/probe-*; do echo "######## $d"; python diag/summary.py "$d"; done

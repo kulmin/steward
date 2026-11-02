@@ -49,7 +49,10 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
+      - run: sh .github/ps-snapshot.sh before-pytest
       - run: pytest --durations=40
+      - if: always()
+        run: sh .github/ps-snapshot.sh after-pytest
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4
@@ -60,3 +63,5 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/casefold.img" "$RUNNER_TEMP/casefold"
           mkdir "$RUNNER_TEMP/casefold/f" && chattr +F "$RUNNER_TEMP/casefold/f"
           pytest -m folding -rs --basetemp="$RUNNER_TEMP/casefold/f/t"
+      - if: always()
+        run: sh .github/ps-snapshot.sh after-folding

@@ -286,12 +286,15 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # again once the lane is stopped (`_hand_over`), as its agent may take them off as it stops.
     if args.resume and (cause := dispatch.planted(source) or dispatch.unreadable_store(source)):
         raise Refusal(*cause)
-    # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
-    url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
-    # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal makes
-    # nothing. A gate checks out the PR's head detached.
-    pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
-    _check_names(source, repo, args, pr)
+    try:
+        # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
+        url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
+        # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
+        # makes nothing. A gate checks out the PR's head detached.
+        pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
+        _check_names(source, repo, args, pr)
+    except Refused as error:
+        raise _denied(source, error) from None
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -348,7 +351,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             adopt=adopt,
         )
     except Refused as error:
-        raise refuse(*dispatch.parts(error)) from None
+        raise refuse(*dispatch.parts(_denied(source, error))) from None
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -475,13 +478,23 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
                 lanes.update_record(root, resumed, resumed_by=lane)
         except ERRORS as error:
-            raise abandon(error) from None
+            raise abandon(_denied(source, error)) from None
         # Outside the `try`: a failed append leaves a launched lane, which is the retire's to stop.
         expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
         expectation |= {"what": "worker_done by due", "due_at": due_at}
         lanes.append(root, lane, "expect.added", expectation, environ, by="root")
     print(lane)
     return 0
+
+
+def _denied(source: Path, error: Exception) -> Exception:
+    """The refusal of a start that failed, `error`, once its gits run: the shared store's directory they read
+    or write (`dispatch.STARTED`) that a lane took the owner's bits off, named with them back as its step,
+    as git's own words name neither, or `error` as it is (#313). Walked only once the start fails, so one
+    whose gits succeed pays nothing, and after `planted` found no link there, as it does before each of
+    them (`common_dir`, `source_git`)."""
+    cause = dispatch.unreadable_store(source, dispatch.STARTED)
+    return Refusal(*cause) if cause else error
 
 
 def _hand_over(

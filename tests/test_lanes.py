@@ -5430,6 +5430,44 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
         assert lanes.owned(lab.root, paused).get("resumed_by") == again.stdout.strip()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+@pytest.mark.parametrize(
+    ("what", "mode"),
+    [
+        *(("logs", 0o000), ("logs/refs/heads", 0o000)),
+        *(("refs", 0o000), ("objects", 0o600), ("refs/remotes", 0o000)),
+    ],
+    ids=["logs-000", "logs-heads-000", "refs-000", "objects-600", "remotes-000"],
+)
+def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_the_remedy(
+    lab, monkeypatch, capsys, what, mode
+):
+    # A lane may take bits off what of the shared store it writes (`git_dirs`), which another lane's start
+    # reads and writes: its first git finds no repository without refs or objects, the branch it fetched
+    # cannot be read in refs/remotes, and `worktree add -b` cannot append the new branch's reflog in logs
+    # (#313). The start refuses in one line naming the directory and the owner's bits back; followed, the
+    # retry starts. Only a failed start walks the store: one whose gits succeed pays nothing.
+    common = Path(os.path.realpath(lab.source / ".git"))
+    at, top = common / what, common / what.split("/")[0]
+    bits = at.stat().st_mode
+    at.chmod(mode)
+    try:
+        refused = lab.start("--kind", "author")
+    finally:
+        at.chmod(bits | stat.S_IRWXU)  # the remedy
+    cause = f"{top} or a directory in it is not readable and searchable by you"
+    assert refused.returncode == 1 and refused.stderr.count("\n") == 1, refused.stderr
+    assert refused.stderr.endswith(denied(cause, top, "", at)), refused.stderr
+    walked, unreadable = [], dispatch.unreadable
+    monkeypatch.setattr(dispatch, "unreadable", lambda *args: walked.append(args) or unreadable(*args))
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    capsys.readouterr()
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    lab.wait_kind(capsys.readouterr().out.strip(), "lane.exited")
+    assert walked == []
+
+
 def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     # A lane's tree may hold a link out of it, or a process that outlived its stop may put one where the tree
     # was: the removal deletes that link alone, or nothing, never what it leads to (#176).

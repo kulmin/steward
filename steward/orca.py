@@ -540,6 +540,17 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
     return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
 
 
+def terminal_prompt(environ: Mapping[str, str], terminal: str) -> Written | None:
+    """The terminal's last lines as Orca shows them (`preview`: its last six lines with text, at most 300
+    characters) while Orca shows its agent waiting on an input prompt (`agentWait`, which Orca reads from the
+    screen, the terminal's title or the agent's hook), else None: Orca answers `agentWait` null, or none
+    while it cannot tell (`terminal-show.json`)."""
+    shown = call(environ, "terminal", "show", "--terminal", terminal)
+    if _get(shown, "terminal.agentWait", dict, "terminal show", optional=True) is None:
+        return None
+    return Written(_get(shown, "terminal.preview", str, "terminal show"))
+
+
 def close_terminal(environ: Mapping[str, str], terminal: str) -> None:
     """Ask Orca to close that one terminal and stop its process. Orca fails a close whose process it cannot
     confirm stopped (`terminal_stop_live`, `terminal_stop_unverifiable`), but also answers ok on `ptyKilled:

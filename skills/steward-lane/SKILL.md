@@ -50,6 +50,11 @@ Each rule carries its reason and, where there is one, the owner's words.
   CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is
   never used.
 - **Stop what you start.** Every process, server or container you start, you stop before `lane done`.
+- **Run scripts from a file.** Write a probe or other script to a file outside your worktree and run that
+  file (`sh <file>`), never inline as `sh -c '<script>'`, `bash -c '<script>'` or `eval`, and tell every
+  subagent you start the same. Claude Code stops on a shell script it cannot check, such as one that runs
+  rm, with a prompt that bypass mode does not skip, and no one watches your terminal, so the lane waits there
+  until the coordinator finds it (#332).
 - **Bank evidence as you go.** Put commands, outputs and SHAs in the PR or your notes as you produce them, so
   an interrupted lane still leaves its evidence.
 - **Revalidate, never overstate.** Recheck every finding you relay, and never report an outcome more definite

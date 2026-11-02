@@ -1196,7 +1196,9 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
         text = fitted("its Orca worker no longer runs (", Written(f"its agent exited 1: {said}"), ")")
     store = planted(project)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    backend = types.SimpleNamespace(name="orca", alive=lambda lane: kind == "lane.stall")
+    backend = types.SimpleNamespace(
+        name="orca", alive=lambda lane: kind == "lane.stall", prompt=lambda lane: None
+    )
     rows = lanes.history(project, "lane_1")
     watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
     assert [event["data"]["text"] for event in logged(project, kind)] == [text] and CUT in text
@@ -1272,6 +1274,39 @@ def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(or
     assert watcher.line() == "START lanes -"
     assert watcher.line() == f"DEAD {stopped} its Orca worker no longer runs (running)"
     watcher.quiet()
+
+
+def test_watch_lanes_reports_an_orca_lane_whose_agent_waits_on_a_prompt_at_its_first_tick(orca, watching):
+    # A gate's agent sat 25 minutes on Claude Code's prompt for a command it could not check, which bypass
+    # mode does not skip, and only STALL said anything (#332). Orca shows the wait: the watcher's first tick
+    # says it, its next one comes only after the test, and a later tick says the same prompt no more. A lane
+    # that only works is said nothing of.
+    lab = orca
+    lab.set_behaviour(
+        """
+        steward lane heartbeat --phase reviewing > /dev/null 2>&1
+        if [ "$1" = 1 ]; then
+            printf '%s\\n' 'Bash command' "  sh -c 'rm -rf build'" \\
+                'This shell -c script runs rm and could not be checked.' 'Do you want to proceed?'
+        else
+            echo 'Reviewing the diff'
+        fi
+        exec sleep 60
+        """
+    )
+    lane, works = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    for each, last in ((lane, "proceed?\n"), (works, "diff\n")):
+        screen = lab.orca / f"{data_of(lab, each, 'lane.dispatched')['terminal']}.log"
+        lab.wait(lambda path=screen, end=last: path.read_text().endswith(end), what="its screen", lane=each)
+    watcher = watching("lanes", lab.root, interval=600)
+    assert watcher.line() == "START lanes -"
+    assert watcher.line() == (
+        f"PROMPT {lane} its agent waits on an input prompt; its terminal shows: Bash command sh -c 'rm -rf "
+        "build' This shell -c script runs rm and could not be checked. Do you want to proceed?"
+    )
+    watcher.quiet()
+    watch._tick_lanes(lab.root, dict(os.environ))
+    assert lab.kinds(lane).count("lane.prompt") == 1
 
 
 def fake_orca(lab):

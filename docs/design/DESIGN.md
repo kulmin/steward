@@ -1256,11 +1256,15 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, and `UNPUSHED` once per head when
-  its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
-  reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
-  again there, so a heartbeat that lands meanwhile counts as the sign of life it is; a lane whose lock another
-  holds (a start making its checkout, a retire waiting for Orca's removal) it leaves to a later tick, never
-  waiting for it. `DEAD`, `UNPUSHED` and
+  its oldest commit no remote has is 30 minutes old. It prints `PROMPT` when a live lane's agent waits on an
+  input prompt (one bypass mode does not skip), once per prompt until the lane's next sign of life, with what
+  its terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the
+  wait from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`). A plain lane's
+  agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked` with
+  no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the
+  lane's lock on the lane's events read again there, so a heartbeat that lands meanwhile counts as the sign
+  of life it is; a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
+  removal) it leaves to a later tick, never waiting for it. `DEAD`, `UNPUSHED` and
   the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread

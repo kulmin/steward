@@ -437,6 +437,10 @@ class OrcaBackend(DispatchBackend):
             worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
         )
 
+    def prompt(self, lane: str) -> str | None:
+        terminal = lanes.owned(self.root, lane).get("terminal")
+        return self._orca(orca.terminal_prompt, terminal) if terminal else None
+
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. It
         goes on only once Orca shows the agent gone: the release closed its terminal, or the terminal on

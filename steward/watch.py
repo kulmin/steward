@@ -268,7 +268,7 @@ def _save(root: Path, file: Path, monitor: dict) -> None:
     events.replace(file, json.dumps(monitor), top=events.local_dir(root))
 
 
-# `steward watch lanes`: STALL, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
+# `steward watch lanes`: STALL, PROMPT, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
 
 
 def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
@@ -346,6 +346,12 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
                 write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
+            # Once per prompt its terminal shows, until the lane's next sign of life: an agent that waits on
+            # one sends none, so STALL alone would say only that, 25 minutes on (#332).
+            if live and launched and not gone and (shown := backend.prompt(state.id)) is not None:
+                said = plain.fitted("its agent waits on an input prompt; its terminal shows: ", shown)
+                if said not in {row["text"] for row in rows[life + 1 :] if row["kind"] == "lane.prompt"}:
+                    write("lane.prompt", said)
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
@@ -483,7 +489,7 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
 
 
 WATCHERS["lanes"] = Watcher(
-    "STALL, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
-    {"lane.stall": "STALL", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
+    "STALL, PROMPT, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
+    {"lane.stall": "STALL", "lane.prompt": "PROMPT", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
     lambda root, environ, _: _tick_lanes(root, environ),
 )

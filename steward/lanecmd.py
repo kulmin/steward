@@ -84,25 +84,32 @@ NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --res
 # on both with every git feature that writes there, run to its end (#334): an allowlist, as none of it holds
 # uncommitted content. FETCH_HEAD names fetched commits, COMMIT_EDITMSG holds the last commit's message,
 # MERGE_RR a rerere merge's conflict ids (its resolutions are in the shared `rr-cache`), EDIT_DESCRIPTION the
-# text `branch --edit-description` saved in the shared config, `info/sparse-checkout` the patterns `git
+# text `branch --edit-description` saved in the shared config, REPLACE_EDITOBJ the object `replace --edit`
+# stored, gc.log what a detached `gc --auto` warned of, `info/sparse-checkout` the patterns `git
 # sparse-checkout` left, even once disabled, `sharedindex.<id>` the base of a split index (core.splitIndex),
 # kept after it is rewritten until git expires it, `fsmonitor--daemon.ipc` the socket of the core.fsmonitor
 # daemon, which outlives the lane's agent, and the rest is git's bookkeeping. And what steward refuses on
 # apart: the lock of a tree git keeps (`locked`, `_remove`) and a stale index.lock, which no git reads, a
 # detach naming it (`orcabackend`); and all below `modules` (`_no_submodules`).
 CLEAN = re.compile(
-    r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|info/sparse-checkout|index|commondir|gitdir"
-    r"|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})|fsmonitor--daemon\.ipc"
+    r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|REPLACE_EDITOBJ|gc\.log|info/sparse-checkout|index"
+    r"|commondir|gitdir|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})|fsmonitor--daemon\.ipc"
     r"|locked|index\.lock|modules/.+"
 )
 # The refs a tree's own ref store keeps, whatever the format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a
 # rebase or a stash pop wrote out), REBASE_HEAD, which a rebase that stopped leaves once continued or skipped,
-# and refs/worktree, refs/bisect and refs/rewritten. On files each is a file below the git directory, its
-# reflog one below `logs`; on reftable, a ref in the tables `reftable/tables.list` lists (`_table_refs`),
-# beside the stubs `HEAD` and `refs/heads` git writes for older gits. `_work` counts each by the objects
-# steward reads in it itself (`_unclean`): git's own count reads no pseudo-ref, nor a name its walk skips
-# (`refs/worktree/a.lock`), nor a reflog whose ref is gone.
-OWN_REF = re.compile(r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD|refs/(worktree|bisect|rewritten)/.+")
+# and refs/worktree, refs/bisect and refs/rewritten, each by a name git's `check_refname_format` takes, as git
+# writes no other. On files, one by any other name counts, whatever it holds: git's walk of loose refs skips
+# one below a dot or ending in .lock unread and fails on any other, and its walk of reflogs skips each unread
+# (probed on git 2.56). Each is a file below the git directory, its reflog one below `logs`; on reftable, a
+# ref in the tables `reftable/tables.list` lists (`_table_refs`), beside the stubs `HEAD` and `refs/heads` git
+# writes for older gits. `_work` counts each by the objects steward reads in it itself (`_unclean`): git's own
+# count reads no pseudo-ref, nor, on files, a reflog line dated 0.
+OWN_REF = re.compile(
+    r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD"
+    r"|(?!.*(\.\.|@\{))refs/(worktree|bisect|rewritten)"
+    r"(/(?!\.)[^/\x00-\x20\x7f~^:?*\[\\]+(?<!\.lock))+(?<!\.)"
+)
 # A name `reftable/tables.list` lists, as git writes it: its update indexes, a random part, `.ref`.
 TABLE = re.compile(rb"0x[0-9a-f]{12,16}-0x[0-9a-f]{12,16}-[0-9a-f]{8}\.ref")
 # A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
@@ -873,8 +880,8 @@ def _work(
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
-        # counts as work (`quiet`); and what it never reads, a pseudo-ref, a name its walk skips or a reflog
-        # whose ref is gone, steward reads itself (`own`, #334). Of those, what neither HEAD, counted above,
+        # counts as work (`quiet`); and what it never reads, a pseudo-ref or, on files, a reflog line dated 0,
+        # steward reads itself (`own`, #334). Of those, what neither HEAD, counted above,
         # nor a tip or reflog there, nor origin holds goes with the tree; an object no commit is, as the tree
         # AUTO_MERGE names, is none to count. A commit only a shared reflog holds survives the retire, but
         # expires there as git's gc expires reflogs.
@@ -946,9 +953,10 @@ def _table_refs(table: Path) -> dict[str, str | None]:
     as git's own reader (v2.56) walks the ref blocks, its documented format (`reftable.adoc`), version 1 or 2,
     so that no name the table holds, one no git command lists too, is missed. Only a shape git reads as this
     walk does, in a lookup by name too, is read: a table git would refuse or could read otherwise raises
-    (`Refusal`), a block longer than the block size, a restart at no record the walk decoded, a ref index,
-    a prefix longer than the last name, names out of order or holding a NUL, a footer that does not repeat
-    the header or fails its CRC, as does one that is no file (`_read`)."""
+    (`Refusal`), a block longer than the block size, a restart at no record the walk decoded, a ref index
+    that leads a lookup to a block the walk did not read, a prefix longer than the last name, names out of
+    order or holding a NUL, a footer that does not repeat the header or fails its CRC, as does one that is no
+    file (`_read`)."""
     data, refs, pos = _read(table), dict[str, str | None](), 0
 
     def varint() -> int:
@@ -965,44 +973,58 @@ def _table_refs(table: Path) -> dict[str, str | None]:
         tail = data[-footer:]
         if data[:4] != b"REFT" or len(data) < header + footer or tail[:header] != data[:header]:
             raise ValueError("no reftable")
-        if zlib.crc32(tail[:-4]) != int.from_bytes(tail[-4:], "big") or any(tail[header : header + 8]):
-            raise ValueError("a footer git refuses, or a ref index, which a lookup follows and a walk not")
-        size = int.from_bytes(data[5:8], "big")
+        if zlib.crc32(tail[:-4]) != int.from_bytes(tail[-4:], "big"):
+            raise ValueError("a footer git refuses")
+        size, index = int.from_bytes(data[5:8], "big"), int.from_bytes(tail[header : header + 8], "big")
         hashed = 20 if data[4] == 1 else {b"sha1": 20, b"s256": 32}[data[24:28]]
-        end, at, last = len(data) - footer, 0, b""
-        while at < end and data[start := at + (header if at == 0 else 0)] == ord("r"):
-            # Its length, from `at`, the file's header too.
-            length = int.from_bytes(data[start + 1 : start + 4], "big")
-            if not start + 4 < at + length <= end or (size and length > size):
-                raise ValueError("a block past its table or its block size")
-            restarts = int.from_bytes(data[at + length - 2 : at + length], "big")
-            stop, pos, name, fresh = at + length - 2 - 3 * restarts, start + 4, b"", set()
-            while pos < stop:
-                record, prefix, suffixed = pos - at, varint(), varint()
-                if not prefix:
-                    fresh.add(record)
-                elif prefix > len(name):
-                    raise ValueError("a prefix past the last name")
-                name, pos = name[:prefix] + data[pos : pos + (suffixed >> 3)], pos + (suffixed >> 3)
-                if name <= last or b"\0" in name:
-                    raise ValueError("a name out of order, or one git reads as another")
-                varint()  # its update index
-                kind, last = suffixed & 7, name
-                oid = data[pos : pos + hashed].hex() if kind in (1, 2) else "" if kind == 3 else None
-                if kind == 3:  # a symref: its target
-                    target = varint()  # read before `pos` is, which it moves
-                    pos += target
-                elif kind in (1, 2):  # one object id, or a tag's and the one it peels to
-                    pos += kind * hashed
-                elif kind:
-                    raise ValueError("a value type no git writes")
-                refs[name.decode("utf-8", "surrogateescape")] = oid
-            starts = {int.from_bytes(data[stop + 3 * i : stop + 3 * i + 3], "big") for i in range(restarts)}
-            if pos != stop or not starts <= fresh:
-                raise ValueError("a record past its block, or a restart at none the walk read")
-            # The next block: past the padding to the block size, or right after this one where none
-            # follows, as git's reader finds it.
-            at += size if size and (at + length >= end or not data[at + length]) else length
+        end, at, last, walked, pointed = len(data) - footer, 0, b"", {ord("r"): set(), ord("i"): set()}, set()
+        # The ref blocks, then, where the footer names a ref index, which git writes past 3 ref blocks, the
+        # index blocks after them, every level's: a lookup follows its entries, a walk does not.
+        for block in b"ri" if index else b"r":
+            while at < end and data[start := at + (header if at == 0 else 0)] == block:
+                walked[block].add(at)
+                # Its length, from `at`, the file's header too.
+                length = int.from_bytes(data[start + 1 : start + 4], "big")
+                if not start + 4 < at + length <= end or (size and length > size):
+                    raise ValueError("a block past its table or its block size")
+                restarts = int.from_bytes(data[at + length - 2 : at + length], "big")
+                stop, pos, name, fresh = at + length - 2 - 3 * restarts, start + 4, b"", set()
+                while pos < stop:
+                    record, prefix, suffixed = pos - at, varint(), varint()
+                    if not prefix:
+                        fresh.add(record)
+                    elif prefix > len(name):
+                        raise ValueError("a prefix past the last name")
+                    name, pos = name[:prefix] + data[pos : pos + (suffixed >> 3)], pos + (suffixed >> 3)
+                    if block == ord("i"):  # the last name of a block, and that block's offset
+                        if suffixed & 7:
+                            raise ValueError("an index record of a value type no git writes")
+                        pointed.add(varint())
+                        continue
+                    if name <= last or b"\0" in name:
+                        raise ValueError("a name out of order, or one git reads as another")
+                    varint()  # its update index
+                    kind, last = suffixed & 7, name
+                    oid = data[pos : pos + hashed].hex() if kind in (1, 2) else "" if kind == 3 else None
+                    if kind == 3:  # a symref: its target
+                        target = varint()  # read before `pos` is, which it moves
+                        pos += target
+                    elif kind in (1, 2):  # one object id, or a tag's and the one it peels to
+                        pos += kind * hashed
+                    elif kind:
+                        raise ValueError("a value type no git writes")
+                    refs[name.decode("utf-8", "surrogateescape")] = oid
+                starts = {
+                    int.from_bytes(data[stop + 3 * i : stop + 3 * i + 3], "big") for i in range(restarts)
+                }
+                if pos != stop or not starts <= fresh:
+                    raise ValueError("a record past its block, or a restart at none the walk read")
+                # The next block: past the padding to the block size, or right after this one where none
+                # follows, as git's reader finds it.
+                at += size if size and (at + length >= end or not data[at + length]) else length
+        # A lookup starts at the index the footer names and lands only on blocks the walk read.
+        if index and (index not in walked[ord("i")] or not pointed <= walked[ord("r")] | walked[ord("i")]):
+            raise ValueError("a ref index that leads a lookup to a block the walk did not read")
     except (LookupError, ValueError):
         raise Refusal("a reftable table steward cannot read") from None
     return refs

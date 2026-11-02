@@ -2914,7 +2914,9 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
     head = git("rev-parse", "HEAD", cwd=worktree)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     if refused:
-        assert kept.returncode == 1 and f"there ({refused.format(head=head)}" in kept.stderr, kept.stderr
+        # Among the reasons, after any other: a broken name is also a file no ref git reads (`OWN_REF`).
+        shown = re.search(rf"there \((.+, )?{re.escape(refused.format(head=head))}", kept.stderr)
+        assert kept.returncode == 1 and shown, kept.stderr
         assert lab.status(lane) == "stopped" and os.path.isdir(worktree)
     else:
         assert kept.returncode == 0 and lab.status(lane) == "retired", kept.stderr
@@ -2927,10 +2929,6 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
         (f"git update-ref ORIG_HEAD {MINE}", "reftable"),
         (f"git update-ref REBASE_HEAD {MINE}", "reftable"),
         (
-            f'd="$(git rev-parse --git-dir)/refs/worktree" && mkdir -p "$d" && echo {MINE} > "$d/kept.lock"',
-            "files",
-        ),
-        (
             'd="$(git rev-parse --git-dir)/logs/refs/worktree" && mkdir -p "$d" && '
             f'printf "%s %s t <t@e> 0 +0000\\tkept\\n" "$(git rev-parse HEAD)" {MINE} > "$d/kept"',
             "files",
@@ -2940,14 +2938,13 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
         "ORIG_HEAD",
         "ORIG_HEAD in a reftable",
         "REBASE_HEAD in a reftable",
-        "a refs/worktree name git's walk skips",
-        "a reflog whose ref is gone",
+        "a reflog line dated 0",
     ],
 )
 def test_retire_counts_the_commits_only_an_own_ref_git_never_reads_holds(lab, work, fmt):
-    # git's count of a tree's own refs reads no pseudo-ref, ORIG_HEAD or REBASE_HEAD, nor a loose ref its walk
-    # skips, nor a reflog whose ref is gone. steward reads each itself, so a commit only one of them holds is
-    # work, and the retire keeps the tree (#334).
+    # git's count of a tree's own refs reads no pseudo-ref, ORIG_HEAD or REBASE_HEAD, nor, on files, a
+    # reflog line dated 0. steward reads each itself, so a commit only one of them holds is work, and the
+    # retire keeps the tree (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
@@ -2974,6 +2971,22 @@ STASHED = (
 PLANTED = (
     'd="$(git rev-parse --git-dir)" && mkdir -p "$d/logs" "$d/refs" "$d/reftable" && '
     'for each in logs refs reftable; do echo mine > "$d/$each/WIP"; done'
+)
+# A draft below refs and logs by names git's walks of loose refs and reflogs skip, each by a rule of its own.
+SKIPPED_NAMES = [
+    "refs/worktree/notes.lock",
+    "refs/worktree/.notes",
+    "logs/refs/bisect/.notes",
+    "logs/refs/worktree/a..b",
+    "logs/refs/worktree/a@{b",
+    "logs/refs/worktree/a:b",
+    "logs/refs/worktree/end.",
+]
+SKIPPED = (
+    'd="$(git rev-parse --git-dir)" && mkdir -p "$d/refs/worktree" "$d/logs/refs/bisect" '
+    '"$d/logs/refs/worktree" && for each in '
+    + " ".join(f"'{name}'" for name in SKIPPED_NAMES)
+    + """; do echo 'my draft' > "$d/$each"; done"""
 )
 # A staged new file, and a merge that stopped before its commit, which put it aside in its autostash.
 MERGED = (
@@ -3022,6 +3035,7 @@ def ref_format(lab, name):
         ('echo mine > "$(git rev-parse --git-dir)/WIP"', "files", ["WIP"]),
         (PLANTED, "files", ["logs/WIP", "refs/WIP", "reftable/WIP"]),
         (PLANTED, "reftable", ["logs/WIP", "refs/WIP", "reftable/WIP"]),
+        (SKIPPED, "files", SKIPPED_NAMES),
     ],
     ids=[
         "a rebase's autostash",
@@ -3034,6 +3048,7 @@ def ref_format(lab, name):
         "an entry no git names",
         "what lies below refs, logs and reftable, which files reads none of",
         "what lies below refs, logs and reftable, which reftable reads none of",
+        "a draft by a name below refs and logs git's walks skip",
     ],
 )
 def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, work, fmt, held):
@@ -3041,9 +3056,9 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     # tree's git directory names, a file or, in a reftable, a root ref there; an am that stops keeps its
     # patches there, and a notes merge that stops its resolution: once the rebase stopped and its conflict
     # was reset away, or the merge stopped before its commit, `git status` shows nothing. Whatever the git
-    # directory holds beyond a clean tree's counts as work, at any depth, an entry no git names too, or one
-    # below a directory git reads only in part, as is a ref a reftable holds that no git command lists, and
-    # the retire keeps the tree (#334).
+    # directory holds beyond a clean tree's counts as work, at any depth, an entry no git names too, one
+    # below a directory git reads only in part, or one by a name git's walks of refs skip, as is a ref a
+    # reftable holds that no git command lists, and the retire keeps the tree (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
@@ -3116,6 +3131,26 @@ def footed(data: bytes) -> bytes:
     return data[:-68] + footer + zlib.crc32(footer).to_bytes(4, "big")
 
 
+def ref_index(data: bytes) -> int:
+    """Where the table `data`'s ref index starts, as its footer names it: 0 when it has none."""
+    at = len(data) - 44  # the footer's fields after its copy of the header, either version's
+    return int.from_bytes(data[at : at + 8], "big")
+
+
+def misled(data: bytes) -> bytes:
+    """A version 1 table `data` whose ref index's first entry points one byte past the block it names."""
+    at = ref_index(data) + 4  # its first record: prefix 0, then the suffix's length, the suffix, the offset
+    assert data[at] == 0 and data[at + 1] < 0x80 and data[at + 2 + (data[at + 1] >> 3)] < 0x7F
+    at += 2 + (data[at + 1] >> 3)
+    return data[:at] + bytes([data[at] + 1]) + data[at + 1 :]
+
+
+def moved(data: bytes) -> bytes:
+    """A version 1 table `data` whose footer names its first ref block, not its index, as the ref index."""
+    footer = data[:24] + (256).to_bytes(8, "big") + data[-36:-4]
+    return data[:-68] + footer + zlib.crc32(footer).to_bytes(4, "big")
+
+
 def restarted(data: bytes) -> bytes:
     """A version 1 table `data` whose first block's last restart points one byte past the record it names."""
     at = int.from_bytes(data[25:28], "big") - 5  # the last restart, before their count
@@ -3137,7 +3172,8 @@ def restarted(data: bytes) -> bytes:
         lambda data: data.replace(b"\x0b\x09z", b"\x0b\x0az"),  # a peeled tag's two ids: past the block
         lambda data: data[:24],
         lambda data: data[-68:],
-        None,
+        misled,
+        moved,
     ],
     ids=[
         "a block longer than the block size",
@@ -3150,30 +3186,32 @@ def restarted(data: bytes) -> bytes:
         "a record past its block",
         "a header alone",
         "a footer alone",
-        "a ref index",
+        "a ref index entry at no block the walk read",
+        "a ref index at a ref block",
     ],
 )
 def test_a_reftable_table_git_reads_otherwise_or_refuses_counts_as_work(tmp_path, monkeypatch, shape):
     # steward reads a tree's tables as git's walk does (`_table_refs`), and only the shape a lookup by name
     # reads alike: a table git refuses, or could read otherwise than the walk, counts as work, so no ref git
     # reads in it is missed (#334). Each is a table git wrote, of HEAD, refs/heads/a, b and z, made into one
-    # such shape; a ref index, which a lookup follows and a walk does not, is git's own, at a small
-    # block size.
+    # such shape; a ref index, which a lookup follows and a walk does not, is git's own, at a small block
+    # size, and read only where it leads a lookup to the blocks the walk read.
     repo = reftable_repo(tmp_path / "repo", monkeypatch)
-    if shape is None:
+    indexed = shape in (misled, moved)
+    if indexed:
         git("config", "reftable.blockSize", "256", cwd=repo)
     head = git("rev-parse", "HEAD", cwd=repo)
     made = "".join(
-        f"create refs/heads/{name} {head}\n" for name in ("a", "b", "z", *(() if shape else range(60)))
+        f"create refs/heads/{name} {head}\n" for name in ("a", "b", "z", *(range(60) if indexed else ()))
     )
     subprocess.run(["git", "update-ref", "--stdin"], input=made, text=True, cwd=repo, check=True)
     git("pack-refs", cwd=repo)
     table = repo / ".git" / "reftable" / (repo / ".git" / "reftable" / "tables.list").read_text().split()[0]
-    if shape:
-        assert lanecmd._table_refs(table)["refs/heads/b"] == head  # as git wrote it
-        forged = shape(table.read_bytes())
-        assert forged != table.read_bytes()
-        table.write_bytes(forged)
+    assert bool(ref_index(table.read_bytes())) == indexed
+    assert lanecmd._table_refs(table)["refs/heads/b"] == head  # as git wrote it
+    forged = shape(table.read_bytes())
+    assert forged != table.read_bytes()
+    table.write_bytes(forged)
     with pytest.raises(dispatch.Refusal, match="a reftable table steward cannot read"):
         lanecmd._table_refs(table)
 
@@ -3181,8 +3219,9 @@ def test_a_reftable_table_git_reads_otherwise_or_refuses_counts_as_work(tmp_path
 @pytest.mark.parametrize("hashing", ["sha1", "sha256"])
 def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, hashing):
     # steward reads a tree's reftable itself, as no git command lists every ref one holds (#334). Of tables
-    # git wrote, blocks padded to a small block size, a symref, a peeled tag and deletions a later table
-    # holds, it reads what git reads, each ref by its name and object id.
+    # git wrote, blocks padded to a small block size, a ref index of two levels, which git writes past 3 ref
+    # blocks and again past 3 index blocks, a symref, a peeled tag and deletions a later table holds, it reads
+    # what git reads, each ref by its name and object id.
     repo = reftable_repo(tmp_path / "repo", monkeypatch, f"--object-format={hashing}")
     git("config", "reftable.blockSize", "256", cwd=repo)
     git("config", "reftable.autoCompact", "false", cwd=repo)
@@ -3190,14 +3229,15 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
     git("symbolic-ref", "refs/heads/link", git("symbolic-ref", "HEAD", cwd=repo), cwd=repo)
     head = git("rev-parse", "HEAD", cwd=repo)
     for made in (
-        "".join(f"create refs/heads/branch-{n:02} {head}\n" for n in range(12)),
-        "".join(f"delete refs/heads/branch-{n:02}\n" for n in range(0, 12, 3))
+        "".join(f"create refs/heads/branch-{n:04} {head}\n" for n in range(1000)),
+        "".join(f"delete refs/heads/branch-{n:04}\n" for n in range(0, 1000, 3))
         + f"create refs/tags/z {head}\n",
     ):
         subprocess.run(["git", "update-ref", "--stdin"], input=made, text=True, cwd=repo, check=True)
     tables = repo / ".git" / "reftable"
     read: dict[str, str | None] = {}
     for table in (tables / "tables.list").read_text().split():
+        assert ref_index((tables / table).read_bytes())
         read.update(lanecmd._table_refs(tables / table))
     listed = git(
         "for-each-ref", "--include-root-refs", "--format=%(refname) %(symref) %(objectname)", cwd=repo
@@ -3215,9 +3255,10 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     # worktree's own config its config.worktree, a rebase that stopped on a conflict and was continued
     # REBASE_HEAD, a cherry-pick resolved, in a reftable, CHERRY_PICK_HEAD's deletion, a merge resolved with
     # rerere MERGE_RR, sparse-checkout, once disabled too, info/sparse-checkout, a split index
-    # (core.splitIndex) its shared part, a branch's description edited EDIT_DESCRIPTION, and the
-    # core.fsmonitor daemon, which outlives the lane's agent, its socket: none holds work, so the retire
-    # removes the clean tree, every commit pushed (#334).
+    # (core.splitIndex) its shared part, a branch's description edited EDIT_DESCRIPTION, `replace --edit`
+    # REPLACE_EDITOBJ, a detached gc --auto that warns gc.log, the core.fsmonitor daemon, which outlives the
+    # lane's agent, its socket, and, in a reftable, 600 own refs made and deleted a table with a ref index:
+    # none holds work, so the retire removes the clean tree, every commit pushed (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(
         "GIT_EDITOR=true git branch --edit-description && echo x > x && git add x && "
@@ -3239,7 +3280,16 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
         "git push --quiet origin HEAD:refs/heads/four && "
         "git sparse-checkout set --no-cone /README && git sparse-checkout disable && "
         'echo y > x && c=$(git stash create) && git checkout --quiet -- x && git stash apply --quiet "$c" && '
-        'git checkout --quiet -- x && (cd "$(git rev-parse --git-dir)" && '
+        'git checkout --quiet -- x && GIT_EDITOR="echo edited >>" git replace --edit HEAD && '
+        'git replace -d "$(git replace -l)" >/dev/null && '
+        # Three unreachable loose objects in objects/17, which a detached gc --auto keeps and warns of.
+        "for n in 263 410 523; do echo $n | git hash-object -w --stdin >/dev/null; done && "
+        'git -c gc.auto=10 gc --auto --quiet && log="$(git rev-parse --git-path gc.log)" && '
+        'pid="$(git rev-parse --git-common-dir)/gc.pid" && for n in $(seq 100); do '
+        '[ -f "$log" ] && ! [ -e "$pid" ] && break; sleep 0.1; done && '
+        "seq 600 | sed 's|.*|create refs/worktree/scratch-& HEAD|' | git update-ref --stdin && "
+        "seq 600 | sed 's|.*|delete refs/worktree/scratch-&|' | git update-ref --stdin && "
+        '(cd "$(git rev-parse --git-dir)" && '
         "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"fsmonitor--daemon.ipc\")')\n"
         "steward lane done --outcome succeeded --body done"
     )
@@ -3252,7 +3302,13 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
     assert (gitdir / "MERGE_RR").is_file() and (gitdir / "info" / "sparse-checkout").is_file()
     assert any(gitdir.glob("sharedindex.*")) and (gitdir / "EDIT_DESCRIPTION").is_file()
+    assert (gitdir / "REPLACE_EDITOBJ").is_file() and "git prune" in (gitdir / "gc.log").read_text()
     assert stat.S_ISSOCK((gitdir / "fsmonitor--daemon.ipc").stat().st_mode)
+    if fmt == "reftable":  # 600 own refs made and deleted leave a table with a ref index
+        tables = gitdir / "reftable"
+        assert any(
+            ref_index((tables / name).read_bytes()) for name in (tables / "tables.list").read_text().split()
+        )
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 

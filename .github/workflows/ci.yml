@@ -53,10 +53,9 @@ jobs:
           nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core'; free -m; df -h /tmp /dev/shm "$RUNNER_TEMP"; findmnt -T /tmp; git --version
       - name: diag runs
         run: |
-          for spec in "n2 -n 2" "n2shm -n 2 --basetemp=/dev/shm/b" "n3 -n 3" "n3shm -n 3 --basetemp=/dev/shm/b" "n4 -n 4" "n4shm -n 4 --basetemp=/dev/shm/b"; do
+          for spec in "n2 -n 2" "n3 -n 3" "n4 -n 4" "n2b -n 2" "n3b -n 3"; do
             set -- $spec
-            sh diag/run.sh "$@"
-            du -sh /dev/shm 2>/dev/null; rm -rf /dev/shm/b
+            sh diag/run.sh "$@" || true
           done
           cat "$RUNNER_TEMP/statuses"
           for d in "$RUNNER_TEMP"/probe-*; do echo "######## $d"; python diag/summary.py "$d"; done

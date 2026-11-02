@@ -7,6 +7,7 @@ newline is a write still in progress, or the fragment of a writer that died, whi
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -15,7 +16,6 @@ import re
 import secrets
 import socket
 import stat
-import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -70,6 +70,12 @@ class Linked(OSError):
 
 def log_dir(root: Path) -> Path:
     return root / "state" / "log"
+
+
+def local_dir(root: Path) -> Path:
+    """`<root>/local`, machine-local: the top each walk to a file of steward's there starts from (`beneath`),
+    as the owner may link it elsewhere (DESIGN)."""
+    return root / "local"
 
 
 def host_id(environ: Mapping[str, str]) -> str:
@@ -153,14 +159,13 @@ def append(
     _fit(root, event, inline)
 
     directory = log_dir(root) / host
-    directory.mkdir(parents=True, exist_ok=True)
-    lock = os.open(directory, os.O_RDONLY)
+    lock = beneath(root, directory, make=True)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
         hlc = latest_hlc(root)
         own = _newest(directory)
-        end = _tail(own) if own is not None else None
+        end = _tail(root, own) if own is not None else None
         # Every clock and every file first, so a clock that cannot advance or a file that cannot be written
         # refuses before any write changes anything.
         clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
@@ -172,7 +177,7 @@ def append(
             for file in {*files, *([own] if end is not None else [])}:
                 # Refused for a link or anything else `_days` skips, so no line lands where none is read, and
                 # for a file with another name, so none lands under that name too (`own_file`)
-                descriptors[file] = own_file(file, "data")
+                descriptors[file] = own_file(file, "data", top=root)
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
@@ -249,8 +254,44 @@ def real(path: Path | str) -> str:
             return os.fspath(path)
 
 
+def beneath(top: Path, directory: Path, *, make: bool = False) -> int:
+    """A descriptor of `directory`, at or below `top`, a directory no lane can replace (the root, its
+    `local/`, steward's config directory), each directory from `top` to it made first when `make`. `top` is
+    opened as it resolves, an owner's link there trusted, and each name below it in the one opened before,
+    never through a link, so no link a lane puts in place of a directory on the way, before the walk or after
+    it, leads what steward does relative to the descriptor elsewhere (#227): `O_NOFOLLOW` alone guards only
+    the last name. A link or anything but a directory on the way refuses (`planted`)."""
+    if make:
+        top.mkdir(parents=True, exist_ok=True)
+    descriptor, at = os.open(top, os.O_RDONLY | os.O_DIRECTORY), top
+    try:
+        for name in directory.relative_to(top).parts:
+            at = at / name
+            if make:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=descriptor)
+            try:
+                below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+            except OSError as error:
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise planted(at) from None
+                error.filename = os.fspath(at)  # not the name alone, which the open was given
+                raise
+            os.close(descriptor)
+            descriptor = below
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 def regular(
-    path: Path, flags: int, mode: int = 0o644, *, whose: Literal["steward", "owner"] | None = None
+    path: Path,
+    flags: int,
+    mode: int = 0o644,
+    *,
+    whose: Literal["steward", "owner"] | None = None,
+    top: Path | None = None,
 ) -> int:
     """A descriptor of the file at `path`, one a hand or a lane may have made (under `local/` or a log
     directory, in a lane's tree or its git directory), opened with `flags`: refused (OSError) for anything but
@@ -258,27 +299,38 @@ def regular(
     (`/dev/zero`) and no write lands where no reader looks. The check is on the descriptor, opened
     non-blocking, so what is read or written is what was checked. A name of `whose` making, steward's or the
     owner's, is opened never through a link, and a link, a FIFO or any other file there refuses with its
-    remedy (`planted`)."""
+    remedy (`planted`). Below a `top`, it is opened in its directory as reached from there (`beneath`), made
+    first when `flags` create the file."""
+    parent = beneath(top, path.parent, make=bool(flags & os.O_CREAT)) if top else None
+    name = path.name if top else path
     try:
-        descriptor = os.open(path, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode)
-    except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EACCES for one at mode 000
-        if whose and os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
-            raise planted(path, whose) from None
+        descriptor = os.open(
+            name, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode, dir_fd=parent
+        )
+    except OSError as error:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EACCES for one at mode 000
+        with contextlib.suppress(FileNotFoundError):
+            if whose and not stat.S_ISREG(os.lstat(name, dir_fd=parent).st_mode):
+                raise planted(path, whose) from None
+        error.filename = os.fspath(path)  # not the name alone, which an open below `top` was given
         raise
+    finally:
+        if parent is not None:
+            os.close(parent)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
         raise planted(path, whose) if whose else OSError(errno.EINVAL, "not a regular file", str(path))
     return descriptor
 
 
-def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644) -> int:
+def own_file(path: Path, kind: Literal["data", "lock"], mode: int = 0o644, *, top: Path) -> int:
     """A descriptor of `path`, a file steward makes and opens again where a lane can reach it, of its `kind`
     (`linked`): a day file of the event log or a lane's log, open to append, or a lock, open to lock. It is
-    opened never through a link and never blocking (`regular`): a link, a FIFO or any other file a lane
-    planted at its name refuses (`planted`), and a regular file with another name too refuses as well
-    (`linked`). The cache's files `cache.connect` guards, as SQLite opens them."""
+    opened never through a link and never blocking (`regular`, below `top`): a link, a FIFO or any other file
+    a lane planted at its name or in place of a directory on the way refuses (`planted`), and a regular file
+    with another name too refuses as well (`linked`). The cache's files `cache.connect` guards, as SQLite
+    opens them."""
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT if kind == "data" else os.O_RDWR | os.O_CREAT
-    descriptor = regular(path, flags, mode, whose="steward")
+    descriptor = regular(path, flags, mode, whose="steward", top=top)
     if os.fstat(descriptor).st_nlink != 1:
         os.close(descriptor)
         raise linked(path, kind)
@@ -292,9 +344,9 @@ def planted(path: Path | str, whose: Literal["steward", "owner"] = "steward") ->
     owner's own file in its place, a regular one (#225). A link names its target, as the lane wrote it,
     whether or not it resolves: the line is chosen by `readlink` alone, never a stat through the link, which
     may block on a hung mount or start an automount (#266). The target is the one part of the line that is
-    `Written`, so a secret-shaped target withholds that alone (`lanecmd.recordable`), never the path or the
-    remedy (`REMEDY`)."""
-    from steward.dispatch import Planted, Written  # which imports this module
+    `Written`, behind its marker after the remedy (`Marked`), so it never reads as a step of steward's, and a
+    secret-shaped one withholds that alone (`lanecmd.recordable`), never the path or the remedy (`REMEDY`)."""
+    from steward.dispatch import Marked, Planted, Written  # which imports this module
 
     remedy = (
         REMEDY
@@ -308,7 +360,8 @@ def planted(path: Path | str, whose: Literal["steward", "owner"] = "steward") ->
         if whose == "steward":
             remedy = "remove it, and steward makes it anew"
         return OSError(f"{path} is a link, a FIFO or another file steward did not make: {remedy}")
-    return Planted(f"{path} is a link to '", Written(target), f"', so steward does not use it: {remedy}")
+    refusal = Marked((str(path), f" is a link, so steward does not use it: {remedy}"))
+    return Planted(*refusal.marked("It leads to", Written(target)))
 
 
 def linked(path: Path | str, kind: Literal["cache", "data", "lock", "owner"]) -> Linked:
@@ -339,50 +392,69 @@ def linked(path: Path | str, kind: Literal["cache", "data", "lock", "owner"]) ->
 
 
 def _opened(
-    path: Path, *, follow: bool = False, whose: Literal["steward", "owner"] | None = None
+    path: Path,
+    *,
+    follow: bool = False,
+    whose: Literal["steward", "owner"] | None = None,
+    top: Path | None = None,
 ) -> BinaryIO:
-    """The file at `path` open for reading (`regular`, of `whose` making), refused too for a link unless it
-    may `follow` one. A name of `whose` making is read only as a file of that name alone: one with another
-    name too refuses (`linked`), so no read goes through a hard link a lane planted there either (#225)."""
-    descriptor = regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW), whose=whose)
+    """The file at `path` open for reading (`regular`, of `whose` making, below `top`), refused too for a link
+    unless it may `follow` one. A name of `whose` making is read only as a file of that name alone: one with
+    another name too refuses (`linked`), so no read goes through a hard link a lane planted there either
+    (#225)."""
+    descriptor = regular(path, os.O_RDONLY | (0 if follow else os.O_NOFOLLOW), whose=whose, top=top)
     if whose and os.fstat(descriptor).st_nlink != 1:
         os.close(descriptor)
         raise linked(path, "data" if whose == "steward" else "owner")
     return os.fdopen(descriptor, "rb")
 
 
-def contents(path: Path, *, follow: bool = False, whose: Literal["steward", "owner"] | None = None) -> bytes:
+def contents(
+    path: Path,
+    *,
+    follow: bool = False,
+    whose: Literal["steward", "owner"] | None = None,
+    top: Path | None = None,
+) -> bytes:
     """The bytes of the file at `path` (`_opened`), refused (OSError) too when it holds over MAX_FILE."""
-    with _opened(path, follow=follow, whose=whose) as file:
+    with _opened(path, follow=follow, whose=whose, top=top) as file:
         content = file.read(MAX_FILE + 1)
     if len(content) > MAX_FILE:
         raise OSError(errno.EFBIG, f"over {MAX_FILE} bytes", str(path))
     return content
 
 
-def stored(path: Path, shape: object) -> object:
+def stored(path: Path, shape: object, *, top: Path) -> object:
     """What a file steward writes under `local/` holds, or None when it holds nothing steward can use: the
-    file cannot be read (`contents`), holds no JSON (`parsed`), or holds a value not of `shape` (`fits`). A
-    hand or a lane may write there, so a value reaches SQLite, a log line or argv only once it fits."""
+    file cannot be read (`contents`, below `top`), holds no JSON (`parsed`), or holds a value not of `shape`
+    (`fits`). A hand or a lane may write there, so a value reaches SQLite, a log line or argv only once it
+    fits."""
     try:
-        found = parsed(contents(path))
+        found = parsed(contents(path, top=top))
     except OSError:
         return None
     return found if fits(found, shape) else None
 
 
-def replace(path: Path, text: str) -> None:
-    """Make `text` the whole of the file at `path`, by a staging file beside it and a rename. The staging file
-    is new, at a name no lane can predict (`mkstemp`: O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants
-    beside `path` hangs the write or sends it elsewhere (#208)."""
-    descriptor, staging = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+def replace(path: Path, text: str, *, top: Path) -> None:
+    """Make `text` the whole of the file at `path`, by a staging file beside it and a rename, both in its
+    directory as reached from `top` (`beneath`), made first. The staging file is new, at a name no lane can
+    predict (O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants beside `path` hangs the write or sends it
+    elsewhere (#208)."""
+    directory = beneath(top, path.parent, make=True)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(text)
-        os.replace(staging, path)
-    except BaseException:
-        os.unlink(staging)
-        raise
+        staging = f".{path.name}.{secrets.token_hex(8)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        descriptor = os.open(staging, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                file.write(text)
+            os.replace(staging, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            os.unlink(staging, dir_fd=directory)
+            raise
+    finally:
+        os.close(directory)
 
 
 # A shape (`fits`): an item of an argv, a str as `Path` is that may also hold a NUL: project.toml can escape
@@ -470,11 +542,11 @@ def _write(descriptor: int, data: bytes) -> None:
         view = view[os.write(descriptor, view) :]
 
 
-def _tail(path: Path) -> int | None:
+def _tail(root: Path, path: Path) -> int | None:
     """Where the file's unterminated last line ends, whose writer died, since the host's lock is held, or None
     when the file ends in a newline. Only the last byte is read, so no line's length slows an append; the
     line is ended in place, never cut (`append`)."""
-    with _opened(path) as file:
+    with _opened(path, top=root) as file:
         end = file.seek(-1, os.SEEK_END) + 1
         return None if file.read(1) == b"\n" else end
 
@@ -494,17 +566,17 @@ def latest_hlc(root: Path) -> Hlc | None:
     best = None
     for host in host_dirs(root):
         for name in reversed(_days(host)):
-            found = _last_hlc(host / name)
+            found = _last_hlc(root, host / name)
             if found is not None:
                 best = max(best, found) if best else found
                 break
     return best
 
 
-def _last_hlc(path: Path) -> Hlc | None:
+def _last_hlc(root: Path, path: Path) -> Hlc | None:
     """The clock of the file's last whole line that has one within its last 2 * MAX_READ bytes, which
     hold a whole line of any length a reader takes: so no file's size, sparse or not, slows an append."""
-    with _opened(path) as file:
+    with _opened(path, top=root) as file:
         size = file.seek(0, os.SEEK_END)
         start = file.seek(max(0, size - 2 * MAX_READ))
         lines = file.read(size - start).split(b"\n")
@@ -519,10 +591,16 @@ def _last_hlc(path: Path) -> Hlc | None:
 
 
 def host_dirs(root: Path) -> list[Path]:
+    """Every host's log directory: directories alone, never a link a hand or a lane made there (`_days`)."""
     directory = log_dir(root)
     if not directory.is_dir():
         return []
-    return sorted(entry for entry in directory.iterdir() if entry.is_dir() and not entry.name.startswith("."))
+    with os.scandir(directory) as entries:
+        return sorted(
+            directory / entry.name
+            for entry in entries
+            if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".")
+        )
 
 
 def _days(host: Path) -> list[str]:
@@ -541,7 +619,7 @@ def log_files(root: Path) -> list[Path]:
     return [host / name for host in host_dirs(root) for name in _days(host)]
 
 
-def complete_lines(path: Path, offset: int) -> Iterator[tuple[bytes | None, int]]:
+def complete_lines(root: Path, path: Path, offset: int) -> Iterator[tuple[bytes | None, int]]:
     """Each complete line from byte `offset` on, with the offset just past it: read in blocks, and None for a
     line past MAX_READ, which no writer of steward's makes, passing its holes unread. A last line without a
     newline is withheld (a write in progress), unless it is past MAX_READ already: then it is one such None
@@ -549,7 +627,7 @@ def complete_lines(path: Path, offset: int) -> Iterator[tuple[bytes | None, int]
     it there (`append`), so a reader resumes on a line boundary. Read to the end: the cache projects in clock
     order, so a bounded read would leave lines another host's later ones pass."""
     # Unbuffered, so the file's position is the descriptor's, which the skip below moves.
-    with os.fdopen(regular(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
+    with os.fdopen(regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=root), "rb", buffering=0) as file:
         file.seek(offset)
         parts, length, end = [], 0, offset  # the line being read: its blocks, its length and where it starts
         while block := file.read(CHUNK):

@@ -13,7 +13,21 @@ from pathlib import Path
 import pytest
 from helpers import GITHUB_TOKEN, TIMEOUT, chained, steward
 
-from steward import cache, config, dispatch, environment, events, inbox, init, lanes, orca, plain, watch
+from steward import (
+    blobs,
+    cache,
+    config,
+    dispatch,
+    environment,
+    events,
+    expect,
+    inbox,
+    init,
+    lanes,
+    orca,
+    plain,
+    watch,
+)
 from steward.lanecmd import recordable
 from steward.orcabackend import OrcaBackend
 from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
@@ -95,7 +109,7 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     assert stray == b""
     assert [event for event in log_lines(project) if event["kind"] == "note"] == []
     if unusable == "link":
-        line = f"{day} is a link to '{hop}', so steward does not use it: {events.REMEDY}"
+        line = f"{day} is a link, so steward does not use it: {events.REMEDY}. It leads to: {hop}"
         assert noted.stderr == f"steward note: {line}\n"
         day.unlink()  # the remedy
         assert steward("note", "kept", "--project", str(project), env=clock, timeout=30).returncode == 0
@@ -120,7 +134,7 @@ def test_a_link_names_its_target_with_the_link_remedy_and_nothing_is_stated_thro
     monkeypatch.setattr(os, "stat", stat)
     said = str(events.planted(link))
     assert (said, through) == (
-        f"{link} is a link to '{target}', so steward does not use it: {events.REMEDY}",
+        f"{link} is a link, so steward does not use it: {events.REMEDY}. It leads to: {target}",
         [],
     )
 
@@ -212,8 +226,8 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
     target, write, read, expected = {
         "watcher cursor": (
             cursor,
-            lambda: watch._save(cursor, {"pid": 1}),
-            lambda: events.stored(cursor, {"pid": int}),
+            lambda: watch._save(root, cursor, {"pid": 1}),
+            lambda: events.stored(cursor, {"pid": int}, top=events.local_dir(root)),
             {"pid": 1},
         ),
         "kept runs": (kept, lambda: inbox.keep(root, "run_a", True), lambda: inbox.kept(root), {"run_a"}),
@@ -296,7 +310,10 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             worktree.with_name("lane_b.log"),  # a record with no agent: no supervisor runs one
             lambda: plain.supervise(root, "lane_b", environ, relaunch=False),
         ),
-        "mcp config": (worktree.with_name("lane_a.mcp.json"), lambda: dispatch.write_mcp_config(worktree)),
+        "mcp config": (
+            worktree.with_name("lane_a.mcp.json"),
+            lambda: dispatch.write_mcp_config(root, worktree),
+        ),
         ".gitignore": (root / ".gitignore", lambda: init._repository(root)),
         "launch record lock": (
             lanes.record_path(root, "lane_a").with_name("lane_a.launch.lock"),
@@ -349,6 +366,110 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     assert all(remedy in refusal for refusal in said), said
     assert [file.read_bytes() for file in outside.iterdir()] == ([b""] if planted == "hard link" else [])
     assert said or planted != "hard link"
+
+
+@pytest.mark.parametrize(
+    ("writer", "linked"),
+    [
+        ("event", "state/log"),
+        ("event", "state/log/<host>"),
+        ("event", "state"),
+        ("event, the host's directory swapped after its lock", "state/log/<host>"),
+        ("blob", "state"),
+        ("blob, read", "state"),
+        ("lane lock", "local/lanes"),
+        ("launch record", "local/lanes"),
+        ("launch record, updated", "local/lanes"),
+        ("launch record, read", "local/lanes"),
+        ("lane log", "local/worktrees"),
+        ("mcp config", "local/worktrees"),
+        ("kept runs", "local/monitors"),
+        ("expectation's check", "local/monitors"),
+        ("cache", "local/cache"),
+        ("another host's day file", "state/log/other-0000"),
+    ],
+)
+def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_or_reads_elsewhere(
+    project, tmp_path, monkeypatch, writer, linked
+):
+    # O_NOFOLLOW guards only the last name of a path: on main a lane that put a link in place of a directory
+    # on the way to a file steward writes, or reads and acts on, led it into the link's target, there before
+    # the open or swapped in after the lock (#227). Each directory below the root or its local/ is opened in
+    # the one above it, never through a link: a write refuses with steward's cause and remedy first and where
+    # the link leads behind its marker, and a read takes nothing from there.
+    host, outside, root = events.host_id(os.environ), tmp_path / "outside", project
+    directory = root / linked.replace("<host>", host)
+    lanes.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
+    events.append(root, "test.first", actor="root", environ=os.environ)  # this host's log directory
+    blob = blobs.put(root, b"the brief")
+    cache.refresh(root).close()
+    ident, ran = "exp_" + events.ulid(0), tmp_path / "ran"
+    (cache.monitors_dir(root) / "checks").mkdir(parents=True)
+    (cache.monitors_dir(root) / "checks" / ident).write_text(f"touch '{ran}'")
+    plain.worktrees_dir(root).mkdir()
+    if writer == "another host's day file":
+        directory.mkdir()
+        forged = {"v": 1, "id": "01FORGED", "ts": "2026-10-16T00:00:00.000Z", "hlc": "1792097240990-0000"}
+        forged |= {"host": "other-0000", "epoch": 0, "actor": "root", "kind": "note", "subject": ""}
+        (directory / "2026-10-16.jsonl").write_text(json.dumps(forged) + "\n")
+
+    def swap():
+        directory.rename(outside)
+        directory.symlink_to(outside)
+
+    def tree(top):  # every directory and file, with its bytes
+        return {path.relative_to(top): path.is_file() and path.read_bytes() for path in top.rglob("*")}
+
+    def lock():
+        with lanes.locked(root, "lane_a"):
+            pass
+
+    def ingested():
+        connection = cache.refresh(root)
+        try:
+            return [row["id"] for row in cache.query(connection, host="other-0000")]
+        finally:
+            connection.close()
+
+    act, taken = {  # what it does, and for a read, what it gives when it takes nothing from the link's target
+        "event": (lambda: events.append(root, "note", actor="root", environ=os.environ), None),
+        "blob": (lambda: blobs.put(root, b"another brief"), None),
+        "blob, read": (lambda: blobs.get(root, blob), None),
+        "lane lock": (lock, None),
+        "launch record": (lambda: lanes.write_record(root, "lane_b", {"backend": "plain"}), None),
+        "launch record, updated": (lambda: lanes.update_record(root, "lane_a", session="s"), None),
+        "launch record, read": (lambda: lanes.record(root, "lane_a"), [None]),
+        "lane log": (lambda: plain.open_log(root, "lane_a").close(), None),
+        "mcp config": (lambda: dispatch.write_mcp_config(root, plain.worktrees_dir(root) / "lane_a"), None),
+        "kept runs": (lambda: inbox.keep(root, "run_a", True), None),
+        "expectation's check": (
+            lambda: expect._passes(root, expect._check_path(root, ident), os.environ),
+            [False],
+        ),
+        "cache": (lambda: cache.refresh(root).close(), None),
+        "another host's day file": (ingested, [[]]),
+    }[writer.partition(", the")[0]]
+    if "after its lock" in writer:  # by a lane, once steward holds the host's lock
+        before, flock = tree(directory), fcntl.flock
+
+        def swapped(descriptor, operation):
+            flock(descriptor, operation)
+            if operation == fcntl.LOCK_EX and not directory.is_symlink():
+                swap()
+
+        monkeypatch.setattr(fcntl, "flock", swapped)
+    else:
+        swap()
+        before = tree(outside)
+    if taken:
+        assert [act()] == taken and not ran.exists()
+    else:
+        with pytest.raises(OSError) as refused:
+            act()
+        assert str(refused.value) == (
+            f"{directory} is a link, so steward does not use it: {events.REMEDY}. It leads to: {outside}"
+        )
+    assert tree(outside) == before
 
 
 @pytest.mark.parametrize(
@@ -438,9 +559,10 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
             "remove it, and steward makes it anew" if whose == "steward" else remedy
         )
     else:
-        line = f"{path} is a link to '{'withheld' if secret else outside}', so steward does not use it: " + (
+        line = f"{path} is a link, so steward does not use it: " + (
             events.REMEDY if whose == "steward" else remedy
         )
+        line += f". It leads to: {'withheld' if secret else outside}"
     if reader == "rule snippet":
         line = f"the author rule snippet cpu cannot be read: {path}: {line}"
     if secret:
@@ -791,7 +913,7 @@ def test_a_line_past_the_bound_without_holes_is_passed_over_once(tmp_path, monke
     monkeypatch.setattr(events, "CHUNK", 512)
     file = tmp_path / "2099-01-01.jsonl"
     file.write_bytes(b'{"a":1}\n' + b"x" * 8 * events.CHUNK + b'\n{"b":2}\n')
-    lines = list(itertools.islice(events.complete_lines(file, 0), 4))
+    lines = list(itertools.islice(events.complete_lines(tmp_path, file, 0), 4))
     assert [line for line, _ in lines] == [b'{"a":1}', None, b'{"b":2}']
     assert [end for _, end in lines] == [8, file.stat().st_size - 8, file.stat().st_size]
 

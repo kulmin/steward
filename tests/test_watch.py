@@ -237,7 +237,7 @@ def logged(root, kind):
 
 def test_one_inbox_watcher_per_project(project, watching):
     # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
-    with watch.locked(cache.monitors_dir(project) / "inbox.lock"):
+    with watch.locked(cache.monitors_dir(project) / "inbox.lock", top=events.local_dir(project)):
         first = watching("inbox", project)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == "START inbox -"
@@ -747,7 +747,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
 
-    with watch.locked(monitors / "inbox.pull.lock"):  # the first tick waits here
+    with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project)):  # the first tick waits
         watcher = watching("inbox", project)
         assert watcher.line() == "START inbox -"
         unreadable.touch(mode=0o000)
@@ -758,7 +758,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
         while not watch.running(project, "inbox.deliver"):  # then here, past the pull lock
             assert time.monotonic() < deadline, "the first tick never took the deliver lock"
             time.sleep(0.01)
-        with watch.locked(monitors / "inbox.pull.lock"):  # the next tick waits here
+        with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project)):  # the next tick waits
             holder.execute("COMMIT")
             assert select.select([watcher.process.stderr], [], [], 20)[0]  # the first tick ended
             said = os.read(watcher.process.stderr.fileno(), 4096).decode()

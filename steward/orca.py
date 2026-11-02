@@ -334,9 +334,8 @@ def _alone(root: Path) -> Iterator[None]:
     check and the create it decides. In orca-ide 1.4.223 neither create refuses a duplicate: two `repo add`s
     of one path that overlap both add it, and every `run-create` makes a new Run and rebinds the coordinator
     to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too."""
-    path = root / "local" / "orca.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = events.own_file(path, "lock")
+    local = events.local_dir(root)
+    descriptor = events.own_file(local / "orca.lock", "lock", top=local)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield

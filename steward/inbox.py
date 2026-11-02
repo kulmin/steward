@@ -126,15 +126,15 @@ def deliver(
     waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run (or,
     for a drain's pull, why it holds a batch it read), as a refusal's parts, the remedy that text names, by
     Run, and whether Orca answered a pull."""
-    directory = cache.monitors_dir(root)
+    directory, local = cache.monitors_dir(root), events.local_dir(root)
     unpulled: dict[str, tuple[str, ...]] = {}
     remedies: dict[str, str] = {}
     answered = False
     if pull:
-        with watch.locked(directory / "inbox.pull.lock", timeout=None if interval else 0) as alone:
+        with watch.locked(directory / "inbox.pull.lock", top=local, timeout=None if interval else 0) as alone:
             if alone:
                 unpulled, remedies, answered = _pull(root, environ, interval)
-    with watch.locked(directory / "inbox.deliver.lock"):
+    with watch.locked(directory / "inbox.deliver.lock", top=local):
         fresh = _fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
@@ -204,17 +204,17 @@ def kept(root: Path) -> set[str]:
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""
     # None when there is none yet, or one cut off before its rename, unreachable or written by hand
-    return set(events.stored(cache.monitors_dir(root) / KEPT, [str]) or ())
+    return set(events.stored(cache.monitors_dir(root) / KEPT, [str], top=events.local_dir(root)) or ())
 
 
 def keep(root: Path, run: str, mark: bool) -> None:
     """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another."""
     path = cache.monitors_dir(root) / KEPT
-    with watch.locked(path.with_name(f"{KEPT}.lock")):
+    with watch.locked(path.with_name(f"{KEPT}.lock"), top=events.local_dir(root)):
         runs = kept(root)
         if (run in runs) != mark:
             runs = runs | {run} if mark else runs - {run}
-            events.replace(path, json.dumps(sorted(runs)))
+            events.replace(path, json.dumps(sorted(runs)), top=events.local_dir(root))
 
 
 def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> tuple[str, ...]:

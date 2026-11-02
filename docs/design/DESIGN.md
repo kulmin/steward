@@ -199,6 +199,18 @@ watcher state (`local/monitors/`), the cache (`local/cache/`) and the lock on wh
 for its lanes. Host-wide items (heavy slots, dev-stack locks) live under `~/.local/state/steward/` because RAM
 belongs to a host, not a project. Everything that changes over time is an event (§3).
 
+A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
+each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
+opened in the one above it and never through a link (`events.beneath`, #227): `O_NOFOLLOW` guards only a
+path's last name. The root and `local/` are opened as they resolve, since the owner may link either
+elsewhere, and so is steward's config directory, whose files sit in it directly. A link on the way refuses as
+one at the file's own name does: steward's cause and remedy first, and where the link leads only after them,
+behind `It leads to:`, `Written`. Two writers take paths alone, so a link swapped in after the walk still
+leads them: SQLite, which opens the cache's journal and WAL beside the path it read from `local/cache`'s
+descriptor (on Linux; elsewhere by the path itself), and git, which `lane start` runs in `local/worktrees`
+and `local/git` once the walk found no link there (and `dispatch.planted` checks `local/git` again before
+every git). Only a Claude lane can replace those directories, and it can write the owner's files anyway.
+
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
 - **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
   whether it is reachable (a read-only `worker-list` call that answers), and whether this process runs in an

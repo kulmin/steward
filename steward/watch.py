@@ -97,11 +97,10 @@ def run(args: argparse.Namespace) -> int:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
-    """Hold an exclusive lock on `path`; with a `timeout`, yields False when another still holds it after
-    that many seconds."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = events.own_file(path, "lock")
+def locked(path: Path, *, top: Path, timeout: float | None = None) -> Iterator[bool]:
+    """Hold an exclusive lock on `path`, below `top` (`events.own_file`); with a `timeout`, yields False when
+    another still holds it after that many seconds."""
+    descriptor = events.own_file(path, "lock", top=top)
     try:
         deadline = time.monotonic() + (timeout or 0)
         while True:
@@ -118,7 +117,7 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[bool]:
         os.close(descriptor)
 
 
-def held(path: Path) -> bool:
+def held(path: Path, *, top: Path) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
     process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
@@ -127,11 +126,12 @@ def held(path: Path) -> bool:
     never probed through to another file's lock (#225), and `now`, `doctor` and the viewer finish (#206). A
     regular file is probed whatever other names it has: its lock is the same under each, and a name added
     after a watcher took it (a lane's `ln`, the owner's `cp -al`) leaves it held, so no pull runs beside
-    it."""
+    it. Its directory is reached from `top`, so a link in place of one on the way refuses (`events.beneath`).
+    """
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return False
-        descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=top)
     except FileNotFoundError:  # nothing ever took it
         return False
     try:
@@ -146,7 +146,7 @@ def held(path: Path) -> bool:
 def running(root: Path, name: str) -> bool:
     """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs: the one test of a
     live watcher, as no event can record an end a kill -9 makes (#174)."""
-    return held(_lock(root, name))
+    return held(_lock(root, name), top=events.local_dir(root))
 
 
 def _lock(root: Path, name: str) -> Path:
@@ -155,15 +155,16 @@ def _lock(root: Path, name: str) -> Path:
 
 def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
     watcher, directory = WATCHERS[name], cache.monitors_dir(root)
-    with locked(_lock(root, name), timeout=PROBED) as alone:
+    with locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED) as alone:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
-        earlier = events.stored(file, cache.MONITOR) or {}  # none yet, or one written by hand
+        # none yet, or one written by hand
+        earlier = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
         beat = clock.iso(clock.now(environ))
         monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
-        _save(file, monitor)
+        _save(root, file, monitor)
         data = {"watcher": name, "pid": os.getpid(), "cursor": _cursor(monitor)}
         _attempt(
             name,
@@ -192,7 +193,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                     lambda: _emit(root, watcher, actor, monitor, file),
                 )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
-                _save(file, monitor)
+                _save(root, file, monitor)
                 deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
                 while not stops and time.monotonic() < deadline:
                     time.sleep(min(0.1, interval))
@@ -254,11 +255,11 @@ def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -
         line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
         print(log.shown(line), flush=True)
         monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
-        _save(file, monitor)
+        _save(root, file, monitor)
 
 
-def _save(file: Path, monitor: dict) -> None:
-    events.replace(file, json.dumps(monitor))
+def _save(root: Path, file: Path, monitor: dict) -> None:
+    events.replace(file, json.dumps(monitor), top=events.local_dir(root))
 
 
 # `steward watch lanes`: STALL, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.

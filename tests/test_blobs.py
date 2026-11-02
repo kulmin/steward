@@ -34,6 +34,8 @@ def test_put_then_cat_returns_the_same_bytes(project):
 def test_the_same_blob_from_two_hosts_is_one_file_with_identical_bytes(tmp_path):
     # Each host writes into its own copy of the project; Syncthing then sees the same path and the same bytes.
     first, second = tmp_path / "host-a", tmp_path / "host-b"
+    for root in (first, second):  # two project roots, which `put` writes below
+        root.mkdir()
     assert blobs.put(first, b"the brief") == blobs.put(second, b"the brief")
     assert blobs.put(first, b"the brief") == blobs.put(second, b"the brief")
     assert stored(first) == stored(second)
@@ -72,7 +74,7 @@ def test_a_symlinked_store_is_refused_for_reads_and_writes_and_its_remedy_brings
     held.parent.mkdir(parents=True)
     held.write_bytes(secret)
     linked.symlink_to(target)
-    line = f"{linked} is a link to '{target}', so steward does not use it: {events.REMEDY}"
+    line = f"{linked} is a link, so steward does not use it: {events.REMEDY}. It leads to: {target}"
     for refused in (lambda: blobs.get(project, plan), lambda: blobs.put(project, b"the plan")):
         with pytest.raises(OSError) as said:
             refused()
@@ -292,7 +294,7 @@ def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
     result = steward("blob", "cat", sha, "--project", str(project))
     assert (result.returncode, result.stdout) == (1, "")
     shown = "withheld" if link.endswith("name") else outside
-    said = f"{target.parent} is a link to '{shown}', so steward does not use it: {events.REMEDY}\n"
+    said = f"{target.parent} is a link, so steward does not use it: {events.REMEDY}. It leads to: {shown}\n"
     assert ("refused" if link == "blob" else said) in result.stderr
 
 

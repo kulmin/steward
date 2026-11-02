@@ -487,7 +487,9 @@ def start_worker(
         if state != "ready":
             stage = result.get("failedStage") or result.get("stage")
             said = (Written(state), " (stage ", Written(str(stage)), ")")
-            raise StartFailed(f"{verb}: the worker is ", *said, dispatch=dispatch, terminal=terminal)
+            raise StartFailed(
+                f"{verb}: the worker is not ready: ", *said, dispatch=dispatch, terminal=terminal
+            )
         _get(result, "effects", list, verb)
         return Dispatched(
             _get(result, "runId", str, verb),

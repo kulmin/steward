@@ -27,6 +27,7 @@ from pathlib import Path
 from steward import blobs, cache, events, lanes, log, orca, plain, scrub
 from steward.dispatch import (
     DispatchBackend,
+    Marked,
     Refusal,
     Refused,
     Target,
@@ -105,7 +106,7 @@ class OrcaBackend(DispatchBackend):
         try:
             return call(self.environ, *args, **kwargs)
         except orca.OrcaError as error:
-            raise Refusal("Orca: ", *parts(error)) from None
+            raise Refusal("Orca: ", *said(error)) from None
 
     # The worktree.
 
@@ -162,7 +163,8 @@ class OrcaBackend(DispatchBackend):
                 pending = orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
                 if error.code != orca.NOT_FOUND:  # whole, as Orca keeps it, or without the git link it took
-                    return [left(worktree, gitdir, "Orca's `worktree rm` failed (", *parts(error), ")")]
+                    failed = Marked(("Orca's `worktree rm` failed (", *said(error))).then(")")
+                    return [left(worktree, gitdir, *failed)]
                 pending = False
             deadline = time.monotonic() + REMOVAL_WAIT
             while pending and counts_as_worktrees(gitdir):
@@ -173,7 +175,8 @@ class OrcaBackend(DispatchBackend):
                 try:
                     pending = orca.removing(self.environ, source, worktree)
                 except orca.OrcaError as error:
-                    return [left(worktree, gitdir, "Orca's `worktree list` failed (", *parts(error), ")")]
+                    failed = Marked(("Orca's `worktree list` failed (", *said(error))).then(")")
+                    return [left(worktree, gitdir, *failed)]
         return remove_worktree(launch)  # what Orca left
 
     # The coordinator's side.
@@ -201,13 +204,14 @@ class OrcaBackend(DispatchBackend):
             running = self._fence(lane, record, error, dispatch)
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
+            failed = Marked(("Orca: ", *said(error)))
             if running is None:
                 lanes.update_record(self.root, lane, launched=False)
-                raise Refusal("Orca: ", *parts(error)) from None
+                raise Refusal(*failed) from None
             # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
             if dispatch:
                 lanes.update_record(self.root, lane, dispatch=dispatch, terminal=error.terminal)
-            raise Refusal("Orca: ", *parts(error), ", and ", *running) from None
+            raise Refusal(*failed.then(", and ", *running)) from None
         data = {
             "task": worker.task,
             "dispatch": worker.dispatch,
@@ -235,14 +239,15 @@ class OrcaBackend(DispatchBackend):
             except orca.OrcaError as failure:
                 if failure.code != orca.NO_DISPATCH:
                     raise
-                answer = parts(failure)
+                answer = said(failure)
             else:
                 released = orca.release_worker(self.environ, dispatch)
                 if released in RELEASED:
                     return None
-                return ("Orca kept its agent terminal (worker-release: ", Written(released), ")", stays)
+                return Marked(("Orca kept its agent terminal (", *_release(released))).then(")", stays)
         except orca.OrcaError as failure:
-            return ("stopping its dispatch ", Written(dispatch), " failed (", *parts(failure), ")", stays)
+            stopping = Marked(("stopping its dispatch failed (", *said(failure))).then(")", stays)
+            return stopping.marked("The dispatch", Written(dispatch))
         # A StartFailed, the one failure that names a dispatch, names its terminal too.
         return self._shut(lane, record, dispatch, error.terminal, answer)
 
@@ -464,7 +469,7 @@ class OrcaBackend(DispatchBackend):
             except orca.OrcaError as error:
                 if error.code != orca.NO_DISPATCH:
                     raise
-                answer = parts(error)  # no worker to release: only its agent's terminal may still run
+                answer = said(error)  # no worker to release: only its agent's terminal may still run
             else:
                 # A settled worker's agent still idles in its terminal, which only the release closes. Orca
                 # keeps one it does not close (retained, pending) as such even once it is gone, so the retire
@@ -472,7 +477,7 @@ class OrcaBackend(DispatchBackend):
                 released = orca.release_worker(self.environ, dispatch)
                 if released in RELEASED:
                     return None
-                answer = ("worker-release: ", Written(released))
+                answer = _release(released)
             kept = self._shut(lane, record, dispatch, terminal, answer)
         except orca.OrcaError as error:
             kept = _unstopped(lane, error)
@@ -482,18 +487,16 @@ class OrcaBackend(DispatchBackend):
         self, lane: str, record: dict, dispatch: str, terminal: str | None, answer: tuple[str, ...]
     ) -> tuple[str, ...] | None:
         """After a stop that left the worker's agent terminal to steward (`answer`: what Orca answered the
-        release that kept it, or the stop of a dispatch it forgot): None once Orca shows `terminal` gone,
-        closed here while it runs at the lane's worktree (`_close`), else why it may still run, as a
-        refusal's parts with the remedy."""
+        release that kept it, or the stop of a dispatch it forgot, `Marked`): None once Orca shows `terminal`
+        gone, closed here while it runs at the lane's worktree (`_close`), else why it may still run, as a
+        refusal's parts with the remedy, and only then, behind their markers, Orca's words and the dispatch
+        it named (#322)."""
         if terminal is None:  # an older failed start's, or one Orca's answer did not name: none to show
-            return (
-                f"Orca did not close the terminal of lane {lane}'s worker (dispatch ",
-                Written(dispatch),
-                ", ",
-                *answer,
+            refusal = Marked((f"Orca did not close the terminal of lane {lane}'s worker (", *answer)).then(
                 "), and no terminal of it is on record here; close it yourself, then retire or resume "
-                f"{lane} again with `--agent-stopped`",
+                f"{lane} again with `--agent-stopped`"
             )
+            return refusal.marked("The dispatch", Written(dispatch))
         try:
             at = orca.terminal_worktree(self.environ, terminal)
         except orca.OrcaError as error:
@@ -506,32 +509,23 @@ class OrcaBackend(DispatchBackend):
         """Close the worker's terminal that Orca kept and that still runs `at` a worktree (#241), as its owner
         would: only the one on the lane's launch record, and only while Orca shows it at the lane's recorded
         worktree, so a retire never closes another terminal. None once it is gone, else why it stays, as a
-        refusal's parts; `answer` is what Orca answered the release, or the stop of a dispatch it forgot."""
-        kept = (
-            "Orca did not close the worker's terminal ",
-            Written(terminal),
-            f" of lane {lane} (",
-            *answer,
-            ")",
-        )
+        refusal's parts, Orca's words, the terminal and where it runs behind their markers; `answer` is what
+        Orca answered the release, or the stop of a dispatch it forgot (`Marked`)."""
+        kept = Marked((f"Orca did not close the terminal of lane {lane}'s worker (", *answer)).then(")")
+        kept = kept.marked("The terminal", Written(terminal))
         remedy = f"; close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"
         if at not in (record.get("worktree"), record.get("resolved")):
-            where = Written(at) if at else "no worktree"
-            return (
-                *kept,
-                ", and it runs at ",
-                where,
-                ", not the lane's worktree, so steward leaves it",
-                remedy,
-            )
+            where = "elsewhere than at the lane's worktree" if at else "at no worktree"
+            refusal = kept.then(f", and it runs {where}, so steward leaves it", remedy)
+            return refusal.marked("It runs at", *((Written(at),) if at else ()))
         try:
             orca.close_terminal(self.environ, terminal)
             if orca.terminal_worktree(self.environ, terminal) is None:
                 return None
-            why: tuple[str, ...] = ("it still runs after `terminal close`",)
+            why = Marked(("it still runs after `terminal close`",))
         except orca.OrcaError as error:
-            why = parts(error)
-        return (*kept, ", and closing it failed (", *why, ")", remedy)
+            why = said(error)
+        return kept.then(", and closing it failed (", *why).then(")", remedy)
 
     # The lane's side, run in the worker's terminal: messages go out as that terminal (`--from`).
 
@@ -635,13 +629,26 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
         return write({**kept, key: text})
 
 
-def _unstopped(lane: str, error: orca.OrcaError) -> tuple[str, ...]:
+def said(error: orca.OrcaError) -> Marked:
+    """`error`'s parts in the one form (`Marked`, #322): steward's words up to its first part steward did not
+    write (`Written`), which name the Orca call that failed, then, from that part on, behind `Orca said`,
+    what Orca answered, so a refusal adds its step before Orca's words (`Marked.then`), never after them."""
+    told = parts(error)
+    cut = next((at for at, part in enumerate(told) if isinstance(part, Written)), len(told))
+    return Marked(("".join(told[:cut]).removesuffix(": "),)).marked("Orca said", *told[cut:])
+
+
+def _release(released: str) -> Marked:
+    """A `worker-release` that kept the agent's terminal, as `said` gives a failed call: Orca's state last."""
+    return Marked(("worker-release",)).marked("Orca said", Written(released))
+
+
+def _unstopped(lane: str, error: orca.OrcaError) -> Marked:
     """Why an Orca call that failed while it stopped the lane's worker leaves its agent maybe running, with
-    the remedy, as a refusal's parts."""
-    return (
-        f"Orca could not stop lane {lane}'s worker (",
-        *parts(error),
-        f"); retire or resume {lane} again, with `--agent-stopped` once you stopped its agent",
+    the remedy, as a refusal's parts, Orca's words last (`said`)."""
+    stopped = Marked((f"Orca could not stop lane {lane}'s worker (", *said(error)))
+    return stopped.then(
+        f"); retire or resume {lane} again, with `--agent-stopped` once you stopped its agent"
     )
 
 

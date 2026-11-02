@@ -355,7 +355,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         try:
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
-            raise Refusal("Orca: ", *dispatch.parts(error)) from None
+            raise Refusal("Orca: ", *orcabackend.said(error)) from None
     resumed = lanes.resolve(root, args.resume) if args.resume else None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that

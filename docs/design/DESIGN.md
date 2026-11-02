@@ -640,6 +640,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   leads to:`. A refusal with no step takes the same form (#326): a branch, a case twin, a worktree path that
   `worktree list` reads from a registration a lane writes, comes only after steward's whole cause, behind
   `The branch:`, `The worktree:`, `It opens:` and their like, so it cannot read as the refusal's only step.
+  So do the stop's and the start's refusals that quote Orca or tmux (#322): the Orca call that failed, or
+  the tmux command, in steward's words, then the steps, and Orca's or tmux's words last, behind `Orca
+  said:` or `Tmux said:`, with the dispatch, terminal and path Orca named behind `The dispatch:`, `The
+  terminal:` and `It runs at:`.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
   and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).

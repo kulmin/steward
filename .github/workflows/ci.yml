@@ -16,7 +16,10 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # The suite is CPU-bound work, not waiting: at its 2 workers the runner's CPUs are 82% busy, and 4 workers are
+    # only 7% faster at 99% (#312). Runners vary about 1.6x in speed, so the same suite takes from under 5 to
+    # about 7.5 minutes; 10 leaves a slow runner room, and a hung row still fails by name within it (TIMEOUT).
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

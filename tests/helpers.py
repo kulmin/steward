@@ -9,19 +9,23 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 
 FIXTURES = CHECKOUT / "tests" / "fixtures"
 # The most a steward command a test runs may take unless the row says otherwise: about eight times the slowest
-# whole row in CI (7.7 s), and short enough that a command that hangs fails by name inside CI's 8-minute job,
-# whose suite takes about 6 min 50 s, rather than have the job cancelled with no row named (#284).
+# whole row in CI (7.7 s), and short enough that a command that hangs fails by name inside CI's 10-minute job,
+# whose suite takes up to about 7 min 30 s on a slow runner, rather than have the job cancelled with no row
+# named (#284, #312).
 TIMEOUT = 60
 # The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, answer it in a
 # byte that is not UTF-8, or hang; or be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the
-# real CLI (Node) does, reads and writes UTF-8 under any locale.
+# real CLI (Node) does, reads and writes UTF-8 under any locale. That one is imported, not run as a script,
+# so its bytecode is cached, and without site-packages (-I -S), which it needs none of: the suite starts it
+# thousands of times.
 ORCA_FAKES = {
     "answers": f'case "$*" in *run-current*) cat "{FIXTURES}/orca/run-current.json";; '
     f'*check*) cat "{FIXTURES}/orca/check-all.json";; *) cat "{FIXTURES}/orca/worker-list.json";; esac',
     "fails": "exit 1",
     "garbles": "printf '\\377'",
     "hangs": "exec sleep 60",
-    "stateful": f'exec "{sys.executable}" -X utf8 "{CHECKOUT / "tests" / "fakeorca.py"}" "$@"',
+    "stateful": f'exec "{sys.executable}" -X utf8 -I -S -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
+    f'import fakeorca" "{CHECKOUT / "tests"}" "$@"',
 }
 # A secret-shaped string, and how `lanecmd.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9

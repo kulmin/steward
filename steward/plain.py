@@ -49,7 +49,7 @@ from steward.lanes import Lane
 from steward.log import trimmed
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
-SESSION_RETRY = 5.0  # seconds to wait for an exiting supervisor's tmux session to close
+SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
 SOCKET_NAME = 16  # hex digits of the project root's hash in steward's tmux socket's name (`socket`)
 # And its remedy, in words, which acts only on steward's own server (`socket`): that server may be stopped or
@@ -448,7 +448,8 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         if relaunch:  # the lane's last event: what its supervisor records follows it (`resolve`)
             sent["after"] = lanes.history(root, lane)[-1]["id"]
         lanes.update_record(root, lane, supervisor=sent, exited=False)
-        deadline = time.monotonic() + SESSION_RETRY
+        # Only a relaunch meets a session still closing: a first start's is named after its new lane.
+        deadline = time.monotonic() + (SESSION_RETRY if relaunch else 0)
         try:
             while True:
                 code, out, err = _run_tmux(root, environ, *argv)

@@ -129,21 +129,40 @@ class Written(str):
     read from a lane's tree or git directory. The one part of a refusal `lanecmd.recordable` withholds."""
 
 
-class Denied(tuple):
-    """The parts of a refusal a permission bit caused (#104), in the one form every such refusal takes:
-    steward's cause, which names no path a lane chose, and its step, the owner's bits back on a directory
-    steward names (`RESTORE`), then whatever step its caller adds (`then`), and only then, behind a fixed
-    marker (`The directory: `, `The file: `), the path a lane's names chose, `Written`, so none of it can read
-    as a step of steward's (#310, #311). Without such a path, the step ends it."""
+class Marker(str):
+    """A fixed marker in a refusal's parts (`Marked`): steward's words, behind which come only parts a lane
+    chose or influenced."""
+
+
+class Marked(tuple):
+    """A refusal's parts in the one form every refusal that names what a lane chose or influenced takes (#311,
+    #314): steward's own words, its cause and whole step, first, and only then the parts a lane chose or
+    influenced (`Written`: a path, what git said, with the words that list them), each behind a fixed marker
+    (`Marker`, such as `. Git said: `), so none of them can read as a step of steward's, nor a finding of
+    steward's as theirs. Its parts grow only two ways: steward's words go before its first marker (`then`),
+    a lane's behind a marker of their own at the end (`marked`), in whichever order they are added, so no
+    word of steward's but a marker ever follows a marker. Without a marker, steward's words end it."""
+
+    def then(self, *own: str) -> Marked:
+        """The parts with `own`, steward's words, after steward's others and before the first marker."""
+        cut = next((at for at, part in enumerate(self) if isinstance(part, Marker)), len(self))
+        return Marked((*self[:cut], *own, *self[cut:]))
+
+    def marked(self, marker: str, *parts: str) -> Marked:
+        """The parts with `parts`, a lane's, last, behind the marker `. <marker>: `; without any, the same."""
+        return Marked((*self, Marker(f". {marker}: "), *parts)) if parts else self
+
+
+class Denied(Marked):
+    """The parts of a refusal a permission bit caused (#104), in the one form every such refusal takes
+    (`Marked`): steward's cause, which names no path a lane chose, and its step, the owner's bits back on a
+    directory steward names (`RESTORE`), then whatever step its caller adds (`then`), and only then, behind a
+    fixed marker (`The directory: `, `The file: `), the path a lane's names chose, `Written` (#310, #311).
+    Without such a path, the step ends it."""
 
     def __new__(cls, cause: tuple[str, ...], top: str, marker: str = "", path: str = "") -> Denied:
-        named = (f". {marker}: ", Written(path)) if marker else ()
-        return super().__new__(cls, (*cause, "; make ", top, RESTORE, *named))
-
-    def then(self, *step: str) -> tuple[str, ...]:
-        """The parts with `step`, what to do once the bits are back (`, then resume it`), after the chmod."""
-        cut = len(self) if self[-1] is RESTORE else len(self) - 2
-        return (*self[:cut], *step, *self[cut:])
+        own = Marked((*cause, "; make ", top, RESTORE))
+        return super().__new__(cls, own.marked(marker, Written(path)) if marker else own)
 
 
 class Parted(Exception):

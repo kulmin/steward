@@ -660,9 +660,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `COMMIT_EDITMSG`, `MERGE_RR` (a rerere merge's conflict ids; the resolutions are in the shared `rr-cache`),
   `EDIT_DESCRIPTION` (what `branch --edit-description` saved in the shared config), `REPLACE_EDITOBJ` (the
   object `replace --edit` stored), `gc.log` (what a detached `gc --auto` warned of, such as too many
-  unreachable loose objects, which rebasing lanes leave), `info/sparse-checkout` (patterns, which
-  `sparse-checkout disable` leaves), `sharedindex.<id>` (a split index's shared part, under `core.splitIndex`,
-  kept after it is rewritten until git expires it), `fsmonitor--daemon.ipc` (the socket of the
+  unreachable loose objects, which rebasing lanes leave), `gc.log.lock` (that gc's stderr while it still runs,
+  for minutes on a large repository, which git commits to `gc.log` or removes at its end, #343; its `gc.pid`
+  is in the common directory, and the ref and reflog locks its reflog expiry takes for a moment there count),
+  `info/sparse-checkout` (patterns, which `sparse-checkout disable` leaves), `sharedindex.<id>` (a split
+  index's shared part, under `core.splitIndex`, kept after it is rewritten until git expires it),
+  `fsmonitor--daemon.ipc` (the socket of the
   `core.fsmonitor` daemon, which outlives the lane's agent), `index`, `commondir`, `gitdir` and
   `config.worktree`; and what steward refuses on apart, `locked` (a tree git keeps), a stale `index.lock`,
   which no git reads and a detach names, and all below `modules` (submodules, below). A failed `tag -a` leaves

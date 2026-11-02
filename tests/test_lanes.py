@@ -3274,9 +3274,10 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     # REBASE_HEAD, a cherry-pick resolved, in a reftable, CHERRY_PICK_HEAD's deletion, a merge resolved with
     # rerere MERGE_RR, sparse-checkout, once disabled too, info/sparse-checkout, a split index
     # (core.splitIndex) its shared part, a branch's description edited EDIT_DESCRIPTION, `replace --edit`
-    # REPLACE_EDITOBJ, a detached gc --auto that warns gc.log, the core.fsmonitor daemon, which outlives the
-    # lane's agent, its socket, and, in a reftable, 600 own refs made and deleted a table with a ref index:
-    # none holds work, so the retire removes the clean tree, every commit pushed (#334).
+    # REPLACE_EDITOBJ, a detached gc --auto that warns gc.log, and one still running its stderr in
+    # gc.log.lock (#343; written here, as git holds it only while that gc runs), the core.fsmonitor daemon,
+    # which outlives the lane's agent, its socket, and, in a reftable, 600 own refs made and deleted a table
+    # with a ref index: none holds work, so the retire removes the clean tree, every commit pushed (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(
         "GIT_EDITOR=true git branch --edit-description && echo x > x && git add x && "
@@ -3304,7 +3305,7 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
         "for n in 263 410 523; do echo $n | git hash-object -w --stdin >/dev/null; done && "
         'git -c gc.auto=10 gc --auto --quiet && log="$(git rev-parse --git-path gc.log)" && '
         'pid="$(git rev-parse --git-common-dir)/gc.pid" && for n in $(seq 100); do '
-        '[ -f "$log" ] && ! [ -e "$pid" ] && break; sleep 0.1; done && '
+        '[ -f "$log" ] && ! [ -e "$pid" ] && break; sleep 0.1; done && echo warning: > "$log.lock" && '
         "seq 600 | sed 's|.*|create refs/worktree/scratch-& HEAD|' | git update-ref --stdin && "
         "seq 600 | sed 's|.*|delete refs/worktree/scratch-&|' | git update-ref --stdin && "
         '(cd "$(git rev-parse --git-dir)" && '
@@ -3321,6 +3322,7 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     assert (gitdir / "MERGE_RR").is_file() and (gitdir / "info" / "sparse-checkout").is_file()
     assert any(gitdir.glob("sharedindex.*")) and (gitdir / "EDIT_DESCRIPTION").is_file()
     assert (gitdir / "REPLACE_EDITOBJ").is_file() and "git prune" in (gitdir / "gc.log").read_text()
+    assert (gitdir / "gc.log.lock").is_file()
     assert stat.S_ISSOCK((gitdir / "fsmonitor--daemon.ipc").stat().st_mode)
     if fmt == "reftable":  # 600 own refs made and deleted leave a table with a ref index
         tables = gitdir / "reftable"

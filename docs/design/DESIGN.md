@@ -838,15 +838,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path. The tee
     ends when the agent exits, with every line it wrote (what its output holds then), never at the output's
     end: a child the agent left that still holds it (`server &`, a `nohup` job) never delays the steps below.
-    Of such a leftover steward guarantees one thing: whatever ends the supervisor's process group
-    (`process.stop_group`) sends SIGKILL to that group, so to every process still in it that steward may
-    signal. That is a retire, a resume, and every relaunch of an exited lane by a new supervisor (`spawn` with
-    `relaunch`: a `lane reply` or `lane send` to it, or the watcher's), which first ends the last
-    supervisor's group. Steward guarantees nothing else about a leftover: it may outlive the supervisor's
-    read of the agent's output, and the pane, and one that leaves the group may outlive everything steward
-    does. A leftover that writes once the supervisor no longer reads may lose that output or be signalled;
-    the coordinator ruled this an acceptable cost. So a lane must not rely on a leftover, and ends every
-    process it starts before `lane done`;
+    Steward guarantees nothing about such a leftover. A retire, a resume, and every relaunch of an exited
+    lane by a new supervisor (`spawn` with `relaunch`: a `lane reply` or `lane send` to it, or the
+    watcher's) end the supervisor's process group (`process.stop_group`) when steward can still identify it;
+    #337 names the cases where it cannot. A leftover may outlive the supervisor's read of the agent's output,
+    the pane, or everything steward does. A leftover that writes once the supervisor no longer reads may lose
+    that output or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process
+    it starts before `lane done`, and must not rely on a leftover;
   - when the agent exits, takes the lane's lock and either relaunches it resumed in that session, with every
     unread `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing
     is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not

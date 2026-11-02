@@ -718,18 +718,28 @@ def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
     assert lab.status(lane) == "exited"
 
 
+# Lines from 2 up and `the end`, as many as the pipe on its stdout holds (a page where its size is unknown),
+# so it never blocks; the last number goes to the file it names.
+FILLS_ITS_PIPE = """python3 -c 'import fcntl, sys
+room = (fcntl.fcntl(1, fcntl.F_GETPIPE_SZ) if hasattr(fcntl, "F_GETPIPE_SZ") else 4096) - len("the end")
+said = "".join(f"{n}\\n" for n in range(2, 20000))
+said = said[: said.rindex("\\n", 0, room) + 1]
+open(sys.argv[1], "w").write(said.split()[-1])
+sys.stdout.write(said + "the end")'"""
+
+
 def test_a_child_the_agent_left_holding_its_output_neither_holds_back_its_exit_nor_outlives_a_retire(lab):
     # The supervisor waited for the pipe's end, which a child the agent left (`server &`) holds (#330). It
-    # stops while the agent writes and exits, so every line is still in the pipe when it reads again: more
-    # than its one read before it sees the exit takes, less than a pipe holds.
-    go, agent, leftover = lab.tmp / "go", lab.tmp / "agent", lab.tmp / "leftover"
+    # stops while the agent writes and exits, so every line is still in the pipe when it reads again: on a
+    # 64 KiB pipe, more than its one read before it sees the exit takes (32 KiB), which ends inside a line,
+    # so the drain carries that line's head.
+    go, agent, leftover, last = lab.tmp / "go", lab.tmp / "agent", lab.tmp / "leftover", lab.tmp / "last"
     lab.set_behaviour(
         f"""
         while [ ! -e {go} ]; do sleep 0.05; done
         sleep 600 &
         echo $! > {leftover}
-        seq 1 9000
-        printf 'the end'
+        {FILLS_ITS_PIPE} {last}
         echo $PPID > {agent}
         exit 1
         """
@@ -748,7 +758,7 @@ def test_a_child_the_agent_left_holding_its_output_neither_holds_back_its_exit_n
     sleep = int(leftover.read_text())
     assert process.start_time(sleep) is not None  # the exit never waited for it
     log = (dispatch.worktrees_dir(lab.root) / f"{lane}.log").read_text()
-    assert "".join(f"{number}\n" for number in range(1, 9001)) + "the end" in log
+    assert "".join(f"{number}\n" for number in range(2, int(last.read_text()) + 1)) + "the end" in log
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
     assert exited["code"] == 1 and exited["error"] == "the end"
     retired = steward("lane", "retire", lane, cwd=lab.root)

@@ -835,13 +835,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the lane chose; the tree's own refs and reflogs still come from its git directory. That loses no work
   (#335): a forged tip shows no more than the lane's own checkout of that commit would, the shared refs it
   adds to a retire's count only count more, a retire's removal refuses a `commondir` leading elsewhere, and
-  its count a ref planted in the git directory. That directory's config is steward's (the repo's
-  format and extensions, and the settings that change only how a tree's files compare with its index, as
-  `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest links to the
-  repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no other repo config,
-  `config.worktree`, included file or `info/attributes` a lane may write, only the owner's global and system
-  config (#132), so a query of origin goes where the owner's git sends it. The owner's global and system
-  config applies, each `includeIf` of theirs matching as in the repository, save
+  its count a ref planted in the git directory. The config in steward's own common directory is steward's
+  (the repo's format and extensions, and the settings that change only how a tree's files compare with its
+  index, as `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest of
+  that directory links to the repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no
+  other repo config, `config.worktree`, included file or `info/attributes` a lane may write, only the owner's
+  global and system config (#132), so a query of origin goes where the owner's git sends it. The owner's
+  global and system config applies, each `includeIf` of theirs matching as in the repository, save
   `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches on the
   remote URLs that config sets and, on a call that may reach origin, the URL steward asks origin by
   (`origin_url`), never one the repository's config sets. Its

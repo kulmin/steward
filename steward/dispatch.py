@@ -1089,12 +1089,12 @@ def lane_git(
     shows no more than the lane's own checkout of that commit would, the shared refs it adds to a retire's
     count only count more, a retire's removal refuses a `commondir` that leads elsewhere (`followed`), and its
     count a ref planted in the git directory (`lanecmd._unclean`). As every git of steward's, it runs no
-    command and reaches no host that config chose (`git`), so an object git lacks is never fetched lazily from
-    a promisor remote the lane configured, nor by a command it names. Once the worktree's directory is gone,
-    git runs in the git directory as its work tree too, for what needs none (`update-ref` on its HEAD),
-    whatever is left of the worktree's path. An `index` file steward made stands in for the lane's own index,
-    whole in that file: no split index, whose shared part git writes into, and reads from, the lane's git
-    directory. A `common` directory steward made, linked to its own, stands in for that one."""
+    command and reaches no host the lane's config chose (`git`), so an object git lacks is never fetched
+    lazily from a promisor remote the lane configured, nor by a command it names. Once the worktree's
+    directory is gone, git runs in the git directory as its work tree too, for what needs none (`update-ref`
+    on its HEAD), whatever is left of the worktree's path. An `index` file steward made stands in for the
+    lane's own index, whole in that file: no split index, whose shared part git writes into, and reads from,
+    the lane's git directory. A `common` directory steward made, linked to its own, stands in for that one."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)

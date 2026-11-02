@@ -41,7 +41,6 @@ _HELD: dict[str, str] = {}  # and the message whose blob each one's relaunch las
 _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each one's supervisor runs, said
 _UNTOLD: set[str] = set()  # and those whose agent it last could not tell runs (ps or Orca), which it said
 _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show, which it said once
-_UNPROMPTED: set[str] = set()  # and those whose terminal it last found waiting on no input prompt
 
 
 @dataclass(frozen=True)
@@ -320,7 +319,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     # host is only judged STALL, from its events.
     record = lanes.record(root, state.id)
     relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
-    if state.status in ("starting", "running", "exited") and not relaunched:
+    if state.status not in lanes.TERMINAL and not relaunched:
         # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
         # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
@@ -349,20 +348,21 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
                 write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
-            # PROMPT when a wait on an input prompt begins: an agent that waits sends no sign of life, so
-            # STALL alone would say only that, 25 minutes on (#332). A tick that finds no wait, or the lane's
-            # next sign of life, ends it, so the same prompt met again is said again; a terminal Orca cannot
-            # show (False) leaves it as it was.
-            if live and launched and not gone:
-                shown = _told(state.id, lambda: backend.prompt(state.id), False, _UNSHOWN)
-                if shown is None:
-                    _UNPROMPTED.add(state.id)
-                elif shown is not False and ("lane.prompt" not in since or state.id in _UNPROMPTED):
-                    _UNPROMPTED.discard(state.id)
-                    write(
-                        "lane.prompt",
-                        plain.fitted("its agent waits on an input prompt; its terminal shows: ", shown),
-                    )
+            # PROMPT once per wait on an input prompt: an agent that waits sends no sign of life, so STALL
+            # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332). A
+            # wait is the one Orca stamps (`since`), or, for one read from the terminal's title, which Orca
+            # stamps none, the stretch since the lane's last sign of life. One said, as the lane's events
+            # hold, is never said again, after a restart too; a new one is said whether or not a tick saw the
+            # last one end, and what Orca cannot tell ends none.
+            if current.status not in lanes.TERMINAL and launched and not gone:
+                shown = _told(state.id, lambda: backend.prompt(state.id), None, _UNSHOWN)
+                if shown is not None:
+                    stamp, screen = shown
+                    wait = rows[life]["id"] if stamp is None else stamp
+                    said = [lanes.event_data(row).get("wait") for row in rows if row["kind"] == "lane.prompt"]
+                    if wait not in said:
+                        waits = "its agent waits on an input prompt; its terminal shows: "
+                        write("lane.prompt", plain.fitted(waits, screen), wait=wait)
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.

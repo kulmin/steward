@@ -1351,27 +1351,59 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
     assert all(line.startswith(f"steward watch lanes: {lane}: Orca: {verb}") for line in said), said
 
 
-def test_a_prompt_is_said_each_time_a_wait_on_it_begins_with_a_secret_it_shows_withheld(project, monkeypatch):
-    # One PROMPT when a wait begins, never one on each tick it lasts; a tick that finds no wait, or the lane's
-    # next sign of life, ends it, so the agent that meets the same prompt again is said again (gate on PR
-    # #345). The prompt shows the command, which may hold a token: withheld, never refused, which would lose
-    # the PROMPT.
-    monkeypatch.setattr(watch, "_UNPROMPTED", set())
+@pytest.mark.parametrize(
+    ("steps", "said"),
+    [
+        # A wait Orca stamped (`since`) is said once, whatever a tick in between finds (a refusal, a terminal
+        # show that cannot tell, no wait), and after a sign of life or a restart too.
+        ((1, 1, "refused", 1, "unknown", 1, None, 2, 2, "heartbeat", 2, "restart", 2), 2),
+        # A new wait is said, one that begins before any tick saw the last one end, or after a restart; one
+        # Orca stamps nothing for (read from the title) is one until the lane's next sign of life.
+        ((1, 2, None, "restart", 3, "title", "title", "heartbeat", "title"), 5),
+        # A lane that asked goes on working, and may meet a prompt too.
+        (("ask", 1), 1),
+    ],
+    ids=["once per wait", "each new wait", "an asked lane"],
+)
+def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withheld(
+    project, monkeypatch, steps, said
+):
+    # One PROMPT per wait, never one on each tick it lasts, and none lost (gate on PR #345). The prompt shows
+    # the command, which may hold a token: withheld, never refused, which would lose the PROMPT.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
-    record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
+    record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(project / "gone")}
     lanes.write_record(project, "lane_1", record)
     token = "ghp_" + "S" * 36  # a stand-in
-    shown = Written(f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?")
-    backend = types.SimpleNamespace(name="orca", alive=lambda lane: True, prompt=lambda lane: waits)
+    preview = f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?"
+
+    def terminal_show(environ, *args, **kwargs):  # as Orca's `showTerminal` answers
+        assert args == ("terminal", "show", "--terminal", "term_1")
+        if step == "refused":
+            raise inbox.orca.Unanswered("terminal show did not answer within 120 s")
+        shown = {"handle": "term_1", "preview": preview}
+        if step != "unknown":  # left out while Orca cannot tell
+            waits = {None: None, "title": {"source": "title"}}
+            shown["agentWait"] = waits.get(step, {"source": "prompt-text", "reason": "x", "since": step})
+        return {"terminal": shown}
+
+    monkeypatch.setattr(inbox.orca, "call", terminal_show)
+    backend = OrcaBackend(project, os.environ)
+    backend.alive = lambda lane: True
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    for waits in (shown, shown, None, shown, "heartbeat", shown):
-        if waits == "heartbeat":
+    for step in steps:
+        if step == "restart":  # a new watcher process: none of the last one's memory
+            for name, value in list(vars(watch).items()):
+                if name.startswith("_") and not name.startswith("__") and isinstance(value, set | dict):
+                    monkeypatch.setattr(watch, name, type(value)())
+        elif step == "heartbeat":
             report(project, "lane_1", "lane.heartbeat", {"phase": "working"})
-            continue
-        rows = lanes.history(project, "lane_1")
-        watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
-    text = fitted("its agent waits on an input prompt; its terminal shows: ", shown)
-    assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * 3
+        elif step == "ask":
+            report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+        else:
+            rows = lanes.history(project, "lane_1")
+            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(preview))
+    assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * said
     assert token not in text and "withheld" in text
 
 

@@ -548,16 +548,18 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
     return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
 
 
-def terminal_prompt(environ: Mapping[str, str], terminal: str) -> Written | None:
-    """The terminal's last lines as Orca shows them (`preview`: its last six lines with text, at most 300
-    characters) while Orca shows its agent waiting on an input prompt (`agentWait`, which Orca reads from the
-    screen, the terminal's title or the agent's hook), else None: Orca answers `agentWait` null, or none
-    while it cannot tell (`terminal-show.json`), and a terminal that no longer runs waits on none
-    (`_running_terminal`)."""
+def terminal_prompt(environ: Mapping[str, str], terminal: str) -> tuple[int | float | None, Written] | None:
+    """While Orca shows the terminal's agent waiting on an input prompt (`agentWait`, which Orca reads from
+    the screen, the terminal's title or the agent's hook): when that wait began, as Orca stamps it (`since`;
+    none for a wait read from the title), and the terminal's last lines as Orca shows them (`preview`: its
+    last six lines with text, at most 300 characters). Else None: Orca answers `agentWait` null when it finds
+    no wait and leaves it out when it cannot tell (`terminal-show.json`), and a terminal that no longer runs
+    waits on none (`_running_terminal`)."""
     shown = _running_terminal(environ, terminal)
     if shown is None or _get(shown, "terminal.agentWait", dict, "terminal show", optional=True) is None:
         return None
-    return Written(_get(shown, "terminal.preview", str, "terminal show"))
+    since = _get(shown, "terminal.agentWait.since", (int, float), "terminal show", optional=True)
+    return since, Written(_get(shown, "terminal.preview", str, "terminal show"))
 
 
 def close_terminal(environ: Mapping[str, str], terminal: str) -> None:

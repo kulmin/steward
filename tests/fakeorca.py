@@ -37,7 +37,7 @@ FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it f
 fails `terminal close` as Orca does one that cannot confirm the process stopped, and leaves the terminal;
 FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when it did not kill the PTY.
 `terminal show` shows a live terminal's last lines as `preview`, and an `agentWait` while the last of them is
-Claude Code's question to proceed, as Orca shows one it reads from the screen.
+Claude Code's question to proceed, as Orca shows one it reads from the screen, stamped with when it began.
 FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
 and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
@@ -517,8 +517,9 @@ def terminal_show(args):
         screen = (STATE / f"{args['terminal']}.log").read_text(errors="replace").splitlines()
         lines = [line.strip() for line in screen if line.strip()]
         result["terminal"]["preview"] = "\n".join(lines[-6:])[-300:]
-        if lines and lines[-1] == "Do you want to proceed?":
-            result["terminal"]["agentWait"] = {"source": "prompt-text", "reason": "agent-approval-prompt"}
+        if lines and lines[-1] == "Do you want to proceed?":  # stamped, as Orca does, when the wait began
+            wait = {"source": "prompt-text", "reason": "agent-approval-prompt", "since": len(screen)}
+            result["terminal"]["agentWait"] = wait
     result["terminal"]["handle"] = args["terminal"]
     ok(result)
 

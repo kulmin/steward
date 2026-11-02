@@ -2,6 +2,7 @@ import json
 import os
 import resource
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -13,6 +14,12 @@ from steward import dispatch, doctor, environment, inbox, lanes
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
+READS = (  # what doctor says whenever it needs Orca (#233), with what can refuse under the backend in use
+    "Orca's own process and the git it runs read files lanes write in a repo's git directory and trees "
+    "(a registration's, a tree's .git file, the ref a HEAD names) without steward's bounds: made sparse, "
+    "one can take all of the host's memory, and made a FIFO, it can block Orca's reads, so {} in that repo "
+    "can refuse (#233)"
+)
 
 
 @pytest.fixture
@@ -202,6 +209,9 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert report["ok"] is not (refuses or (chosen == "orca" and not terminal))
     assert ("`lane start` refuses" in checks["backend"]["detail"]) is refuses
     assert report["backend"]["reason"] in checks["backend"]["detail"]
+    reads = checks.get("orca.reads", {})
+    warned = ("WARN", READS.format("lane starts and retires")) if chosen == "orca" else (None, None)
+    assert (reads.get("status"), reads.get("detail")) == warned
 
 
 CANNOT = f"and this process cannot pull it: this terminal coordinates {FIXTURE_RUN}"
@@ -257,6 +267,8 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     assert checks["backend"]["detail"].endswith("`lane start` does not need Orca, the inbox does")
     assert checks["orca.reachable"]["status"] == ("OK" if fake == "answers" else "FAIL")
     assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == (status, detail)
+    reads = READS.format("the Orca lanes' retires")  # a plain start never waits for Orca
+    assert (checks["orca.reads"]["status"], checks["orca.reads"]["detail"]) == ("WARN", reads)
 
 
 @pytest.mark.parametrize(
@@ -447,6 +459,36 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
     git("commit", "--quiet", "--allow-empty", "-m", "a", cwd=tmp_path)
     status, detail = root_repo()
     assert status == "WARN" and f"`steward init '{project}'`" in detail
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a\tb", f"a{chr(0x200D)}b", f"a{chr(0x202E)}b", "a\nb", "a\n"],
+    ids=["tab", "zero-width-joiner", "bidi", "newline", "trailing-newline"],
+)
+def test_doctors_init_remedy_runs_as_printed_for_a_root_of_any_name(tmp_path, name):
+    # A terminal shows a tab as spaces, and doctor each control or zero-width character as its escape, so a
+    # remedy naming such a root as it is names another path once pasted: printf writes them instead (#175).
+    root = tmp_path / name
+    assert steward("init", str(root)).returncode == 0
+    shutil.rmtree(root / ".git")
+    result = steward("doctor", "--project", str(root))
+    (line,) = [line for line in result.stdout.splitlines() if line.startswith("WARN  root.repo")]
+    word = line.split("`steward init ")[1].removesuffix("`")
+    read = subprocess.run(["sh", "-c", f"printf %s {word}"], capture_output=True, check=True).stdout
+    assert line.isprintable() and os.path.samefile(read, root), line
+
+
+def test_doctors_init_remedy_withholds_a_root_that_holds_a_secret_after_a_newline(tmp_path):
+    # The newline's printf run takes the secret's first character, which would hide the rest from the scrub:
+    # the root's own text decides, so the line is withheld as the `project` line is.
+    root = tmp_path / f"p\n{GITHUB_TOKEN}"
+    assert steward("init", str(root)).returncode == 0
+    shutil.rmtree(root / ".git")
+    result = steward("doctor", "--project", str(root))
+    (line,) = [line for line in result.stdout.splitlines() if line.startswith("WARN  root.repo")]
+    assert line.endswith("steward withheld the reason, which holds a secret-shaped string (GitHub token)")
+    assert "A1b2" not in result.stdout  # no part of the token
 
 
 @pytest.mark.parametrize(

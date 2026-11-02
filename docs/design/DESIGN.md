@@ -212,6 +212,8 @@ belongs to a host, not a project. Everything that changes over time is an event 
 - **git's heap** (`git.heap`): which bound holds the memory of steward's gits on this host (§6, #216): the heap
   bound, OK, or, where the host refuses it, as macOS does, a WARN that none holds, so a file of a lane's
   git reads whole or an object a lane wrote that inflates can take all of the host's memory (§6, #229).
+- **Orca's reads** (`orca.reads`): whenever doctor needs Orca (below), a WARN that Orca's own process and
+  the git it runs read files lanes write without steward's bounds (known limits, #233).
 - **Role:** a lane when `$STEWARD_LANE` is set, or `ORCA_WORKTREE_ID`'s path is a lane worktree
   (`<root>/local/worktrees/<lane>`), wherever the cwd is, or when the cwd is at or below the worktree that
   this host's launch record of a lane not yet retired names; the coordinator when the cwd is at or below the
@@ -985,7 +987,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     is blocked it may not see new trees, so lane starts in that repo, which wait for Orca to find their tree,
     can refuse. Steward refuses a link in a registration before it asks Orca's `worktree rm` (above), but Orca
     reads these files at other times too, and steward cannot bound a process it does not run. #233 records
-    what one Orca version was read to do.
+    what one Orca version was read to do. `doctor` warns whenever it needs Orca (`orca.reads`).
   - Case twins. On a filesystem that folds case and normalization (a `chattr +F` directory on a casefold
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes

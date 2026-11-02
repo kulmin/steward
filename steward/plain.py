@@ -650,11 +650,8 @@ def _lines(child: subprocess.Popen) -> Iterator[bytes]:
     """The agent's output line by line, as `for line in child.stdout` gives it, but ending once the agent has
     exited, with what its pipe holds then (`process.held`), never at the pipe's end: a child the agent left
     that still holds its output (`server &`, a `nohup` job) keeps it open as long as it lives (#330). No one
-    reads that child's output after, so a lane must not rely on it: one in the supervisor's group runs until
-    a retire ends the group (`process.stop_group`), unless it writes once the supervisor has let go of the
-    pipe (a relaunch, or its end), and SIGPIPE ends it, or, on tmux, the pane's SIGHUP at the supervisor's
-    end does, each unless it ignores that signal (`nohup` ignores SIGHUP); one that left the group (`setsid`)
-    is outside it, and no retire ends it."""
+    reads that child's output after, so a lane must not rely on it; DESIGN §2, where the supervisor tees the
+    agent's output, says what ends such a child."""
     fd, rest, ended = child.stdout.fileno(), bytearray(), False
     while not ended:
         if ended := child.poll() is not None:

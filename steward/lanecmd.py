@@ -104,9 +104,9 @@ CLEAN = re.compile(
 # (probed on git 2.56). Each is a file below the git directory, its reflog one below `logs`; on reftable, a
 # ref in the tables `reftable/tables.list` lists (`_table`), beside the stubs `HEAD` and `refs/heads` git
 # writes for older gits. `_work` counts each by the objects steward reads in it itself (`_unclean`): git's own
-# count reads no pseudo-ref, nor, on files, a reflog line dated 0. On reftable, steward counts too each log
-# record by a name other than these, as git puts one in the tree's table under `worktrees/<tree>/…` and never
-# reads it back there.
+# count reads no pseudo-ref, nor, on files, a reflog line dated 0. On reftable, steward counts each log record
+# whatever its name, as git puts one in the tree's table under `worktrees/<tree>/…` too and never reads it
+# back there.
 OWN_REF = re.compile(
     r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD"
     r"|(?!.*(\.\.|@\{))refs/(worktree|bisect|rewritten)"
@@ -906,8 +906,8 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     """What the git directory of a lane's tree holds beyond a clean tree's, which `git status` never shows and
     the removal deletes (#334): a pending operation's state, a rebase's or merge's autostash, an am's patches,
     a notes merge's resolution, or what no git names, as paths below it and, in a reftable, ref names; and
-    apart, the object ids the tree's own refs and their reflogs name there, and in a reftable those of each
-    log record under a name not the tree's own, which git never reads back there, for `_work` to count. An
+    apart, the object ids the tree's own refs and their reflogs name there, and in a reftable those of every
+    log record, one under a name not the tree's own too, which git never reads back, for `_work` to count. An
     allowlist at every depth, as a list of the states known to hold work misses the next, and a name on it
     admits nothing below it: each file the walk finds (`dispatch.directories`), whatever it holds, unless it
     is a clean tree's (`CLEAN`) or what the repository's ref format reads there of the tree's own refs
@@ -951,15 +951,9 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     held = files - {"HEAD", "refs/heads", "reftable/tables.list", *tables}
     held |= {name for name, oid in refs.items() if oid is not None and not OWN_REF.fullmatch(name)}
     own = {oid for name, oid in refs.items() if oid and OWN_REF.fullmatch(name)}
-    # git's count reads the log records of the tree's own names, but `reflog write` also puts one here
-    # under `worktrees/<tree>/…`, which git never reads back: such a record's ids count.
-    own |= {
-        oid
-        for (name, _), ids in logs.items()
-        if ids and not OWN_REF.fullmatch(name)
-        for oid in ids
-        if oid.strip("0")
-    }
+    # Every live log record's ids count, whatever its name: `reflog write` also puts one here under
+    # `worktrees/<tree>/…`, which git never reads back.
+    own |= {oid for ids in logs.values() if ids for oid in ids}
     return held, own
 
 

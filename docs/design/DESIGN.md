@@ -692,14 +692,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   git commands and common tools leave, not that of a lane forging git's binary formats to hide its own
   commits, which such a lane could as well delete. Every file is read whole, opened through no link and
   without blocking, so a FIFO in place of one counts rather than stopping the retire, and any error at all
-  counts, a ref format steward does not know too, never stopping the retire. Of a reftable's reflogs, git's
-  count above names every commit a log record under the tree's own names holds, one whose ref is gone
-  (`reflog write` makes one) and a line dated 0 too. But `reflog write worktrees/<tree>/refs/worktree/x`, run
-  in the tree or any other, puts a log record in the tree's table under that whole name, which git there never
-  reads back, as `reflog exists` says; so steward counts the object ids of each log record the tables hold by
-  a name not the tree's own, as it counts an own ref's (probed on git 2.56; a ref `update-ref` writes there
-  under such a name counts already, as above). The cost: the table reader, some 100 lines that follow git's
-  format; a file of gigabytes a lane wrote there
+  counts, a ref format steward does not know too, never stopping the retire. Of a reftable's reflogs, steward
+  counts the object ids of every log record the tables hold, whatever its name, as it counts an own ref's:
+  `reflog write worktrees/<tree>/refs/worktree/x`, run in the tree or any other, puts a log record in the
+  tree's table under that whole name, which git there never reads back, as `reflog exists` says (probed on git
+  2.56; a ref `update-ref` writes there under such a name counts already, as above). The cost: the table
+  reader, some 100 lines that follow git's format; a file of gigabytes a lane wrote there
   costs as much memory, failing at worst, which counts; and an entry steward does not know, a pending merge
   with nothing put aside, a stopped cherry-pick or bisect, or a file a lane wrote there, refuses the retire.
   The refusal names each entry and the step that clears every one, the removal of the tree and its git

@@ -2933,7 +2933,7 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
         ),
         (
             'git reflog write "worktrees/$(basename "$(git rev-parse --git-dir)")/refs/worktree/kept" '
-            f'"$(git rev-parse HEAD)" {MINE} kept',
+            f'{MINE} "$(git rev-parse HEAD)" kept',
             "reftable",
         ),
     ],
@@ -2948,8 +2948,8 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
 def test_retire_counts_the_commits_only_an_own_ref_git_never_reads_holds(lab, work, fmt):
     # git's count of a tree's own refs reads no pseudo-ref, ORIG_HEAD or REBASE_HEAD, nor, on files, a
     # reflog line dated 0, nor, on reftable, the log record `reflog write` puts in the tree's table under
-    # `worktrees/<tree>/…`. steward reads each itself, so a commit only one of them holds is work, and the
-    # retire keeps the tree (#334).
+    # `worktrees/<tree>/…`, here as its old id. steward reads each itself, so a commit only one of them holds
+    # is work, and the retire keeps the tree (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
@@ -3228,7 +3228,8 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
     # steward reads a tree's reftable itself, as no git command lists every ref one holds (#334). Of tables
     # git wrote, blocks padded to a small block size, a ref index of two levels, which git writes past 3 ref
     # blocks and again past 3 index blocks, a symref, a peeled tag and deletions a later table holds, it reads
-    # what git reads, each ref by its name and object id, and each reflog, a table of logs alone's too.
+    # what git reads, each ref by its name and object id, and each reflog by its name and the object ids its
+    # records hold, an old one too, a table of logs alone's too.
     repo = reftable_repo(tmp_path / "repo", monkeypatch, f"--object-format={hashing}")
     git("config", "reftable.blockSize", "256", cwd=repo)
     git("config", "reftable.autoCompact", "false", cwd=repo)
@@ -3241,7 +3242,8 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
         + f"create refs/tags/z {head}\n",
     ):
         subprocess.run(["git", "update-ref", "--stdin"], input=made, text=True, cwd=repo, check=True)
-    git("reflog", "write", "refs/heads/gone", "0" * len(head), head, "logged", cwd=repo)
+    old = git("commit-tree", "-m", "old", "HEAD^{tree}", cwd=repo)
+    git("reflog", "write", "refs/heads/gone", old, head, "logged", cwd=repo)
     tables = repo / ".git" / "reftable"
     *indexed, logged = (tables / "tables.list").read_text().split()
     read: dict[str, str | None] = {}
@@ -3252,6 +3254,8 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
         read.update(table_refs)
         logs.update(table_logs)
     assert {name for (name, _), ids in logs.items() if ids} == set(git("reflog", "list", cwd=repo).split())
+    logged_ids = {oid for ids in logs.values() if ids for oid in ids} - {"0" * len(head)}
+    assert logged_ids == set(git("rev-list", "--no-walk", "--reflog", cwd=repo).split())
     listed = git(
         "for-each-ref", "--include-root-refs", "--format=%(refname) %(symref) %(objectname)", cwd=repo
     )

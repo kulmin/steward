@@ -185,8 +185,9 @@ class Refusal(Refused, Parted):
 
 class Failed(Refusal):
     """A git of steward's that ran and exited non-zero (`git`), in the one form (`Marked`): steward's words,
-    the git that failed, then what git said behind `Git said`. The one refusal a bit a lane took off the
-    shared store can cause (`lanecmd._denied`)."""
+    the git that failed, then its command behind `The command` when it names what a lane or origin chose,
+    and what git said behind `Git said`. The one refusal a bit a lane took off the shared store can cause
+    (`lanecmd._denied`)."""
 
 
 class Warned(Refusal):
@@ -359,9 +360,19 @@ def git(
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
     # refusal's text always has replacements, so it can be printed and recorded whatever git said. Its command
     # is steward's text, but for a name the owner, a lane or origin chose (a branch, a config key), which its
-    # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name).
+    # caller gives `Written`, alone or as a part of an arg given as its parts (`refs/heads/`, the name). A
+    # refusal names a command that holds one by its words before its first option or name alone, and quotes
+    # it whole only behind a marker of its own, after any step its caller adds: git takes a branch that reads
+    # as a step, such as one with U+00A0 for its spaces (#318).
     words = [(arg,) if isinstance(arg, str) else arg for arg in args]
     command = [part for word in words for part in (" ", *word)][1:]
+    named, quoted = ("git ", *command), Marked(())
+    if any(isinstance(part, Written) for part in command):
+        quoted = quoted.marked("The command", *named)
+        mine = itertools.takewhile(
+            lambda word: len(word) == 1 and type(word[0]) is str and word[0][:1] != "-", words
+        )
+        named = (" ".join(("git", *(word for (word,) in mine))),)
 
     try:  # its group too: the ssh or credential helper it started, which would outlive it
         with process.group(
@@ -376,16 +387,16 @@ def git(
             try:
                 stdout, stderr = child.communicate(stdin.encode(), timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal("git ", *command, f" in {cwd} gave no answer in {wait} s") from None
+                raise Refusal(*named, f" in {cwd} gave no answer in {wait} s", *quoted) from None
     except OSError as error:
-        raise Refusal("git ", *command, f" could not run in {cwd}: {error.strerror}") from None
+        raise Refusal(*named, f" could not run in {cwd}: {error.strerror}", *quoted) from None
     except subprocess.SubprocessError as error:  # its setup in the child failed
-        raise Refusal("git ", *command, f" could not be set up in {cwd}: ", Written(str(error))) from None
+        raise Refusal(*named, f" could not be set up in {cwd}: ", Written(str(error)), *quoted) from None
     if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
-        raise Failed(*Marked(("git ", *command, " failed")).marked("Git said", Written(said)))
+        raise Failed(*Marked((*named, " failed", *quoted)).marked("Git said", Written(said)))
     if quiet and (warned := stderr.decode(errors="surrogateescape").strip()):
-        raise Warned(*Marked(("git ", *command, " warned")).marked("Git said", Written(warned)))
+        raise Warned(*Marked((*named, " warned", *quoted)).marked("Git said", Written(warned)))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return stdout.decode(errors=errors).removesuffix("\n")
 
@@ -513,7 +524,10 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         paths += [common / "logs" / "".join(ref) for ref in refs]
         on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
         if link := next((up for up in on if os.path.islink(up)), None):
-            return (Written(str(link)), f" is a link{FOUND}")
+            # its path, a ref's reflog, a name origin or the owner chose: behind its marker (#318)
+            return Marked((Written(str(common)), f" holds a link{FOUND}")).marked(
+                "The link", Written(str(link))
+            )
         packed = (  # each remedy in steward's own text alone, in words (DESIGN)
             ": git's maintenance packs loose objects and refs, which steward turns off for its gits and "
             f"every lane's; once no lane of {source.name} is live, check that nothing below refs, reftable "
@@ -945,7 +959,9 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     if os.path.lexists(tree):
         return [left(path, gitdir, "steward could not delete all of it", remedy=deletable)]
     if there is not None:
-        return [left(path, gitdir, f"at {there}, which is there")]
+        # the path read from the `gitdir` a lane writes: behind its marker, after the step (#318)
+        elsewhere = Marked(("git records it at another tree that is there",))
+        return [left(path, gitdir, *elsewhere.marked("The directory", Written(str(there))))]
     if gitdir is not None and os.path.lexists(gitdir):
         return [left(path, gitdir, "its git directory could not be deleted", remedy=deletable)]
     return []

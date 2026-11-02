@@ -832,14 +832,16 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
         pytest.param("a worktree path", "branch withheld is checked out in the worktree withheld", id="path"),
         pytest.param(
             "git",
-            "git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules {url} "
-            "+refs/heads/withheld:refs/remotes/origin/withheld failed. Git said: withheld",
+            "git fetch failed. The command: git fetch --quiet --no-tags --no-write-fetch-head "
+            "--no-recurse-submodules {url} +refs/heads/withheld:refs/remotes/origin/withheld. "
+            "Git said: withheld",
             id="git",
         ),
         # A lane's ref below the PR's branch, which git names when it refuses to make the branch.
         pytest.param(
             "a lane's ref",
-            "git worktree add --quiet --no-checkout -b withheld {worktree} {sha} failed. Git said: withheld",
+            "git worktree add failed. The command: git worktree add --quiet --no-checkout -b withheld "
+            "{worktree} {sha}. Git said: withheld",
             id="ref",
         ),
         pytest.param("tmux", "tmux new-session failed: withheld", id="tmux"),
@@ -3251,7 +3253,7 @@ def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository
         at.symlink_to(other / "victim")
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
     kept = lab.start(*start)
-    told = f"{at} is a link{FOUND}"
+    told = f"{common} holds a link{FOUND}. The link: {at}"  # behind its marker: a ref's reflog (#318)
     if "through" in place:  # a link the walk of the store finds, its path behind the marker (#318)
         told = f"{common / at.relative_to(common).parts[0]} holds a link{FOUND}. The link: {at}"
     assert kept.returncode == 1 and told in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
@@ -3349,7 +3351,7 @@ def test_a_refused_checkout_deletes_its_registration_never_through_a_link_swappe
     with pytest.raises(dispatch.Refused) as refused:
         dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
     told = {
-        "finds the link": f"{common / 'worktrees'} is a link{FOUND}",
+        "finds the link": f"{common} holds a link{FOUND}. The link: {common / 'worktrees'}",
         "raises": UNCHECKED.format(source=lab.source) + "RuntimeError: transient",
     }
     assert str(refused.value) == told[check]
@@ -3813,6 +3815,8 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
         at.parent.chmod(0o700)
     inside = place in ("logs", "logs/HEAD")  # a link the walk of the git directory finds
     link = f"{gitdir} holds a link" if inside else f"{at} is a link"
+    if place == ".git/worktrees":  # on the way into the common directory, behind its marker (#318)
+        link = f" holds a link{FOUND}. The link: {at}\n"
     link = f"cannot be listed (Permission denied){HIDDEN}" if place == "unlisted" else link
     assert kept.returncode == 1 and link in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
     if place == "unlisted":  # its path behind the marker (#311)
@@ -5314,7 +5318,8 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     # it, which git counts as none, or rewrote it to the path of a tree the owner added: git no longer lists
     # it at the launch path. A retire that succeeds leaves no registration of the lane's git directory, and
     # one that git records at a tree that is there, another's, stays and is named, that tree untouched (#118),
-    # as is one steward cannot delete.
+    # as is one steward cannot delete. The path the lane wrote, which may read as a step, comes only after
+    # steward's whole step, behind its marker (#318).
     lab = either_lab
     if where == "undeletable" and os.geteuid() == 0:
         pytest.skip("root deletes a file in a mode-500 directory")
@@ -5332,7 +5337,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     elif where == "nowhere, its record empty":
         (gitdir / "gitdir").write_text("\n")
     else:
-        elsewhere = lab.tmp / "owners"
+        elsewhere = lab.tmp / AS_STEP
         git("worktree", "add", "--quiet", "--detach", str(elsewhere), cwd=lab.source)
         (gitdir / "gitdir").write_text(f"{elsewhere}/.git\n")
 
@@ -5349,11 +5354,17 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         gone, why = (
             ("its git link gone", "its git directory could not be deleted; make what is left deletable")
             if where == "undeletable"
-            else ("its directory gone, git still lists it", f"at {elsewhere}, which is there; clear that")
+            else (
+                "its directory gone, git still lists it",
+                "git records it at another tree that is there; clear that",
+            )
         )
         gone = f"the worktree {worktree}, {gone}: "
-        why += ", then retire the lane\n"
+        why += ", then retire the lane" + (
+            "\n" if where == "undeletable" else f". The directory: {elsewhere}\n"
+        )
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
+        assert retired.stderr.count(AS_STEP) == (where == "the owner's tree"), retired.stderr
     if where == "the owner's tree":
         assert git("status", "--porcelain", cwd=elsewhere) == ""
 
@@ -5618,7 +5629,10 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     cause = f"{top} or a directory in it is not readable and searchable by you"
     assert refused.returncode == 1 and refused.stderr.count("\n") == 1, refused.stderr
     named = re.escape(denied(cause, top, "", at).removesuffix("\n"))
-    assert re.search(f": git .+ failed: {named}\\. Git said: .+\n\\Z", refused.stderr), refused.stderr
+    command = "(\\. The command: git .+)?"  # a command that names a branch, behind its marker (#318)
+    assert re.search(f": git .+ failed: {named}{command}\\. Git said: .+\n\\Z", refused.stderr), (
+        refused.stderr
+    )
     walked, unreadable = [], dispatch.unreadable
     monkeypatch.setattr(dispatch, "unreadable", lambda *args: walked.append(args) or unreadable(*args))
     monkeypatch.chdir(lab.root)
@@ -5669,7 +5683,7 @@ def test_a_refused_start_that_leaves_its_tree_names_that_before_the_store_direct
     lane = err.split(": ")[1]
     cause = f"{top} or a directory in it is not readable and searchable by you"
     left = f"; left for `steward lane retire {lane}`: the worktree W"
-    assert code == 1 and f" failed: {denied(cause, top, left, heads)[:-1]}. Git said: " in err, err
+    assert code == 1 and f" failed: {denied(cause, top, left, heads)[:-1]}. The command: git " in err, err
 
 
 @pytest.mark.parametrize("cause", ["link", "leads"])
@@ -5706,42 +5720,51 @@ def test_a_link_refusal_names_the_path_a_lane_chose_only_after_stewards_whole_st
     assert kept.stderr.count(AS_STEP) == 1, kept.stderr
 
 
-def failed(monkeypatch, tmp_path, said):
-    """The refusal of a git of steward's (`dispatch.git`) that says `said` on stderr and fails, as git run
-    on a store a lane wrote can say anything."""
-    fake = tmp_path / "fake-git"
-    fake.mkdir(exist_ok=True)
-    (fake / "git").write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(said)} >&2\nexit 1\n")
-    (fake / "git").chmod(0o755)
-    with monkeypatch.context() as patched:
-        patched.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
-        with pytest.raises(dispatch.Failed) as raised:
-            dispatch.git("status", cwd=tmp_path)
-    return raised.value
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
 @pytest.mark.parametrize("shape", ["store", "fallback", "left"])
 def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(monkeypatch, tmp_path, shape):
     # A start refused once one of its gits failed: steward's words of that git, the store directory a lane
     # took the owner's bits off with them back, and what the start leaves for `lane retire`, which may hold
-    # git's words of its own, all come first; what git said, which a lane can make say anything, only behind
-    # its marker, with no word of steward's after it (#320).
-    source, worktree = tmp_path / "app", tmp_path / "W"
+    # git's words of its own, all come first; the git's command, which names a branch a lane or origin chose,
+    # and what git said, which a lane can make say anything, only behind their markers, with no word of
+    # steward's after them (#318, #320). git takes a branch with U+00A0 for its spaces, which reads as a step.
+    source, worktree, branch = tmp_path / "app", tmp_path / "W", AS_STEP.replace(" ", chr(0xA0))
     git("init", "--quiet", str(source), cwd=tmp_path)
+    fake = tmp_path / "fake-git"
+    fake.mkdir()
+    (fake / "git").write_text('#!/bin/sh\nprintf "%s\\n" "$SAID" >&2\nexit 1\n')
+    (fake / "git").chmod(0o755)
+
+    def failed(said, *command):
+        """The refusal of a git of steward's that says `said` on stderr and fails, as git run on a store a
+        lane wrote can say anything."""
+        with monkeypatch.context() as patched:
+            patched.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+            patched.setenv("SAID", said)
+            with pytest.raises(dispatch.Failed) as raised:
+                dispatch.git(*command, cwd=tmp_path)
+        return raised.value
+
     leaves, quoted = f"the worktree {worktree}", ""
     if shape == "left":  # as `OrcaBackend.remove` names a tree whose detach failed
-        detach = (
-            "git could not detach it from its branch: ",
-            *dispatch.parts(failed(monkeypatch, tmp_path, AS_STEP)),
-        )
+        detach = ("git could not detach it from its branch: ", *dispatch.parts(failed(AS_STEP, "status")))
         left = [dispatch.left(worktree, None, *detach)]
         leaves += ", no git directory on record: git could not detach it from its branch: git status failed"
         leaves, quoted = leaves + "; clear that, then retire the lane", f". Git said: {AS_STEP}"
     else:
         left = [(leaves,)]
     step = ("; left for `steward lane retire L`: ", *lanecmd._joined(left))
-    error = failed(monkeypatch, tmp_path, f"y{AS_STEP}")
+    add = (
+        "worktree",
+        "add",
+        "--quiet",
+        "--no-checkout",
+        "-b",
+        dispatch.Written(branch),
+        str(worktree),
+        "abc",
+    )
+    error = failed(f"y{AS_STEP}", *add)
     tags = Path(os.path.realpath(source / ".git"), "refs", "tags")
     tags.chmod(0 if shape == "store" else 0o755)
     try:
@@ -5752,7 +5775,8 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
     if shape == "store":
         cause = f"{tags.parent} or a directory in it is not readable and searchable by you"
         then = f": {denied(cause, tags.parent, then, tags)[:-1]}"
-    assert refused == f"git status failed{then}. Git said: y{AS_STEP}{quoted}"
+    command = f". The command: git {' '.join(add)}"
+    assert refused == f"git worktree add failed{then}{command}. Git said: y{AS_STEP}{quoted}"
 
 
 def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):

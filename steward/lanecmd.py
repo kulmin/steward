@@ -884,9 +884,9 @@ def _work(
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
         # counts as work (`quiet`); and what it never reads, a pseudo-ref, on files a reflog line dated 0, on
         # reftable a log record under the tree's `worktrees/<tree>/` name, steward reads itself (`own`, #334).
-        # Of those, what neither HEAD, counted above, nor a tip or reflog there, nor origin holds goes with the
-        # tree; an object no commit is, as the tree AUTO_MERGE names, is none to count. A commit only a shared
-        # reflog holds survives the retire, but expires there as git's gc expires reflogs.
+        # Of those, what neither HEAD, counted above, nor a tip or reflog there, nor origin holds goes with
+        # the tree; an object no commit is, as the tree AUTO_MERGE names, is none to count. A commit only a
+        # shared reflog holds survives the retire, but expires there as git's gc expires reflogs.
         reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
         named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
         kept = [*named, *own, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]

@@ -17,9 +17,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     # The suite is CPU-bound work, not waiting, and the runner's 2 CPUs are the two threads of one core: 3 or 4
-    # workers are at most 7% faster than 2, as each worker's CPU time rises with them (#312, #347). Runners vary
-    # about 1.7x in speed, so the same suite takes from about 5.5 to 9.5 minutes; 15 leaves a slow runner room,
-    # and a hung row still fails by name within it (TIMEOUT).
+    # workers are at most 7% faster than 2, as the same rows take more CPU time with them (#312, #347). Runners
+    # vary about 1.7x in speed, so the job takes from about 6 to 9.5 minutes on the same suite; 15 leaves a slow
+    # runner room, and a hung row still fails by name within it (TIMEOUT).
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

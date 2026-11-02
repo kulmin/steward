@@ -134,13 +134,15 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         then += ", though it answers" if reachable else ""
     check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} (", *reason, f"); {then}")
     if needs_orca:  # what steward cannot bound (DESIGN §2, known limits), as `git.heap` says for macOS
+        # A plain start never waits for Orca to find its tree: there, only the Orca lanes' retires can refuse.
+        refuse = "lane starts and retires" if uses else "the Orca lanes' retires"
         check(
             "orca.reads",
             "WARN",
             "Orca's own process and the git it runs read files lanes write in a repo's git directory and "
             "trees (a registration's, a tree's .git file, the ref a HEAD names) without steward's bounds: "
             "made sparse, one can take all of the host's memory, and made a FIFO, it can block Orca's reads, "
-            "so lane starts and retires in that repo can refuse (#233)",
+            f"so {refuse} in that repo can refuse (#233)",
         )
     inbox = None
     if coordinator:  # the coordinator's pull
@@ -346,7 +348,11 @@ def _quoted(root: Path) -> str:
     is, so a command naming it runs as printed (#175): single-quoted, with each run of characters that do not
     print as themselves (a tab, a control or zero-width character, a byte that is not UTF-8) written by
     printf in octal. A command substitution drops the newlines that end it, so the character after a newline
-    joins its run, and a root that ends in one gets a slash, which names the same directory."""
+    joins its run, and a root that ends in one gets a slash, which names the same directory. A root whose
+    own text holds a secret stays as it is, so `lanecmd.recordable` withholds the line, as it does the
+    `project` line: an octal run could split the secret out of the scrub's sight."""
+    if log.unrecordable(str(root)):
+        return str(root)
     path = str(root) + ("/" if str(root).endswith("\n") else "")
     words = []
     after = itertools.pairwise(" " + path)  # each character of path, with the one before it

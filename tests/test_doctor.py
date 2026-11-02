@@ -14,11 +14,11 @@ from steward import dispatch, doctor, environment, inbox, lanes
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
-READS = (  # what doctor says whenever it needs Orca (#233)
+READS = (  # what doctor says whenever it needs Orca (#233), with what can refuse under the backend in use
     "Orca's own process and the git it runs read files lanes write in a repo's git directory and trees "
     "(a registration's, a tree's .git file, the ref a HEAD names) without steward's bounds: made sparse, "
-    "one can take all of the host's memory, and made a FIFO, it can block Orca's reads, so lane starts and "
-    "retires in that repo can refuse (#233)"
+    "one can take all of the host's memory, and made a FIFO, it can block Orca's reads, so {} in that repo "
+    "can refuse (#233)"
 )
 
 
@@ -210,7 +210,7 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert ("`lane start` refuses" in checks["backend"]["detail"]) is refuses
     assert report["backend"]["reason"] in checks["backend"]["detail"]
     reads = checks.get("orca.reads", {})
-    warned = ("WARN", READS) if chosen == "orca" else (None, None)
+    warned = ("WARN", READS.format("lane starts and retires")) if chosen == "orca" else (None, None)
     assert (reads.get("status"), reads.get("detail")) == warned
 
 
@@ -267,7 +267,8 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     assert checks["backend"]["detail"].endswith("`lane start` does not need Orca, the inbox does")
     assert checks["orca.reachable"]["status"] == ("OK" if fake == "answers" else "FAIL")
     assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == (status, detail)
-    assert (checks["orca.reads"]["status"], checks["orca.reads"]["detail"]) == ("WARN", READS)
+    reads = READS.format("the Orca lanes' retires")  # a plain start never waits for Orca
+    assert (checks["orca.reads"]["status"], checks["orca.reads"]["detail"]) == ("WARN", reads)
 
 
 @pytest.mark.parametrize(
@@ -476,6 +477,18 @@ def test_doctors_init_remedy_runs_as_printed_for_a_root_of_any_name(tmp_path, na
     word = line.split("`steward init ")[1].removesuffix("`")
     read = subprocess.run(["sh", "-c", f"printf %s {word}"], capture_output=True, check=True).stdout
     assert line.isprintable() and os.path.samefile(read, root), line
+
+
+def test_doctors_init_remedy_withholds_a_root_that_holds_a_secret_after_a_newline(tmp_path):
+    # The newline's printf run takes the secret's first character, which would hide the rest from the scrub:
+    # the root's own text decides, so the line is withheld as the `project` line is.
+    root = tmp_path / f"p\n{GITHUB_TOKEN}"
+    assert steward("init", str(root)).returncode == 0
+    shutil.rmtree(root / ".git")
+    result = steward("doctor", "--project", str(root))
+    (line,) = [line for line in result.stdout.splitlines() if line.startswith("WARN  root.repo")]
+    assert line.endswith("steward withheld the reason, which holds a secret-shaped string (GitHub token)")
+    assert "A1b2" not in result.stdout  # no part of the token
 
 
 @pytest.mark.parametrize(

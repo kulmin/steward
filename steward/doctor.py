@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import platform
 import re
 import resource
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -112,7 +114,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
     if coordinator and reachable:
-        init = f"run `steward init {dispatch.quoted(config.root)}`"
+        init = f"run `steward init {_quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))
         for source in clones(config):
             check(
@@ -131,6 +133,15 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         then = (f"{idle}, so " if chosen == "orca" else "") + "Orca is not needed"
         then += ", though it answers" if reachable else ""
     check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} (", *reason, f"); {then}")
+    if needs_orca:  # what steward cannot bound (DESIGN §2, known limits), as `git.heap` says for macOS
+        check(
+            "orca.reads",
+            "WARN",
+            "Orca's own process and the git it runs read files lanes write in a repo's git directory and "
+            "trees (a registration's, a tree's .git file, the ref a HEAD names) without steward's bounds: "
+            "made sparse, one can take all of the host's memory, and made a FIFO, it can block Orca's reads, "
+            "so lane starts and retires in that repo can refuse (#233)",
+        )
     inbox = None
     if coordinator:  # the coordinator's pull
         check("inbox", *_inbox(runs, environ, reachable))
@@ -217,7 +228,7 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3). A
     remote's remedy is words, never a command: git writes a config through a link, a `.git` file or a
     `commondir`, which a lane may have made (§6.5), and a name may hold what no printed command can."""
-    init = f"run `steward init {dispatch.quoted(root)}`"
+    init = f"run `steward init {_quoted(root)}`"
     if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
@@ -274,7 +285,7 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
     except orca.OrcaError as error:
         return "WARN", *dispatch.parts(error), f"; {fix}"
     if outcome == "hidden":
-        shows = f"`steward init {dispatch.quoted(root)}` shows them"
+        shows = f"`steward init {_quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
     return "OK", f"{path}, registered now" if outcome == "added" else str(path)
 
@@ -328,6 +339,25 @@ def _heap() -> tuple[str, ...]:
             "can take all of its memory (#229)",
         )
     return "OK", f"at most {limit >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
+
+
+def _quoted(root: Path) -> str:
+    """`root` as one shell word that any POSIX shell reads back as that directory and a terminal shows as it
+    is, so a command naming it runs as printed (#175): single-quoted, with each run of characters that do not
+    print as themselves (a tab, a control or zero-width character, a byte that is not UTF-8) written by
+    printf in octal. A command substitution drops the newlines that end it, so the character after a newline
+    joins its run, and a root that ends in one gets a slash, which names the same directory."""
+    path = str(root) + ("/" if str(root).endswith("\n") else "")
+    words = []
+    after = itertools.pairwise(" " + path)  # each character of path, with the one before it
+    for printf, pairs in itertools.groupby(after, lambda pair: pair[0] == "\n" or not pair[1].isprintable()):
+        run = "".join(char for _, char in pairs)
+        if printf:
+            octal = "".join(f"\\{byte:03o}" for byte in os.fsencode(run))
+            words.append(f"\"$(printf '{octal}')\"")
+        else:
+            words.append(shlex.quote(run))
+    return "".join(words)
 
 
 def _git_version() -> str | None:

@@ -1139,6 +1139,104 @@ def test_a_retire_quotes_what_git_warns_of_naming_nothing_to_delete_until_that_i
     assert retired.returncode == 0 and not worktree.exists(), retired.stderr
 
 
+FLAGGED = "1 files the index marks skip-worktree or assume-unchanged"
+# A .gitignore the lane commits and pushes, then widens to ignore everything.
+WIDENED = (
+    "echo x > .gitignore && git add .gitignore && git commit -qm x && git push -q && echo '*' >> .gitignore"
+)
+# What a lane writes that `git status` never shows as a change, and how a retire names it (#121).
+UNSHOWN = {
+    "a file marked skip-worktree": (
+        "git update-index --skip-worktree README && echo draft >> README",
+        FLAGGED,
+    ),
+    "a file marked assume-unchanged": (
+        "git update-index --assume-unchanged README && echo draft >> README",
+        FLAGGED,
+    ),
+    "a .gitignore of its own": (
+        "mkdir d && printf '*\\n' > d/.gitignore && echo draft > d/notes",
+        "2 ignored files that only an untracked .gitignore or info/exclude ignores",
+    ),
+    "a line in info/exclude": (
+        'echo notes >> "$(git rev-parse --git-common-dir)/info/exclude" && echo draft > notes',
+        "1 ignored files that only an untracked .gitignore or info/exclude ignores",
+    ),
+    "a .git directory at the top": (
+        "rm .git && git init --quiet . && git commit --quiet --allow-empty -m draft",
+        "a .git directory in place of the tree's git link",
+    ),
+    "a .git directory below": (
+        "mkdir d d/.git && echo draft > d/.git/notes",
+        "1 entries named .git below the tree's top",
+    ),
+    "a file named .git below": (
+        "mkdir d && echo draft > d/.git",
+        "1 entries named .git below the tree's top",
+    ),
+    # A tracked .gitignore the lane widened, as it is a change of its own (staged too).
+    "a tracked .gitignore it widened": (f"{WIDENED} && echo draft > notes", "uncommitted changes"),
+    "a tracked .gitignore it widened and staged": (
+        f"{WIDENED} && git add .gitignore && echo draft > notes",
+        "uncommitted changes",
+    ),
+    # Settings in the shared config steward's git never reads (`dispatch.own_common`).
+    "a mode core.fileMode hides": (
+        "git config core.fileMode false && chmod +x README",
+        "uncommitted changes",
+    ),
+    "a file core.excludesFile hides": (
+        'echo notes > "$(git rev-parse --git-dir)/ignore" && git config core.excludesFile '
+        '"$(git rev-parse --git-dir)/ignore" && echo draft > notes',
+        "uncommitted changes",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "hidden, command", [*((each, "retire") for each in UNSHOWN), ("a file marked skip-worktree", "resume")]
+)
+def test_what_a_lane_hides_from_git_status_counts_as_work(lab, hidden, command):
+    # A lane can keep a change out of `git status` with what it writes: flags in its index, an ignore file
+    # of its own or in the shared repository, a .git that git never looks into, a setting in the shared
+    # config. A retire counts each as work its removal deletes, and a resume as what it would not carry, so
+    # neither deletes nor drops it unnamed (#121).
+    plant, named = UNSHOWN[hidden]
+    lab.set_behaviour(f"{plant}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(worktree_of(lab, lane))
+    if command == "retire":
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        said = f"; otherwise, its removal deletes the work there ({named}); "
+    else:
+        kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        said = f"lane {lane}'s worktree has {named}, which a resume would not carry"
+    assert kept.returncode == 1 and said in kept.stderr and worktree.is_dir(), kept.stderr
+
+
+def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file_ignores(lab):
+    # What the repository's .gitignore ignores, as pushed, and what the owner's own excludes file does, a
+    # .git in either too (an editable install's clone in a venv) and a name that is not UTF-8, is no work:
+    # the retire removes the tree.
+    owned = Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "ignore"
+    owned.parent.mkdir(parents=True)
+    owned.write_text("*.swp\n.venv/\n")
+    lab.set_behaviour(
+        "printf '/build/\\n' > .gitignore && git add .gitignore && git commit --quiet -m ignore\n"
+        "git push --quiet && mkdir -p build .venv/src/x && echo out > build/out && echo x > notes.swp\n"
+        "echo gitdir: x > build/.git && echo gitdir: x > .venv/src/x/.git\n"
+        "printf '*\\n' > .venv/.gitignore && echo x > \"$(printf '\\377').swp\"\n"
+        "steward lane done --outcome succeeded --body done"
+    )
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(worktree_of(lab, lane))
+    assert (worktree / "build" / ".git").is_file() and os.path.isfile(os.fsencode(worktree) + b"/\xff.swp")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not worktree.exists(), retired.stderr
+
+
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
 def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     tmp_path, monkeypatch, object_format
@@ -1214,8 +1312,7 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
     # retire does. The removal took the tree's git link, so once the owner frees the cache, a retire removes
     # the rest unchecked.
     lab.configure(backend="plain")
-    with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
-        exclude.write("cache/\n")  # as a repo ignores its build's output
+    lab.ignore("cache/")
     build = "mkdir -p cache && touch cache/module; chmod 555 cache"
     lab.set_behaviour(f"{build}; exec sleep 60")
     if removal == "refused start":
@@ -3960,7 +4057,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            "the work there (uncommitted changes, 1 commits not pushed, at HEAD ",
+            # the submodule's own .git too, which git never looks into (#121)
+            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
+            "pushed, at HEAD ",
         ),
         (
             "retire",
@@ -4042,7 +4141,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            "the work there (uncommitted changes, 1 commits not pushed, at HEAD ",
+            # the submodule's own .git too, which git never looks into (#121)
+            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
+            "pushed, at HEAD ",
         ),
     ],
     ids=[
@@ -5355,8 +5456,7 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     # owns: no permission change would make it deletable (#275). A link found there is never followed but
     # refused and named (#214).
     lab = either_lab
-    with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
-        exclude.write("cache/\n")  # as a repo ignores its build's output
+    lab.ignore("cache/")
     build = "cache" if kept == "the tree" else '"$(git rev-parse --absolute-git-dir)"/cache'
     top = " ." if kept == "both" else ""  # the tree's own top too, which keeps its `.git`
     lab.set_behaviour(f"mkdir -p {build} && touch {build}/module && chmod 555 {build}{top}; exec sleep 60")

@@ -61,8 +61,9 @@ OFF = (
     "submodule.recurse=false",
 )
 # What steward's own git common directory for a repository (`own_common`) links to in the shared one: all a
-# git reads there but its config and `info`, of which only `info/exclude` is linked, so ignored files stay
-# ignored. Never its hooks nor `info/attributes`.
+# git reads there but its config and `info`, of which only `info/exclude` is linked, so git ignores what the
+# lane's git does; a lane can write it, so a retire counts what only it ignores as work (`lanecmd._changed`).
+# Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
 # What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
 # format and extensions, which say how to read its objects and refs, and the settings that change only how a
@@ -365,7 +366,7 @@ def git(
             env={**environment, **(env or {}), **fixed},
         ) as child:
             try:
-                stdout, stderr = child.communicate(stdin.encode(), timeout=wait)
+                stdout, stderr = child.communicate(stdin.encode(errors="surrogateescape"), timeout=wait)
             except subprocess.TimeoutExpired:
                 raise Refusal("git ", *command, f" in {cwd} gave no answer in {wait} s") from None
     except OSError as error:
@@ -1030,7 +1031,13 @@ def git_dirs(gitdir: Path) -> list[Path]:
 
 
 def lane_git(
-    source: Path, launch: dict, *args: str, errors: str = "replace", stdin: str = "", quiet: bool = False
+    source: Path,
+    launch: dict,
+    *args: str,
+    check: bool = True,
+    errors: str = "replace",
+    stdin: str = "",
+    quiet: bool = False,
 ) -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
@@ -1050,7 +1057,7 @@ def lane_git(
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
-    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, quiet=quiet)
+    return git(*args, cwd=tree, check=check, env=pinned, errors=errors, stdin=stdin, quiet=quiet)
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

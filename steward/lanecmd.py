@@ -680,8 +680,6 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         common = Path(scratch, "common")
         (common / "info").mkdir(parents=True)
         for name in ("config", *dispatch.LINKED.split()):
-            if not os.path.lexists(own / name):
-                raise Refused(f"steward's git directory {own} has no {name}, so its git cannot read the tree")
             (common / name).symlink_to(own / name)
         (common / "info" / "attributes").write_text("* -ident\n")
         # Each git with its paths read as the names they are.
@@ -763,9 +761,7 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         # rule ignores it, so one with no record, or a record steward does not read, counts too; a git that
         # fails refuses (1 says only that no rule matched).
         paths = "\0".join(f"./{path}" for path in asked)
-        said = lane(
-            "check-ignore", "-v", "-n", "-z", "--no-index", "--stdin", stdin=paths, index=head, ok=(0, 1)
-        )
+        said = lane("check-ignore", "-v", "-n", "-z", "--no-index", "--stdin", stdin=paths, ok=(0, 1))
     records = said.split("\0")
     kept = {
         path

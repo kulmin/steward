@@ -215,6 +215,10 @@ then, and go by path after it, where a link swapped in after the walk still lead
   shared git directory, its rename into place, the check, when that rename fails, that another steward made
   it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
   `dispatch.own_common`; `dispatch.planted` checks `local/git` again before every git through those links.
+  And the work check's scratch in `local/git` (`lanecmd._changed`): its directory and that directory's
+  removal (`tempfile.TemporaryDirectory`), the `common` directory and its `info` directory in it, their links
+  to steward's own common directory, the `info/attributes` written there, and the index of HEAD's tree git
+  writes beside them.
 
 Only a Claude lane can replace `local/cache`, `local/worktrees` or `local/git`, and it can write the owner's
 files anyway; closing these would need a SQLite that opens files relative to a descriptor and a git that
@@ -672,7 +676,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   below. Every file `ident` applies to, which a checkout expands, reads as changed, so a repository whose
   `.gitattributes` sets it refuses every retire and resume; a `.gitignore` a checkout converts (`eol=crlf`,
   an encoding) keeps nothing out; and a change of line endings alone under `text` does not count, as git
-  would not commit it either. A tree that holds submodules is refused first, since
+  would not commit it either, nor does a file re-spelled as other bytes of the same text under a
+  `working-tree-encoding` (a UTF-16 file's byte order flipped with its BOM), whose text is HEAD's. A tree
+  that holds submodules is refused first, since
   steward never checks inside one (below): a gitlink path that is anything
   but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
   file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through

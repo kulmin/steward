@@ -119,14 +119,14 @@ class Cancelled(BaseException):
 @contextlib.contextmanager
 def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), a leader the
-    block has not reaped, as its call never finished, is SIGKILLed with its whole group and then reaped within
-    REAP_WAIT seconds, never by draining its pipes, which a process that left the group (a transport's
-    `setsid` child) may hold open as long as it lives; `leave` and `cancel` kill it at once, and the block's
-    end reaps it. The group of a leader the block reaped is not signalled here: `Leader.communicate` has
-    killed it whole if anything still held the call's output, or else left it alone (git's credential cache,
-    a daemon that closed that output). After `cancel`, whatever the block raised or returned, it raises
-    Cancelled."""
+    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), the group of a
+    call that never finished (a leader the block has not reaped, or one a `communicate` reaped while it still
+    reads) is SIGKILLed whole and its leader then reaped within REAP_WAIT seconds, never by draining its
+    pipes, which a process that left the group (a transport's `setsid` child) may hold open as long as it
+    lives; `leave` and `cancel` kill it at once, and the block's end reaps it. The group of a call that
+    finished is not signalled here: `Leader.communicate` has killed it whole if anything still held the
+    call's output, or else left it alone (git's credential cache, a daemon that closed that output). After
+    `cancel`, whatever the block raised or returned, it raises Cancelled."""
     global _held
     child, _held = None, []
     try:
@@ -165,13 +165,13 @@ class Leader(subprocess.Popen):
     bytes, or, in text mode, text in its pipe's encoding, its newlines as they are."""
 
     _said: dict | None = None  # each output pipe's reads so far, kept across a retried `communicate`
+    _drained: float | None = None  # once the leader has exited, when reading stops; its group still to end
 
     def communicate(self, input: bytes | None = None, timeout: float | None = None) -> tuple:
         if self._said is None:
             self._said = {pipe: [] for pipe in (self.stdout, self.stderr) if pipe}
             self._input = memoryview(input or b"")
         deadline = None if timeout is None else time.monotonic() + timeout
-        drained = None  # once the leader has exited, when the reading stops
         with selectors.DefaultSelector() as selector:
             for pipe in self._said:
                 if not pipe.closed:
@@ -182,16 +182,16 @@ class Leader(subprocess.Popen):
                 else:
                     self.stdin.close()
             while selector.get_map():
-                if drained is None:
+                if self._drained is None:
                     left = None if deadline is None else deadline - time.monotonic()
                     if left is not None and left <= 0:
                         raise subprocess.TimeoutExpired(self.args, timeout)
                     ready = selector.select(TICK if left is None else min(TICK, left))
                     if self.poll() is not None:
-                        drained = time.monotonic() + DRAIN
+                        self._drained = time.monotonic() + DRAIN
                 else:
                     ready = selector.select(0)
-                    if not ready or time.monotonic() > drained:
+                    if not ready or time.monotonic() > self._drained:
                         break
                 for key, _ in ready:
                     if key.fileobj is self.stdin:
@@ -210,6 +210,7 @@ class Leader(subprocess.Popen):
             if selector.get_map():  # the leader has exited, and another process holds its output
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(self.pid, signal.SIGKILL)
+            self._drained = None
         self.wait(None if deadline is None else max(0, deadline - time.monotonic()))
         said = {pipe: b"".join(reads) for pipe, reads in self._said.items()}
         if self.text_mode:
@@ -217,12 +218,13 @@ class Leader(subprocess.Popen):
         return said.get(self.stdout), said.get(self.stderr)
 
 
-def _kill(child: subprocess.Popen) -> None:
-    """SIGKILL the group `child` leads unless it is reaped (Popen records each reap it makes): until then the
-    leader, a zombie too, holds its group's number for it, so the kill never reaches another group, and
-    reaches every member however the leader ended. It never waits, so a signal handler that interrupted the
-    main thread inside Popen's poll or wait never waits for the lock that thread holds."""
-    if child.returncode is None:
+def _kill(child: Leader) -> None:
+    """SIGKILL the group `child` leads while its call has not finished: while it is not reaped (Popen records
+    each reap it makes), or a `communicate` that reaped it still reads. Until it is reaped, the leader, a
+    zombie too, holds its group's number for it, so the kill never reaches another group, and reaches every
+    member however the leader ended. It never waits, so a signal handler that
+    interrupted the main thread inside Popen's poll or wait never waits for the lock that thread holds."""
+    if child.returncode is None or child._drained is not None:
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(child.pid, signal.SIGKILL)
 
@@ -259,6 +261,6 @@ def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
             signal.signal(number, handler)
 
 
-_running: set[subprocess.Popen] = set()  # the groups in flight, which `leave` and `cancel` end
+_running: set[Leader] = set()  # the groups in flight, which `leave` and `cancel` end
 _held: list[int] | None = None  # while `group` starts a leader, the signals `leave` holds until it can act
 cancelled = False

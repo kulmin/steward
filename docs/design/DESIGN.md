@@ -938,10 +938,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   or a `--resume` of it, stops it. A stop whose tmux call refuses is why the agent may still write, so `lane
   retire` and `lane start --resume` still record the lane stopped, which the watcher never relaunches, and
   refuse in one line.
-  However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
-  SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
-  `setsid` child may hold; the signal handler kills it itself, never waiting for the reap, before steward
-  goes on as without it, and a signal the caller ignores (`nohup`) stays ignored. A call returns once its
+  However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish (its
+  leader not yet reaped, or reaped while steward reads what it left) is SIGKILLed whole and its leader reaped
+  within 2 s, never by draining a pipe a `setsid` child may hold; the signal handler kills it itself, never
+  waiting for the reap, before steward goes on as without it, and a signal the caller ignores (`nohup`)
+  stays ignored. A call returns once its
   leader has exited, never waiting for a `setsid` child that holds its output (#134): steward looks for the
   exit every 50 ms whatever the output does, then reads what is waiting for at most 50 ms more, even past
   the call's timeout. If anything still holds the output then, the leader's whole group is SIGKILLed, a

@@ -3,7 +3,7 @@
 A PID is reused once its process ends, so steward records the start time beside it and checks both before
 every liveness check and every signal; a reused PID is treated as gone and never signalled. Before a signal it
 also checks the command line, so even a PID and start time that match are signalled only while they still run
-what steward started.
+what steward started, or no program at all, as a leader in its exit window.
 
 Each child steward waits on that may block (a git on a repository, an Orca CLI call, a tmux call, an
 expectation's check) runs in a process group of its own (`group`), which ends with the call however steward
@@ -76,15 +76,18 @@ def stop_group(
     `grace` seconds passed, SIGKILL for whatever is left of the group.
 
     Never signals a PID whose start time differs from the recorded one, nor a live leader whose command line
-    lacks any of `runs`. A leader that is gone while its group still has members (an agent orphaned by a
-    killed supervisor) is still stopped: a PID is never reused while a process group of that number exists,
-    so the group can only be the recorded one's.
+    lacks any of `runs`. One whose command line reads empty runs no program: it is in its exit window, its
+    memory released before it is a zombie (#337), so its group is still the recorded one's. A leader that is
+    gone while its group still has members (an agent orphaned by a killed supervisor, a child the agent left),
+    or that had ended before its start time was recorded, is still stopped: a PID is never reused while a
+    process group of that number exists, so the group can only be the recorded one's. Raises
+    PermissionError when the group holds only processes steward may not signal.
     """
-    if not pid or not started:
+    if not pid:
         return False
     if not alive(pid, started) and (start_time(pid) is not None or not _group_exists(pid)):
         return False  # the PID is another process's now, or nothing of the group is left
-    if alive(pid, started) and not all(part in (command(pid) or "") for part in runs):
+    if alive(pid, started) and (shown := command(pid)) and not all(part in shown for part in runs):
         return False  # not what steward started there
     try:
         os.killpg(pid, signal.SIGTERM)

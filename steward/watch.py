@@ -434,9 +434,9 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             say(state.id, error)  # next tick, and the lane's other checks go on
         except Refused as error:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
-            # open; in tmux a failed new-session; in the background a supervisor Popen cannot start, as in a
-            # worktree that is gone) is a relaunch whose agent could not start, as one whose supervisor could
-            # not start it.
+            # open; a last supervisor's group it cannot end; in tmux a failed new-session; in the background
+            # a supervisor Popen cannot start, as in a worktree that is gone) is a relaunch whose agent could
+            # not start, as one whose supervisor could not start it.
             return bool(_unstarted(root, environ, state, dispatch.parts(error)).deliverable())
     return True
 

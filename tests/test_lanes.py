@@ -6,6 +6,7 @@ import os
 import re
 import resource
 import select
+import selectors
 import shlex
 import shutil
 import signal
@@ -3105,6 +3106,83 @@ def test_a_stop_that_lands_while_the_call_reaps_kills_its_group_at_once(monkeypa
         took = time.monotonic() - began
         child._waitpid_lock.release()
     assert (took < 5, child.returncode) == (True, -signal.SIGKILL)
+
+
+def test_a_call_whose_leader_exited_returns_all_it_wrote_however_long_steward_is_stalled(monkeypatch):
+    # Once the leader has exited, all it wrote waits in its pipe: the call returns every byte of it, though
+    # steward is descheduled all the while it reads (a throttled cgroup, a loaded host, a Ctrl-Z and `fg`).
+    class Stalled(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            time.sleep(0.1)
+            return super().select(timeout)
+
+    monkeypatch.setattr(selectors, "DefaultSelector", Stalled)
+    with process.group(["head", "-c", "60000", "/dev/zero"], stdout=subprocess.PIPE) as child:
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # it wrote all and exited, not yet reaped
+        out, _ = child.communicate(timeout=10)
+    assert (out, child.returncode) == (bytes(60000), 0)
+
+
+def test_a_call_whose_leader_answers_as_its_time_runs_out_returns_the_answer(monkeypatch, tmp_path):
+    # The leader answers and exits while the call's last turn waits for its output, its time up from the start
+    # (as Orca's last try may be): the call looks for the exit before it gives up, so it returns the answer.
+    go = tmp_path / "go"
+
+    class Answered(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            if not go.exists():
+                go.touch()
+                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped
+            return super().select(timeout)
+
+    monkeypatch.setattr(selectors, "DefaultSelector", Answered)
+    script = f"while [ ! -e {go} ]; do sleep 0.01; done; echo answer"
+    with process.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
+        assert child.communicate(timeout=0) == (b"answer\n", None)
+
+
+def test_a_signal_that_lands_as_the_call_reaps_its_leader_still_ends_its_group(monkeypatch, tmp_path):
+    # A Ctrl-C, a `kill` or a hangup may land just after `communicate` reaps the leader, before it reads what
+    # the leader left: the call has not finished, so its group ends with it, a member holding its output too.
+    member, reap = tmp_path / "member", process.Leader.poll
+
+    def interrupted(child):
+        code = reap(child)
+        if code is not None:
+            process.leave(signal.SIGINT, None)  # as the handler runs, between two bytecodes
+        return code
+
+    monkeypatch.setattr(process.Leader, "poll", interrupted)
+    monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
+    script = f"sleep {2 * WAIT} & echo $! > {member}.new && mv {member}.new {member}; echo answer"
+    try:
+        leader = process.group(["sh", "-c", script], stdout=subprocess.PIPE)
+        with pytest.raises(KeyboardInterrupt), leader as child:
+            child.communicate(timeout=WAIT)
+        pid, deadline = int(member.read_text()), time.monotonic() + WAIT
+        while process.start_time(pid) is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert process.start_time(pid) is None, f"the member {pid} still runs after {WAIT} s"
+    finally:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            os.kill(int(member.read_text()), signal.SIGKILL)
+
+
+def test_a_call_that_finished_leaves_a_daemon_of_its_group_that_closed_its_output_alone(tmp_path):
+    # git's credential cache, say: a member of the call's group that closed the call's output outlives the
+    # call untouched. A kill would end it within a second.
+    daemon = tmp_path / "daemon"
+    script = f"sleep {2 * WAIT} >/dev/null 2>&1 & echo $! > {daemon}; echo answer"
+    try:
+        with process.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
+            assert child.communicate(timeout=WAIT) == (b"answer\n", None)
+        pid, deadline = int(daemon.read_text()), time.monotonic() + 1
+        while process.start_time(pid) is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert process.start_time(pid) is not None, "the daemon was killed"
+    finally:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            os.kill(int(daemon.read_text()), signal.SIGKILL)
 
 
 @pytest.mark.parametrize("ended", ["answered", "time up", "watcher stop"])

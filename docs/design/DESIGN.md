@@ -939,16 +939,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   retire` and `lane start --resume` still record the lane stopped, which the watcher never relaunches, and
   refuse in one line.
   However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish (its
-  leader not yet reaped, or reaped while steward reads what it left) is SIGKILLed whole and its leader reaped
+  leader not yet reaped, or its reads not yet returned) is SIGKILLed whole and its leader reaped
   within 2 s, never by draining a pipe a `setsid` child may hold; the signal handler kills it itself, never
   waiting for the reap, before steward goes on as without it, and a signal the caller ignores (`nohup`)
   stays ignored. A call returns once its
   leader has exited, never waiting for a `setsid` child that holds its output (#134): steward looks for the
-  exit every 50 ms whatever the output does, then reads what is waiting for at most 50 ms more, even past
-  the call's timeout. If anything still holds the output then, the leader's whole group is SIGKILLed, a
-  daemon of it that closed the output too; once nothing holds it, the group is left alone (git's credential
-  cache). A watcher's stop kills the group in flight, whose call then returns within 50 ms, and whatever a
-  cancelled group did or raised is recorded nowhere (#135).
+  exit every 50 ms whatever the output does, before its timeout may end the call, then reads all the
+  output waiting at that moment, however long that takes and even past the call's timeout: a leader cannot
+  exit while its write waits, so that is all it wrote. If the output has not reached its end then, the
+  leader's whole group is SIGKILLed, a daemon of it that closed the output too; once nothing holds it, the
+  group is left alone (git's credential cache). A watcher's stop kills the group in flight, whose call then
+  returns within 50 ms, and whatever a cancelled group did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.

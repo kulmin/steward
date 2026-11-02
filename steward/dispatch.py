@@ -721,17 +721,12 @@ def resolve_target(
             return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
-            raise Refusal(
-                f"PR #{pr}'s branch is ",
-                Written(branch),
-                ", not ",
-                Written(stopped),
-                ", the branch of the lane it resumes",
-            )
+            refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
+            refusal = refusal.marked("The PR's branch", name)
+            raise Refusal(*refusal.marked("The lane's branch", Written(stopped)))
         if not _contains(source, tip, remote):
-            raise Refusal(
-                "origin/", Written(branch), " has commits that the resumed lane's ", Written(tip), " lacks"
-            )
+            refusal = Marked((f"origin's branch of PR #{pr} has commits that the resumed lane's tip lacks",))
+            raise Refusal(*refusal.marked("The branch", name).marked("The tip", Written(tip)))
         return Target(tip, branch, None, "pr-branch", tip)
     base = base or repo.default_branch
     name = Written(base)
@@ -771,10 +766,10 @@ def pr_branch(source: Path, url: str, pr: int) -> str:
         if tip == sha and ref.startswith("refs/heads/")
     ]
     if len(heads) != 1:
-        where = ("the tips of ", Written(", ".join(heads))) if heads else ("the tip of no branch",)
-        raise Refusal(
-            f"PR #{pr}'s head ", Written(sha), " is ", *where, " on origin, so its branch is unknown"
-        )
+        where = "the tip of several branches" if heads else "the tip of no branch"
+        refusal = Marked((f"PR #{pr}'s head is {where} on origin, so its branch is unknown",))
+        found = (Written(", ".join(heads)),) if heads else ()
+        raise Refusal(*refusal.marked("The head", Written(sha)).marked("Its branches", *found))
     (name,) = heads
     return name
 
@@ -797,19 +792,16 @@ def _local(source: Path, name: str, remote: str) -> str | None:
             path = line.removeprefix("worktree ") if path is not None else str(source)
         # Folded, whatever the filesystem: where it folds, refs/heads/Fix is fix's file.
         elif folded(line) == folded(f"branch refs/heads/{name}"):
-            raise Refusal("branch ", Written(name), " is checked out in the worktree ", Written(path))
+            refusal = Marked(("the lane's branch is checked out in a worktree",))
+            raise Refusal(*refusal.marked("The branch", Written(name)).marked("The worktree", Written(path)))
     ref = ("refs/heads/", Written(name))
     local = source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False) or None
     if local is None:
         return None
     if not _contains(source, ("refs/remotes/origin/", Written(remote)), local):
-        raise Refusal(
-            "the local branch ",
-            Written(name),
-            " has commits that origin/",
-            Written(remote),
-            " lacks; it is left as is",
-        )
+        refusal = Marked(("the local branch has commits that origin's branch lacks; it is left as is",))
+        refusal = refusal.marked("The branch", Written(name))
+        raise Refusal(*refusal.marked("Origin's branch", Written(remote)))
     return local
 
 
@@ -835,7 +827,8 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
     that folds nothing never refuses. The refusal says what it found and leaves it to a person, with no
     remedy: every git command that repairs a twin follows a link a lane can plant (DESIGN §2, known limits).
     It names the path the start reads, which opens the twin there, only where that path is steward's own
-    text."""
+    text, and each ref it needs and the twin that ref opens only after its cause, behind fixed markers
+    (`Marked`, #326)."""
     common = common_dir(source)
     opened = {}  # each path, as its parts, that opens another's file or directory: what it reads, and that
     for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
@@ -851,20 +844,20 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
             at /= part
     if not opened:
         return
-    said, read = [], set()
+    found, read = Marked(()), set()
     for path, (at, twin) in opened.items():
-        said += [*path, " opens ", Written(twin.relative_to(common)), ", "]
+        found = found.marked("Steward needs", *path).marked("It opens", Written(twin.relative_to(common)))
         own = "".join(itertools.takewhile(lambda part: not isinstance(part, Written), path))
         if len(str(at.relative_to(common))) <= len(own):
             read.add(str(at))
     where = [", read at ", ", ".join(sorted(read))] if read else []
     raise Refusal(
-        *said,
-        "each another ref's or reflog's, which differs only in case or normalization from the one steward "
-        "needs, on this filesystem, which folds case",
+        "a ref or reflog steward needs opens another's, which differs only in case or normalization from it, "
+        "on this filesystem, which folds case",
         *where,
         "; steward starts no lane that needs such a ref until a person resolves the twin (DESIGN §2, known "
         "limits: case twins)",
+        *found,
     )
 
 

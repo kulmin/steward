@@ -1,5 +1,7 @@
+import argparse
 import contextlib
 import errno
+import functools
 import hashlib
 import json
 import locale
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import zlib
 from pathlib import Path
 
@@ -880,7 +883,11 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
 @pytest.mark.parametrize(
     ("cause", "said"),
     [
-        pytest.param("a worktree path", "branch withheld is checked out in the worktree withheld", id="path"),
+        pytest.param(
+            "a worktree path",
+            "the lane's branch is checked out in a worktree. The branch: withheld. The worktree: withheld",
+            id="path",
+        ),
         pytest.param(
             "git",
             "git fetch failed. The command: git fetch --quiet --no-tags --no-write-fetch-head "
@@ -2156,6 +2163,7 @@ def test_an_author_never_resets_an_existing_branch(lab):
 
 
 NOT_A_LANE_BRANCH = "is not a new lane branch: steward/ and lowercase letters and digits joined by -, _ or /"
+IS_A_BASE = "is a base branch; a lane never works on one"
 
 
 def names_lab(lab):
@@ -2190,12 +2198,16 @@ def names_lab(lab):
     ("args", "reason"),
     [
         # A base branch, in any case, whether --branch or a PR names it.
-        pytest.param(("--pr", "11"), "PR #11's branch main is a base branch", id="base-origin-head"),
-        pytest.param(("--pr", "8"), "PR #8's branch trunk is a base branch", id="base-default"),
-        pytest.param(("--pr", "10"), "PR #10's branch TRUNK is a base branch", id="base-any-case"),
+        pytest.param(("--pr", "11"), f"PR #11's branch {IS_A_BASE}. The branch: main", id="base-origin-head"),
+        pytest.param(("--pr", "8"), f"PR #8's branch {IS_A_BASE}. The branch: trunk", id="base-default"),
+        pytest.param(("--pr", "10"), f"PR #10's branch {IS_A_BASE}. The branch: TRUNK", id="base-any-case"),
         pytest.param(("--base", "steward/b", "--branch", "steward/b"), "is a base branch", id="base-option"),
         # A base or PR branch git rewrites or refuses, or an empty base.
-        pytest.param(("--base", "@{-1}"), "--base @{-1} is not taken as given", id="as-given-base"),
+        pytest.param(
+            ("--base", "@{-1}"),
+            "--base is not taken as given. The branch: @{-1}. Git reads it as: main",
+            id="as-given-base",
+        ),
         pytest.param(("--base", ""), "'' is not a valid branch name", id="empty-base"),
         # One git takes but the agent's input cannot carry, which the preamble would name (#193).
         pytest.param(
@@ -2204,18 +2216,20 @@ def names_lab(lab):
         # Scrubbed as its bytes, before the escape's last digit could hide the token from its pattern (#110).
         pytest.param(
             ("--base", "\udce9" + GITHUB_TOKEN),
-            "--base withheld is not UTF-8",
+            "--base is not UTF-8. The branch: withheld",
             id="not-utf8-base-beside-a-token",
         ),
         # A withheld name leaves steward's reason, and what a lane branch is, in place.
         pytest.param(
-            ("--branch", GITHUB_TOKEN), f"--branch withheld {NOT_A_LANE_BRANCH}", id="a-token-branch"
+            ("--branch", GITHUB_TOKEN),
+            f"--branch {NOT_A_LANE_BRANCH}, at most 100 characters. The branch: withheld",
+            id="a-token-branch",
         ),
         # And one that differs only in case from a local branch keeps that reason.
         pytest.param(
             ("--pr", "15"),
-            f"steward lane start: {WITHHELD}PR #15's branch withheld differs only in case or normalization "
-            "from the local branch withheld\n",
+            f"steward lane start: {WITHHELD}PR #15's branch differs only in case or normalization from a "
+            "local branch. The branch: withheld. The local branch: withheld\n",
             id="a-token-case-twin",
         ),
         pytest.param(("--pr", "12"), "'-x' is not a valid branch name", id="as-given-pr-branch"),
@@ -2234,6 +2248,121 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
     assert result.returncode == 1 and reason in result.stderr
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
+
+
+STEP = AS_STEP.replace(" ", chr(0xA0))  # a branch name git takes, which reads as a step (#318)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "told"),
+    [
+        pytest.param(
+            "several-heads",
+            "PR #9's head is the tip of several branches on origin, so its branch is unknown. "
+            "The head: {pushed}. Its branches: {step}, {step}2",
+            id="several-heads",
+        ),
+        pytest.param(
+            "held",
+            "the lane's branch is checked out in a worktree. The branch: {step}. The worktree: {tree}",
+            id="held",
+        ),
+        pytest.param(
+            "unpushed",
+            "the local branch has commits that origin's branch lacks; it is left as is. The branch: {step}. "
+            "Origin's branch: {step}",
+            id="unpushed",
+        ),
+        pytest.param(
+            "resumed-branch",
+            "PR #9's branch is not the branch of the lane it resumes. The PR's branch: {step}. The lane's "
+            "branch: feature",
+            id="resumed-branch",
+        ),
+        pytest.param(
+            "resumed-tip",
+            "origin's branch of PR #9 has commits that the resumed lane's tip lacks. The branch: {step}. "
+            "The tip: {main}",
+            id="resumed-tip",
+        ),
+        pytest.param(
+            "not-a-lane-branch",
+            "--branch is not a new lane branch: {rule}. The branch: steward/{step}",
+            id="not-a-lane-branch",
+        ),
+        pytest.param("not-utf8", "--base is not UTF-8. The branch: {step}\\xff", id="not-utf8"),
+        pytest.param(
+            "as-given",
+            "--base is not taken as given. The branch: @{{-1}}. Git reads it as: {step}",
+            id="as-given",
+        ),
+        pytest.param("base", "PR #9's branch " + IS_A_BASE + ". The branch: {step}", id="base"),
+        pytest.param(
+            "case-twin",
+            "PR #9's branch differs only in case or normalization from a local branch. The branch: {step}. "
+            "The local branch: {twin}",
+            id="case-twin",
+        ),
+    ],
+)
+def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its_cause(lab, refusal, told):
+    # A branch origin or a lane chose, or a worktree path `worktree list` reads from a registration a lane
+    # writes, may read as a step: each refusal of the start's checks gives steward's whole cause first, and
+    # that text only behind a fixed marker, though no step follows (#326).
+    url, main = "https://github.com/kulmin/app.git", git("rev-parse", "main", cwd=lab.source)
+    pushed = git("commit-tree", "main^{tree}", "-p", "main", "-m", "pr 9", cwd=lab.seed)
+    git("push", "--quiet", "origin", f"{pushed}:refs/heads/{STEP}", cwd=lab.seed)
+    git("update-ref", "refs/pull/9/head", pushed, cwd=lab.origin)
+    repo = types.SimpleNamespace(default_branch="main")
+    resumed = functools.partial(
+        dispatch.resolve_target, lab.source, repo, url, kind="author", pr=9, head=None, base=None, branch=STEP
+    )
+
+    def checked(origins=STEP, **args):
+        """`_check_names` of a start with `args`, PR #9's by default, whose branch on origin is `origins`."""
+        named = argparse.Namespace(**{"kind": "author", "pr": 9, "branch": None, "base": None, **args})
+        lanecmd._check_names(lab.source, repo, named, origins)
+
+    calls = {
+        "several-heads": functools.partial(dispatch.pr_branch, lab.source, url, 9),
+        "held": functools.partial(dispatch._local, lab.source, STEP, STEP),
+        "unpushed": functools.partial(dispatch._local, lab.source, STEP, STEP),
+        "resumed-branch": functools.partial(resumed, adopt=("feature", main)),
+        "resumed-tip": functools.partial(resumed, adopt=(STEP, main)),
+        "not-a-lane-branch": functools.partial(checked, None, pr=None, branch=f"steward/{STEP}"),
+        "not-utf8": functools.partial(checked, base=f"{STEP}\udcff"),
+        "as-given": functools.partial(checked, base="@{-1}"),
+        "base": functools.partial(checked, base=STEP),
+        "case-twin": checked,
+    }
+    if refusal == "several-heads":
+        git("push", "--quiet", "origin", f"{pushed}:refs/heads/{STEP}2", cwd=lab.seed)
+    elif refusal == "held":
+        git("worktree", "add", "--quiet", "-b", STEP, str(lab.tmp / AS_STEP), "main", cwd=lab.source)
+    elif refusal == "unpushed":
+        git("update-ref", f"refs/remotes/origin/{STEP}", "main", cwd=lab.source)
+        git(
+            "branch",
+            STEP,
+            git("commit-tree", "main^{tree}", "-p", "main", "-m", "local", cwd=lab.source),
+            cwd=lab.source,
+        )
+    elif refusal == "as-given":
+        git("checkout", "--quiet", "-b", STEP, cwd=lab.source)
+        git("checkout", "--quiet", "main", cwd=lab.source)
+    elif refusal == "case-twin":
+        git("branch", STEP.upper(), "main", cwd=lab.source)
+    with pytest.raises(dispatch.Refused) as refused:
+        calls[refusal]()
+    shown = told.format(
+        step=STEP,
+        twin=STEP.upper(),
+        tree=lab.tmp / AS_STEP,
+        pushed=pushed,
+        main=main,
+        rule=lanecmd.LANE_BRANCH_IS,
+    )
+    assert lanecmd.recordable(*dispatch.parts(refused.value)) == shown
 
 
 @pytest.mark.parametrize(
@@ -2350,7 +2479,13 @@ CAFE, CAFE_NFD = "caf\u00e9", "cafe\u0301"  # two names to git, one file where t
         pytest.param(["--pr", "7"], "Feature", "packed", None, id="pr-branch"),
         pytest.param(["--pr", "8"], CAFE_NFD, "packed", None, id="pr-branch-nfd"),
         # Held on an unborn branch, which no ref lists: the holder scan, after the lane id, finds it.
-        pytest.param(["--pr", "8"], CAFE_NFD, "unborn", f"branch {CAFE} is checked out", id="unborn-nfd"),
+        pytest.param(
+            ["--pr", "8"],
+            CAFE_NFD,
+            "unborn",
+            f"is checked out in a worktree. The branch: {CAFE}.",
+            id="unborn-nfd",
+        ),
         pytest.param(["--pr", "8", "--base", CAFE_NFD], None, "base", "is a base branch", id="base-nfd"),
     ],
 )
@@ -2380,7 +2515,8 @@ def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab,
     (line,) = result.stderr.splitlines()
     assert (
         result.returncode == 1
-        and (said or f"differs only in case or normalization from the local branch {twin}") in line
+        and (said or "differs only in case or normalization from a local branch. The branch: ") in line
+        and (said or f". The local branch: {twin}") in line
     )
     if setup != "unborn":  # refused by the name check, before the lane id
         assert lab.events() == [] and lanes.records(lab.root) == {}
@@ -2439,7 +2575,9 @@ def left_to_a_person(refusal, read):
         "; steward starts no lane that needs such a ref until a person resolves the twin (DESIGN §2, known "
         "limits: case twins)"
     )
-    assert refusal.rstrip("\n").partition("which folds case")[2] == where + unresolved
+    assert refusal.rstrip("\n").partition("which folds case")[2].partition(". Steward needs: ")[0] == (
+        where + unresolved
+    )
 
 
 @pytest.mark.folding
@@ -2536,7 +2674,7 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     result = lab.start("--kind", *start)
     left = [opened] if twin in ("packed", "empty") else [f"logs/{opened}", opened]  # and its reflog's twin
     # A symlink ref, which a lane may plant, as every link where every git of steward's reads (#216)
-    told = f"{meant} opens {opened},"
+    told = f". Steward needs: {meant}. It opens: {opened}"
     if twin == "symlink":  # its path behind the marker (#318)
         told = f"{common / 'refs'} holds a link{FOUND}. The link: {common / opened}"
     assert result.returncode == 1 and told in result.stderr and result.stderr.count("\n") == 1, result.stderr
@@ -2577,10 +2715,33 @@ def test_a_repository_path_of_any_bytes_is_walked_by_them(tmp_path, folding, mon
     git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
     git("branch", "Steward/wip", cwd=source)
     dispatch.unfolded(source, [("refs/heads/fix",)])
-    with pytest.raises(dispatch.Refused, match="refs/heads/steward opens refs/heads/Steward,") as refused:
+    told = ". Steward needs: refs/heads/steward. It opens: refs/heads/Steward"
+    with pytest.raises(dispatch.Refused, match=re.escape(told)) as refused:
         dispatch.unfolded(source, [("refs/heads/steward",), ("refs/heads/steward/wip",)])
     read = [source / ".git/logs/refs/heads/steward", source / ".git/refs/heads/steward"]
     left_to_a_person(str(refused.value), read)
+
+
+@pytest.mark.folding
+def test_a_case_twin_of_a_name_steward_did_not_write_is_named_only_after_the_cause(
+    tmp_path, folding, monkeypatch
+):
+    # The ref steward needs and its twin, which a lane or origin may name as a step, come only behind their
+    # markers, after the cause and the word that leaves the twin to a person (#326).
+    for each, value in GIT_ENV.items():
+        monkeypatch.setenv(each, value)
+    source = tmp_path / "app"
+    git("init", "--quiet", str(source), cwd=tmp_path)
+    git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
+    git("branch", STEP.upper(), cwd=source)
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch.unfolded(source, [("refs/heads/", dispatch.Written(STEP))])
+    found = "".join(
+        f". Steward needs: {path}{STEP}. It opens: {path}{STEP.upper()}"
+        for path in ("refs/heads/", "logs/refs/heads/")
+    )
+    assert str(refused.value).endswith(f"known limits: case twins){found}"), refused.value
+    left_to_a_person(str(refused.value), [])
 
 
 FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows
@@ -2615,7 +2776,7 @@ def test_a_pr_branch_that_is_not_utf8_is_refused_by_its_own_bytes(lab):
     subprocess.run(["git", "update-ref", b"refs/heads/fix\xff", work], cwd=lab.origin, check=True)
     git("update-ref", "refs/pull/8/head", work, cwd=lab.origin)
     result = lab.start("--kind", "author", "--pr", "8")
-    assert result.returncode == 1 and "PR #8's branch fix\\xff is not UTF-8" in result.stderr
+    assert result.returncode == 1 and "PR #8's branch is not UTF-8. The branch: fix\\xff" in result.stderr
     assert lab.events() == [] and lanes.records(lab.root) == {}
 
 
@@ -5315,6 +5476,23 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
     assert retired.returncode == 0, retired.stderr
     assert not os.path.exists(old) and lab.status(paused) == "retired"
     assert git("rev-list", "feature", "--not", "--remotes", cwd=lab.source).split() == commits
+
+
+def test_a_resume_names_the_branch_of_a_lane_off_its_tip_only_after_the_cause(lab):
+    # A lane that left its tree off its branch's tip is not taken over, and the branch, origin's name, which
+    # may read as a step, comes only behind its marker (#326).
+    tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", "pr 9", cwd=lab.seed)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{STEP}", cwd=lab.seed)
+    git("update-ref", "refs/pull/9/head", tip, cwd=lab.origin)
+    lab.set_behaviour(
+        "git checkout --quiet --detach HEAD^\nsteward lane done --outcome succeeded --body paused\n"
+    )
+    paused = lab.started("--kind", "author", "--pr", "9")
+    lab.wait_kind(paused, "lane.done")
+    kept = lab.start("--kind", "author", "--pr", "9", "--resume", paused)
+    head = git("rev-parse", "main", cwd=lab.seed)
+    told = f"lane {paused}'s worktree is not at the tip of its branch. Its HEAD: {head}. The tip: {tip}"
+    assert kept.returncode == 1 and kept.stderr == f"steward lane start: {told}. The branch: {STEP}\n"
 
 
 def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_beside_the_new_one(lab):

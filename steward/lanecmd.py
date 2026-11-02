@@ -603,9 +603,9 @@ def _hand_over(
             ref = ("refs/heads/", Written(branch))
             tip = Written(dispatch.source_git(source, "rev-parse", "--verify", "--quiet", ref))
             if head != tip:
-                raise Refusal(
-                    f"lane {lane}'s worktree is at ", head, f", not at the tip of its branch {branch}"
-                )
+                refusal = Marked((f"lane {lane}'s worktree is not at the tip of its branch",))
+                marked = refusal.marked("Its HEAD", head).marked("The tip", tip)
+                raise Refusal(*marked.marked("The branch", Written(branch)))
             dispatch.lane_git(source, launch, "checkout", "--quiet", "--detach")
         except Refused as error:
             refused = dispatch.parts(error)
@@ -1132,7 +1132,8 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     does a ref of another case or normalization: each ref the start reads or writes is the one of its bytes,
     as on a case-sensitive store."""
     if args.branch is not None and not LANE_BRANCH.fullmatch(args.branch):
-        raise Refusal("--branch ", Written(args.branch), f" is not a new lane branch: {LANE_BRANCH_IS}")
+        refusal = Marked((f"--branch is not a new lane branch: {LANE_BRANCH_IS}",))
+        raise Refusal(*refusal.marked("The branch", Written(args.branch)))
     what, branch = ("--branch", args.branch) if args.branch is not None else (f"PR #{args.pr}'s branch", pr)
     base = ("--base", args.base) if args.base is not None else ("default_branch", repo.default_branch)
     # The base, and a PR's branch: git expands a shorthand like @{-1} only later, into a name this check never
@@ -1140,16 +1141,15 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     # git takes, but steward's records and briefs hold only UTF-8.
     for option, name in [base, (what, branch)] if branch is not None else [base]:
         if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`run`)
-            raise Refusal(f"{option} ", Written(name), " is not UTF-8")
+            raise Refusal(*Marked((f"{option} is not UTF-8",)).marked("The branch", Written(name)))
         if reason := _uncarried(option, name):  # the preamble names the branch, and a new one's base
             raise Refused(reason)
         read = dispatch.source_git(
             source, "check-ref-format", "--branch", Written(name), errors="surrogateescape"
         )
         if read != name:
-            raise Refusal(
-                f"{option} ", Written(name), " is not taken as given; git reads it as ", Written(read)
-            )
+            refusal = Marked((f"{option} is not taken as given",)).marked("The branch", Written(name))
+            raise Refusal(*refusal.marked("Git reads it as", Written(read)))
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
     # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
     # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
@@ -1177,7 +1177,8 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
     if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
-        raise Refusal(f"{what} ", Written(branch), " is a base branch; a lane never works on one")
+        refusal = Marked((f"{what} is a base branch; a lane never works on one",))
+        raise Refusal(*refusal.marked("The branch", Written(branch)))
     # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
     # names come NUL-ended, as data, since one may hold any other whitespace, and as their bytes, so one that
     # is not UTF-8, never the branch's twin, is never taken for one. Only the one of the same bytes is the
@@ -1188,12 +1189,9 @@ def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: 
     for ref in (each.lstrip("\n") for each in heads.split("\0")):
         name = ref.removeprefix("refs/heads/")
         if dispatch.folded(name) == dispatch.folded(branch) and name != branch:
-            raise Refusal(
-                f"{what} ",
-                Written(branch),
-                " differs only in case or normalization from the local branch ",
-                Written(name),
-            )
+            refusal = Marked((f"{what} differs only in case or normalization from a local branch",))
+            refusal = refusal.marked("The branch", Written(branch))
+            raise Refusal(*refusal.marked("The local branch", Written(name)))
     dispatch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})
 
 

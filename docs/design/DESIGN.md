@@ -637,7 +637,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `The command:`, since git takes a branch with U+00A0 for its spaces, which reads as a step. So does every
   link check's (#318): a path a lane's names chose, a path read from what a lane writes, or where a lane's
   link leads, comes only after the whole step, behind `The link:`, `The directory:`, `The file:` or `It
-  leads to:`.
+  leads to:`. A refusal with no step takes the same form (#326): a branch, a case twin, a worktree path that
+  `worktree list` reads from a registration a lane writes, comes only after steward's whole cause, behind
+  `The branch:`, `The worktree:`, `It opens:` and their like, so it cannot read as the refusal's only step.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
   and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).

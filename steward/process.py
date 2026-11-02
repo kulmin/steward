@@ -75,9 +75,10 @@ class Remains(Exception):
     user's): their PIDs."""
 
 
-class Unlisted(Exception):
+class Unlisted(OSError):
     """steward cannot list a group's processes, or off Linux read a process's start time or command line, as
-    ps is missing or failed: what the system or ps said."""
+    ps is missing or failed: what the system or ps said. An OSError, as a ps that could not run raised before
+    #339, so every caller's handler of one still takes it."""
 
 
 def stop_group(

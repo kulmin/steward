@@ -1571,6 +1571,20 @@ def test_an_error_a_lane_tick_meets_that_is_no_refusal_keeps_its_type(project, c
     assert capsys.readouterr().err == "steward watch lanes: lane_1: KeyError('nosuch')\n"
 
 
+def test_a_ps_a_lane_tick_cannot_run_off_linux_is_what_the_system_said(project, monkeypatch, capsys):
+    # Off Linux, steward asks ps whether a lane's supervisor runs: a ps missing from PATH is an error of the
+    # system's, which the tick says as it reads and runs on past, never a bug of steward's (#339).
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    supervisor = {"via": "background", "pid": os.getpid(), "pid_start": "Tue Nov  3 09:00:00 2026"}
+    lanes.write_record(project, "lane_1", {"backend": "plain", "supervisor": supervisor})
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    watch._tick_lanes(project, dict(os.environ))
+    monkeypatch.undo()
+    said = "steward watch lanes: lane_1: [Errno 2] No such file or directory: 'ps'\n"
+    assert capsys.readouterr().err == said
+
+
 def test_a_pull_takes_every_batch_of_the_run_however_many_messages_wait(orca):
     # Gate r3's probe 2 on PR #51: Orca hands a pull 50 messages a batch at most (its peek, 100), so a lane's
     # report behind another lane's heartbeats is in a later batch, and still delivered.

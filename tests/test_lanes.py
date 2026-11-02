@@ -5499,6 +5499,15 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
         group.wait()
 
 
+def test_off_linux_a_process_that_ended_reads_as_gone(monkeypatch):
+    # ps exits 1 for a pid that names no process, on procps and BSD alike: off Linux that is a supervisor
+    # that ended, never a ps that failed, else every retire or resume of such a lane refuses (#339).
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert process.start_time(ended.pid) is None
+
+
 def test_a_group_left_holding_a_process_after_the_signals_is_a_refusal(monkeypatch):
     # kill(-group) succeeds once it signalled any process of the group, so a process of another user's in it
     # outlives the SIGKILL unseen: the group is not ended, and steward refuses, its step first (#337). Only

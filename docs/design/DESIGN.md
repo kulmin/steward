@@ -215,6 +215,10 @@ then, and go by path after it, where a link swapped in after the walk still lead
   shared git directory, its rename into place, the check, when that rename fails, that another steward made
   it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
   `dispatch.own_common`; `dispatch.planted` checks `local/git` again before every git through those links.
+  And the work check's scratch in `local/git` (`lanecmd._changed`): its directory and that directory's
+  removal (`tempfile.TemporaryDirectory`), the `common` directory and its `info` directory in it, their links
+  to steward's own common directory, the `info/attributes` written there, and the index of HEAD's tree git
+  writes beside them.
 
 Only a Claude lane can replace `local/cache`, `local/worktrees` or `local/git`, and it can write the owner's
 files anyway; closing these would need a SQLite that opens files relative to a descriptor and a git that
@@ -635,9 +639,47 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   link leads, comes only after the whole step, behind `The link:`, `The directory:`, `The file:` or `It
   leads to:`.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
-  `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
-  agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,
-  since steward never checks inside one (below): a gitlink path that is anything
+  `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
+  and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).
+  Nor does what counts depend on a file a lane can
+  write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
+  the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So
+  `git status` runs against an index steward builds from HEAD's tree, which hashes each file, never trusting
+  the stat data or the skip-worktree and assume-unchanged flags of the lane's own index, and what that index
+  stages counts too, read as its entries against HEAD's, never through its extensions (a cache-tree that
+  names HEAD's directory). Each index of steward's is whole in its file: no split index, whose shared part
+  git would write into the lane's git directory. Each file is read with `ident` unset, the one conversion
+  by which git takes other text for HEAD's (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets
+  hides an edit: by an `info/attributes` of `* -ident` in a common directory the check makes in its own
+  scratch, outside every lane's sandbox, linked to steward's own and removed with it, so no checkout reads
+  it. What `git status` never shows counts as well, each named by its kind and count: an ignored file,
+  unless the rule that decides it (`git check-ignore`, each path given as `./<path>`, so none reads as
+  pathspec magic, and none matched against the index as a glob, `--no-index`) ignores it from a
+  `.gitignore` file HEAD holds and the tree holds byte for byte, as git reads its rules, never as a
+  checkout converts it (`hash-object --no-filters`; as pushed, else its commit counts), or from the
+  owner's own excludes file, as git names it, outside every lane's tree and the shared git directory, so a
+  `!` rule, a `.gitignore` HEAD lacks or the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
+  git never looks into, below the tree's top or as a directory in place of its git link, unless such a rule
+  ignores it (a clone in an ignored venv). The shared config's settings, `core.fileMode` and
+  `core.excludesFile` among them, steward's git never reads (below). The cost: what the owner puts in
+  `info/exclude` counts too, since every lane shares that file and steward cannot tell who wrote a line, so
+  build output the owner wants ignored goes in a tracked `.gitignore` or the owner's own excludes file
+  (`core.excludesFile` in their global config, else `$XDG_CONFIG_HOME/git/ignore` or
+  `~/.config/git/ignore`), at an absolute path: git reads a relative one from the tree's top, so what it
+  ignores counts, as does what one in a lane's tree or the shared git directory ignores. So do the caches and venvs that
+  write a `.gitignore` of `*` into their own directory, which a lane can write as well: pytest's
+  `.pytest_cache/`, ruff's `.ruff_cache/`, mypy's `.mypy_cache/` and a venv of Python 3.13 or newer
+  (`.venv/`). Unless the repository's tracked `.gitignore` lists them, every retire and resume of a lane that
+  ran such a tool, or whose setup made such a venv, refuses until the owner deletes them; steward's own lists
+  `.pytest_cache/`, `.ruff_cache/` and `.venv/` (it runs no mypy). A sparse checkout's absent files count as
+  deleted, and a `.git` in a checked-out submodule as an entry named `.git`, after the submodule refusal
+  below. Every file `ident` applies to, which a checkout expands, reads as changed, so a repository whose
+  `.gitattributes` sets it refuses every retire and resume; a `.gitignore` a checkout converts (`eol=crlf`,
+  an encoding) keeps nothing out; and a change of line endings alone under `text` does not count, as git
+  would not commit it either, nor does a file re-spelled as other bytes of the same text under a
+  `working-tree-encoding` (a UTF-16 file's byte order flipped with its BOM), whose text is HEAD's. A tree
+  that holds submodules is refused first, since
+  steward never checks inside one (below): a gitlink path that is anything
   but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
   file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through
   `..`, as written, or through a symlink at any component, which steward never follows), or anything in the

@@ -2817,10 +2817,8 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
     # (doctor's probe) and a watcher's check, each holding a process of its group. A watcher stopped mid-check
     # records nothing of the check it cut short.
     started = tmp_path / "started"
-    # A call's leader exits, a member of its group still holding its output; a check, which has no output
-    # steward reads, has finished once its leader exits, so its leader waits for the member
-    then = "wait" if child == "expectation check" else "exit 0"
-    hold = f"sleep 60 & echo $! > {started}.new && mv {started}.new {started}; {then}"
+    # Each leader waits for a member of its group, which holds the call's output
+    hold = f"sleep 60 & echo $! > {started}.new && mv {started}.new {started}; wait"
     real, argv, cwd, env = shutil.which("git"), ["doctor"], project, {}
     if child == "git":
         write_script(fake_bin / "git", f'case " $* " in *" remote ") {hold};; esac\nexec {real} "$@"')
@@ -2896,14 +2894,14 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     # A Ctrl-C, a `kill` or a hangup may land after the fork, before Popen returns: the leader is not yet
     # steward's to end, so the signal waits until it is. No `finally` runs after a `kill`'s default action,
     # so the group must be ended before steward re-sends it: the stub records the leader's state then.
-    popen, started, restored, sent = subprocess.Popen, [], [], []
+    popen, started, restored, sent = process.Leader, [], [], []
 
     def interrupted(*args, **kwargs):
         started.append(popen(*args, **kwargs))
         process.leave(number, None)  # as the handler runs, between two bytecodes
         return started[0]
 
-    monkeypatch.setattr(subprocess, "Popen", interrupted)
+    monkeypatch.setattr(process, "Leader", interrupted)
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     monkeypatch.setattr(signal, "signal", lambda *call: restored.append(call))
     monkeypatch.setattr(os, "kill", lambda *call: sent.append((*call, started[0].returncode)))
@@ -2916,29 +2914,37 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     assert sent == ([] if interrupt else [(os.getpid(), number, -signal.SIGKILL)])
 
 
-@pytest.mark.parametrize("ended", ["time up", "watcher stop"])
+@pytest.mark.parametrize("ended", ["answered", "time up", "watcher stop"])
 @pytest.mark.parametrize("call", ["git", "checkout's git", "Orca call"])
-def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_says_nothing_of_it(
+def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_its_group(
     monkeypatch, fake_bin, tmp_path, capsys, call, ended
 ):
-    # The call's leader exits, leaving its output held by a member of its group and by a process that left
-    # the group (a transport's `setsid` child, say). Cut short, the call kills that member, its leader gone or
-    # not, and ends on time, never waiting for the other to let go. Cut short by a watcher's stop, whatever
-    # the call meets then (its time up) is no failure of the tick, which says nothing of it. The fake writes
-    # its member long before the call's 2 s are up: the time up, and the stop that waits for it, come later.
-    # Both outlive the row's wait for the member's end, so only the kill ends the member within it.
+    # The call's leader starts a member of its group and a process that left the group (a transport's
+    # `setsid` child, say), both holding its output. Answered, the call returns its answer as soon as its
+    # leader exits; cut short (its time up, or a watcher's stop), it ends then (#134). Either way it never
+    # waits for the detached child to let go, and kills the member. Cut short by a watcher's stop, whatever
+    # the call meets then is no failure of the tick, which says nothing of it. The fake writes its member
+    # long before the call's 2 s are up: the time up, and the stop that waits for it, come later. Only the
+    # time up comes within the row's bound; both children outlive the call's bound and the row's wait for
+    # the member's end, so only the kill ends the member within it.
     member, escaped, lasting = tmp_path / "member", tmp_path / "escaped", f"sleep {2 * WAIT}"
+    said, answer = {
+        "git": ("answered", "answered"),
+        "checkout's git": ("https://github.com/kulmin/app.git", "kulmin/app"),
+        "Orca call": ('{"ok": true, "result": {"answered": true}}', {"answered": True}),
+    }[call]
     write_script(
         fake_bin / ("orca-ide" if call == "Orca call" else "git"),
         f"setsid {lasting} & echo $! > {escaped}\n{lasting} & echo $! > {member}.new\n"
-        f"mv {member}.new {member}",
+        f"mv {member}.new {member}\n" + (f"echo '{said}'" if ended == "answered" else "wait"),
     )
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 2)
+    bound = 2 if ended == "time up" else WAIT
+    monkeypatch.setattr(dispatch, "GIT_WAIT", bound)
     monkeypatch.setattr(process, "cancelled", False)
     calls = {
         "git": lambda: dispatch.git("status", cwd=tmp_path),
         "checkout's git": lambda: remote_slug(tmp_path),
-        "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=2),
+        "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=bound),
     }
 
     def stop():  # as the watcher's handler does, once the call is under way
@@ -2950,7 +2956,9 @@ def test_a_call_cut_short_ends_its_whole_group_on_time_and_a_stopped_watcher_say
     stopping = threading.Thread(target=stop)
     began = time.monotonic()
     try:
-        if ended == "time up":
+        if ended == "answered":
+            assert calls[call]() == answer
+        elif ended == "time up":
             with pytest.raises((dispatch.Refusal, ProjectError, orca.Unanswered), match="answer"):
                 calls[call]()
         else:

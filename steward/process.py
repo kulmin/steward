@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import select
+import selectors
 import signal
 import subprocess
 import sys
@@ -105,6 +107,7 @@ def _group_exists(pgid: int) -> bool:
 
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
+QUIET = 0.05  # seconds a call's output stays quiet before `Leader.communicate` looks for its leader's exit
 
 
 class Cancelled(BaseException):
@@ -125,7 +128,7 @@ def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
     child, _held = None, []
     try:
         try:
-            child = subprocess.Popen(argv, start_new_session=True, **options)
+            child = Leader(argv, start_new_session=True, **options)
             _running.add(child)
         finally:  # a signal that landed while the leader started acts now that `leave` can end it
             held, _held = _held, None
@@ -143,6 +146,64 @@ def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
             _running.discard(child)
         if cancelled:  # a call `cancel` cut short may still time out or fail: no result either way
             raise Cancelled
+
+
+class Leader(subprocess.Popen):
+    """A group's leader (`group`), whose `communicate` returns once the leader has exited, never waiting for
+    its output to close, which a process that left the group (a transport's `setsid` child) may hold as long
+    as it lives (#134): an answered call returns its answer, and one `cancel` cut short returns at once.
+    Once the leader has exited and its output has stayed quiet for QUIET seconds, all it wrote is read, and
+    whatever of its group still holds the output is killed with the group, as `stop_group` kills a group
+    whose leader is gone: a PID is never reused while a group of that number exists. As Popen's, a retried
+    `communicate` loses no output; the output is bytes, or, in text mode, text in its pipe's encoding, its
+    newlines as they are."""
+
+    _said: dict | None = None  # each output pipe's reads so far, kept across a retried `communicate`
+
+    def communicate(self, input: bytes | None = None, timeout: float | None = None) -> tuple:
+        if self._said is None:
+            self._said = {pipe: [] for pipe in (self.stdout, self.stderr) if pipe}
+            self._input = memoryview(input or b"")
+        deadline = None if timeout is None else time.monotonic() + timeout
+        exited = False
+        with selectors.DefaultSelector() as selector:
+            for pipe in self._said:
+                if not pipe.closed:
+                    selector.register(pipe, selectors.EVENT_READ)
+            if self.stdin and not self.stdin.closed:
+                if self._input:
+                    selector.register(self.stdin, selectors.EVENT_WRITE)
+                else:
+                    self.stdin.close()
+            while selector.get_map():
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                ready = selector.select(0 if exited else QUIET if left is None else min(QUIET, left))
+                if not ready and exited:  # all the leader wrote is read: another process holds the output
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(self.pid, signal.SIGKILL)
+                    break
+                exited = exited or (not ready and self.poll() is not None)
+                for key, _ in ready:
+                    if key.fileobj is self.stdin:
+                        try:
+                            self._input = self._input[os.write(key.fd, self._input[: select.PIPE_BUF]) :]
+                        except BrokenPipeError:  # it reads no more
+                            self._input = self._input[:0]
+                        if not self._input:
+                            selector.unregister(self.stdin)
+                            self.stdin.close()
+                    elif read := os.read(key.fd, 32768):
+                        self._said[key.fileobj].append(read)
+                    else:
+                        selector.unregister(key.fileobj)
+                        key.fileobj.close()
+        self.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+        said = {pipe: b"".join(reads) for pipe, reads in self._said.items()}
+        if self.text_mode:
+            said = {pipe: read.decode(pipe.encoding, pipe.errors) for pipe, read in said.items()}
+        return said.get(self.stdout), said.get(self.stderr)
 
 
 def _end(child: subprocess.Popen) -> None:

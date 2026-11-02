@@ -915,7 +915,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
         git("config", "--file", str(config), key, value, cwd=lab.tmp)
     if plant == "worktree config":
         git("config", "extensions.worktreeConfig", "true", cwd=lab.source)
-    popen = subprocess.Popen
+    popen = process.Leader
 
     def flipping(argv, *args, **kwargs):
         if plant == "pointer" and "log" in argv:
@@ -923,7 +923,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
             (gitdir / "commondir").write_text(f"{fake}\n")
         return popen(argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", flipping)
+    monkeypatch.setattr(process, "Leader", flipping)
     written = []
     with contextlib.suppress(watch.Refused):  # a commit only the fake repo has, which steward never reads
         watch._unpushed(
@@ -943,13 +943,13 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     logs, other = Path(record["gitdir"]) / "logs", lab.tmp / "other"
     logs.rename(other)
     logs.symlink_to(other)
-    ran, popen = [], subprocess.Popen
+    ran, popen = [], process.Leader
 
     def recorded(argv, *args, **kwargs):
         ran.append(argv)
         return popen(argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", recorded)
+    monkeypatch.setattr(process, "Leader", recorded)
     written = []
     with pytest.raises(watch.Refused, match="holds a link"):
         watch._unpushed(

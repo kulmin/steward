@@ -45,12 +45,13 @@ def put(root: Path, content: bytes) -> str:
 
     The file is written to a temporary name and renamed into place, so a reader (or Syncthing) never sees a
     partial blob; content another host already stored is left as it is, since its bytes are the same. The
-    blob tree is synced, so foreign input: a store or fan-out directory that is a link or not a directory is
-    refused (`_directory`), and so is a directory under the hash; a file under the hash that is a symlink or
-    holds other bytes is replaced. The staging file is made, written and renamed relative to the fan-out
-    directory steward opened, so a lane that swaps either directory for a link afterwards redirects nothing
-    (#220). Content over MAX_BLOB is refused before anything is written. Content holding a secret-shaped
-    string is refused as `scrub.check`'s SecretError, and a store or fan-out that is a link or not a directory
+    blob tree is synced, so foreign input: `state/`, the store or a fan-out directory that is a link or not a
+    directory is refused (`_directory`), each opened in the one above it from the root (#227), and so is a
+    directory under the hash; a file under the hash that is a symlink or holds other bytes is replaced. The
+    staging file is made, written and renamed relative to the fan-out directory steward opened, so a lane
+    that swaps any of those directories for a link afterwards redirects nothing (#220). Content over MAX_BLOB
+    is refused before anything is written. Content holding a secret-shaped string is refused as
+    `scrub.check`'s SecretError, and a directory on the way that is a link or not a directory
     (`_directory`), or a directory under the hash, as `events.planted`'s OSError; every other refusal is a
     BlobError. Every caller handles that OSError, as any I/O may raise one; a link's keeps its target
     `Written`.
@@ -60,13 +61,11 @@ def put(root: Path, content: bytes) -> str:
     scrub.check(content)
     sha = hashlib.sha256(content).hexdigest()
     store = root / "state" / "blobs"
-    try:
-        store.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise _unusable(store.parent, error, directory=True) from None
     descriptors = []
     try:
-        descriptors.append(_directory(store, make=True))
+        descriptors.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))  # the owner's, as it resolves
+        descriptors.append(_directory(store.parent, descriptors[-1], make=True))
+        descriptors.append(_directory(store, descriptors[-1], make=True))
         descriptors.append(_directory(store / sha[:2], descriptors[-1], make=True))
         fan_out = descriptors[-1]
         try:
@@ -116,11 +115,12 @@ def put(root: Path, content: bytes) -> str:
 def get(root: Path, ref: str) -> bytes:
     """The content of a stored blob, by `blob:<sha256>` or the bare hash.
 
-    The blob tree is synced, so foreign input: a store or fan-out directory that is a link or not a directory
-    is refused (`_directory`), and so is a blob that is a link or anything but a regular file, so a read never
-    leaves the store. A Codex lane may write the store, so content that is not its hash's is refused too, and
-    so is content over MAX_BLOB, before more of it is read. Every refusal is a BlobError but `_directory`'s of
-    a store or fan-out that is a link or not a directory, which is `events.planted`'s OSError, as in `put`.
+    The blob tree is synced, so foreign input: `state/`, the store or a fan-out directory that is a link or
+    not a directory is refused (`_directory`), each opened in the one above it from the root (#227), and so
+    is a blob that is a link or anything but a regular file, so a read never leaves the store. A Codex lane
+    may write the store, so content that is not its hash's is refused too, and so is content over MAX_BLOB,
+    before more of it is read. Every refusal is a BlobError but `_directory`'s of a directory on the way that
+    is a link or not a directory, which is `events.planted`'s OSError, as in `put`.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
@@ -128,7 +128,9 @@ def get(root: Path, ref: str) -> bytes:
     store = root / "state" / "blobs"
     descriptors = []
     try:
-        descriptors.append(_directory(store))
+        descriptors.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))  # the owner's, as it resolves
+        descriptors.append(_directory(store.parent, descriptors[-1]))
+        descriptors.append(_directory(store, descriptors[-1]))
         descriptors.append(_directory(store / sha[:2], descriptors[-1]))
         return _read(descriptors[-1], store, sha)
     except FileNotFoundError:
@@ -138,14 +140,14 @@ def get(root: Path, ref: str) -> bytes:
             os.close(descriptor)
 
 
-def _directory(path: Path, dir_fd: int | None = None, *, make: bool = False) -> int:
-    """A descriptor of the directory at `path` (by its name in `dir_fd` when given), made first when `make`
+def _directory(path: Path, dir_fd: int, *, make: bool = False) -> int:
+    """A descriptor of the directory at `path`, by its name in the directory `dir_fd`, made first when `make`
     and it is missing. It is opened never through a link, so what steward then does relative to it stays in
     it whatever a lane swaps at its name later; a link or anything but a directory there refuses (OSError)
     with the remedy of a planted file (`events.planted`). When `make`, a directory removed meanwhile refuses
     as removed (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open. Any other
     OSError refuses as `_unusable`."""
-    name = path if dir_fd is None else path.name
+    name = path.name
     if make:
         try:
             os.mkdir(name, dir_fd=dir_fd)

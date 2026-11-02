@@ -449,7 +449,7 @@ def test_check_shows_the_messages_here_and_holds_the_rest_from_one_whose_blob_ha
         linked.rename(moved)
         linked.symlink_to(moved)
         refused = steward("lane", "check", env=lab.lane_env(lane))
-        said = f"{linked} is a link to '{moved}', so steward does not use it: {REMEDY}"
+        said = f"{linked} is a link, so steward does not use it: {REMEDY}. It leads to: {moved}"
         if linked == blob:
             said = (
                 f"blob {sha} in {store} is a symlink or not a regular file, so it is refused: {blobs.FOREIGN}"
@@ -3567,10 +3567,50 @@ def test_a_first_start_makes_no_common_directory_of_stewards_it_cannot_tie_to_th
     else:
         own.parent.parent.mkdir(exist_ok=True)
         own.parent.write_text("")
-        told = f"steward's git directory {own} could not be made: [Errno 17] File exists: '{own.parent}'"
+        told = f"steward's git directory {own} could not be made: {own.parent} is a link, a FIFO or another"
+        told += " file steward did not make: remove it, and steward makes it anew"
     kept = lab.start("--kind", "author")
     assert kept.returncode == 1 and kept.stderr == f"steward lane start: {told}\n", kept.stderr
     assert not os.path.lexists(own)
+
+
+def test_a_first_start_makes_no_tree_through_a_link_in_place_of_local_worktrees(lab):
+    # A start makes the lane's tree in local/worktrees (`prepare`): on main a link a lane put there led the
+    # tree, and the record's real path, into the link's target (#227). The start refuses in one line,
+    # steward's cause and remedy first and where the link leads behind its marker, and makes nothing there.
+    at, other = lab.root / "local" / "worktrees", lab.tmp / "other"
+    at.parent.mkdir(exist_ok=True)
+    other.mkdir()
+    at.symlink_to(other)
+    kept = lab.start("--kind", "author")
+    told = f"{at} is a link, so steward does not use it: {REMEDY}. It leads to: {other}\n"
+    assert kept.returncode == 1 and kept.stderr.endswith(told) and kept.stderr.count("\n") == 1, kept.stderr
+    assert list(other.iterdir()) == []
+    assert [str(other) in json.dumps(launch) for launch in lanes.records(lab.root).values()] == [False]
+
+
+def test_steward_makes_its_common_directory_through_no_link_swapped_in_after_its_check(lab, monkeypatch):
+    # `own_common` makes local/git/app once `common_dir` found no link at local/git (`planted`): on main a
+    # link a lane swapped in after that check led steward's config and links into its target (#227). It makes
+    # the directory with no link on the way, so that link refuses, and nothing is made there.
+    at, other = lab.root / "local" / "git", lab.tmp / "other"
+    other.mkdir()
+    common_dir = dispatch.common_dir
+
+    def swapped(source):
+        found = common_dir(source)
+        at.parent.mkdir(exist_ok=True)
+        at.symlink_to(other)
+        return found
+
+    monkeypatch.setattr(dispatch, "common_dir", swapped)
+    with pytest.raises(dispatch.Refusal) as refused:
+        dispatch.own_common(lab.source)
+    assert str(refused.value) == (
+        f"steward's git directory {at / 'app'} could not be made: {at} is a link, so steward does not use it:"
+        f" {REMEDY}. It leads to: {other}"
+    )
+    assert list(other.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -5034,7 +5074,7 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
     assert len(exits) == lanes.MAX_DELIVERIES and not lanes.read(lab.root, lane).deliverable()
     assert [row["kind"] for row in rows].count("lane.supervisor") == 1  # only the start's
     said = (
-        f"{log} is a link to '{lab.tmp / 'outside'}', so steward does not use it: {REMEDY}"
+        f"{log} is a link, so steward does not use it: {REMEDY}. It leads to: {lab.tmp / 'outside'}"
         if plant == "link"
         else f"{log} is a link, a FIFO or another file steward did not make: remove it, and steward makes it"
         " anew"
@@ -5181,7 +5221,7 @@ def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_o
     else:
         at = store / sha[:2]
         at.rename(elsewhere)
-        refused = f"{at} is a link to '{elsewhere}', so steward does not use it: {REMEDY}"
+        refused = f"{at} is a link, so steward does not use it: {REMEDY}. It leads to: {elsewhere}"
     at.symlink_to(elsewhere)
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
@@ -5275,8 +5315,8 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
         outside.write_bytes(kept)
     secret = target.startswith(b"\xff")
     named = "withheld" if secret else f"{lab.tmp}/outside" + ("" if kept is None else "-\\xff")
-    said = f"the lane's supervisor could not start: {log} is a link to '{named}', so steward does not use it"
-    said = (WITHHELD if secret else "") + f"{said}: {REMEDY}"
+    said = f"the lane's supervisor could not start: {log} is a link, so steward does not use it: {REMEDY}"
+    said = (WITHHELD if secret else "") + f"{said}. It leads to: {named}"
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     assert exited == {"code": None, "error": said, "delivered": [message["id"]]}
@@ -5309,7 +5349,7 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
         "store": "the agent could not start: its brief cannot be read",
         "fan-out": "the agent could not start: a message to it cannot be read",
     }[plant]
-    said = f"{WITHHELD}{cause}: {link} is a link to 'withheld', so steward does not use it: {REMEDY}"
+    said = f"{WITHHELD}{cause}: {link} is a link, so steward does not use it: {REMEDY}. It leads to: withheld"
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     delivered = [] if plant == "store" else [message["id"]]
     assert exited == {"code": None, "error": said, "delivered": delivered}
@@ -5360,9 +5400,11 @@ def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(
     link.symlink_to("/../".join([wide] * 15))
     assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=False) == 1
     error = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]["error"]
-    assert error.startswith(f"the agent could not start: its brief cannot be read: {link} is a link to '")
+    cause = (
+        f"the agent could not start: its brief cannot be read: {link} is a link, so steward does not use it"
+    )
+    assert error.startswith(f"{cause}: {REMEDY}. It leads to: ")
     assert wide in error
-    assert error.endswith(f"', so steward does not use it: {REMEDY}")
 
 
 @pytest.mark.parametrize(
@@ -5384,11 +5426,11 @@ def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs
     # remedy still show; a target that holds a secret is withheld before any cut, which could split it.
     cause = "the agent could not start: its brief cannot be read: "
     project = "/" + "/".join(["p" * 250] * dirs)
-    rest = f"', so steward does not use it: {REMEDY}"
-    parts = (cause, f"{project}/state/blobs is a link to '", dispatch.Written(target), rest)
+    rest = f" is a link, so steward does not use it: {REMEDY}"
+    parts = (cause, f"{project}/state/blobs", rest, ". It leads to: ", dispatch.Written(target))
     said = plain.fitted(*parts)
     assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
-    assert cause in said and "/state/blobs is a link to '" in said and said.endswith(rest)
+    assert cause in said and f"/state/blobs{rest}. It leads to: " in said
     for part in lanecmd.withheld(*parts):
         if said.startswith(part):
             said = said[len(part) :]

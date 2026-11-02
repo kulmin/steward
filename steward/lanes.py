@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
@@ -284,7 +285,7 @@ def at(launches: Mapping[str, dict], cwd: Path) -> str | None:
 
 def state_dir(root: Path) -> Path:
     """Machine-local lane state (the lane locks and launch records): `<root>/local/lanes/`."""
-    return root / "local" / "lanes"
+    return events.local_dir(root) / "lanes"
 
 
 @contextlib.contextmanager
@@ -305,19 +306,19 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     command a human or the coordinator runs, `inbox drain` among them, refuses as above (#127)."""
     from steward import watch  # which imports this module
 
-    path = _local(root, lane, ".lock")
+    lock = functools.partial(watch.locked, _local(root, lane, ".lock"), top=events.local_dir(root))
     if wait is not None:
-        with watch.locked(path, timeout=wait) as free:
+        with lock(timeout=wait) as free:
             yield free
         return
-    with watch.locked(path, timeout=0) as free:
+    with lock(timeout=0) as free:
         if free:
             yield True
             return
     held_by = "by its start until it launches or refuses, or by another steward command"
     if sys.stderr.isatty():
         print(f"steward: lane {lane} is locked, {held_by}; waiting up to {LOCK_WAIT:g} s", file=sys.stderr)
-    with watch.locked(path, timeout=LOCK_WAIT) as free:
+    with lock(timeout=LOCK_WAIT) as free:
         if not free:
             raise Refused(f"lane {lane} is still locked after {LOCK_WAIT:g} s, {held_by}; try again later")
         yield True
@@ -327,7 +328,7 @@ def held(root: Path, lane: str) -> bool:
     """Whether a process holds the lane's lock now; it is released when that process ends, however."""
     from steward import watch  # which imports this module
 
-    return watch.held(_local(root, lane, ".lock"))
+    return watch.held(_local(root, lane, ".lock"), top=events.local_dir(root))
 
 
 def _local(root: Path, lane: str, suffix: str) -> Path:
@@ -379,9 +380,10 @@ def record_path(root: Path, lane: str) -> Path:
 
 def write_record(root: Path, lane: str, record: dict) -> None:
     """Write the lane's launch record once, at `lane start`."""
-    path = record_path(root, lane)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    flags = (
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    )  # never through a link, here or on the way (`events.regular`)
+    descriptor = events.regular(record_path(root, lane), flags, 0o600, top=events.local_dir(root))
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:
         json.dump(record, file)
 
@@ -393,11 +395,13 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
         raise Refusal(f"lane {lane}'s launch record cannot hold its {wrong} ", Written(repr(changes[wrong])))
     path = record_path(root, lane)
-    descriptor = events.own_file(path.with_name(f"{lane}.launch.lock"), "lock", 0o600)
+    descriptor = events.own_file(
+        path.with_name(f"{lane}.launch.lock"), "lock", 0o600, top=events.local_dir(root)
+    )
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         updated = {**owned(root, lane), **changes}
-        events.replace(path, json.dumps(updated))
+        events.replace(path, json.dumps(updated), top=events.local_dir(root))
     finally:
         os.close(descriptor)
     return updated
@@ -406,7 +410,7 @@ def update_record(root: Path, lane: str, **changes) -> dict:
 def record(root: Path, lane: str) -> dict | None:
     """The lane's launch record on this host, or None when it has none (or only an older steward's, which
     named the agent, argv and worktree alone)."""
-    found = events.stored(record_path(root, lane), RECORD) or {}
+    found = events.stored(record_path(root, lane), RECORD, top=events.local_dir(root)) or {}
     return found if found.get("backend") in ("plain", "orca") else None
 
 

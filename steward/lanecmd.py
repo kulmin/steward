@@ -427,7 +427,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     config=project,
                     kind=args.kind,
                     session=session,
-                    mcp=dispatch.write_mcp_config(worktree),
+                    mcp=dispatch.write_mcp_config(root, worktree),
                     model=args.model,
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),

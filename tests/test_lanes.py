@@ -2878,6 +2878,17 @@ DIVERGED = (
     "echo b > README && git commit --quiet -am b && git push --quiet origin HEAD:refs/heads/b && "
     "echo mine > mine && git add mine"
 )
+# A staged new file put aside in a stash only a per-worktree ref names, which no git command lists in a
+# reftable.
+STASHED = (
+    "echo mine > mine && git add mine && c=$(git stash create) && git reset --quiet --hard && "
+    'git update-ref WIP_STASH "$c"'
+)
+# A file below refs, logs and reftable in the tree's git directory, where git reads no such name.
+PLANTED = (
+    'd="$(git rev-parse --git-dir)" && mkdir -p "$d/logs" "$d/refs" "$d/reftable" && '
+    'for each in logs refs reftable; do echo mine > "$d/$each/WIP"; done'
+)
 # A staged new file, and a merge that stopped before its commit, which put it aside in its autostash.
 MERGED = (
     "echo mine > mine && git add mine && git merge --quiet --autostash --no-ff --no-commit "
@@ -2899,38 +2910,44 @@ def ref_format(lab, name):
         (
             f'{DIVERGED} && git rebase --quiet --merge --autostash "$a"; git reset --quiet --hard',
             "files",
-            "rebase-merge",
+            ["rebase-merge/autostash"],
         ),
         (
             f'{DIVERGED} && git rebase --quiet --apply --autostash "$a"; git reset --quiet --hard',
             "files",
-            "rebase-apply",
+            ["rebase-apply/autostash"],
         ),
-        (MERGED, "files", "MERGE_AUTOSTASH"),
-        (MERGED, "reftable", "MERGE_AUTOSTASH"),
+        (MERGED, "files", ["MERGE_AUTOSTASH"]),
+        (MERGED, "reftable", ["MERGE_AUTOSTASH"]),
+        (STASHED, "reftable", ["WIP_STASH"]),
         (
             r"printf 'From: t <t@e>\nSubject: mine\n\n---\ndiff --git a/mine b/mine\n--- a/mine\n+++ b/mine\n"
             r"@@ -1 +1 @@\n-a\n+b\n' | git am --quiet",
             "files",
-            "rebase-apply",
+            ["rebase-apply/0001"],
         ),
         (
             "git notes add -m ours HEAD && git notes --ref other add -m theirs HEAD && "
             "{ git notes merge other; "
             'echo mine > "$(git rev-parse --git-path NOTES_MERGE_WORKTREE)/$(git rev-parse HEAD)"; }',
             "files",
-            "NOTES_MERGE_WORKTREE",
+            ["NOTES_MERGE_WORKTREE/"],
         ),
-        ('echo mine > "$(git rev-parse --git-dir)/WIP"', "files", "WIP"),
+        ('echo mine > "$(git rev-parse --git-dir)/WIP"', "files", ["WIP"]),
+        (PLANTED, "files", ["logs/WIP", "refs/WIP", "reftable/WIP"]),
+        (PLANTED, "reftable", ["logs/WIP", "refs/WIP", "reftable/WIP"]),
     ],
     ids=[
         "a rebase's autostash",
         "an apply-backend rebase's autostash",
         "a merge's autostash",
         "a merge's autostash in a reftable",
+        "a ref in a reftable no git command lists",
         "the patch of an am that stopped",
         "the resolution of a notes merge that stopped",
         "an entry no git names",
+        "what lies below refs, logs and reftable, which files reads none of",
+        "what lies below refs, logs and reftable, which reftable reads none of",
     ],
 )
 def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, work, fmt, held):
@@ -2938,8 +2955,9 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     # tree's git directory names, a file or, in a reftable, a root ref there; an am that stops keeps its
     # patches there, and a notes merge that stops its resolution: once the rebase stopped and its conflict
     # was reset away, or the merge stopped before its commit, `git status` shows nothing. Whatever the git
-    # directory holds beyond a clean tree's counts as work, an entry no git names too, and the retire keeps
-    # the tree (#334).
+    # directory holds beyond a clean tree's counts as work, at any depth, an entry no git names too, or one
+    # below a directory git reads only in part, as is a ref a reftable holds that no git command lists, and
+    # the retire keeps the tree (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
@@ -2948,22 +2966,41 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     assert git("status", "--porcelain", cwd=worktree_of(lab, lane)) == ""
     kept = steward("lane", "retire", lane, cwd=lab.root)
     counted = f"there (what its git directory {gitdir} holds beyond a clean tree's); "
-    names = kept.stderr.partition("Beyond a clean tree's, its git directory holds: ")[2]
+    names = re.split(r", |\n", kept.stderr.partition("Beyond a clean tree's, its git directory holds: ")[2])
     assert kept.returncode == 1 and counted in kept.stderr, kept.stderr
-    assert held in re.split(r", |\n", names), kept.stderr
+    assert all(any(name.startswith(each) for name in names) for each in held), kept.stderr
     assert lab.status(lane) == "stopped" and gitdir.is_dir()
 
 
 @pytest.mark.parametrize("fmt", ["files", "reftable"])
 def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab, fmt):
-    # A commit, a fetch, a rebase onto a moved base and a push leave COMMIT_EDITMSG, FETCH_HEAD, ORIG_HEAD and
-    # AUTO_MERGE in the tree's git directory, files or root refs in its reftable, and a worktree's own config
-    # its config.worktree: none holds work, so the retire removes the clean tree (#334).
+    # A commit, a fetch, a rebase onto a moved base, a push and a stash applied leave COMMIT_EDITMSG,
+    # FETCH_HEAD, ORIG_HEAD and AUTO_MERGE in the tree's git directory, files or refs in its reftable, a
+    # worktree's own config its config.worktree, a rebase that stopped on a conflict and was continued
+    # REBASE_HEAD, a cherry-pick resolved, in a reftable, CHERRY_PICK_HEAD's deletion, a merge resolved with
+    # rerere MERGE_RR, and sparse-checkout, once disabled too, info/sparse-checkout: none holds work, so the
+    # retire removes the clean tree, every commit pushed (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(
         "echo x > x && git add x && git commit --quiet -m x && git fetch --quiet origin && "
         "git rebase --quiet origin/feature && git push --quiet origin HEAD:refs/heads/clean && "
-        "git config extensions.worktreeConfig true && git config --worktree user.name lane\n"
+        "git config extensions.worktreeConfig true && git config --worktree user.name lane && "
+        "b=$(git rev-parse HEAD) && echo one > README && git commit --quiet -am one && "
+        "one=$(git rev-parse HEAD) && git push --quiet origin HEAD:refs/heads/one && "
+        'git reset --quiet --hard "$b" && echo two > README && git commit --quiet -am two && '
+        '{ git rebase --quiet "$one" >/dev/null 2>&1; echo both > README && git add README && '
+        "GIT_EDITOR=true git rebase --continue >/dev/null; } && "
+        "git push --quiet origin HEAD:refs/heads/two && "
+        'git reset --quiet --hard "$b" && echo three > README && git commit --quiet -am three && '
+        '{ git -c rerere.enabled=true merge --quiet --no-edit "$one" >/dev/null 2>&1; echo all > README && '
+        "git add README && git -c rerere.enabled=true commit --quiet --no-edit; } && "
+        "git push --quiet origin HEAD:refs/heads/three && "
+        '{ git cherry-pick "$one" >/dev/null 2>&1; echo picked > README && git add README && '
+        "GIT_EDITOR=true git cherry-pick --continue >/dev/null; } && "
+        "git push --quiet origin HEAD:refs/heads/four && "
+        "git sparse-checkout set --no-cone /README && git sparse-checkout disable && "
+        'echo y > x && c=$(git stash create) && git checkout --quiet -- x && git stash apply --quiet "$c" && '
+        "git checkout --quiet -- x\n"
         "steward lane done --outcome succeeded --body done"
     )
     lane = lab.started("--kind", "author")
@@ -2971,6 +3008,9 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     tree = worktree_of(lab, lane)
     assert git("status", "--porcelain", cwd=tree) == ""
     assert git("rev-parse", "--verify", "AUTO_MERGE", cwd=tree)
+    assert git("rev-parse", "--verify", "REBASE_HEAD", cwd=tree)
+    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    assert (gitdir / "MERGE_RR").is_file() and (gitdir / "info" / "sparse-checkout").is_file()
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 

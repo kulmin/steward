@@ -6,6 +6,7 @@ import argparse
 import datetime
 import functools
 import json
+import mmap
 import os
 import re
 import shutil
@@ -79,17 +80,24 @@ CHANGES = (
     "--ignore-submodules=all",
 )
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
-# What git and steward leave in a clean tree's git directory, as entries there and as root refs in its
-# reftable, probed on both ref formats (#334): an allowlist, as none of it holds uncommitted content. HEAD,
-# ORIG_HEAD, FETCH_HEAD and AUTO_MERGE name commits and the tree a merge, a rebase or a stash pop wrote out,
-# COMMIT_EDITMSG holds the last commit's message, `refs`, `logs` and `reftable` the tree's own refs, which
-# `_work` counts by the commits they hold, and the rest is git's bookkeeping. And what steward refuses on
-# apart: `modules` (`_no_submodules`), the lock of a tree git keeps (`locked`, `_remove`) and a stale
-# index.lock, which no git reads, a detach naming it (`orcabackend`).
+# What git and steward leave in a clean tree's git directory on either ref format, by path below it, probed
+# on both (#334): an allowlist, as none of it holds uncommitted content. FETCH_HEAD names fetched commits,
+# COMMIT_EDITMSG holds the last commit's message, MERGE_RR a rerere merge's conflict ids (its resolutions are
+# in the shared `rr-cache`), `info/sparse-checkout` the patterns `git sparse-checkout` left, even once
+# disabled, and the rest is git's bookkeeping. And what steward refuses on apart: the lock of a tree git keeps
+# (`locked`, `_remove`) and a stale index.lock, which no git reads, a detach naming it (`orcabackend`); and
+# all below `modules` (`_no_submodules`).
 CLEAN = {
-    *("HEAD", "ORIG_HEAD", "FETCH_HEAD", "AUTO_MERGE", "COMMIT_EDITMSG", "index", "commondir", "gitdir"),
-    *("config.worktree", "logs", "refs", "reftable", "modules", "locked", "index.lock"),
+    *("FETCH_HEAD", "COMMIT_EDITMSG", "MERGE_RR", "info/sparse-checkout", "index", "commondir", "gitdir"),
+    *("config.worktree", "locked", "index.lock"),
 }
+# The refs a tree's own ref store keeps that `_work` counts by the commits they name (#328), whatever the
+# format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a rebase or a stash pop wrote out) and REBASE_HEAD,
+# which a rebase that stopped leaves once continued or skipped, and refs/worktree, refs/bisect and
+# refs/rewritten. On files each is a file below the git directory, its reflog one below `logs`; on reftable,
+# a ref in the tables `reftable/tables.list` lists (`_table_refs`), beside the stubs `HEAD` and `refs/heads`
+# git writes for older gits.
+OWN_REF = re.compile(r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD|refs/(worktree|bisect|rewritten)/.+")
 # A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
 # itself, no object id and no shorthand git expands ever has (#53); one from elsewhere never moves it
 # (_check_names)
@@ -794,7 +802,7 @@ def _work(
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
     (`CHANGES`, refused first while git cannot see all of the tree, `_changed`), what its git directory
-    holds beyond a clean tree's (`CLEAN`, #334), the commits on HEAD that
+    holds beyond a clean tree's (`_unclean`), the commits on HEAD that
     origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, those that only
     refs and reflogs private to the tree hold, and each of those git cannot check (`_unchecked`); and, apart,
     what git said of each it cannot, which a lane's files can make say anything (a line it writes in the
@@ -812,33 +820,16 @@ def _work(
         unchecked, quoted = _unchecked("uncommitted changes steward could not check", error)
         work.append(unchecked)
         said.append(quoted)
-    # What the git directory the removal deletes holds beyond a clean tree's (`CLEAN`), which `git status`
-    # never shows (#334): a pending operation's state, a rebase's or merge's autostash, an am's patches, a
-    # notes merge's resolution, or what no git names. An allowlist, as a list of the states known to hold
-    # work misses the next. Its entries as the filesystem lists them, whatever they hold, and in a reftable,
-    # the root refs it keeps there, MERGE_AUTOSTASH too, by the lane's git, which lists each one git writes
-    # (`--include-root-refs`, git 2.46). Any error but the directory's absence counts as work.
-    held: set[str] = set()
     try:
-        held = set(os.listdir(gitdir))
-        if "reftable" in held:
-            listed = ("for-each-ref", "--include-root-refs", "--format=%(refname)")
-            held.update(
-                ref
-                for ref in dispatch.lane_git(source, launch, *listed, quiet=True).split()
-                if "/" not in ref
-            )
-    except (FileNotFoundError, NotADirectoryError):
-        pass
+        if held := _unclean(source, launch):
+            work.append((f"what its git directory {gitdir} holds beyond a clean tree's",))
+            said.append(Marked(()).marked("Beyond a clean tree's, its git directory holds", _shown(held)))
     except (OSError, Refused) as error:
         unchecked, quoted = _unchecked(
             f"what its git directory {gitdir} holds, which steward could not list", error
         )
         work.append(unchecked)
         said.append(quoted)
-    if held := held - CLEAN:
-        work.append((f"what its git directory {gitdir} holds beyond a clean tree's",))
-        said.append(Marked(()).marked("Beyond a clean tree's, its git directory holds", _shown(held)))
     try:
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
@@ -889,6 +880,112 @@ def _work(
     if private:
         work.append((f"{private} commits not pushed that only the worktree's own refs and reflogs hold",))
     return head, work, said
+
+
+def _unclean(source: Path, launch: dict) -> set[str]:
+    """What the git directory of a lane's tree holds beyond a clean tree's, which `git status` never shows and
+    the removal deletes (#334): a pending operation's state, a rebase's or merge's autostash, an am's patches,
+    a notes merge's resolution, or what no git names, as paths below it and, in a reftable, ref names. An
+    allowlist at every depth, as a list of the states known to hold work misses the next, and a name on it
+    admits nothing below it: each file the walk finds (`dispatch.directories`), whatever it holds, unless it
+    is a clean tree's (`CLEAN`, `modules` apart) or what the repository's ref format reads there of the
+    tree's own refs (`OWN_REF`), so `refs`, `logs` and `reftable` admit only that; and on reftable each ref
+    the tables hold, MERGE_AUTOSTASH or a name git lists for no command (`WIP_STASH`) too, unless `OWN_REF`.
+    Empty directories hold nothing. A git directory that is gone holds nothing; any other error raises, for
+    `_work` to count as work."""
+    gitdir, files = launch["gitdir"], set[str]()
+    for at, _, entries, error, lookup in dispatch.directories(
+        gitdir, dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
+    ):
+        if error:
+            if lookup and lookup[1] is None and isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                return set()  # `gitdir` itself, gone
+            raise error
+        below = os.path.relpath(at(), gitdir)
+        files.update(
+            os.path.normpath(os.path.join(below, entry.name))
+            for entry in entries
+            if not entry.is_dir(follow_symlinks=False)
+        )
+    files = {path for path in files - CLEAN if not path.startswith("modules/")}
+    storage = dispatch.lane_git(
+        source, launch, "config", "--local", "--get", "extensions.refstorage", ok=(0, 1)
+    ).strip()
+    if storage in ("", "files"):  # a ref, or its reflog, as a file below `logs`
+        return {path for path in files if not OWN_REF.fullmatch(path.removeprefix("logs/"))}
+    if storage != "reftable":
+        raise Refusal("a ref format steward does not read")
+    # The tables the list names; one that is no table there raises.
+    tables = [f"reftable/{name}" for name in Path(gitdir, "reftable/tables.list").read_text().splitlines()]
+    refs: dict[str, int] = {}
+    for table in tables:
+        refs.update(_table_refs(Path(gitdir, table)))
+    held = files - {"HEAD", "refs/heads", "reftable/tables.list", *tables}
+    return held | {name for name, kind in refs.items() if kind and not OWN_REF.fullmatch(name)}
+
+
+def _table_refs(table: Path) -> dict[str, int]:
+    """Each ref name the reftable `table` holds, with its value type, 0 for a deletion, which a later table
+    in the list overrides as git reads them: read as git's own reader walks the ref blocks, its documented
+    format (`reftable.adoc`), version 1 or 2, so that no name the table holds, one no git command lists too,
+    is missed. A file that is no such table raises (`Refusal`); it is mapped, never read into memory, so a
+    table of any size costs no more than time."""
+    fd = os.open(table, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG((st := os.fstat(fd)).st_mode) or not st.st_size:
+            raise Refusal("a reftable table that is no file steward can read")
+        data = mmap.mmap(fd, 0, prot=mmap.PROT_READ)
+    finally:
+        os.close(fd)
+    refs: dict[str, int] = {}
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        value = data[pos] & 0x7F
+        while data[pos] & 0x80:
+            pos += 1
+            value = (value + 1) << 7 | data[pos] & 0x7F
+        pos += 1
+        return value
+
+    with data:
+        try:
+            if data[:4] != b"REFT" or data[4] not in (1, 2):
+                raise ValueError("no reftable")
+            header, footer = (24, 68) if data[4] == 1 else (28, 72)
+            size = int.from_bytes(data[5:8], "big")
+            hashed = 20 if data[4] == 1 or data[24:28] == b"sha1" else 32
+            end, at = len(data) - footer, 0
+            while at < end and data[start := at + (header if at == 0 else 0)] == ord("r"):
+                # Its length, from `at`, the file's header too.
+                length = int.from_bytes(data[start + 1 : start + 4], "big")
+                if not start + 4 < at + length <= end:
+                    raise ValueError("a block past its table")
+                restarts = int.from_bytes(data[at + length - 2 : at + length], "big")
+                stop, pos, name = at + length - 2 - 3 * restarts, start + 4, b""
+                while pos < stop:
+                    prefix, suffixed = varint(), varint()
+                    name, pos = name[:prefix] + data[pos : pos + (suffixed >> 3)], pos + (suffixed >> 3)
+                    varint()  # its update index
+                    kind = suffixed & 7
+                    if kind == 3:  # a symref: its target
+                        target = varint()  # read before `pos` is, which it moves
+                        pos += target
+                    elif kind in (1, 2):  # one object id, or a tag's and the one it peels to
+                        pos += kind * hashed
+                    elif kind:
+                        raise ValueError("a value type no git writes")
+                    refs[name.decode("utf-8", "surrogateescape")] = kind
+                if pos != stop:
+                    raise ValueError("a record past its block")
+                # The next block: past the padding to the block size, or right after this one where none
+                # follows, as git's reader finds it.
+                padded = size and length < size and (at + length >= end or data[at + length] == 0)
+                at += size if padded or length == size else length
+        except (IndexError, ValueError):
+            raise Refusal("a reftable table steward cannot read") from None
+    return refs
 
 
 def _unchecked(what: str, error: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:

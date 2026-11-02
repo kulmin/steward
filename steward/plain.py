@@ -146,11 +146,26 @@ def supervisor(lane: str) -> tuple[str, ...]:
 def running(record: dict) -> bool:
     """Whether the launch record's supervisor still runs the lane. One that recorded its exit runs it no
     more, though its process may not have ended yet: DEAD and the relaunch read it alike, so such a lane with
-    an unread reply or message is relaunched, never judged DEAD first. An `unresolved` one may run."""
+    an unread reply or message is relaunched, never judged DEAD first. An `unresolved` one may run, and so may
+    an `unlisted` one, whose start time ps could not tell (`_identified`)."""
     started = record.get("supervisor") or {}
     return not record.get("exited") and (
-        unresolved(record) or process.alive(started.get("pid"), started.get("pid_start"))
+        unresolved(record)
+        or bool(started.get("unlisted"))
+        or process.alive(started.get("pid"), started.get("pid_start"))
     )
+
+
+def _identified(pid: int) -> dict:
+    """A started supervisor as its launch record holds it: its pid and start time. Off Linux, one whose start
+    time ps cannot tell is on record all the same, `unlisted`: it may run (`running`), never DEAD, and a stop
+    refuses while its group holds a process, which it cannot identify as the supervisor's
+    (`process.stop_group`) (#339). Left off its record, the supervisor would run on unseen, and a stop or
+    relaunch would end the last one's group instead, then read "nothing left"."""
+    try:
+        return {"pid": pid, "pid_start": process.start_time(pid)}
+    except process.Unlisted:
+        return {"pid": pid, "pid_start": None, "unlisted": True}
 
 
 def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
@@ -257,7 +272,7 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
             f"its session {session} may still run on an earlier server whose socket was deleted: stop the "
             f"lane's agent and whatever it left yourself, then retire or resume {lane} with `--agent-stopped`"
         )
-    found = {"pid": pid, "pid_start": process.start_time(pid), "tmux": session} if pid else {}
+    found = {**_identified(pid), "tmux": session} if pid else {}
     lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
     # As spawn's: a relaunch's counts should its supervisor have ended before it recorded anything (#251), so
     # not once it recorded its resume after the lane's last event at the send (one that recorded its exit is
@@ -443,9 +458,9 @@ def end_supervisor(lane: str, record: dict) -> None:
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
     """Start `steward lane supervise` for the lane, in tmux or in the background, and record its PID with
-    its start time. A relaunch first ends the last supervisor's group, which may run though it recorded its
-    exit, or hold the agent it orphaned, and refuses while it cannot (`end_supervisor`): never two writers in
-    one tree. The caller holds the lane lock."""
+    its start time, whatever ps says (`_identified`). A relaunch first ends the last supervisor's group,
+    which may run though it recorded its exit, or hold the agent it orphaned, and refuses while it cannot
+    (`end_supervisor`): never two writers in one tree. The caller holds the lane lock."""
     supervise = [
         sys.executable,
         str(CHECKOUT / "bin" / "steward"),
@@ -513,7 +528,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         pid, via = int(out.split()[0]), {"via": "tmux", "tmux": session}
     else:
         pid, via = child.pid, {"via": "background"}
-    data = {"pid": pid, "pid_start": process.start_time(pid), **via}
+    data = {**_identified(pid), **via}
     lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
     # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
     lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")

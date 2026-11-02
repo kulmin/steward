@@ -13,10 +13,14 @@ leaves it: an exception, a signal (`leave`), a watcher's stop (`cancel`).
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
+import select
+import selectors
 import signal
 import subprocess
 import sys
+import termios
 import time
 from collections.abc import Callable, Iterator
 
@@ -33,7 +37,7 @@ def start_time(pid: int) -> str | None:
             return None
         # The command name in field 2 may hold spaces and parentheses; the fields after its last `)` do not.
         fields = stat[stat.rfind(b")") + 2 :].split()
-        if fields[0] == b"Z":  # field 3, state: a zombie has ended, only its parent has not reaped it
+        if fields[0] in (b"Z", b"X"):  # field 3, state: ended, not reaped yet (Z) or being reaped (X)
             return None
         return fields[19].decode()  # field 22, starttime: clock ticks after boot
     # ps's output decoded with replacements, as a `/proc` read is: under a locale that is not UTF-8, its
@@ -105,6 +109,7 @@ def _group_exists(pgid: int) -> bool:
 
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
+TICK = 0.05  # seconds at most between `Leader.communicate`'s looks for its leader's exit
 
 
 class Cancelled(BaseException):
@@ -115,17 +120,19 @@ class Cancelled(BaseException):
 @contextlib.contextmanager
 def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), a leader the
-    block has not reaped, as its call never finished, is killed with its whole group and then reaped within
-    REAP_WAIT seconds, never by draining its pipes, which a process that left the group (a transport's
-    `setsid` child) may hold open as long as it lives. What is left of the group of a leader the block reaped
-    has closed the call's output, so it is a daemon the leader meant to leave (git's credential cache), never
-    signalled. After `cancel`, whatever the block raised or returned, it raises Cancelled."""
+    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), the group of a
+    call that never finished (a leader the block has not reaped, or one whose `communicate` has not
+    returned) is SIGKILLed whole and its leader then reaped within REAP_WAIT seconds, never by draining its
+    pipes, which a process that left the group (a transport's `setsid` child) may hold open as long as it
+    lives; `leave` and `cancel` kill it at once, and the block's end reaps it. The group of a call that
+    finished is not signalled here: `Leader.communicate` has killed it whole if anything still held the
+    call's output, or else left it alone (git's credential cache, a daemon that closed that output). After
+    `cancel`, whatever the block raised or returned, it raises Cancelled."""
     global _held
     child, _held = None, []
     try:
         try:
-            child = subprocess.Popen(argv, start_new_session=True, **options)
+            child = Leader(argv, start_new_session=True, **options)
             _running.add(child)
         finally:  # a signal that landed while the leader started acts now that `leave` can end it
             held, _held = _held, None
@@ -136,7 +143,9 @@ def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
         yield child
     finally:
         if child is not None:
-            _end(child)
+            _kill(child)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(REAP_WAIT)
             for pipe in (child.stdin, child.stdout, child.stderr):
                 if pipe:
                     pipe.close()
@@ -145,15 +154,94 @@ def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
             raise Cancelled
 
 
-def _end(child: subprocess.Popen) -> None:
-    """SIGKILL the group `child` leads unless it is reaped (Popen records each reap it makes), then reap it
-    within REAP_WAIT seconds: until then the leader, a zombie too, holds its group's number for it, so the
-    kill never reaches another group, and reaches every member however the leader ended."""
-    if child.returncode is None:
+class Leader(subprocess.Popen):
+    """A group's leader (`group`), whose `communicate` returns once the leader has exited, never waiting for
+    its output to close, which a process that left the group (a transport's `setsid` child) may hold as long
+    as it lives (#134): an answered call returns its answer, and one `cancel` cut short returns within TICK.
+    Each turn looks for the exit before anything else, then reads or writes for at most TICK seconds, and
+    only then may its timeout end the try. Once the leader has exited, every byte it wrote is in its pipes (a
+    writer cannot exit while its write waits), so it reads what each pipe holds then, all of it and no more,
+    whatever the clock says: what comes later is another process's. If a pipe has not reached its end then,
+    it SIGKILLs the leader's whole group, a member that closed the output too, as `stop_group` kills a group
+    whose leader is gone: a PID is never reused while a group of that number exists. As Popen's, a retried
+    `communicate` loses no output; the output is bytes, or, in text mode, text in its pipe's encoding, its
+    newlines as they are."""
+
+    _said: dict | None = None  # each output pipe's reads so far, kept across a retried `communicate`
+    _unfinished = False  # from a `communicate`'s start until it returns: `_kill` ends the group meanwhile
+
+    def communicate(self, input: bytes | None = None, timeout: float | None = None) -> tuple:
+        self._unfinished = True
+        if self._said is None:
+            self._said = {pipe: [] for pipe in (self.stdout, self.stderr) if pipe}
+            self._input = memoryview(input or b"")
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with selectors.DefaultSelector() as selector:
+            for pipe in self._said:
+                if not pipe.closed:
+                    selector.register(pipe, selectors.EVENT_READ)
+            if self.stdin and not self.stdin.closed:
+                if self._input:
+                    selector.register(self.stdin, selectors.EVENT_WRITE)
+                else:
+                    self.stdin.close()
+            late = False
+            while selector.get_map():
+                exited = self.poll() is not None
+                if exited:
+                    for key in list(selector.get_map().values()):
+                        if key.fileobj is self.stdin:  # nothing reads it now
+                            selector.unregister(self.stdin)
+                            self.stdin.close()
+                            continue
+                        held = fcntl.ioctl(key.fd, termios.FIONREAD, bytes(4))
+                        waiting = int.from_bytes(held, sys.byteorder)
+                        while waiting > 0 and (read := os.read(key.fd, waiting)):
+                            self._said[key.fileobj].append(read)
+                            waiting -= len(read)
+                    ready = selector.select(0)  # which pipe is at its end
+                elif late:
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                else:
+                    left = None if deadline is None else deadline - time.monotonic()
+                    ready = selector.select(TICK if left is None else min(TICK, left))
+                for key, _ in ready:
+                    if key.fileobj is self.stdin:
+                        try:
+                            self._input = self._input[os.write(key.fd, self._input[: select.PIPE_BUF]) :]
+                        except BrokenPipeError:  # it reads no more
+                            self._input = self._input[:0]
+                        if not self._input:
+                            selector.unregister(self.stdin)
+                            self.stdin.close()
+                    elif read := os.read(key.fd, 32768):
+                        self._said[key.fileobj].append(read)
+                    else:
+                        selector.unregister(key.fileobj)
+                        key.fileobj.close()
+                if exited:
+                    break
+                late = deadline is not None and time.monotonic() >= deadline
+            if selector.get_map():  # the leader has exited, and another process holds its output
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self.pid, signal.SIGKILL)
+        self.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+        said = {pipe: b"".join(reads) for pipe, reads in self._said.items()}
+        if self.text_mode:
+            said = {pipe: read.decode(pipe.encoding, pipe.errors) for pipe, read in said.items()}
+        self._unfinished = False
+        return said.get(self.stdout), said.get(self.stderr)
+
+
+def _kill(child: Leader) -> None:
+    """SIGKILL the group `child` leads while its call has not finished: while it is not reaped (Popen records
+    each reap it makes), or a `communicate` of it has not returned. Until it is reaped, the leader, a
+    zombie too, holds its group's number for it, so the kill never reaches another group, and reaches every
+    member however the leader ended. It never waits, so a signal handler that
+    interrupted the main thread inside Popen's poll or wait never waits for the lock that thread holds."""
+    if child.returncode is None or child._unfinished:
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(child.pid, signal.SIGKILL)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        child.wait(REAP_WAIT)
 
 
 def leave(number: int, frame: object) -> None:
@@ -164,7 +252,7 @@ def leave(number: int, frame: object) -> None:
         _held.append(number)
         return
     for child in list(_running):
-        _end(child)
+        _kill(child)
     if number == signal.SIGINT:
         raise KeyboardInterrupt
     signal.signal(number, signal.SIG_DFL)
@@ -177,7 +265,7 @@ def cancel() -> None:
     global cancelled
     cancelled = True
     for child in list(_running):
-        _end(child)
+        _kill(child)
 
 
 def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
@@ -188,6 +276,6 @@ def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
             signal.signal(number, handler)
 
 
-_running: set[subprocess.Popen] = set()  # the groups in flight, which `leave` and `cancel` end
+_running: set[Leader] = set()  # the groups in flight, which `leave` and `cancel` end
 _held: list[int] | None = None  # while `group` starts a leader, the signals `leave` holds until it can act
 cancelled = False

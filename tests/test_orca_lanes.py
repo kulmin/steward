@@ -376,6 +376,25 @@ def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(monkeypatch, 
     assert (seen[0].returncode, process._running) == (-signal.SIGKILL, set())
 
 
+@pytest.mark.parametrize("every", [0.05, 1e-6])
+def test_a_call_asked_every_tick_keeps_all_its_cli_said_and_returns_once_the_cli_exits(tmp_path, every):
+    # The inbox pull asks its `until` every watcher interval, which may be 0.05 s or far less: a try cut short
+    # keeps what the CLI said so far, and the call returns once the CLI exits, though a process that left its
+    # group (a transport's `setsid` child) holds its output on. The CLI says more than its pipe holds, which
+    # it can say only while the tries read it.
+    escaped = tmp_path / "escaped"
+    script = f"setsid sleep 60 & echo $! > {escaped}.new && mv {escaped}.new {escaped}\n"
+    script += "echo a; sleep 0.3; seq 30000"
+    said = "a\n" + "".join(f"{n}\n" for n in range(1, 30001))
+    began = time.monotonic()
+    try:
+        answer = orca._run("sh", ["-c", script], dict(os.environ), 5, lambda: False, every)
+        assert (answer, time.monotonic() - began < 2) == ((0, said, ""), True)
+    finally:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            os.kill(int(escaped.read_text()), signal.SIGKILL)
+
+
 def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(lab):
     go, code, checked = lab.tmp / "go", lab.tmp / "code", lab.tmp / "checked"
     lab.set_behaviour(

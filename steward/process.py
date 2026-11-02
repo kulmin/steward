@@ -135,12 +135,13 @@ def _ps(*options: str) -> str:
     """What ps prints with `options`, decoded with replacements, as a `/proc` read is: under a locale that is
     not UTF-8, its lstart's month names may not be, and a command line or ps's own message may be any bytes.
     Unlisted when ps is missing, cannot run or exits with an error, as its empty output would read as no
-    process at all (#339); only a `-p` query's status 1, no such process, reads as its empty output."""
+    process at all (#339); only a `-p` query's status 1 with nothing on stderr, no such process, reads as its
+    empty output: procps and BSD ps exit 1 for their errors too, with a message."""
     try:
         listed = subprocess.run(["ps", *options], capture_output=True, text=True, errors="replace")
     except OSError as error:
         raise Unlisted(str(error)) from None
-    if listed.returncode and not (listed.returncode == 1 and "-p" in options):
+    if listed.returncode and not (listed.returncode == 1 and "-p" in options and not listed.stderr.strip()):
         raise Unlisted(listed.stderr.strip() or f"ps exited with status {listed.returncode}")
     return listed.stdout
 

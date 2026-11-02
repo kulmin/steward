@@ -147,21 +147,21 @@ def running(record: dict) -> bool:
     """Whether the launch record's supervisor still runs the lane. One that recorded its exit runs it no
     more, though its process may not have ended yet: DEAD and the relaunch read it alike, so such a lane with
     an unread reply or message is relaunched, never judged DEAD first. An `unresolved` one may run, and so may
-    an `unlisted` one, whose start time ps could not tell (`_identified`)."""
+    an `unlisted` one, whose start time ps could not tell (`_identified`), while a process holds its pid."""
     started = record.get("supervisor") or {}
     return not record.get("exited") and (
         unresolved(record)
-        or bool(started.get("unlisted"))
+        or (bool(started.get("unlisted")) and process.start_time(started["pid"]) is not None)
         or process.alive(started.get("pid"), started.get("pid_start"))
     )
 
 
 def _identified(pid: int) -> dict:
     """A started supervisor as its launch record holds it: its pid and start time. Off Linux, one whose start
-    time ps cannot tell is on record all the same, `unlisted`: it may run (`running`), never DEAD, and a stop
-    refuses while its group holds a process, which it cannot identify as the supervisor's
-    (`process.stop_group`) (#339). Left off its record, the supervisor would run on unseen, and a stop or
-    relaunch would end the last one's group instead, then read "nothing left"."""
+    time ps cannot tell is on record all the same, `unlisted`: it may run, never DEAD, while a process holds
+    its pid (`running`), and a stop refuses while its group holds a process, which it cannot identify as the
+    supervisor's (`process.stop_group`) (#339). Left off its record, the supervisor would run on unseen, and a
+    stop or relaunch would end the last one's group instead, then read "nothing left"."""
     try:
         return {"pid": pid, "pid_start": process.start_time(pid)}
     except process.Unlisted:

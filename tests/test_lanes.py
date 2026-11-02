@@ -5512,7 +5512,8 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
     # Off Linux, spawn asks ps for the started supervisor's start time. A ps that fails then still leaves the
     # new supervisor on record, as one that may run, never DEAD, and a later retire refuses, as it cannot
     # identify its group: never ends the last supervisor's empty group, "nothing left", while the new one
-    # writes, nor relaunches it beside a second one (#339).
+    # writes, nor relaunches it beside a second one. Once ps says no process holds its pid, it has ended
+    # (#339).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
@@ -5521,6 +5522,7 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
     lab.set_behaviour("sleep 60")
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     environ, stand_ins, started, popen = dict(os.environ), lab.tmp / "stand-ins", [], subprocess.Popen
+    path = os.environ["PATH"]
     stand_ins.mkdir()
     # ps answers for the last supervisor, which has ended, and fails on the new one's state.
     write_script(
@@ -5541,12 +5543,17 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
                 plain.spawn(lab.root, lane, environ, relaunch=True)
             [supervisor], record = started, lanes.owned(lab.root, lane)
             on_record = {"pid": supervisor.pid, "pid_start": None, "unlisted": True, "via": "background"}
-            assert record["supervisor"] == on_record and plain.running(record)
+            assert record["supervisor"] == on_record
             with pytest.raises(dispatch.Refused) as refused:
                 plain.end_supervisor(lane, record)
-        group = f"lane {lane}'s supervisor's process group {supervisor.pid}"
-        assert str(refused.value).startswith(f"steward cannot identify {group}: ")
-        assert supervisor.poll() is None, "steward signalled a group it could not identify"
+            group = f"lane {lane}'s supervisor's process group {supervisor.pid}"
+            assert str(refused.value).startswith(f"steward cannot identify {group}: ")
+            assert supervisor.poll() is None, "steward signalled a group it could not identify"
+            patched.setenv("PATH", path)  # ps answers again
+            assert plain.running(record)
+            os.killpg(supervisor.pid, signal.SIGKILL)
+            supervisor.wait()
+            assert not plain.running(record)
     finally:
         for child in started:
             with contextlib.suppress(ProcessLookupError):
@@ -5554,11 +5561,14 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
             child.wait()
 
 
+@pytest.mark.parametrize("fails", ["exit 2", "echo 'ps: illegal option -- o' >&2; exit 1"])
 def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_record_and_may_run(
-    project, monkeypatch, tmp_path
+    project, monkeypatch, tmp_path, fails
 ):
     # As a spawn's (above), for the supervisor of a new-session that gave no answer, which `resolve` finds
-    # through tmux: its pid on record, as one that may run (#339).
+    # through tmux: its pid on record, as one that may run (#339). ps fails with an error status, or with
+    # status 1 and a message, as procps and BSD ps do for their errors: only an empty stderr is "no such
+    # process". While ps fails, whether it runs is the system's error, never "ended".
     lane, stand_ins = "lane_x", tmp_path / "stand-ins"
     lanes.append(
         project,
@@ -5574,8 +5584,8 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
     try:
         stand_ins.mkdir()
         write_script(stand_ins / "tmux", f'echo "{sent["sent"]} {pane.pid} steward-{lane}"')
-        write_script(stand_ins / "ps", f'[ "$2" = stat= ] && exit 2\nexec {shutil.which("ps")} "$@"')
-        environ = {**os.environ, "STEWARD_TMUX": str(stand_ins / "tmux")}
+        write_script(stand_ins / "ps", f'[ "$2" = stat= ] && {{ {fails}; }}\nexec {shutil.which("ps")} "$@"')
+        environ, path = {**os.environ, "STEWARD_TMUX": str(stand_ins / "tmux")}, os.environ["PATH"]
         with monkeypatch.context() as patched:
             patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
             patched.setattr(sys, "platform", "darwin")
@@ -5588,7 +5598,11 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
                 "unlisted": True,
                 "tmux": sent["tmux"],
             }
-            assert record["supervisor"] == found and plain.running(record)
+            assert record["supervisor"] == found
+            with pytest.raises(process.Unlisted):
+                plain.running(record)
+            patched.setenv("PATH", path)  # ps answers again
+            assert plain.running(record)
     finally:
         pane.kill()
         pane.wait()

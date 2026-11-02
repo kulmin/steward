@@ -407,8 +407,9 @@ def end_supervisor(lane: str, record: dict) -> None:
     """End the process group of the lane's last supervisor on its launch record (`process.stop_group`), or
     refuse, saying why steward cannot (#337): no pid of a supervisor that may have run is on record (a tmux
     one whose new-session gave no answer and that recorded its exit, or one a start that was cut off never
-    recorded), or the group holds only processes steward may not signal. A tmux server older than the send
-    that answers without the session ran none (`resolve`), so nothing is left to end."""
+    recorded), a group of its number is left that steward cannot identify as its, or the group still holds
+    processes after steward's signals. A tmux server older than the send that answers without the session
+    ran none (`resolve`), so nothing is left to end."""
     started = record.get("supervisor") or {}
     remedy = f"then retire or resume {lane} with `--agent-stopped`"
     if not started.get("pid"):
@@ -418,14 +419,23 @@ def end_supervisor(lane: str, record: dict) -> None:
                 f"record; stop the lane's agent and whatever it left yourself, {remedy}"
             )
         return
+    pid, step = started["pid"], f"stop the lane's agent and whatever it left yourself, {remedy}"
+    group = f"lane {lane}'s supervisor's process group {pid}"
     try:
-        process.stop_group(started["pid"], started.get("pid_start"), runs=supervisor(lane))
-    except PermissionError as error:
-        said = (
-            f"lane {lane}'s supervisor's process group {started['pid']} holds a process steward may not "
-            f"signal; stop the lane's agent and whatever it left yourself, {remedy}",
+        process.stop_group(
+            pid, started.get("pid_start"), runs=supervisor(lane), marker=f"STEWARD_LANE={lane}"
         )
-        raise Refusal(*Marked(said).marked("The system said", Written(str(error)))) from None
+    except process.Unidentified:
+        raise Refusal(
+            f"steward cannot identify {group}: neither that supervisor nor a process it started is found "
+            f"in it, so nothing of it is signalled; {step}"
+        ) from None
+    except process.Remains as error:
+        said = Marked((f"{group} still holds processes after steward's SIGKILL; {step}",))
+        raise Refusal(*said.marked("The processes left", Written(" ".join(map(str, *error.args))))) from None
+    except PermissionError as error:
+        said = Marked((f"{group} holds a process steward may not signal; {step}",))
+        raise Refusal(*said.marked("The system said", Written(str(error)))) from None
 
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:

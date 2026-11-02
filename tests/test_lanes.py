@@ -5350,7 +5350,8 @@ def test_a_supervisor_pid_a_lane_forged_is_never_signalled_by_the_relaunch_or_re
         assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
         assert owner.poll() is None
         # Even a PID and start time that match are signalled only while they run a lane's supervisor.
-        assert not process.stop_group(owner.pid, victim["pid_start"], runs=("lane supervise", lane))
+        with pytest.raises(process.Unidentified):
+            process.stop_group(owner.pid, victim["pid_start"], runs=("lane supervise", lane))
         assert owner.poll() is None
     finally:
         owner.kill()
@@ -5396,24 +5397,92 @@ sys.stdin.read()
         leader.wait()
 
 
-def test_a_group_whose_leader_ended_before_its_start_time_was_recorded_is_ended():
-    # A supervisor that ended before spawn read its start time is on record by its pid alone: the group it
-    # left, as a child its agent left, is still the recorded one's while it exists, so it is ended (#337).
-    leaving = ["sh", "-c", "sleep 60 & echo $!"]
-    group = subprocess.Popen(leaving, start_new_session=True, stdout=subprocess.PIPE)
+@pytest.mark.parametrize("left", ["the lane's", "another group's", "no start on record"])
+def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lanes(left):
+    # A group whose leader is gone is the recorded supervisor's only through a member steward marked, started
+    # since the recorded start: an orphaned agent's is ended. One known only by its number, as a group whose
+    # leader ended and whose number went to another group since, or a pid on record without its start time,
+    # is never signalled, and steward refuses (#337).
+    if not sys.platform.startswith("linux"):
+        pytest.skip("steward identifies a leaderless group through /proc")
+    environ = {name: value for name, value in os.environ.items() if name != "STEWARD_LANE"}
+    if left != "another group's":
+        environ["STEWARD_LANE"] = "lane_x"
+    leaving = ["sh", "-c", "sleep 60 & echo $!; read x"]
+    group = subprocess.Popen(
+        leaving, start_new_session=True, env=environ, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
     try:
-        left = int(group.stdout.readline())
+        member = int(group.stdout.readline())
+        started = None if left == "no start on record" else process.start_time(group.pid)
+        group.stdin.close()
         group.wait()
-        assert process.stop_group(group.pid, None)
-        deadline = time.monotonic() + WAIT
-        while process.start_time(left) is not None and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert process.start_time(left) is None, "the child the leader left still runs"
+        record = {"supervisor": {"via": "background", "pid": group.pid, "pid_start": started}}
+        if left == "the lane's":
+            plain.end_supervisor("lane_x", record)
+            deadline = time.monotonic() + WAIT
+            while process.start_time(member) is not None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert process.start_time(member) is None, "the agent the supervisor left still runs"
+        else:
+            with pytest.raises(dispatch.Refused) as refused:
+                plain.end_supervisor("lane_x", record)
+            said = f"steward cannot identify lane lane_x's supervisor's process group {group.pid}"
+            assert str(refused.value).startswith(said) and "--agent-stopped" in str(refused.value)
+            assert process.start_time(member) is not None, "steward signalled a group it did not identify"
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(group.pid, signal.SIGKILL)
         group.stdout.close()
         group.wait()
+
+
+def test_a_group_left_holding_a_process_after_the_signals_is_a_refusal(monkeypatch):
+    # kill(-group) succeeds once it signalled any process of the group, so a process of another user's in it
+    # outlives the SIGKILL unseen: the group is not ended, and steward refuses, its step first (#337). Only
+    # another user's process makes it, so killpg reaches the leader alone here.
+    leading = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys; subprocess.Popen(['sleep', '60']); print(flush=True); sys.stdin.read()",
+        "lane",
+        "supervise",
+        "lane_x",
+    ]
+    leader = subprocess.Popen(leading, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        leader.stdout.readline()
+        record = {
+            "supervisor": {
+                "via": "background",
+                "pid": leader.pid,
+                "pid_start": process.start_time(leader.pid),
+            }
+        }
+        killpg = os.killpg
+
+        def leader_only(group: int, number: int) -> None:
+            if group != leader.pid:
+                killpg(group, number)
+            elif leader.poll() is None:
+                os.kill(leader.pid, number)
+
+        monkeypatch.setattr(os, "killpg", leader_only)
+        with pytest.raises(dispatch.Refused) as refused:
+            plain.end_supervisor("lane_x", record)
+        step = (
+            f"lane lane_x's supervisor's process group {leader.pid} still holds processes after steward's "
+            "SIGKILL; stop the lane's agent and whatever it left yourself, then retire or resume lane_x with "
+            "`--agent-stopped`. The processes left: "
+        )
+        assert str(refused.value).startswith(step)
+    finally:
+        monkeypatch.undo()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(leader.pid, signal.SIGKILL)
+        leader.stdin.close()
+        leader.stdout.close()
+        leader.wait()
 
 
 @pytest.mark.parametrize("record", ["tmux session, no pid", "no supervisor"])

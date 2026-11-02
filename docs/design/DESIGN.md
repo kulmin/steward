@@ -841,8 +841,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     Such a leftover may outlive the supervisor's read of the agent's output, and the pane. A retire, a
     resume, and every relaunch of an exited lane by a new supervisor (`spawn` with `relaunch`: a `lane reply`
     or `lane send` to it, or the watcher's) end the supervisor's process group (`process.stop_group`), with
-    every leftover still in it, or refuse, saying that steward cannot identify the group or may not signal a
-    process in it (Process identity, below). A leftover that left the group (`setsid`, a daemon) may outlive
+    every leftover still in it, or refuse, saying that steward cannot identify the group, or that a process
+    is left in it that steward could not end (Process identity, below). A leftover that left the group (`setsid`, a daemon) may outlive
     everything steward does. A leftover that writes once the supervisor no longer reads may lose that output
     or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process it starts
     before `lane done`, and must not rely on a leftover;
@@ -926,16 +926,23 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   signal, so a reused PID is treated as gone and never signalled; before a signal the leader's command line
   must still be `lane supervise <lane>`, or read empty, as a leader's does in its exit window (its memory
   released before it is a zombie), when it runs no other program. Stopping signals the supervisor's process
-  group: SIGTERM, then SIGKILL for whatever is left once the leader has ended or 5 s passed. A supervisor
-  that died while its group lives on (an orphaned agent, a child the agent left), or that had ended before
-  its start time was recorded, is still stopped through the group, since a PID is never reused while a
-  process group of that number exists. Where steward cannot end the group, a retire or resume refuses in
-  one line, steward's step first, naming the remedy (stop the agent and whatever it left, then
-  `--agent-stopped`), and a relaunch refuses, counted as one whose agent could not start: when no pid is on
-  record for a supervisor that may have run (a tmux one whose `new-session` gave no answer and that then
-  recorded its exit, or one that a start cut off never recorded), and when the group holds only processes
-  steward may not signal (EPERM). A tmux server older than the `new-session`'s send that answers without
-  its session is taken to run none (below), so nothing is left to end.
+  group: SIGTERM, then SIGKILL for whatever is left once the leader has ended or 5 s passed. Steward signals
+  a group only once it identifies it as the supervisor's: its recorded leader, with its recorded start
+  time, or, when the leader is gone (an orphaned agent, a child the agent left), a living member that
+  started no earlier than that start time and whose environment holds the `STEWARD_LANE=<lane>` steward
+  gave the supervisor and everything it starts (read through `/proc`, so on Linux only). A group known only
+  by its number is never signalled: once its leader is gone, the number may be another group's, and a pid on
+  record without its start time identifies nothing. A live PID with another start time means nothing of the
+  recorded group is left, since a PID is not handed out again while a group of its number exists. The group
+  counts as ended only once no live process is left in it within 2 s of the SIGKILL. Where steward cannot
+  end the group, a retire or resume refuses in one line, steward's step first, naming the remedy (stop the
+  agent and whatever it left, then `--agent-stopped`), and a relaunch refuses, counted as one whose agent
+  could not start: when no pid is on record for a supervisor that may have run (a tmux one whose
+  `new-session` gave no answer and that then recorded its exit, or one that a start cut off never
+  recorded), when a group of the recorded number is left that steward cannot identify, when killpg refuses
+  (EPERM: every process left is another user's), and when processes are still left after the SIGKILL (one
+  of another user's beside the lane's). A tmux server older than the `new-session`'s send that answers
+  without its session is taken to run none (below), so nothing is left to end.
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the

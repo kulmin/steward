@@ -2809,6 +2809,11 @@ DETACHED_COMMIT = "git checkout --quiet --detach && git commit --quiet --allow-e
             "git update-ref refs/worktree/kept HEAD",
             OWN,
         ),
+        (
+            f"git update-ref refs/worktree/kept {MINE} && git -c core.logAllRefUpdates=false symbolic-ref "
+            'refs/heads/forged "worktrees/$(basename "$(git rev-parse --git-dir)")/refs/worktree/kept"',
+            OWN,
+        ),
         (DETACHED_COMMIT, "1 commits not pushed, at HEAD {head})"),
         (
             'mkdir -p "$(git rev-parse --git-dir)/refs/worktree" && '
@@ -2830,6 +2835,7 @@ DETACHED_COMMIT = "git checkout --quiet --detach && git commit --quiet --allow-e
             "git -C ../other commit --quiet --allow-empty -m other",
             None,
         ),
+        (f"git update-ref refs/worktree/kept {MINE} && git tag kept refs/worktree/kept", None),
     ],
     ids=[
         "a commit only a refs/worktree ref holds",
@@ -2837,11 +2843,13 @@ DETACHED_COMMIT = "git checkout --quiet --detach && git commit --quiet --allow-e
         "a commit only a refs/rewritten ref holds",
         "a commit only HEAD's reflog holds",
         "a commit only a refs/worktree ref's reflog holds",
+        "a commit only a shared symref into its refs/worktree ref holds",
         "a commit HEAD holds, counted once",
         "a commit only a private ref with a broken name holds",
         "a commit only HEAD's reflog and origin hold",
         "an amended commit its branch's reflog holds",
         "a commit only another tree's HEAD holds",
+        "a commit a shared tag holds too",
     ],
 )
 def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab, work, refused):
@@ -2860,6 +2868,32 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
         assert lab.status(lane) == "stopped" and os.path.isdir(worktree)
     else:
         assert kept.returncode == 0 and lab.status(lane) == "retired", kept.stderr
+
+
+@pytest.mark.parametrize(
+    ("work", "target", "refused"),
+    [
+        (f"git update-ref refs/worktree/kept {MINE}", "refs/worktree/kept", OWN),
+        ("git commit --quiet --allow-empty -m mine", "HEAD", "(1 commits not pushed, at HEAD "),
+    ],
+    ids=["a commit only its refs/worktree ref holds", "a commit its HEAD holds"],
+)
+def test_retire_counts_what_a_resumed_lanes_branch_reaches_only_through_a_symref_into_the_tree(
+    lab, work, target, refused
+):
+    # A resumed lane's branch holds its commits for the lane that took it over, but a lane may make that
+    # branch a symref into the stopped tree's own refs or HEAD, which go with the tree, and leave no reflog
+    # line that names them: what it reaches only so is still the stopped lane's work, in HEAD's count and in
+    # that of its private refs (#328).
+    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body paused")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    gitdir = Path(lanes.owned(lab.root, paused)["gitdir"])
+    (lab.source / ".git/refs/heads/feature").write_text(f"ref: worktrees/{gitdir.name}/{target}\n")
+    kept = steward("lane", "retire", paused, cwd=lab.root)
+    assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
 
 
 @pytest.mark.parametrize("name", ["HEAD", "gitdir"])

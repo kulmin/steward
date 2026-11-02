@@ -815,22 +815,32 @@ def _work(
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.
         tips = sorted({line.partition("\t")[0] for line in listed if line})
-        mine, *held = dispatch.unpushed(launch)
+        head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
+        # What still holds a commit once the tree is gone, steward's own git in the owner's checkout reads: a
+        # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref
+        # holds nothing, as a lane may point one, or a chain of them, into a tree's own refs or HEAD, where it
+        # dangles once they go; one into a shared ref holds as that ref. So each tip is read once, a symref's
+        # left out, and only tips are counted, never a ref by its name, a resumed lane's branch neither
+        # (`dispatch.unpushed`): of HEAD's commits, what neither that branch nor origin holds is not pushed.
+        refs = dispatch.source_git(
+            source, "for-each-ref", "--format=%(if)%(symref)%(then)%(else)%(refname) %(objectname)%(end)"
+        )
+        shared = dict(line.split(" ") for line in refs.split("\n") if line)
+        _, *held = dispatch.unpushed(launch, shared)
         pushed = [*held, *(f"^{tip}" for tip in tips)]
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
-        unpushed = int(dispatch.lane_git(source, launch, *counted, stdin="\n".join([mine, *pushed])))
-        head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
+        unpushed = int(dispatch.source_git(source, *counted, stdin="\n".join([head, *pushed])))
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
-        # counts as work (`quiet`). Of those, what steward's own git in the owner's checkout still reaches
-        # once the tree is gone, by a shared ref or reflog or the checkout's own, is no loss, nor is what
-        # HEAD, counted above, or origin holds. A commit only a shared reflog holds survives the retire, but
+        # counts as work (`quiet`). Of those, what neither HEAD, counted above, nor a tip or reflog there,
+        # nor origin holds goes with the tree. A commit only a shared reflog holds survives the retire, but
         # expires there as git's gc expires reflogs.
         reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
         named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
-        kept = [*counted, "--single-worktree", "--not", "--all", "--reflog"]
-        private = int(dispatch.source_git(source, *kept, stdin="\n".join([*named, f"^{head}", *pushed])))
+        kept = [*named, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]
+        reflogs = [*counted, "--single-worktree", "--not", "--reflog"]
+        private = int(dispatch.source_git(source, *reflogs, stdin="\n".join(kept)))
     except Refused as error:
         unchecked, quoted = _unchecked("commits steward could not check", error)
         return None, [*work, unchecked], [*said, quoted]

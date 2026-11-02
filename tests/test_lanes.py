@@ -2307,7 +2307,9 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     result = lab.start("--kind", *start)
     left = [opened] if twin in ("packed", "empty") else [f"logs/{opened}", opened]  # and its reflog's twin
     # A symlink ref, which a lane may plant, as every link where every git of steward's reads (#216)
-    told = f"{common / opened} is a link" if twin == "symlink" else f"{meant} opens {opened},"
+    told = f"{meant} opens {opened},"
+    if twin == "symlink":  # its path behind the marker (#318)
+        told = f"{common / 'refs'} holds a link{FOUND}. The link: {common / opened}"
     assert result.returncode == 1 and told in result.stderr and result.stderr.count("\n") == 1, result.stderr
     assert lab.events() == [] and lanes.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs

@@ -1418,8 +1418,10 @@ def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:
     (`checked_out`), as a resume's stopped lane's tip, so only commits made there since count. Each is one
     revision, so they read the same on argv and on `--stdin`. Given `tips`, each ref's tip by its name, the
     branch is its tip there, never its name, so it holds nothing where `tips` has none (a symref's)."""
-    branch = f"refs/heads/{record['branch']}"
-    held = [branch if tips is None else tips.get(branch, "")] if record.get("resumed_by") else []
+    held = []
+    if record.get("resumed_by"):
+        branch = f"refs/heads/{record['branch']}"
+        held.append(branch if tips is None else tips.get(branch, ""))
     if not record.get("launched", True) and record.get("checked_out"):  # an older steward's record has none
         held.append(record["checked_out"])
     return ["HEAD", *(f"^{revision}" for revision in held if revision)]

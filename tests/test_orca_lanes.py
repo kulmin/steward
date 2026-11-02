@@ -1028,7 +1028,7 @@ def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
 
 def watcher_runs(lab):
     """As while this host's inbox watcher runs, so a retire leaves the pull to it (`watch.running`)."""
-    return watch.locked(cache.monitors_dir(lab.root) / "inbox.lock")
+    return watch.locked(cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root))
 
 
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the Run's coordinator
@@ -1926,7 +1926,9 @@ def test_a_report_the_log_refuses_whole_is_logged_cut_and_the_pull_goes_on(lab):
     delivery, *entries = re.split(r"\n  (?! )", drained.stdout)
     assert re.fullmatch(r"DELIVERY d_\w+ 5 worker_done,status,question,escalation", delivery)
     first, second, third, fourth, _ = [entry["id"] for entry in mailbox(lab, "run:run_test")][-5:]
-    planted = f"{store} is a link to '{lab.tmp / 'blobs'}', so steward does not use it: {events.REMEDY}"
+    planted = (
+        f"{store} is a link, so steward does not use it: {events.REMEDY}. It leads to: {lab.tmp / 'blobs'}"
+    )
     cut = "\n    (cut to fit a line, as the log refused it whole: "
     said = cut + "{}; the whole is Orca message {})"
     shown = [re.sub("x+…x+", "…", entry) for entry in entries]  # each kept its start and its end
@@ -2069,6 +2071,21 @@ def test_an_unreachable_orca_refuses_the_start_and_never_falls_back_to_plain(lab
     assert result.returncode == 1 and "Orca does not answer" in result.stderr
     assert lab.events() == [] and lab.call(1) is None
     assert not dispatch.worktrees_dir(lab.root).exists()
+
+
+def test_a_start_makes_no_tree_through_a_link_in_place_of_local_worktrees(lab):
+    # As on plain: on main a link a lane put at local/worktrees led the tree, and the record's real path, into
+    # its target (#227). The start refuses in one line, where the link leads behind its marker, before Orca
+    # or git makes anything there.
+    at, other = lab.root / "local" / "worktrees", lab.tmp / "other"
+    at.parent.mkdir(exist_ok=True)
+    other.mkdir()
+    at.symlink_to(other)
+    kept = lab.start("--kind", "author")
+    told = f"{at} is a link, so steward does not use it: {events.REMEDY}. It leads to: {other}\n"
+    assert kept.returncode == 1 and kept.stderr.endswith(told) and kept.stderr.count("\n") == 1, kept.stderr
+    assert list(other.iterdir()) == []
+    assert [str(other) in json.dumps(launch) for launch in lanes.records(lab.root).values()] == [False]
 
 
 def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):

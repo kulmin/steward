@@ -13,6 +13,7 @@ another file: only an id `expect add` could have made leads to a check.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import os
 import re
@@ -87,9 +88,8 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if lane and lanes.read(root, lane) is None:
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:
-        path = _check_path(root, ident)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
+        descriptor = events.regular(_check_path(root, ident), flags, 0o600, top=events.local_dir(root))
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(args.check)
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
@@ -105,7 +105,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    with watch.locked(_lock_path(root)):  # never between the watcher's look and its MET or OVERDUE
+    with _locked(root):  # never between the watcher's look and its MET or OVERDUE
         state = _state(root, args.id)
         if state is None:
             raise Refused(f"no expectation {args.id}")
@@ -117,7 +117,7 @@ def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def close_lane(root: Path, environ: Mapping[str, str], lane: str) -> None:
     """Close the open and overdue expectations of a lane `lane retire` or a `lane start --resume` stopped, so
     none is OVERDUE later."""
-    with watch.locked(_lock_path(root)):
+    with _locked(root):
         connection = cache.refresh(root)
         try:
             rows = connection.execute(
@@ -143,8 +143,9 @@ def _state(root: Path, ident: str) -> str | None:
     return row["state"] if row else None
 
 
-def _lock_path(root: Path) -> Path:
-    return cache.monitors_dir(root) / "expectations.state.lock"
+def _locked(root: Path) -> contextlib.AbstractContextManager[bool]:
+    """The lock `expect close` and the watcher's MET or OVERDUE take, reached from `local/` (#227)."""
+    return watch.locked(cache.monitors_dir(root) / "expectations.state.lock", top=events.local_dir(root))
 
 
 def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -191,7 +192,7 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
                 met = "its check passed"
             # Decided on the state as it is now, under the lock `expect close` takes: a check may run a
             # minute.
-            with watch.locked(_lock_path(root)):
+            with _locked(root):
                 state = _state(root, row["id"])
                 what = Written(row["what"])  # a lane may forge it, a few KB long: cut to fit, with no blob
                 if met and state in ("open", "overdue"):
@@ -219,7 +220,7 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
     if check is None:
         return False
     try:
-        command = events.contents(check).decode()
+        command = events.contents(check, top=events.local_dir(root)).decode()
     except FileNotFoundError:
         return False
     except (OSError, ValueError) as error:  # unreadable (`events.contents`), or not UTF-8

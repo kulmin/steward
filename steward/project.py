@@ -89,11 +89,10 @@ def register(root: Path, environ: Mapping[str, str]) -> bool:
     if root in projects:
         return False
     path = registry_path(environ)
-    path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
     for project_root in sorted({*projects, root}):
         lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
-    replace(path, "".join(lines))
+    replace(path, "".join(lines), top=path.parent)  # steward's config directory, which it makes
     return True
 
 

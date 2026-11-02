@@ -136,12 +136,12 @@ class _Cursor(sqlite3.Cursor):
 
 def path(root: Path) -> Path:
     """In a directory of its own, the one under `local/` a Codex lane may write (`plain.launch_args`)."""
-    return root / "local" / "cache" / "steward.db"
+    return events.local_dir(root) / "cache" / "steward.db"
 
 
 def monitors_dir(root: Path) -> Path:
     """Machine-local watcher state, outside the disposable cache: `<root>/local/monitors/`."""
-    return root / "local" / "monitors"
+    return events.local_dir(root) / "monitors"
 
 
 def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
@@ -151,18 +151,25 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     and opens a journal it finds without O_NONBLOCK, so a FIFO hangs it. So is a file with another name at any
     of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238), and so is a
     cache SQLite reads as no database, wherever a statement meets it (`_Cursor`), or that holds what steward
-    cannot clear (`refresh`)."""
-    for name in (f"{path(root)}", f"{path(root)}-journal", f"{path(root)}-wal", f"{path(root)}-shm"):
-        with contextlib.suppress(FileNotFoundError):
-            found = os.lstat(name)
-            if not stat.S_ISREG(found.st_mode):
-                raise events.planted(name)
-            # SQLite removes the WAL and its index as its last connection closes, and a journal as a commit
-            # ends: an lstat that found the name just before reads the count after, 0, no name, not a second.
-            if found.st_nlink > 1:
-                raise events.linked(name, "cache")
+    cannot clear (`refresh`). Its directory is reached from `local/` (`events.beneath`), made first unless
+    `readonly`, so a link on the way refuses (#227); SQLite takes paths alone, so it then opens each file by
+    its path (DESIGN §2)."""
+    database = path(root)
+    directory = events.beneath(events.local_dir(root), database.parent, make=not readonly)
+    try:
+        for name in (database.name, *(f"{database.name}-{suffix}" for suffix in ("journal", "wal", "shm"))):
+            with contextlib.suppress(FileNotFoundError), events.named(database.with_name(name)):
+                found = os.lstat(name, dir_fd=directory)
+                if not stat.S_ISREG(found.st_mode):
+                    raise events.planted(database.with_name(name))
+                # SQLite removes the WAL and its index as its last connection closes, and a journal as a
+                # commit ends: an lstat that found the name just before reads the count after, 0, no name.
+                if found.st_nlink > 1:
+                    raise events.linked(database.with_name(name), "cache")
+    finally:
+        os.close(directory)
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
-    uri = "file://" + urllib.parse.quote_from_bytes(bytes(path(root))) + ("?mode=ro" if readonly else "")
+    uri = "file://" + urllib.parse.quote_from_bytes(bytes(database)) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)
     connection.root, connection.row_factory = root, sqlite3.Row
     return connection
@@ -180,7 +187,6 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     from steward.lanecmd import recordable
     from steward.log import shown  # which imports this module
 
-    path(root).parent.mkdir(parents=True, exist_ok=True)
     connection, warnings, started = connect(root), [], time.monotonic()
     try:
         # The switch to WAL mode reads the header and then writes it, and SQLite does not wait for a lock met
@@ -224,7 +230,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
                 if why:
                     raise Unusable(root, "holds a database steward cannot clear", why)
                 _ingest(connection, root, warnings)
-            _read_monitors(connection, monitors_dir(root))
+            _read_monitors(connection, root)
             connection.execute("COMMIT")
         except BaseException:
             # SQLite may have rolled back already (a full disk): the error to report is the first, also when
@@ -275,11 +281,11 @@ def _reset(connection: sqlite3.Connection) -> None:
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
-def _read_monitors(connection: sqlite3.Connection, directory: Path) -> None:
+def _read_monitors(connection: sqlite3.Connection, root: Path) -> None:
     """The `monitors` table: one row per watcher file of this host (DESIGN §2)."""
     connection.execute("DELETE FROM monitors")
-    for file in sorted(directory.glob("*.json")):
-        monitor = events.stored(file, MONITOR)
+    for file in sorted(monitors_dir(root).glob("*.json")):
+        monitor = events.stored(file, MONITOR, top=events.local_dir(root))
         if monitor is not None:  # else removed since the listing, or written by hand: no row
             connection.execute(
                 "INSERT OR REPLACE INTO monitors VALUES (?,?,?,?,?,?,?)",
@@ -312,7 +318,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
         if size == recorded == offset:
             continue  # nothing unread; a withheld tail is read again, as a hand may rewrite it
         rows, end, first, skipped = [], offset, 0, 0
-        for position, (line, after) in enumerate(events.complete_lines(file, offset), 1):
+        for position, (line, after) in enumerate(events.complete_lines(root, file, offset), 1):
             end = after
             if line is not None and not line.strip():
                 continue

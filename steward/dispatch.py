@@ -294,7 +294,15 @@ def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
 
 def worktrees_dir(root: Path) -> Path:
     """Every backend's lane worktrees, and plain lanes' logs, machine-local: `<root>/local/worktrees/`."""
-    return root / "local" / "worktrees"
+    return events.local_dir(root) / "worktrees"
+
+
+def new_tree(root: Path, lane: str) -> Path:
+    """Where a backend's `prepare` makes the lane's worktree, in `worktrees_dir`, made with no link on the way
+    (`events.beneath`), so none a lane put there before leads the record's real path or git's checkout
+    elsewhere (#227). Both go by path after the walk (DESIGN §2)."""
+    os.close(events.beneath(events.local_dir(root), worktrees_dir(root), make=True))
+    return worktrees_dir(root) / lane
 
 
 def git(
@@ -448,7 +456,9 @@ def own_common(source: Path) -> Path:
     found = git("config", "--file", shared, "-z", "--get-regexp", COPIED, cwd=Path("/"))
     partial = None
     try:
-        own.parent.mkdir(parents=True, exist_ok=True)
+        # made with no link on the way (`events.beneath`); what follows goes by path after the walk, steward's
+        # steps as git's (DESIGN §2), and `planted` checks again before the first git through the links
+        os.close(events.beneath(events.local_dir(source.parent.parent), own.parent, make=True))
         partial = Path(tempfile.mkdtemp(prefix=f".{source.name}.", dir=own.parent))  # whole, or never `own`
         config = str(partial / "config")
         for key, valued, value in (entry.partition("\n") for entry in found.split("\0") if entry):
@@ -887,7 +897,6 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     bound leaves its registration (`worktree add` killed mid-way, locked), which holds the branch: that one
     is this start's, made by none other, and it goes, at its real path, never through a link swapped in
     meanwhile (`delete`), so only the tree is left to the start's refusal."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     options, start = _at(source, target)
     own = own_common(source)
     if cause := planted(source):  # before the first write through steward's links
@@ -1390,11 +1399,12 @@ def unpushed(record: dict) -> list[str]:
     return ["HEAD", *(f"^{revision}" for revision in held)]
 
 
-def write_mcp_config(worktree: Path) -> Path:
+def write_mcp_config(root: Path, worktree: Path) -> Path:
     """The lane's generated per-role MCP config, empty for every role in phase 1 (§7 fills it in 1b). It lives
     next to the worktree, never in it, so it can neither change a tracked file nor be committed."""
     config = worktree.with_name(f"{worktree.name}.mcp.json")
-    events.replace(config, '{"mcpServers": {}}\n')  # never into a FIFO or link a lane planted there (#208)
+    # never into a FIFO or link a lane planted there (#208), nor through one on the way (#227)
+    events.replace(config, '{"mcpServers": {}}\n', top=events.local_dir(root))
     return config
 
 

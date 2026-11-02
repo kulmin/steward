@@ -35,9 +35,9 @@ from steward.dispatch import (
     counts_as_worktrees,
     lane_git,
     left,
+    new_tree,
     parts,
     remove_worktree,
-    worktrees_dir,
 )
 from steward.lanes import Lane
 
@@ -113,7 +113,7 @@ class OrcaBackend(DispatchBackend):
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
         last saw it is registered, and shows the worktree."""
         self._orca(orca.ensure_repo, self.root, source)
-        worktree = worktrees_dir(self.root) / lane
+        worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)

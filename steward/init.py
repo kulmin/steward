@@ -39,7 +39,7 @@ def run(args: argparse.Namespace) -> int:
 def init(root: Path, environ: dict[str, str]) -> int:
     # One at a time on this host: two inits of one root would each take the other's `.git.partial` for one an
     # init left, and two of any roots would each write the registry without the other's root.
-    with watch.locked(registry_path(environ).with_name("init.lock")):
+    with watch.locked(registry_path(environ).with_name("init.lock"), top=registry_path(environ).parent):
         return _init(root, environ)
 
 

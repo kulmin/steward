@@ -149,9 +149,9 @@ def test_a_wal_index_its_last_connection_removes_as_the_cache_opens_is_no_second
     shm, lstat = f"{cache.path(project)}-shm", os.lstat
 
     def closed_meanwhile(name, **kwargs):
-        if name != shm:
+        if name != os.path.basename(shm):  # as `connect` reads it, in the directory it opened
             return lstat(name, **kwargs)
-        descriptor = os.open(name, os.O_RDONLY)
+        descriptor = os.open(name, os.O_RDONLY, dir_fd=kwargs["dir_fd"])
         try:
             last.close()
             return os.fstat(descriptor)

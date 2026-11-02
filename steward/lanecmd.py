@@ -783,12 +783,12 @@ def _work(
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
     (`CHANGES`, refused first while git cannot see all of the tree, `_changed`), the commits on HEAD that
-    origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, and each of
-    those git cannot check (`_unchecked`); and, apart, what git said of each it cannot, which a lane's files
-    can make say anything (a line it writes in the shared repository's `shallow`), for `_by_hand` to quote
-    after its step. Read through the launch record's git directory, never the tree's own `.git` nor a
-    submodule's git, so it reads the same whether the tree holds submodules, lost its git link or lost its
-    directory, which leaves only what the index stages."""
+    origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, those that only
+    refs and reflogs private to the tree hold, and each of those git cannot check (`_unchecked`); and, apart,
+    what git said of each it cannot, which a lane's files can make say anything (a line it writes in the
+    shared repository's `shallow`), for `_by_hand` to quote after its step. Read through the launch record's
+    git directory, never the tree's own `.git` nor a submodule's git, so it reads the same whether the tree
+    holds submodules, lost its git link or lost its directory, which leaves only what the index stages."""
     gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
@@ -815,15 +815,30 @@ def _work(
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.
         tips = sorted({line.partition("\t")[0] for line in listed if line})
-        revisions = "\n".join([*dispatch.unpushed(launch), *(f"^{tip}" for tip in tips)])
+        mine, *held = dispatch.unpushed(launch)
+        pushed = [*held, *(f"^{tip}" for tip in tips)]
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
-        unpushed = int(dispatch.lane_git(source, launch, *counted, stdin=revisions))
+        unpushed = int(dispatch.lane_git(source, launch, *counted, stdin="\n".join([mine, *pushed])))
         head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
+        # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
+        # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
+        # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
+        # counts as work (`quiet`). Of those, what steward's own git in the owner's checkout still reaches
+        # once the tree is gone, by a shared ref or reflog or the checkout's own, is no loss, nor is what
+        # HEAD, counted above, or origin holds. A commit only a shared reflog holds survives the retire, but
+        # expires there as git's gc expires reflogs.
+        reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
+        named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
+        kept = [*counted, "--single-worktree", "--not", "--all", "--reflog"]
+        private = int(dispatch.source_git(source, *kept, stdin="\n".join([*named, f"^{head}", *pushed])))
     except Refused as error:
         unchecked, quoted = _unchecked("commits steward could not check", error)
         return None, [*work, unchecked], [*said, quoted]
-    pushed = [*work, (f"{unpushed} commits not pushed, at HEAD ", Written(head))] if unpushed else work
-    return head, pushed, said
+    if unpushed:
+        work.append((f"{unpushed} commits not pushed, at HEAD ", Written(head)))
+    if private:
+        work.append((f"{private} commits not pushed that only the worktree's own refs and reflogs hold",))
+    return head, work, said
 
 
 def _unchecked(what: str, error: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:

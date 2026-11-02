@@ -652,6 +652,7 @@ def source_git(
     remote: str | None = None,
     writes: Iterable[tuple[str, ...]] = (),
     registrations: bool = False,
+    stdin: str = "",
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
     never through a link a lane made there, nor on the way to a ref of `writes` or its reflog, nor, for a git
@@ -659,7 +660,7 @@ def source_git(
     own = {"GIT_COMMON_DIR": str(own_common(source))}
     if cause := planted(source, *writes, registrations=registrations):
         raise Refusal(*cause)
-    return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote)
+    return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote, stdin=stdin)
 
 
 @dataclass(frozen=True)

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -1569,6 +1570,41 @@ def test_an_error_a_lane_tick_meets_that_is_no_refusal_keeps_its_type(project, c
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "nosuch"})
     watch._tick_lanes(project, dict(os.environ))
     assert capsys.readouterr().err == "steward watch lanes: lane_1: KeyError('nosuch')\n"
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_a_lane_whose_supervisor_ps_cannot_tell_about_is_said_once_and_judged_stall_and_unpushed(
+    plain, monkeypatch, capsys, answers
+):
+    # Off Linux, steward asks ps whether a lane's supervisor runs. While ps fails, the tick says the system's
+    # error once and takes the lane to run: never DEAD, never relaunched for its unread message, and still
+    # STALL and UNPUSHED, which need no ps (#339). ps fails at once, or after it answered that no process
+    # holds the pid, so the relaunch asks again under the lane's lock.
+    lab = plain
+    lab.set_behaviour("git commit --quiet --allow-empty -m local")
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    lane = lab.started("--kind", "author", env=old)
+    lab.wait_unlocked(lane, "lane.exited")
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    supervisor = {"via": "background", "pid": ended.pid, "pid_start": None, "unlisted": True}
+    lanes.update_record(lab.root, lane, supervisor=supervisor, exited=False)
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, {**os.environ, **old}, by="root")
+    stand_ins = lab.tmp / "stand-ins"
+    stand_ins.mkdir()
+    answered, real = stand_ins / "answered", shutil.which("ps")
+    write_script(stand_ins / "ps", f'[ -e {answered} ] && exit 2\ntouch {answered}\nexec {real} "$@"')
+    if not answers:
+        answered.touch()
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
+        patched.setattr(sys, "platform", "darwin")
+        for _ in range(3):
+            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
+    assert judged == ["lane.stall", "lane.unpushed"]
+    assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: ps exited with status 2"]
 
 
 def test_a_pull_takes_every_batch_of_the_run_however_many_messages_wait(orca):

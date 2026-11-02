@@ -820,13 +820,14 @@ def _work(
         # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref
         # holds nothing, as a lane may point one, or a chain of them, into a tree's own refs or HEAD, where it
         # dangles once they go; one into a shared ref holds as that ref. So each tip is read once, a symref's
-        # left out, and only tips are counted, never a ref by its name, a resumed lane's branch neither
+        # left out, and a symref's tip is that of the ref its chain ends at (`%(symref)`) only when that is a
+        # shared one. Only tips are counted, never a ref by its name, a resumed lane's branch neither
         # (`dispatch.unpushed`): of HEAD's commits, what neither that branch nor origin holds is not pushed.
-        refs = dispatch.source_git(
-            source, "for-each-ref", "--format=%(if)%(symref)%(then)%(else)%(refname) %(objectname)%(end)"
-        )
-        shared = dict(line.split(" ") for line in refs.split("\n") if line)
-        _, *held = dispatch.unpushed(launch, shared)
+        refs = dispatch.source_git(source, "for-each-ref", "--format=%(refname) %(symref) %(objectname)")
+        rows = [line.split(" ") for line in refs.split("\n") if line]
+        shared = {name: tip for name, symref, tip in rows if not symref}
+        links = {name: shared.get(symref, "") for name, symref, _ in rows if symref}
+        _, *held = dispatch.unpushed(launch, shared | links)
         pushed = [*held, *(f"^{tip}" for tip in tips)]
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
         unpushed = int(dispatch.source_git(source, *counted, stdin="\n".join([head, *pushed])))

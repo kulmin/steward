@@ -2874,27 +2874,37 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
 @pytest.mark.parametrize(
     ("work", "target", "refused"),
     [
-        (f"git update-ref refs/worktree/kept {MINE}", "refs/worktree/kept", OWN),
-        ("git commit --quiet --allow-empty -m mine", "HEAD", "(1 commits not pushed, at HEAD "),
+        (f"git update-ref refs/worktree/kept {MINE}", "worktrees/{id}/refs/worktree/kept", OWN),
+        (
+            "git commit --quiet --allow-empty -m mine",
+            "worktrees/{id}/HEAD",
+            "(1 commits not pushed, at HEAD ",
+        ),
+        ("git commit --quiet --allow-empty -m mine && git branch kept", "refs/heads/kept", None),
     ],
-    ids=["a commit only its refs/worktree ref holds", "a commit its HEAD holds"],
+    ids=[
+        "a commit only its refs/worktree ref holds",
+        "a commit its HEAD holds",
+        "a commit a shared ref holds",
+    ],
 )
-def test_retire_counts_what_a_resumed_lanes_branch_reaches_only_through_a_symref_into_the_tree(
-    lab, work, target, refused
-):
+def test_retire_counts_what_a_resumed_lanes_branch_reaches_through_a_symref(lab, work, target, refused):
     # A resumed lane's branch holds its commits for the lane that took it over, but a lane may make that
     # branch a symref into the stopped tree's own refs or HEAD, which go with the tree, and leave no reflog
     # line that names them: what it reaches only so is still the stopped lane's work, in HEAD's count and in
-    # that of its private refs (#328).
+    # that of its private refs. One into a shared ref holds as that ref, which the removal keeps (#328).
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body paused")
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "author", "--pr", "7", "--resume", paused)
     gitdir = Path(lanes.owned(lab.root, paused)["gitdir"])
-    (lab.source / ".git/refs/heads/feature").write_text(f"ref: worktrees/{gitdir.name}/{target}\n")
+    (lab.source / ".git/refs/heads/feature").write_text(f"ref: {target.format(id=gitdir.name)}\n")
     kept = steward("lane", "retire", paused, cwd=lab.root)
-    assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+    if refused:
+        assert kept.returncode == 1 and refused in kept.stderr, kept.stderr
+    else:
+        assert kept.returncode == 0 and lab.status(paused) == "retired", kept.stderr
 
 
 @pytest.mark.parametrize("name", ["HEAD", "gitdir"])

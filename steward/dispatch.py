@@ -1417,7 +1417,7 @@ def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:
     never deletes, nor, while no agent was launched (`launched`), in what its start checked out
     (`checked_out`), as a resume's stopped lane's tip, so only commits made there since count. Each is one
     revision, so they read the same on argv and on `--stdin`. Given `tips`, each ref's tip by its name, the
-    branch is its tip there, never its name, so it holds nothing where `tips` has none (a symref's)."""
+    branch is its tip there, never its name, so it holds nothing where `tips` has none."""
     held = []
     if record.get("resumed_by"):
         branch = f"refs/heads/{record['branch']}"

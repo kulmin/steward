@@ -898,12 +898,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   refuse in one line.
   However steward ends (an exception, Ctrl-C, SIGTERM, SIGHUP), the group of a call that did not finish is
   SIGKILLed whole before its leader, even one that exited, is reaped within 2 s, never by draining a pipe a
-  `setsid` child may hold; the signal handler does this itself before steward goes on as without it, and a
-  signal the caller ignores (`nohup`) stays ignored. A call finishes once its leader has exited and its
-  output has gone quiet, never waiting for a `setsid` child that holds that output (#134): what of its group
-  still holds it then is SIGKILLed, and a daemon that closed it (git's credential cache) is left alone. A
-  watcher's stop cancels the group in flight, whose call then returns at once, and whatever a cancelled group
-  did or raised is recorded nowhere (#135).
+  `setsid` child may hold; the signal handler kills it itself, never waiting for the reap, before steward
+  goes on as without it, and a signal the caller ignores (`nohup`) stays ignored. A call returns once its
+  leader has exited, never waiting for a `setsid` child that holds its output (#134): steward looks for the
+  exit every 50 ms whatever the output does, then reads what is waiting for at most 50 ms more, even past
+  the call's timeout. If anything still holds the output then, the leader's whole group is SIGKILLed, a
+  daemon of it that closed the output too; once nothing holds it, the group is left alone (git's credential
+  cache). A watcher's stop kills the group in flight, whose call then returns within 50 ms, and whatever a
+  cancelled group did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
   module, which is also the only place the Orca CLI's version drift can break.

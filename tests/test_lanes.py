@@ -2893,7 +2893,7 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
 def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, number):
     # A Ctrl-C, a `kill` or a hangup may land after the fork, before Popen returns: the leader is not yet
     # steward's to end, so the signal waits until it is. No `finally` runs after a `kill`'s default action,
-    # so the group must be ended before steward re-sends it: the stub records the leader's state then.
+    # so the group must be ended before steward re-sends it: the stub reaps the leader then.
     popen, started, restored, sent = process.Leader, [], [], []
 
     def interrupted(*args, **kwargs):
@@ -2904,7 +2904,7 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     monkeypatch.setattr(process, "Leader", interrupted)
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     monkeypatch.setattr(signal, "signal", lambda *call: restored.append(call))
-    monkeypatch.setattr(os, "kill", lambda *call: sent.append((*call, started[0].returncode)))
+    monkeypatch.setattr(os, "kill", lambda *call: sent.append((*call, started[0].wait(30))))
     interrupt = number == signal.SIGINT
     outcome = pytest.raises(KeyboardInterrupt) if interrupt else contextlib.nullcontext()
     with outcome, process.group(["sleep", "60"]):
@@ -2914,6 +2914,21 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     assert sent == ([] if interrupt else [(os.getpid(), number, -signal.SIGKILL)])
 
 
+def test_a_stop_that_lands_while_the_call_reaps_kills_its_group_at_once(monkeypatch):
+    # A watcher's stop runs in a signal handler, which may interrupt the call inside Popen's poll or wait,
+    # holding the lock that only it releases once the handler returns: the stop kills the group without
+    # waiting for that lock, and the call's own end reaps the leader.
+    monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
+    monkeypatch.setattr(process, "cancelled", False)
+    with pytest.raises(process.Cancelled), process.group(["sleep", "60"]) as child:
+        child._waitpid_lock.acquire()  # as the interrupted call holds it
+        began = time.monotonic()
+        process.cancel()
+        took = time.monotonic() - began
+        child._waitpid_lock.release()
+    assert (took < 5, child.returncode) == (True, -signal.SIGKILL)
+
+
 @pytest.mark.parametrize("ended", ["answered", "time up", "watcher stop"])
 @pytest.mark.parametrize("call", ["git", "checkout's git", "Orca call"])
 def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_its_group(
@@ -2921,13 +2936,15 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
 ):
     # The call's leader starts a member of its group and a process that left the group (a transport's
     # `setsid` child, say), both holding its output. Answered, the call returns its answer as soon as its
-    # leader exits; cut short (its time up, or a watcher's stop), it ends then (#134). Either way it never
-    # waits for the detached child to let go, and kills the member. Cut short by a watcher's stop, whatever
-    # the call meets then is no failure of the tick, which says nothing of it. The fake writes its member
-    # long before the call's 2 s are up: the time up, and the stop that waits for it, come later. Only the
-    # time up comes within the row's bound; both children outlive the call's bound and the row's wait for
-    # the member's end, so only the kill ends the member within it.
+    # leader exits, though the detached child writes on every 10 ms; cut short (its time up, or a watcher's
+    # stop), it ends then (#134). Either way it never waits for the detached child to let go, and kills the
+    # member. Cut short by a watcher's stop, whatever the call meets then is no failure of the tick, which
+    # says nothing of it. The fake writes its member long before the call's 2 s are up: the time up, and the
+    # stop that waits for it, come later. Only the time up comes within the row's bound; both children
+    # outlive the call's bound and the row's wait for the member's end, so only the kill ends the member
+    # within it.
     member, escaped, lasting = tmp_path / "member", tmp_path / "escaped", f"sleep {2 * WAIT}"
+    detached = "sh -c 'while :; do echo held >&2; sleep 0.01; done'" if ended == "answered" else lasting
     said, answer = {
         "git": ("answered", "answered"),
         "checkout's git": ("https://github.com/kulmin/app.git", "kulmin/app"),
@@ -2935,7 +2952,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
     }[call]
     write_script(
         fake_bin / ("orca-ide" if call == "Orca call" else "git"),
-        f"setsid {lasting} & echo $! > {escaped}\n{lasting} & echo $! > {member}.new\n"
+        f"setsid {detached} & echo $! > {escaped}\n{lasting} & echo $! > {member}.new\n"
         f"mv {member}.new {member}\n" + (f"echo '{said}'" if ended == "answered" else "wait"),
     )
     bound = 2 if ended == "time up" else WAIT

@@ -826,10 +826,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
   checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
-  and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names and, as every
-  git steward runs on a lane's repository, a git common directory of steward's own
-  (`<project>/local/git/<repo>`, `dispatch.own_common`), never what the worktree's `.git` pointer or its
-  `commondir` name, which a lane may flip at any moment. That directory's config is steward's (the repo's
+  and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names, never the one
+  the worktree's `.git` pointer names, and, as every git steward runs on a lane's repository, a git common
+  directory of steward's own (`<project>/local/git/<repo>`, `dispatch.own_common`), never the one its
+  `commondir` names, which a lane may flip at any moment. Refs excepted: git's ref store takes its common
+  directory from that `commondir` file, never from `GIT_COMMON_DIR`, so a lane that rewrites or deletes it
+  makes that git read the shared refs and their reflogs, the tip of the branch HEAD names too, from a store
+  the lane chose; the tree's own refs and reflogs still come from its git directory. That loses no work
+  (#335): a forged tip shows no more than the lane's own checkout of that commit would, the shared refs it
+  adds to a retire's count only count more, a retire's removal refuses a `commondir` leading elsewhere, and
+  its count a ref planted in the git directory. That directory's config is steward's (the repo's
   format and extensions, and the settings that change only how a tree's files compare with its index, as
   `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest links to the
   repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no other repo config,

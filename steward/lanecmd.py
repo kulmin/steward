@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import re
@@ -676,12 +677,13 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     # An index of HEAD's tree alone, outside every lane's sandbox, in place of the lane's, whose stat data
     # and flags a lane writes: git hashes each file it compares (#121).
     with tempfile.TemporaryDirectory(prefix=".index.", dir=dispatch.own_common(source).parent) as scratch:
-        index = os.path.join(scratch, "index")
-        dispatch.lane_git(source, launch, "read-tree", "HEAD", index=index)
+        # Each git against that index, its paths read as the names they are.
+        lane = functools.partial(
+            dispatch.lane_git, source, launch, errors="surrogateescape", index=os.path.join(scratch, "index")
+        )
+        lane("read-tree", "HEAD")
         try:
-            listed = dispatch.lane_git(
-                source, launch, *status, errors="surrogateescape", index=index, quiet=True
-            )
+            listed = lane(*status, quiet=True)
         except dispatch.Warned as warned:
             cause = (
                 f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git "
@@ -713,28 +715,8 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
             return found
         # The rules that may keep a file out: a .gitignore of HEAD's that the tree holds unchanged, and the
         # owner's own excludes file, where git finds it.
-        tracked = dispatch.lane_git(
-            source,
-            launch,
-            "ls-files",
-            "-z",
-            "--",
-            ".gitignore",
-            "*/.gitignore",
-            errors="surrogateescape",
-            index=index,
-        )
-        configured = dispatch.lane_git(
-            source,
-            launch,
-            "config",
-            "-z",
-            "--path",
-            "--get",
-            "core.excludesFile",
-            errors="surrogateescape",
-            ok=(0, 1),
-        )
+        tracked = lane("ls-files", "-z", "--", ".gitignore", "*/.gitignore")
+        configured = lane("config", "-z", "--path", "--get", "core.excludesFile", ok=(0, 1))
         home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", ""), ".config")
         excludes = configured.removesuffix("\0") or os.path.join(home, "git", "ignore")
         trusted = {*tracked.split("\0"), excludes} - {"", *changed}
@@ -743,19 +725,8 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         # `!` pattern when its rule takes the path back in. A path counts unless a trusted rule ignores it, so
         # one with no record, or a record steward does not read, counts too; a git that fails refuses (1 says
         # only that no rule matched).
-        said = dispatch.lane_git(
-            source,
-            launch,
-            "check-ignore",
-            "-v",
-            "-n",
-            "-z",
-            "--stdin",
-            stdin="\0".join(f"./{path}" for path in asked),
-            errors="surrogateescape",
-            index=index,
-            ok=(0, 1),
-        ).split("\0")
+        paths = "\0".join(f"./{path}" for path in asked)
+        said = lane("check-ignore", "-v", "-n", "-z", "--stdin", stdin=paths, ok=(0, 1)).split("\0")
     kept = {
         path
         for rule, pattern, path in zip(said[::4], said[2::4], said[3::4], strict=False)

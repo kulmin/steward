@@ -36,6 +36,8 @@ until `terminal close` closes it, and then as exited, as Orca shows one the oper
 FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot. FAKE_ORCA_CLOSE_FAILS
 fails `terminal close` as Orca does one that cannot confirm the process stopped, and leaves the terminal;
 FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when it did not kill the PTY.
+FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
+and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
 them.
@@ -478,7 +480,7 @@ def worker_list(args):
 def worker_stop(args):
     with state() as data:
         dispatch = data["dispatches"].get(args["dispatch"])
-        if dispatch is None:
+        if dispatch is None or os.environ.get("FAKE_ORCA_FORGETS_DISPATCHES"):
             emit(fixture("error"), 1)
         settled = dispatch["status"] != "dispatched"
         if not settled:

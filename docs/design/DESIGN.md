@@ -463,7 +463,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   not-ready (or unreadable ready) answer names (`worker-stop`) and closing its agent terminal
   (`worker-release`), which Orca keeps even for a failed start (verified on orca-ide 1.4.223, 2026-10-16: a
   readiness timeout answers `ok: true`, `state: failed`, exit 1, with the dispatch and a `worker-release`
-  recovery hint). So a refused start leaves no worktree, task, running worker or terminal behind, and it
+  recovery hint). When Orca answers that `worker-stop` `dispatch_not_found` (it restarted, or forgot the
+  dispatch), no worker of it is left to release, so the start closes the agent terminal its answer named as
+  a retire does: only while Orca shows it at the lane's worktree, and goes on once Orca shows it gone; a
+  terminal it cannot close, or none its answer named, keeps the worktree for `lane retire --agent-stopped`
+  (#305). So a refused start leaves no worktree, task, running worker or terminal behind, and it
   retires itself (`lane.retired`) once that removal is confirmed. The start holds the lane's lock from its
   launch record to its launch and its `worker_done` expectation, or its refusal, so a `lane retire` meanwhile
   waits for it, and a start that finds its lane retired by a retire that took the lock first makes nothing

@@ -157,9 +157,7 @@ class OrcaBackend(DispatchBackend):
             try:
                 lane_git(source, launch, *detach)
             except Refused as error:
-                return [
-                    left(worktree, gitdir, "git could not detach it from its branch (", *parts(error), ")")
-                ]
+                return [left(worktree, gitdir, "git could not detach it from its branch: ", *parts(error))]
             try:
                 pending = orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:

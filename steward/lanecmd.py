@@ -487,16 +487,19 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     return 0
 
 
-def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """The parts of the refusal of a start that failed, `error`, with its caller's `step`: when one of its
-    gits failed (`dispatch.Failed`), the shared store's directory they read or write (`dispatch.STARTED`)
-    that a lane took the owner's bits off, named with them back and `step` as its steps (`Denied`), as git's
-    own words name neither, and git's words after it (#313); else `error`'s, then `step`. Walked only once a
+def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marked:
+    """The parts of the refusal of a start that failed, `error`, with its caller's `step`, in the one form
+    (`Marked`, #320): `error`'s own words, then `step`, then what it holds behind its markers, such as what
+    git said; and when one of its gits failed (`dispatch.Failed`), after the git that failed, the shared
+    store's directory they read or write (`dispatch.STARTED`) that a lane took the owner's bits off, named
+    with them back as the first step (`Denied`), as git's own words name neither (#313). Walked only once a
     git failed, so a start whose gits succeed pays nothing and steward's own refusals stand, and after
     `planted` found no link there, as it does before each of them (`common_dir`, `source_git`)."""
+    said = dispatch.parts(error)
     if isinstance(error, dispatch.Failed) and (cause := dispatch.unreadable_store(source, dispatch.STARTED)):
-        return cause.then(*step).marked("Git said", *dispatch.parts(error))
-    return (*dispatch.parts(error), *step)
+        failed, quoted = Marked(said).split()
+        said = (*failed, ": ", *cause, *quoted)
+    return Marked(said).then(*step)
 
 
 def _hand_over(
@@ -581,10 +584,12 @@ def _uncarried(what: str, text: str) -> str | None:
     return None
 
 
-def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> list[str]:
-    """The parts of `reasons`, each a refusal's parts, as one refusal's: the reasons joined `by`, semicolons
-    or a list's commas."""
-    return [part for reason in reasons for part in (by, *reason)][1:]
+def _joined(reasons: list[tuple[str, ...]], by: str = "; ") -> Marked:
+    """The parts of `reasons`, each a refusal's parts, as one refusal's (`Marked`): steward's words of each,
+    joined `by`, semicolons or a list's commas, then what each holds behind its markers, in order."""
+    split = [Marked(reason).split() for reason in reasons]
+    words = [part for own, _ in split if own for part in (by, *own)][1:]
+    return Marked((*words, *(part for _, marked in split for part in marked)))
 
 
 def recordable(*parts: str) -> str:
@@ -615,11 +620,13 @@ def withheld(*parts: str) -> tuple[str, ...]:
     return (f"steward withheld the reason, which holds {what}",)
 
 
-def _cleared(cause: tuple[str, ...], step: str) -> tuple[str, ...]:
+def _cleared(cause: tuple[str, ...], step: str) -> Marked:
     """The refusal `cause` of a lane's link check (`dispatch.followed`) or the shared store's walk, with
     `step`, what to do once it is cleared: after the owner's bits back for one a permission bit caused
-    (`Denied`), else after a word to clear it."""
-    return cause.then(step) if isinstance(cause, dispatch.Denied) else (*cause, "; clear that", step)
+    (`Denied`), else after a word to clear it; either before the paths a lane's names chose, behind their
+    markers (`Marked`, #318)."""
+    clear = () if isinstance(cause, dispatch.Denied) else ("; clear that",)
+    return Marked(cause).then(*clear, step)
 
 
 class Unseen(Refusal):
@@ -707,13 +714,17 @@ def _work(
 
 def _unchecked(what: str, error: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """`what` steward could not check, as a refusal's parts, with the words of `error` that steward wrote, up
-    to its first part steward did not (`Written`), such as the git that failed; and apart, the rest from that
-    part on, what git said, which a lane's files can make say anything, for a refusal to quote only after its
-    whole step, behind a fixed marker (`_by_hand`, #314)."""
+    to its first marker (`Marked`), such as the git that failed, or else to its first part steward did not
+    write (`Written`); and apart, the rest, from that marker on, or that part on behind `Git said`, what git
+    said, which a lane's files can make say anything, for a refusal to quote only after its whole step
+    (`_by_hand`, #314)."""
     parts = dispatch.parts(error)
-    cut = next((at for at, part in enumerate(parts) if isinstance(part, Written)), len(parts))
-    own = (*parts[: cut - 1], parts[cut - 1].removesuffix(": ")) if cut else ()
-    return (what, *((" (", *own, ")") if own else ())), parts[cut:]
+    own, quoted = Marked(parts).split()
+    if not quoted:
+        cut = next((at for at, part in enumerate(parts) if isinstance(part, Written)), len(parts))
+        own = (*parts[: cut - 1], parts[cut - 1].removesuffix(": ")) if cut else ()
+        quoted = Marked(()).marked("Git said", *parts[cut:])
+    return (what, *((" (", *own, ")") if own else ())), quoted
 
 
 def _by_hand(launch: dict, work: list[tuple[str, ...]], said: list[tuple[str, ...]]) -> Marked:
@@ -725,8 +736,7 @@ def _by_hand(launch: dict, work: list[tuple[str, ...]], said: list[tuple[str, ..
     HEAD, index and `modules` that retire checks."""
     named = ("its removal deletes the work there (", *_joined(work, ", "), "); ") if work else ()
     step = f"keep what you need; {_removal(dispatch.resolved(launch))}; then retire the lane"
-    quoted = [words for words in said if words]
-    return Marked((*named, step)).marked("Git said", *_joined(quoted))
+    return Marked((*named, step, *_joined(said)))
 
 
 def _removal(paths: list[Path]) -> str:

@@ -27,7 +27,8 @@ from collections.abc import Callable, Iterator
 
 
 def start_time(pid: int) -> str | None:
-    """The process's start time as the OS reports it, or None when no such process exists."""
+    """The process's start time as the OS reports it, or None when no such process exists; off Linux, read
+    through ps, Unlisted when ps cannot tell (`_ps`)."""
     if pid <= 0:
         return None
     if sys.platform.startswith("linux"):
@@ -41,28 +42,22 @@ def start_time(pid: int) -> str | None:
         if fields[0] in (b"Z", b"X"):  # field 3, state: ended, not reaped yet (Z) or being reaped (X)
             return None
         return fields[19].decode()  # field 22, starttime: clock ticks after boot
-    # ps's output decoded with replacements, as a `/proc` read is: under a locale that is not UTF-8, its
-    # lstart's month names may not be, and a command line may be any bytes.
-    ps = {"capture_output": True, "text": True, "errors": "replace"}
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], **ps).stdout
-    if not state.strip() or state.strip().startswith("Z"):
+    state = _ps("-o", "stat=", "-p", str(pid)).strip()
+    if not state or state.startswith("Z"):
         return None
-    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], **ps)
-    return result.stdout.strip() or None
+    return _ps("-o", "lstart=", "-p", str(pid)).strip() or None
 
 
 def command(pid: int) -> str | None:
-    """The process's command line, its arguments joined by spaces, or None when no such process exists."""
+    """The process's command line, its arguments joined by spaces, or None when no such process exists; off
+    Linux, read through ps, Unlisted when ps cannot tell (`_ps`)."""
     if sys.platform.startswith("linux"):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as file:
                 return file.read().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             return None
-    result = subprocess.run(
-        ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, errors="replace"
-    )
-    return result.stdout.strip() or None
+    return _ps("-o", "command=", "-p", str(pid)).strip() or None
 
 
 def alive(pid: int | None, started: str | None) -> bool:
@@ -81,7 +76,8 @@ class Remains(Exception):
 
 
 class Unlisted(Exception):
-    """steward cannot list a group's processes, as ps is missing or failed: what the system or ps said."""
+    """steward cannot list a group's processes, or off Linux read a process's start time or command line, as
+    ps is missing or failed: what the system or ps said."""
 
 
 def stop_group(
@@ -100,7 +96,7 @@ def stop_group(
     signalled. A live PID with a start time other than the recorded one means nothing of the recorded group
     is left: a PID is not handed out again while a group of its number exists. The group is ended only once
     no live process is left in it within REAP_WAIT seconds of the SIGKILL; else Remains. Unlisted when ps
-    cannot list the group's processes, never "nothing left" (#339). PermissionError when killpg refuses, as
+    cannot tell what runs, never "nothing left" or "ended" (#339). PermissionError when killpg refuses, as
     for a group whose every process is another user's.
     """
     leads = alive(pid, started)
@@ -129,16 +125,23 @@ def stop_group(
 
 
 def _members(pgid: int) -> list[int]:
-    """The PIDs of the live processes in the process group, those ended but not reaped yet (Z) aside; Unlisted
-    when ps is missing or fails, as its empty output would read as no process at all (#339)."""
+    """The PIDs of the live processes in the process group, those ended but not reaped yet (Z) aside."""
+    rows = (line.split() for line in _ps("-A", "-o", "pid=,pgid=,stat=").splitlines())
+    return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
+
+
+def _ps(*options: str) -> str:
+    """What ps prints with `options`, decoded with replacements, as a `/proc` read is: under a locale that is
+    not UTF-8, its lstart's month names may not be, and a command line or ps's own message may be any bytes.
+    Unlisted when ps is missing, cannot run or exits with an error, as its empty output would read as no
+    process at all (#339); only a `-p` query's status 1, no such process, reads as its empty output."""
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True)
+        listed = subprocess.run(["ps", *options], capture_output=True, text=True, errors="replace")
     except OSError as error:
         raise Unlisted(str(error)) from None
-    if listed.returncode:
+    if listed.returncode and not (listed.returncode == 1 and "-p" in options):
         raise Unlisted(listed.stderr.strip() or f"ps exited with status {listed.returncode}")
-    rows = (line.split() for line in listed.stdout.splitlines())
-    return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
+    return listed.stdout
 
 
 def _marked(pgid: int, started: str | None, marker: str) -> bool:

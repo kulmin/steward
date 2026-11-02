@@ -2,6 +2,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import locale
 import os
 import re
 import resource
@@ -5435,15 +5436,26 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
         group.wait()
 
 
-@pytest.mark.parametrize("ps", ["fails", "missing"])
-def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, monkeypatch, tmp_path):
-    # A ps that exits non-zero, or none on PATH, lists no process: steward refuses, its step first and what
-    # it was told behind its marker, never "nothing left" while the lane's orphaned agent runs, and never a
-    # traceback (#339).
+@pytest.mark.parametrize(
+    ("ps", "leader", "platform"),
+    [
+        ("fails", "gone", "linux"),
+        ("missing", "gone", "linux"),
+        ("missing", "gone", "darwin"),
+        ("unrunnable", "gone", "darwin"),
+        ("fails", "live", "linux"),
+        ("missing", "live", "linux"),
+    ],
+)
+def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, platform, monkeypatch, tmp_path):
+    # A ps that exits non-zero, one that cannot run, or none on PATH, lists no process: steward refuses, its
+    # step first and what it was told behind its marker, never "nothing left" while the lane's orphaned agent
+    # runs, never "ended" while a live supervisor's group may still hold a process after the signals, and
+    # never a traceback, on any system, whatever bytes ps writes (#339).
     if not sys.platform.startswith("linux"):
         pytest.skip("steward reads a process's start time through /proc only on Linux, not through ps")
     environ = {**os.environ, "STEWARD_LANE": "lane_x"}
-    leaving = ["sh", "-c", "sleep 60 & echo $!; read x"]
+    leaving = ["sh", "-c", "sleep 60 & echo $!; read x", "lane supervise", "lane_x"]
     group = subprocess.Popen(
         leaving, start_new_session=True, env=environ, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     )
@@ -5452,26 +5464,37 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, monkeypatch,
         record = {
             "supervisor": {"via": "background", "pid": group.pid, "pid_start": process.start_time(group.pid)}
         }
-        group.stdin.close()
-        group.wait()
-        if ps == "fails":
-            (tmp_path / "ps").write_text("#!/bin/sh\necho 'ps: no /proc' >&2\nexit 1\n")
-            (tmp_path / "ps").chmod(0o755)
+        if leader == "gone":
+            group.stdin.close()
+            group.wait()
+        if ps != "missing":
+            (tmp_path / "ps").write_bytes(b"#!/bin/sh\necho 'ps: ung\xfcltig' >&2\nexit 1\n")
+            (tmp_path / "ps").chmod(0o755 if ps == "fails" else 0o644)
         monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(sys, "platform", platform)
         with pytest.raises(dispatch.Refused) as refused:
             plain.end_supervisor("lane_x", record)
-        told = "ps: no /proc" if ps == "fails" else "[Errno 2] No such file or directory: 'ps'"
+        monkeypatch.undo()
+        told = {
+            "fails": b"ps: ung\xfcltig".decode(locale.getpreferredencoding(False), "replace"),
+            "unrunnable": "[Errno 13] Permission denied: 'ps'",
+            "missing": "[Errno 2] No such file or directory: 'ps'",
+        }[ps]
         step = (
             f"steward cannot list the processes in lane lane_x's supervisor's process group {group.pid}, so "
             "cannot tell what is left; stop the lane's agent and whatever it left yourself, then retire or "
             f"resume lane_x with `--agent-stopped`. The system said: {told}"
         )
         assert str(refused.value) == step
-        assert process.start_time(member) is not None, "steward signalled a group it could not list"
+        if leader == "gone":
+            assert process.start_time(member) is not None, "steward signalled a group it could not list"
+        else:
+            assert group.wait(WAIT) < 0, "the supervisor still runs"
     finally:
         monkeypatch.undo()
         with contextlib.suppress(ProcessLookupError):
             os.killpg(group.pid, signal.SIGKILL)
+        group.stdin.close()
         group.stdout.close()
         group.wait()
 

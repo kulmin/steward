@@ -3066,7 +3066,8 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
     assert git("status", "--porcelain", cwd=worktree_of(lab, lane)) == ""
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    counted = f"there (what its git directory {gitdir} holds beyond a clean tree's); "
+    # The first reason, whatever follows it: an older git also warns of a reflog's bad name (git 2.43).
+    counted = f"there (what its git directory {gitdir} holds beyond a clean tree's"
     names = re.split(r", |\n", kept.stderr.partition("Beyond a clean tree's, its git directory holds: ")[2])
     assert kept.returncode == 1 and counted in kept.stderr, kept.stderr
     assert all(any(name.startswith(each) for name in names) for each in held), kept.stderr

@@ -39,7 +39,9 @@ _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which
 _UNSTARTED: dict[str, str] = {}  # and the failed launch of each whose agent it last said could not start
 _HELD: dict[str, str] = {}  # and the message whose blob each one's relaunch last waited for, which it said
 _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each one's supervisor runs, said
-_UNLISTED: dict[str, str] = {}  # and why ps last could not say whether each one's supervisor runs, said
+_UNTOLD: set[str] = set()  # and those whose agent it last could not tell runs (ps or Orca), which it said
+_UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show, which it said once
+_UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: its sign of life, its key
 
 
 @dataclass(frozen=True)
@@ -269,7 +271,7 @@ def _save(root: Path, file: Path, monitor: dict) -> None:
     events.replace(file, json.dumps(monitor), top=events.local_dir(root))
 
 
-# `steward watch lanes`: STALL, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
+# `steward watch lanes`: STALL, PROMPT, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
 
 
 def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
@@ -318,7 +320,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
     # host is only judged STALL, from its events.
     record = lanes.record(root, state.id)
     relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
-    if state.status in ("starting", "running", "exited") and not relaunched:
+    if state.status not in lanes.TERMINAL and not relaunched:
         # Decided and written under the lane's lock, on the lane's events as they are now: `lane reply`
         # appends and starts a relaunch under it, and `lane retire` settles the lane under it, so neither is
         # taken for dead; and a heartbeat the lane wrote since the snapshot (without the lock) is a sign of
@@ -334,8 +336,10 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             quiet = now - datetime.datetime.fromisoformat(last).timestamp()
             record = lanes.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
-            live = current.status in ("starting", "running", "exited")  # not settled since the snapshot
-            gone = live and launched and not _runs(state.id, lambda: backend.alive(state.id))
+            # STALL and DEAD judge a lane starting, running or exited in the snapshot and still so: one asked
+            # then may run now on a reply whose relaunch has no supervisor on record yet.
+            live = {state.status, current.status} <= {"starting", "running", "exited"}
+            gone = live and launched and not _told(state.id, lambda: backend.alive(state.id), True, _UNTOLD)
             # A lane still starting is DEAD only once a later tick finds it gone again (#27).
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
@@ -347,6 +351,30 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
                 write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
+            # PROMPT once per wait on an input prompt: an agent that waits sends no sign of life, so STALL
+            # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332).
+            # - A read that finds no wait (False) ends the wait, stamped or not. One that cannot tell (None:
+            #   no `agentWait`, a refusal, no answer, a terminal that no longer runs) ends none.
+            # - A wait Orca stamps is the one its stamp (`since`) names. One it stamps none for is the one
+            #   since the last read that found no wait or a stamped one, or since the lane's last sign of
+            #   life. Its key is minted in memory at the first read of it, so a restart during it says it
+            #   once more, never not at all.
+            # - One PROMPT per wait: the lane's events hold each said wait's key, after a restart too.
+            if current.status not in lanes.TERMINAL and launched and not gone:
+                shown = _told(state.id, lambda: backend.prompt(state.id), None, _UNSHOWN)
+                if shown is False or (shown and shown[0] is not None):
+                    _UNSTAMPED.pop(state.id, None)
+                if shown:
+                    stamp, screen = shown
+                    wait = stamp
+                    if stamp is None:
+                        if _UNSTAMPED.get(state.id, (None,))[0] != rows[life]["id"]:
+                            _UNSTAMPED[state.id] = (rows[life]["id"], events.ulid(int(now * 1000)))
+                        wait = _UNSTAMPED[state.id][1]
+                    said = [lanes.event_data(row).get("wait") for row in rows if row["kind"] == "lane.prompt"]
+                    if wait not in said:
+                        waits = "its agent waits on an input prompt; its terminal shows: "
+                        write("lane.prompt", plain.fitted(waits, screen), wait=wait)
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
@@ -397,7 +425,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                     _UNRESOLVED.pop(state.id, None)
         return True
     _say_unstarted(state)
-    if not state.deliverable() or _runs(state.id, lambda: plain.running(record)):
+    if not state.deliverable() or _told(state.id, lambda: plain.running(record), True, _UNTOLD):
         return False
     with lanes.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
         if not free:
@@ -407,7 +435,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             state.status in lanes.TERMINAL
             or not plain.resumable(record.get("session"))
             or not state.deliverable()
-            or _runs(state.id, lambda: plain.running(record))
+            or _told(state.id, lambda: plain.running(record), True, _UNTOLD)
         ):
             return False
         if state.relaunching:
@@ -442,19 +470,21 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     return True
 
 
-def _runs(lane: str, alive: Callable[[], bool]) -> bool:
-    """`alive()`, whether the lane's agent runs, or True while ps cannot tell (#339), which is said once while
-    it lasts: taken to run, so the lane is neither judged DEAD nor relaunched, and still judged STALL and
-    UNPUSHED, which need no ps."""
+def _told(lane: str, check: Callable, unknown, failing: set[str]):
+    """`check()`, what one of the lane's checks tells, or `unknown` while it cannot tell: ps fails (#339), or
+    Orca refuses, times out or answers what steward does not read (`OrcaBackend._orca`). That is said once
+    while it lasts, never on its text, which Orca makes new for each refusal, and the lane's other judgements
+    go on: a lane whose agent cannot be told to run is taken to run, neither DEAD nor relaunched, and still
+    judged STALL, PROMPT and UNPUSHED."""
     try:
-        runs = alive()
-    except process.Unlisted as error:
-        if _UNLISTED.get(lane) != (said := str(error)):
-            _UNLISTED[lane] = said
+        told = check()
+    except (process.Unlisted, Refused) as error:
+        if lane not in failing:
+            failing.add(lane)
             say(lane, error)
-        return True
-    _UNLISTED.pop(lane, None)
-    return runs
+        return unknown
+    failing.discard(lane)
+    return told
 
 
 def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: tuple[str, ...]) -> Lane:
@@ -499,7 +529,7 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
 
 
 WATCHERS["lanes"] = Watcher(
-    "STALL, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
-    {"lane.stall": "STALL", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
+    "STALL, PROMPT, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
+    {"lane.stall": "STALL", "lane.prompt": "PROMPT", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
     lambda root, environ, _: _tick_lanes(root, environ),
 )

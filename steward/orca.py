@@ -524,11 +524,11 @@ def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
     return _get(result, "state", str, "worker-release")
 
 
-def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
-    """The worktree path the terminal runs at (blank when Orca names none), or None once it no longer runs:
-    Orca answers a handle it forgot `terminal_handle_stale` (recorded: `terminal-show-stale.json`), and still
-    shows one the operator closed, with its `exitCause` (`terminal-show-exited.json`); a live one may be
-    `orphaned` too (`terminal-show.json`). Any other failure is OrcaError, as it tells nothing."""
+def _running_terminal(environ: Mapping[str, str], terminal: str) -> dict | None:
+    """What `terminal show` answers for the terminal, or None once it no longer runs: Orca answers a handle it
+    forgot `terminal_handle_stale` (recorded: `terminal-show-stale.json`), and still shows one the operator
+    closed, with its `exitCause` (`terminal-show-exited.json`); a live one may be `orphaned` too
+    (`terminal-show.json`). Any other failure is OrcaError, as it tells nothing."""
     try:
         shown = call(environ, "terminal", "show", "--terminal", terminal)
     except OrcaError as error:
@@ -537,7 +537,33 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
         raise
     if _get(shown, "terminal.exitCause", dict, "terminal show", optional=True) is not None:
         return None
+    return shown
+
+
+def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
+    """The worktree path the terminal runs at (blank when Orca names none), or None once it no longer runs
+    (`_running_terminal`)."""
+    if (shown := _running_terminal(environ, terminal)) is None:
+        return None
     return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
+
+
+def terminal_prompt(
+    environ: Mapping[str, str], terminal: str
+) -> tuple[int | float | None, Written] | bool | None:
+    """While Orca shows the terminal's agent waiting on an input prompt (`agentWait`, which Orca reads from
+    the screen, the terminal's title or the agent's hook): when that wait began, as Orca stamps it (`since`;
+    none for a wait read from the title, or from the screen before Orca stamps it), and the terminal's last
+    lines as Orca shows them (`preview`: its last six lines with text, at most 300 characters). False when
+    Orca finds no wait (`agentWait` null, `terminal-show.json`); None when it cannot tell: it leaves
+    `agentWait` out, or the terminal no longer runs (`_running_terminal`)."""
+    shown = _running_terminal(environ, terminal)
+    if shown is None or "agentWait" not in _get(shown, "terminal", dict, "terminal show"):
+        return None
+    if _get(shown, "terminal.agentWait", dict, "terminal show", optional=True) is None:
+        return False
+    since = _get(shown, "terminal.agentWait.since", (int, float), "terminal show", optional=True)
+    return since, Written(_get(shown, "terminal.preview", str, "terminal show"))
 
 
 def close_terminal(environ: Mapping[str, str], terminal: str) -> None:

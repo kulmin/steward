@@ -5445,8 +5445,9 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     # A lane may take bits off what of the shared store it writes (`git_dirs`), which another lane's start
     # reads and writes: its first git finds no repository without refs or objects, the branch it fetched
     # cannot be read in refs/remotes, and `worktree add -b` cannot append the new branch's reflog in logs
-    # (#313). The start refuses in one line naming the directory and the owner's bits back; followed, the
-    # retry starts. Only a failed start walks the store: one whose gits succeed pays nothing.
+    # (#313). The start refuses in one line naming the directory and the owner's bits back, then what git
+    # said; followed, the retry starts. Only a failed start walks the store: one whose gits succeed pays
+    # nothing.
     common = Path(os.path.realpath(lab.source / ".git"))
     at, top = common / what, common / what.split("/")[0]
     bits = at.stat().st_mode
@@ -5457,7 +5458,8 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
         at.chmod(bits | stat.S_IRWXU)  # the remedy
     cause = f"{top} or a directory in it is not readable and searchable by you"
     assert refused.returncode == 1 and refused.stderr.count("\n") == 1, refused.stderr
-    assert refused.stderr.endswith(denied(cause, top, "", at)), refused.stderr
+    named = re.escape(denied(cause, top, "", at).removesuffix("\n"))
+    assert re.search(f"{named}\\. Git said: git .+ failed: .+\n\\Z", refused.stderr), refused.stderr
     walked, unreadable = [], dispatch.unreadable
     monkeypatch.setattr(dispatch, "unreadable", lambda *args: walked.append(args) or unreadable(*args))
     monkeypatch.chdir(lab.root)
@@ -5466,6 +5468,49 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lab.wait_kind(capsys.readouterr().out.strip(), "lane.exited")
     assert walked == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+@pytest.mark.parametrize("case", ["branch", "stale-head"])
+def test_a_start_steward_refuses_keeps_its_reason_though_the_store_lacks_bits_elsewhere(lab, case):
+    # A store directory no git of the start's reads, without the owner's bits, is no reason for a start that
+    # steward refused itself, before the lane id or at its gate's head (#313): that reason stands, no chmod.
+    stale = git("rev-parse", "main", cwd=lab.seed)
+    args, reason = {
+        "branch": (("--kind", "author", "--branch", "steward/v1.0"), NOT_A_LANE_BRANCH),
+        "stale-head": (("--kind", "gate", "--pr", "7", "--head", stale), "PR #7's head is "),
+    }[case]
+    unrelated = Path(os.path.realpath(lab.source / ".git"), "objects", "zz")
+    unrelated.mkdir(mode=0)
+    try:
+        refused = lab.start(*args)
+    finally:
+        unrelated.rmdir()
+    assert refused.returncode == 1 and reason in refused.stderr, refused.stderr
+    assert "not readable" not in refused.stderr, refused.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+def test_a_refused_start_that_leaves_its_tree_names_that_before_the_store_directory(lab, monkeypatch, capsys):
+    # A start whose `worktree add` failed on a store directory without bits, and whose removal left
+    # something, names what is left for `lane retire` among steward's steps, before the path a lane's names
+    # chose, behind its marker (#311, #313).
+    heads = Path(os.path.realpath(lab.source / ".git"), "logs", "refs", "heads")
+    top = heads.parent.parent
+    monkeypatch.setattr(lanecmd, "_remove", lambda *args: [("the worktree W",)])
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    bits = heads.stat().st_mode
+    heads.chmod(0)
+    try:
+        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+    finally:
+        heads.chmod(bits)
+    err = capsys.readouterr().err
+    lane = err.split(": ")[1]
+    cause = f"{top} or a directory in it is not readable and searchable by you"
+    left = f"; left for `steward lane retire {lane}`: the worktree W"
+    assert code == 1 and f"{denied(cause, top, left, heads)[:-1]}. Git said: git " in err, err
 
 
 def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):

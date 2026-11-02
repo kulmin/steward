@@ -595,9 +595,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   objects (walked after the lane's agent is stopped, and on a resume before its first git too), and the
   registrations a retire's removal reads. Its step gives the owner's bits back on a directory steward names,
   which keeps the lane, and only then, behind `The directory:` or `The file:`, comes the path. A start takes
-  that form too once it fails (#313), on what of the shared store its gits read and write, the reflogs in
-  `logs` with it: walked only after the failure, so a start whose gits succeed pays nothing, and the retry
-  after the chmod starts.
+  that form too once one of its gits exits non-zero (#313), on what of the shared store they read and write,
+  the reflogs in `logs` with it, and git's words follow the path (`Git said:`), so the owner sees both:
+  walked only after a git's failure, so a start whose gits succeed pays nothing and a refusal of steward's
+  own stands as it is, and the retry after the chmod starts. Any step the start adds (what a refused start
+  leaves for `lane retire`) comes before the marker.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

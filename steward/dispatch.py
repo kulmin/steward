@@ -140,10 +140,10 @@ class Denied(tuple):
         named = (f". {marker}: ", Written(path)) if marker else ()
         return super().__new__(cls, (*cause, "; make ", top, RESTORE, *named))
 
-    def then(self, step: str) -> tuple[str, ...]:
+    def then(self, *step: str) -> tuple[str, ...]:
         """The parts with `step`, what to do once the bits are back (`, then resume it`), after the chmod."""
         cut = len(self) if self[-1] is RESTORE else len(self) - 2
-        return (*self[:cut], step, *self[cut:])
+        return (*self[:cut], *step, *self[cut:])
 
 
 class Parted(Exception):
@@ -156,6 +156,11 @@ class Parted(Exception):
 
 class Refusal(Refused, Parted):
     """A refusal as its parts."""
+
+
+class Failed(Refusal):
+    """A git of steward's that ran and exited non-zero (`git`): the one refusal a bit a lane took off the
+    shared store can cause (`lanecmd._denied`)."""
 
 
 class Warned(Refusal):
@@ -301,9 +306,9 @@ def git(
     checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
     left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
     takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
-    without it (#229). A git that cannot be set up refuses in one line too. A `quiet` call refuses as `Warned`
-    on whatever git says on stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so
-    its caller can quote them."""
+    without it (#229). One that exits non-zero refuses as `Failed`, on git's words. A git that cannot be set
+    up refuses in one line too. A `quiet` call refuses as `Warned` on whatever git says on stderr, even when
+    it succeeds, in git's own untranslated words (`LC_ALL=C`), so its caller can quote them."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -351,7 +356,7 @@ def git(
         raise Refusal("git ", *command, f" could not be set up in {cwd}: ", Written(str(error))) from None
     if check and child.returncode != 0:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
-        raise Refusal("git ", *command, " failed: ", Written(said))
+        raise Failed("git ", *command, " failed: ", Written(said))
     if quiet and (warned := stderr.decode(errors="surrogateescape").strip()):
         raise Warned("git ", *command, " warned: ", Written(warned))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.

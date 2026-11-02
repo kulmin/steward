@@ -293,8 +293,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         # makes nothing. A gate checks out the PR's head detached.
         pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
         _check_names(source, repo, args, pr)
-    except Refused as error:
-        raise _denied(source, error) from None
+    except dispatch.Failed as error:  # steward's own refusals pass as they are
+        raise Refusal(*_denied(source, error)) from None
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -351,7 +351,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             adopt=adopt,
         )
     except Refused as error:
-        raise refuse(*dispatch.parts(_denied(source, error))) from None
+        raise refuse(*_denied(source, error)) from None
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -385,9 +385,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         else:
             left = _remove(root, lane, environ, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
-            reason = (*dispatch.parts(error), f"; left for `steward lane retire {lane}`: ", *_joined(left))
-            return refuse(*reason, **data)
-        refusal = refuse(*dispatch.parts(error), **data)
+            step = (f"; left for `steward lane retire {lane}`: ", *_joined(left))
+            return refuse(*_denied(source, error, step), **data)
+        refusal = refuse(*_denied(source, error), **data)
         _retired(root, lane, environ)
         return refusal
 
@@ -478,7 +478,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
                 lanes.update_record(root, resumed, resumed_by=lane)
         except ERRORS as error:
-            raise abandon(_denied(source, error)) from None
+            raise abandon(error) from None
         # Outside the `try`: a failed append leaves a launched lane, which is the retire's to stop.
         expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
         expectation |= {"what": "worker_done by due", "due_at": due_at}
@@ -487,14 +487,16 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     return 0
 
 
-def _denied(source: Path, error: Exception) -> Exception:
-    """The refusal of a start that failed, `error`, once its gits run: the shared store's directory they read
-    or write (`dispatch.STARTED`) that a lane took the owner's bits off, named with them back as its step,
-    as git's own words name neither, or `error` as it is (#313). Walked only once the start fails, so one
-    whose gits succeed pays nothing, and after `planted` found no link there, as it does before each of
-    them (`common_dir`, `source_git`)."""
-    cause = dispatch.unreadable_store(source, dispatch.STARTED)
-    return Refusal(*cause) if cause else error
+def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The parts of the refusal of a start that failed, `error`, with its caller's `step`: when one of its
+    gits failed (`dispatch.Failed`), the shared store's directory they read or write (`dispatch.STARTED`)
+    that a lane took the owner's bits off, named with them back and `step` as its steps (`Denied`), as git's
+    own words name neither, and git's words after it (#313); else `error`'s, then `step`. Walked only once a
+    git failed, so a start whose gits succeed pays nothing and steward's own refusals stand, and after
+    `planted` found no link there, as it does before each of them (`common_dir`, `source_git`)."""
+    if isinstance(error, dispatch.Failed) and (cause := dispatch.unreadable_store(source, dispatch.STARTED)):
+        return (*cause.then(*step), ". Git said: ", *dispatch.parts(error))
+    return (*dispatch.parts(error), *step)
 
 
 def _hand_over(

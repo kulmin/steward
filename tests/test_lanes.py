@@ -3190,14 +3190,33 @@ def test_a_signal_that_lands_as_the_call_reaps_its_leader_still_ends_its_group(m
             os.kill(int(member.read_text()), signal.SIGKILL)
 
 
-def test_a_call_that_finished_leaves_a_daemon_of_its_group_that_closed_its_output_alone(tmp_path):
+@pytest.mark.parametrize("first", ["exit", "end"])
+def test_a_call_that_finished_leaves_a_daemon_of_its_group_that_closed_its_output_alone(
+    monkeypatch, tmp_path, first
+):
     # git's credential cache, say: a member of the call's group that closed the call's output outlives the
-    # call untouched. A kill would end it within a second.
-    daemon = tmp_path / "daemon"
-    script = f"sleep {2 * WAIT} >/dev/null 2>&1 & echo $! > {daemon}; echo answer"
+    # call untouched, whether the call sees the leader's exit before the end of its output or (as a git that
+    # closes its output and then exits) after it. The daemon closes that output before the leader answers;
+    # ending first, the leader exits only once the call has read every end. A kill would end the daemon
+    # within a second.
+    daemon, read = tmp_path / "daemon", tmp_path / "read"
+
+    class Ended(selectors.DefaultSelector):
+        def close(self):  # the call has read all it reads of its output
+            read.touch()
+            super().close()
+
+    monkeypatch.setattr(selectors, "DefaultSelector", Ended)
+    script = (
+        f"sh -c 'exec >/dev/null 2>&1; echo $$ > {daemon}; exec sleep {2 * WAIT}' & "
+        f"while [ ! -s {daemon} ]; do sleep 0.01; done; echo answer"
+    )
+    if first == "end":
+        script += f"; exec >&-; while [ ! -e {read} ]; do sleep 0.01; done"
     try:
         with process.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
-            exited(child)  # so the call sees the exit before it reads the end of its output
+            if first == "exit":
+                exited(child)
             assert child.communicate(timeout=WAIT) == (b"answer\n", None)
         pid, deadline = int(daemon.read_text()), time.monotonic() + 1
         while process.start_time(pid) is not None and time.monotonic() < deadline:

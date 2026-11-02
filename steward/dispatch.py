@@ -14,7 +14,6 @@ import itertools
 import os
 import re
 import resource
-import shlex
 import shutil
 import stat
 import subprocess
@@ -794,19 +793,6 @@ def escaped(name: str) -> str:
     """A name read with surrogate escapes, as a refusal shows it: UTF-8 as it is, any other byte as a
     backslash escape, so a name that is not UTF-8 is never shown as one that is."""
     return os.fsencode(name).decode(errors="backslashreplace")
-
-
-def quoted(word: str | Path) -> str:
-    """`word`, a name or a path read with surrogate escapes, as one shell word that any POSIX shell reads back
-    as its bytes: single-quoted, with each run of bytes that are not UTF-8 written by printf in octal. None is
-    a newline, which a command substitution would drop."""
-    words = []
-    for index, part in enumerate(re.split("([\udc80-\udcff]+)", str(word))):
-        if index % 2:
-            words.append("\"$(printf '" + "".join(f"\\{ord(each) - 0xDC00:03o}" for each in part) + "')\"")
-        elif part:
-            words.append(shlex.quote(part))
-    return "".join(words)
 
 
 def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:

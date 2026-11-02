@@ -603,7 +603,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the reflogs in `logs` with it, and git's words follow the path (`Git said:`), so the owner sees both:
   walked only after a git's failure, so a start whose gits succeed pays nothing and a refusal of steward's
   own stands as it is, and the retry after the chmod starts. Any step the start adds (what a refused start
-  leaves for `lane retire`) comes before the marker.
+  leaves for `lane retire`) comes before the marker. Every refusal that quotes git takes that form too
+  (#320): steward's words of the git that failed (`git <command> failed`), then the steps, the start's and
+  what a removal left, and git's words last, behind `Git said:`. So does every link check's (#318): a path a
+  lane's names chose, or where a lane's link leads, comes only after the whole step, behind `The link:`,
+  `The directory:`, `The file:` or `It leads to:`.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). A tree that holds submodules is refused first,

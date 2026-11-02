@@ -5645,14 +5645,15 @@ def test_a_start_whose_supervisor_records_nothing_is_never_charged_by_the_next_r
     # relaunch charges the message no exit and says nothing.
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
     launched = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
     supervisor = {key: value for key, value in launched.items() if key != "relaunch"} | marker
     lanes.append(lab.root, lane, "lane.supervisor", supervisor, os.environ, by="root")
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the relaunch's end")
+    # The relaunch's own exit, which its supervisor writes after it marks the record exited (#324); a charge
+    # would be written before `_relaunch` returns.
+    lab.wait_kind(lane, "lane.exited", count=2)
     assert [event["data"]["code"] for event in lab.events(lane) if event["kind"] == "lane.exited"] == [0, 0]
     assert capsys.readouterr().err == ""
 

@@ -916,7 +916,8 @@ def _unclean(source: Path, launch: dict) -> set[str]:
     if storage != "reftable":
         raise Refusal("a ref format steward does not read")
     # The tables the list names; one that is no table there raises.
-    tables = [f"reftable/{name}" for name in Path(gitdir, "reftable/tables.list").read_text().splitlines()]
+    with _mapped(Path(gitdir, "reftable/tables.list")) as listed:
+        tables = [f"reftable/{name}" for name in listed[:].decode(errors="surrogateescape").splitlines()]
     refs: dict[str, int] = {}
     for table in tables:
         refs.update(_table_refs(Path(gitdir, table)))
@@ -928,15 +929,8 @@ def _table_refs(table: Path) -> dict[str, int]:
     """Each ref name the reftable `table` holds, with its value type, 0 for a deletion, which a later table
     in the list overrides as git reads them: read as git's own reader walks the ref blocks, its documented
     format (`reftable.adoc`), version 1 or 2, so that no name the table holds, one no git command lists too,
-    is missed. A file that is no such table raises (`Refusal`); it is mapped, never read into memory, so a
-    table of any size costs no more than time."""
-    fd = os.open(table, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        if not stat.S_ISREG((st := os.fstat(fd)).st_mode) or not st.st_size:
-            raise Refusal("a reftable table that is no file steward can read")
-        data = mmap.mmap(fd, 0, prot=mmap.PROT_READ)
-    finally:
-        os.close(fd)
+    is missed. A file that is no such table raises (`Refusal`), as does one that is no file (`_mapped`)."""
+    data = _mapped(table)
     refs: dict[str, int] = {}
     pos = 0
 
@@ -986,6 +980,19 @@ def _table_refs(table: Path) -> dict[str, int]:
         except (IndexError, ValueError):
             raise Refusal("a reftable table steward cannot read") from None
     return refs
+
+
+def _mapped(path: Path) -> mmap.mmap:
+    """The file `path` of a reftable a lane writes, mapped to read, never read into memory, so a file of any
+    size costs no more than time; one that is no regular file, or empty, which git never writes there, raises
+    (`Refusal`), opened through no link and without blocking, so a FIFO there never stops the retire."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG((st := os.fstat(fd)).st_mode) or not st.st_size:
+            raise Refusal("a reftable file that is no file steward can read")
+        return mmap.mmap(fd, 0, prot=mmap.PROT_READ)
+    finally:
+        os.close(fd)
 
 
 def _unchecked(what: str, error: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:

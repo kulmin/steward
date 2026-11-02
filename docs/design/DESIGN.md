@@ -671,14 +671,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   command lists, as git keeps any name of capitals, dashes and underscores in the tree's table (`WIP_STASH`)
   and `for-each-ref --include-root-refs` lists only git's root refs. So steward reads the tables itself, as
   git's reader walks their ref blocks, in the documented format (`reftable.adoc`, versions 1 and 2, SHA-1 and
-  SHA-256), each mapped, not read into memory; a table it cannot read counts, one the list names that is no
-  table there too, and so does any other error but the git directory's absence, a ref format steward does not
-  know too. Reflogs need no reading: git deletes a ref's reflog with it, and names a live one's commits to the
-  count above. The cost: the table reader, some 60 lines that follow git's format; and an entry steward does
-  not know, a pending merge with nothing put aside, a stopped cherry-pick or bisect, or a file a lane wrote
-  there, refuses the retire. The refusal names each entry and the step that clears every one, the removal of
-  the tree and its git directory; a pending operation's own `--abort` or `--quit` clears its state too, and
-  the retire runs again.
+  SHA-256), the list and each table mapped, not read into memory, and opened without blocking, so a FIFO in
+  place of one counts rather than stopping the retire; a table it cannot read counts, one the list names that
+  is no table there too, and so does any other error but the git directory's absence, a ref format steward
+  does not know too. Reflogs need no reading: git deletes a ref's reflog with it, and names a live one's
+  commits to the count above. The cost: the table reader, some 60 lines that follow git's format; and an entry
+  steward does not know, a pending merge with nothing put aside, a stopped cherry-pick or bisect, or a file a
+  lane wrote there, refuses the retire. The refusal names each entry and the step that clears every one, the
+  removal of the tree and its git directory; a pending operation's own `--abort` or `--quit` clears its state
+  too, and the retire runs again.
   Nor does what counts depend on a file a lane can
   write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
   the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So

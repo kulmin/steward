@@ -2972,6 +2972,26 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     assert lab.status(lane) == "stopped" and gitdir.is_dir()
 
 
+@pytest.mark.parametrize("fifo", ["list", "table"], ids=["its table list", "a table it lists"])
+def test_a_fifo_in_place_of_a_reftable_file_counts_as_work_and_blocks_no_read(tmp_path, monkeypatch, fifo):
+    # A lane may put a FIFO in place of its reftable's table list or a table it lists. steward reads neither
+    # by blocking on it, which would stop the retire for good, and counts what it cannot read as work (#334).
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    repo, tree = tmp_path / "src" / "repo", tmp_path / "tree"
+    if subprocess.run(["git", "init", "--quiet", "--ref-format=reftable", str(repo)]).returncode:
+        pytest.skip("this git cannot make a reftable repository")
+    git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
+    git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
+    gitdir = Path(git("rev-parse", "--absolute-git-dir", cwd=tree))
+    listed = gitdir / "reftable" / "tables.list"
+    path = listed if fifo == "list" else listed.parent / listed.read_text().split()[0]
+    path.unlink()
+    os.mkfifo(path)
+    with pytest.raises(dispatch.Refusal, match="a reftable file that is no file steward can read"):
+        lanecmd._unclean(repo, {"gitdir": str(gitdir), "worktree": str(tree)})
+
+
 @pytest.mark.parametrize("fmt", ["files", "reftable"])
 def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab, fmt):
     # A commit, a fetch, a rebase onto a moved base, a push and a stash applied leave COMMIT_EDITMSG,

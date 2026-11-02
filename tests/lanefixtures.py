@@ -108,6 +108,17 @@ class Lab:
     def set_behaviour(self, body):
         self.behaviour.write_text(body)
 
+    def ignore(self, pattern):
+        """Push a tracked .gitignore of `pattern` to origin's main, as a repo ignores its build's output: a
+        retire never counts what it ignores as work, as it would what the shared info/exclude ignores
+        (#121)."""
+        git("fetch", "--quiet", "origin", "main", cwd=self.seed)
+        git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=self.seed)
+        (self.seed / ".gitignore").write_text(f"{pattern}\n")
+        git("add", ".gitignore", cwd=self.seed)
+        git("commit", "--quiet", "-m", "ignore", cwd=self.seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=self.seed)
+
     def configure(self, setup="", author=("touch-it-move-it",), backend="auto", agent="claude", extra=""):
         """Rewrite project.toml from `steward init`'s skeleton with one repo, `app`."""
         repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n\n'

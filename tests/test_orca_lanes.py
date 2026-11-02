@@ -1406,8 +1406,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
     deletable = "make what is left deletable, then retire the lane"
     deleted = f"steward could not delete all of it; {deletable}"
     if record == "launched":
-        with (lab.source / ".git" / "info" / "exclude").open("a") as exclude:
-            exclude.write("ro/\n")  # as a repo ignores its build's output
+        lab.ignore("ro/")
         lab.set_behaviour(f"{made} && chmod 555 .; exec sleep 60")
         lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
         launch = lanes.owned(lab.root, lane)

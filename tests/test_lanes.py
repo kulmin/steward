@@ -3108,19 +3108,41 @@ def test_a_stop_that_lands_while_the_call_reaps_kills_its_group_at_once(monkeypa
     assert (took < 5, child.returncode) == (True, -signal.SIGKILL)
 
 
+def exited(child):
+    # Waits at most WAIT s for the leader to exit, leaving it unreaped: `start_time` reads a zombie as gone.
+    deadline = time.monotonic() + WAIT
+    while process.start_time(child.pid) is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert process.start_time(child.pid) is None, f"the leader {child.pid} still runs after {WAIT} s"
+
+
 def test_a_call_whose_leader_exited_returns_all_it_wrote_however_long_steward_is_stalled(monkeypatch):
     # Once the leader has exited, all it wrote waits in its pipe: the call returns every byte of it, though
     # steward is descheduled all the while it reads (a throttled cgroup, a loaded host, a Ctrl-Z and `fg`).
+    # The leader writes what its pipe takes at once, up to 60000 bytes (more than one read takes, where the
+    # pipe holds 64 KiB), says how many on stderr and exits, so it never waits for a reader.
     class Stalled(selectors.DefaultSelector):
         def select(self, timeout=None):
             time.sleep(0.1)
             return super().select(timeout)
 
+    leader = (
+        "import os, sys\n"
+        "os.set_blocking(1, False)\n"
+        "wrote = 0\n"
+        "try:\n"
+        "    while wrote < 60000:\n"
+        "        wrote += os.write(1, bytes(60000 - wrote))\n"
+        "except BlockingIOError:\n"
+        "    pass\n"
+        "print(wrote, file=sys.stderr)\n"
+    )
     monkeypatch.setattr(selectors, "DefaultSelector", Stalled)
-    with process.group(["head", "-c", "60000", "/dev/zero"], stdout=subprocess.PIPE) as child:
-        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # it wrote all and exited, not yet reaped
-        out, _ = child.communicate(timeout=10)
-    assert (out, child.returncode) == (bytes(60000), 0)
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    with process.group([sys.executable, "-c", leader], **pipes) as child:
+        exited(child)
+        out, wrote = child.communicate(timeout=10)
+    assert (out, child.returncode) == (bytes(int(wrote)), 0)
 
 
 def test_a_call_whose_leader_answers_as_its_time_runs_out_returns_the_answer(monkeypatch, tmp_path):
@@ -3132,7 +3154,7 @@ def test_a_call_whose_leader_answers_as_its_time_runs_out_returns_the_answer(mon
         def select(self, timeout=None):
             if not go.exists():
                 go.touch()
-                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped
+                exited(child)
             return super().select(timeout)
 
     monkeypatch.setattr(selectors, "DefaultSelector", Answered)
@@ -3175,6 +3197,7 @@ def test_a_call_that_finished_leaves_a_daemon_of_its_group_that_closed_its_outpu
     script = f"sleep {2 * WAIT} >/dev/null 2>&1 & echo $! > {daemon}; echo answer"
     try:
         with process.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
+            exited(child)  # so the call sees the exit before it reads the end of its output
             assert child.communicate(timeout=WAIT) == (b"answer\n", None)
         pid, deadline = int(daemon.read_text()), time.monotonic() + 1
         while process.start_time(pid) is not None and time.monotonic() < deadline:

@@ -268,14 +268,14 @@ def beneath(top: Path, directory: Path, *, make: bool = False) -> int:
         for name in directory.relative_to(top).parts:
             at = at / name
             if make:
-                with contextlib.suppress(FileExistsError):
+                with contextlib.suppress(FileExistsError), named(at):
                     os.mkdir(name, dir_fd=descriptor)
             try:
-                below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+                with named(at):
+                    below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             except OSError as error:
                 if error.errno in (errno.ELOOP, errno.ENOTDIR):
                     raise planted(at) from None
-                error.filename = os.fspath(at)  # not the name alone, which the open was given
                 raise
             os.close(descriptor)
             descriptor = below
@@ -283,6 +283,21 @@ def beneath(top: Path, directory: Path, *, make: bool = False) -> int:
         os.close(descriptor)
         raise
     return descriptor
+
+
+@contextlib.contextmanager
+def named(path: Path, target: Path | None = None) -> Iterator[None]:
+    """Each OSError of a file call within it named by `path` in full, and a rename's by `target` too, never by
+    the bare name a call relative to a directory's descriptor was given (`beneath`), so a refusal says where
+    (#227). A refusal of steward's own, which names no file of the call's, passes as it is."""
+    try:
+        yield
+    except OSError as error:
+        if error.filename is not None:
+            error.filename = os.fspath(path)
+        if error.filename2 is not None and target is not None:
+            error.filename2 = os.fspath(target)
+        raise
 
 
 def regular(
@@ -304,14 +319,14 @@ def regular(
     parent = beneath(top, path.parent, make=bool(flags & os.O_CREAT)) if top else None
     name = path.name if top else path
     try:
-        descriptor = os.open(
-            name, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode, dir_fd=parent
-        )
-    except OSError as error:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EACCES for one at mode 000
-        with contextlib.suppress(FileNotFoundError):
+        with named(path):
+            descriptor = os.open(
+                name, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode, dir_fd=parent
+            )
+    except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EACCES for one at mode 000
+        with contextlib.suppress(FileNotFoundError), named(path):
             if whose and not stat.S_ISREG(os.lstat(name, dir_fd=parent).st_mode):
                 raise planted(path, whose) from None
-        error.filename = os.fspath(path)  # not the name alone, which an open below `top` was given
         raise
     finally:
         if parent is not None:
@@ -442,17 +457,19 @@ def replace(path: Path, text: str, *, top: Path) -> None:
     predict (O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants beside `path` hangs the write or sends it
     elsewhere (#208)."""
     directory = beneath(top, path.parent, make=True)
+    staging = f".{path.name}.{secrets.token_hex(8)}"
     try:
-        staging = f".{path.name}.{secrets.token_hex(8)}"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        descriptor = os.open(staging, flags, 0o600, dir_fd=directory)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-                file.write(text)
-            os.replace(staging, path.name, src_dir_fd=directory, dst_dir_fd=directory)
-        except BaseException:
-            os.unlink(staging, dir_fd=directory)
-            raise
+        with named(path.with_name(staging), path):
+            descriptor = os.open(
+                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory
+            )
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                    file.write(text)
+                os.replace(staging, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            except BaseException:
+                os.unlink(staging, dir_fd=directory)
+                raise
     finally:
         os.close(directory)
 

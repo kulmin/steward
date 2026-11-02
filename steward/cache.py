@@ -152,14 +152,13 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238), and so is a
     cache SQLite reads as no database, wherever a statement meets it (`_Cursor`), or that holds what steward
     cannot clear (`refresh`). Its directory is reached from `local/` (`events.beneath`), made first unless
-    `readonly`, and SQLite opens the database in the directory so reached: on Linux by its descriptor's
-    name in `/proc`, which SQLite reads as the directory's real path, so a link a lane swaps in on the way
-    after the walk leads no file SQLite opens elsewhere (#227); elsewhere by its path, after the walk."""
+    `readonly`, so a link on the way refuses (#227); SQLite takes paths alone, so it then opens each file by
+    its path (DESIGN §2)."""
     database = path(root)
     directory = events.beneath(events.local_dir(root), database.parent, make=not readonly)
     try:
         for name in (database.name, *(f"{database.name}-{suffix}" for suffix in ("journal", "wal", "shm"))):
-            with contextlib.suppress(FileNotFoundError):
+            with contextlib.suppress(FileNotFoundError), events.named(database.with_name(name)):
                 found = os.lstat(name, dir_fd=directory)
                 if not stat.S_ISREG(found.st_mode):
                     raise events.planted(database.with_name(name))
@@ -167,16 +166,11 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
                 # commit ends: an lstat that found the name just before reads the count after, 0, no name.
                 if found.st_nlink > 1:
                     raise events.linked(database.with_name(name), "cache")
-        opened = (
-            Path(f"/proc/self/fd/{directory}", database.name)
-            if sys.platform.startswith("linux")
-            else database
-        )
-        # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
-        uri = "file://" + urllib.parse.quote_from_bytes(bytes(opened)) + ("?mode=ro" if readonly else "")
-        connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)
     finally:
         os.close(directory)
+    # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
+    uri = "file://" + urllib.parse.quote_from_bytes(bytes(database)) + ("?mode=ro" if readonly else "")
+    connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)
     connection.root, connection.row_factory = root, sqlite3.Row
     return connection
 

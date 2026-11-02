@@ -205,11 +205,19 @@ opened in the one above it and never through a link (`events.beneath`, #227): `O
 path's last name. The root and `local/` are opened as they resolve, since the owner may link either
 elsewhere, and so is steward's config directory, whose files sit in it directly. A link on the way refuses as
 one at the file's own name does: steward's cause and remedy first, and where the link leads only after them,
-behind `It leads to:`, `Written`. Two writers take paths alone, so a link swapped in after the walk still
-leads them: SQLite, which opens the cache's journal and WAL beside the path it read from `local/cache`'s
-descriptor (on Linux; elsewhere by the path itself), and git, which `lane start` runs in `local/worktrees`
-and `local/git` once the walk found no link there (and `dispatch.planted` checks `local/git` again before
-every git). Only a Claude lane can replace those directories, and it can write the owner's files anyway.
+behind `It leads to:`, `Written`. Some writers take paths alone, so they walk first, to refuse a link there
+then, and go by path after it, where a link swapped in after the walk still leads them:
+- SQLite, which opens the cache's database, its journal, WAL and shm in `local/cache` by path
+  (`cache.connect`);
+- git, which `lane start` runs in `local/worktrees/<lane>` and `local/git/<repo>`, and `lane start`'s own
+  steps there: the record's real path of the new tree (`os.path.realpath`), and in `local/git` the partial
+  common directory's `mkdtemp`, the `git config --file` into it, its `info` directory, its links to the
+  shared git directory and its rename into place (`dispatch.own_common`); `dispatch.planted` checks
+  `local/git` again before every git through those links.
+
+Only a Claude lane can replace `local/cache`, `local/worktrees` or `local/git`, and it can write the owner's
+files anyway; closing these would need a SQLite that opens files relative to a descriptor and a git that
+takes descriptors.
 
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
 - **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),

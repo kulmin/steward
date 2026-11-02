@@ -299,8 +299,8 @@ def worktrees_dir(root: Path) -> Path:
 
 def new_tree(root: Path, lane: str) -> Path:
     """Where a backend's `prepare` makes the lane's worktree, in `worktrees_dir`, made with no link on the way
-    (`events.beneath`), so none a lane put there leads the record's real path or git's checkout elsewhere
-    (#227)."""
+    (`events.beneath`), so none a lane put there before leads the record's real path or git's checkout
+    elsewhere (#227). Both go by path after the walk (DESIGN §2)."""
     os.close(events.beneath(events.local_dir(root), worktrees_dir(root), make=True))
     return worktrees_dir(root) / lane
 
@@ -456,7 +456,8 @@ def own_common(source: Path) -> Path:
     found = git("config", "--file", shared, "-z", "--get-regexp", COPIED, cwd=Path("/"))
     partial = None
     try:
-        # made with no link on the way (`events.beneath`): git takes paths alone, so `planted` checks again
+        # made with no link on the way (`events.beneath`); what follows goes by path after the walk, steward's
+        # steps as git's (DESIGN §2), and `planted` checks again before the first git through the links
         os.close(events.beneath(events.local_dir(source.parent.parent), own.parent, make=True))
         partial = Path(tempfile.mkdtemp(prefix=f".{source.name}.", dir=own.parent))  # whole, or never `own`
         config = str(partial / "config")

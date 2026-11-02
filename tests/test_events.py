@@ -375,6 +375,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ("event", "state/log/<host>"),
         ("event", "state"),
         ("event, the host's directory swapped after its lock", "state/log/<host>"),
+        # no day file there yet, so none is read under the lock: the day file's own open is the one guard
+        ("event, the host's directory swapped after its lock, empty", "state/log/<host>"),
         ("blob", "state"),
         ("blob, read", "state"),
         ("lane lock", "local/lanes"),
@@ -384,6 +386,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ("lane log", "local/worktrees"),
         ("mcp config", "local/worktrees"),
         ("kept runs", "local/monitors"),
+        ("watcher's lock", "local/monitors"),
         ("expectation's check", "local/monitors"),
         ("cache", "local/cache"),
         ("another host's day file", "state/log/other-0000"),
@@ -407,6 +410,9 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     (cache.monitors_dir(root) / "checks").mkdir(parents=True)
     (cache.monitors_dir(root) / "checks" / ident).write_text(f"touch '{ran}'")
     plain.worktrees_dir(root).mkdir()
+    if writer.endswith("empty"):
+        for file in directory.iterdir():
+            file.unlink()
     if writer == "another host's day file":
         directory.mkdir()
         forged = {"v": 1, "id": "01FORGED", "ts": "2026-10-16T00:00:00.000Z", "hlc": "1792097240990-0000"}
@@ -442,6 +448,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "lane log": (lambda: plain.open_log(root, "lane_a").close(), None),
         "mcp config": (lambda: dispatch.write_mcp_config(root, plain.worktrees_dir(root) / "lane_a"), None),
         "kept runs": (lambda: inbox.keep(root, "run_a", True), None),
+        "watcher's lock": (lambda: watch.running(root, "inbox"), None),  # never "stopped" for a link's target
         "expectation's check": (
             lambda: expect._passes(root, expect._check_path(root, ident), os.environ),
             [False],
@@ -470,6 +477,30 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
             f"{directory} is a link, so steward does not use it: {events.REMEDY}. It leads to: {outside}"
         )
     assert tree(outside) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes in a read-only directory")
+@pytest.mark.parametrize("write", ["a file in a directory it makes", "a file it replaces"])
+def test_a_refusal_below_a_walked_directory_names_the_whole_path(project, write):
+    # On 8508953 a call relative to a walked directory's descriptor refused with only the name it was given
+    # ('checks', '.kept.json.<hex>'), so the refusal said not where (#227): each names the whole path.
+    monitors, local = cache.monitors_dir(project), events.local_dir(project)
+    monitors.mkdir(parents=True)
+    monitors.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            if write == "a file it replaces":
+                events.replace(monitors / "kept.json", "[]", top=local)
+            else:
+                events.regular(monitors / "checks" / "exp_1", os.O_WRONLY | os.O_CREAT, top=local)
+    finally:
+        monitors.chmod(0o755)
+    named = Path(refused.value.filename)
+    if write == "a file it replaces":
+        assert named.parent == monitors and named.name.startswith(".kept.json.")
+    else:
+        assert named == monitors / "checks"
+    assert str(named) in str(refused.value)
 
 
 @pytest.mark.parametrize(

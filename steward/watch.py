@@ -129,7 +129,13 @@ def held(path: Path, *, top: Path) -> bool:
     it. Its directory is reached from `top`, so a link in place of one on the way refuses (`events.beneath`).
     """
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
+        directory = events.beneath(top, path.parent)
+        try:
+            with events.named(path):
+                found = os.lstat(path.name, dir_fd=directory)
+        finally:
+            os.close(directory)
+        if not stat.S_ISREG(found.st_mode):
             return False
         descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=top)
     except FileNotFoundError:  # nothing ever took it

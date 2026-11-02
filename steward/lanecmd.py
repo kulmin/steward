@@ -85,16 +85,17 @@ NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --res
 # uncommitted content. FETCH_HEAD names fetched commits, COMMIT_EDITMSG holds the last commit's message,
 # MERGE_RR a rerere merge's conflict ids (its resolutions are in the shared `rr-cache`), EDIT_DESCRIPTION the
 # text `branch --edit-description` saved in the shared config, REPLACE_EDITOBJ the object `replace --edit`
-# stored, gc.log what a detached `gc --auto` warned of, `info/sparse-checkout` the patterns `git
-# sparse-checkout` left, even once disabled, `sharedindex.<id>` the base of a split index (core.splitIndex),
-# kept after it is rewritten until git expires it, `fsmonitor--daemon.ipc` the socket of the core.fsmonitor
-# daemon, which outlives the lane's agent, and the rest is git's bookkeeping. And what steward refuses on
-# apart: the lock of a tree git keeps (`locked`, `_remove`) and a stale index.lock, which no git reads, a
-# detach naming it (`orcabackend`); and all below `modules` (`_no_submodules`).
+# stored, gc.log what a detached `gc --auto` warned of, gc.log.lock its stderr while it still runs (#343),
+# `info/sparse-checkout` the patterns `git sparse-checkout` left, even once disabled, `sharedindex.<id>` the
+# base of a split index (core.splitIndex), kept after it is rewritten until git expires it,
+# `fsmonitor--daemon.ipc` the socket of the core.fsmonitor daemon, which outlives the lane's agent, and the
+# rest is git's bookkeeping. And what steward refuses on apart: the lock of a tree git keeps (`locked`,
+# `_remove`) and a stale index.lock, which no git reads, a detach naming it (`orcabackend`); and all below
+# `modules` (`_no_submodules`).
 CLEAN = re.compile(
-    r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|REPLACE_EDITOBJ|gc\.log|info/sparse-checkout|index"
-    r"|commondir|gitdir|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})|fsmonitor--daemon\.ipc"
-    r"|locked|index\.lock|modules/.+"
+    r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|REPLACE_EDITOBJ|gc\.log(\.lock)?"
+    r"|info/sparse-checkout|index|commondir|gitdir|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})"
+    r"|fsmonitor--daemon\.ipc|locked|index\.lock|modules/.+"
 )
 # The refs a tree's own ref store keeps, whatever the format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a
 # rebase or a stash pop wrote out), REBASE_HEAD, which a rebase that stopped leaves once continued or skipped,

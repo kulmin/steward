@@ -1310,6 +1310,71 @@ def test_watch_lanes_reports_an_orca_lane_whose_agent_waits_on_a_prompt_at_its_f
     assert lab.kinds(lane).count("lane.prompt") == 1
 
 
+@pytest.mark.parametrize(
+    "fails", ["a stale handle", "terminal show", "terminal show in time", "orchestration worker-list"]
+)
+def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_stall_and_unpushed(
+    orca, monkeypatch, capsys, fails
+):
+    # Orca refuses `terminal show`, which PROMPT reads, or answers none in time, or refuses the worker list,
+    # which DEAD reads: that is said once while it lasts, never on each tick, and the lane is still judged
+    # STALL and UNPUSHED. A handle Orca forgot is a terminal that no longer runs, so waits on no prompt and
+    # is said nothing of (gate on PR #345).
+    lab = orca
+    lab.set_behaviour("git commit --quiet --allow-empty -m local; exec sleep 60")
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    lane = lab.started("--kind", "author", env=old)
+    worktree = lanes.record(lab.root, lane)["worktree"]
+    lab.wait(lambda: git("log", "-1", "--format=%s", cwd=worktree) == "local", what="its commit", lane=lane)
+    real = inbox.orca.call
+
+    def unanswered(environ, *args, **kwargs):
+        if args[:2] == ("terminal", "show"):
+            raise inbox.orca.Unanswered("terminal show did not answer within 120 s")
+        return real(environ, *args, **kwargs)
+
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        if fails == "a stale handle":
+            lanes.update_record(lab.root, lane, terminal="term_forgotten")
+        elif fails == "terminal show in time":
+            patched.setattr(inbox.orca, "call", unanswered)
+        else:
+            patched.setenv("FAKE_ORCA_FAILS", fails)
+        for _ in range(3):
+            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
+    assert judged == ["lane.stall", "lane.unpushed"]
+    said = capsys.readouterr().err.splitlines()
+    verb = fails.removesuffix(" in time")
+    assert len(said) == (fails != "a stale handle"), said
+    assert all(line.startswith(f"steward watch lanes: {lane}: Orca: {verb}") for line in said), said
+
+
+def test_a_prompt_is_said_each_time_a_wait_on_it_begins_with_a_secret_it_shows_withheld(project, monkeypatch):
+    # One PROMPT when a wait begins, never one on each tick it lasts; a tick that finds no wait, or the lane's
+    # next sign of life, ends it, so the agent that meets the same prompt again is said again (gate on PR
+    # #345). The prompt shows the command, which may hold a token: withheld, never refused, which would lose
+    # the PROMPT.
+    monkeypatch.setattr(watch, "_UNPROMPTED", set())
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
+    record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
+    lanes.write_record(project, "lane_1", record)
+    token = "ghp_" + "S" * 36  # a stand-in
+    shown = Written(f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?")
+    backend = types.SimpleNamespace(name="orca", alive=lambda lane: True, prompt=lambda lane: waits)
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    for waits in (shown, shown, None, shown, "heartbeat", shown):
+        if waits == "heartbeat":
+            report(project, "lane_1", "lane.heartbeat", {"phase": "working"})
+            continue
+        rows = lanes.history(project, "lane_1")
+        watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    text = fitted("its agent waits on an input prompt; its terminal shows: ", shown)
+    assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * 3
+    assert token not in text and "withheld" in text
+
+
 def fake_orca(lab):
     return json.loads((lab.orca / "state.json").read_text())
 

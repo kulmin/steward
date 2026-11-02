@@ -1206,6 +1206,22 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
     assert not any(store.iterdir())
 
 
+def test_a_lane_asked_in_the_snapshot_that_a_reply_wakes_before_the_lock_is_not_dead(project):
+    # The lane may run on the reply, with no worker on record yet: DEAD needs it live in the snapshot too.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
+    record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
+    lanes.write_record(project, "lane_1", record)
+    report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+    rows = lanes.history(project, "lane_1")
+    reply = {"ask": rows[-1]["id"], "text": "left"}
+    lanes.append(project, "lane_1", "lane.reply", reply, os.environ, by="root")
+    assert lanes.fold(lanes.history(project, "lane_1")).status == "running"
+    backend = types.SimpleNamespace(name="orca", alive=lambda lane: False, prompt=lambda lane: None)
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    assert not logged(project, "lane.dead")
+
+
 def test_a_delivery_of_a_message_whose_type_a_lane_forged_long_with_the_blob_store_planted_is_recorded_inline(
     project,
 ):

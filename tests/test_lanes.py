@@ -6049,7 +6049,8 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
     deepest = {}
     try:
         if what == "a chain past the recursion limit":  # in its own refs: git sees none in the tree (#310)
-            refs = gitdir / "refs"
+            refs = gitdir / "refs"  # which an older git (2.43) does not make with the tree
+            refs.mkdir(exist_ok=True)
             deepest[refs] = refs
             for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
                 deepest[refs] /= "a"
@@ -6146,7 +6147,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
     )
     if what.endswith("/step"):
         at = (gitdir if what.startswith("git directory") else common) / "refs" / AS_STEP
-        at.mkdir()
+        at.mkdir(parents=True)  # an older git (2.43) makes no tree refs
     bits = at.stat().st_mode
     resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
     retry = ("lane", "retire", paused) if command == "retire" else resume

@@ -292,8 +292,10 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     # `events.linked`), or replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
     worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
+    # A last supervisor tmux found no session of (`plain.resolve`): nothing for the relaunch to end first.
+    record = {"backend": "plain", "worktree": str(worktree), "argv": ["true"], "supervisor": {"via": "tmux"}}
     for lane in ("lane_a", "lane_b"):
-        lanes.write_record(root, lane, {"backend": "plain", "worktree": str(worktree), "argv": ["true"]})
+        lanes.write_record(root, lane, record)
     (root / "project.toml").write_text("")
 
     def popen(*args, **kwargs):  # main's spawn reached it: start nothing

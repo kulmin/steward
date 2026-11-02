@@ -847,11 +847,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     on, with these exceptions:
     - once the supervisor has let go of the pipe (it relaunches the agent itself for an unread reply or
       message, or it ends), a leftover that writes to it, one outside the group included, dies of SIGPIPE
-      unless it ignores, blocks or catches that signal, as every Python and Node program ignores it;
-      otherwise the write fails with EPIPE and the leftover runs on unless that error or its handler ends
-      it; the coordinator ruled this an acceptable cost;
+      unless it ignores, blocks or catches that signal (Python and Node ignore it by default); then the
+      write fails with EPIPE, and whether the leftover lives on is up to the program; the coordinator ruled
+      this an acceptable cost;
     - on the tmux path, the pane's SIGHUP at the supervisor's end ends one, unless it ignores, blocks or
-      catches SIGHUP (a `nohup` job ignores it); then it runs on unless its handler ends it;
+      catches SIGHUP (a `nohup` job ignores it); then whether it lives on is up to the program;
     - one outside the group (`setsid`, or `setpgid` as `sh -m` job control does) is out of reach of the
       group kill and of the pane's SIGHUP, which goes only to the pane's foreground group, the supervisor's,
       so of what steward does only the SIGPIPE above can end it, under that bullet's condition; otherwise it

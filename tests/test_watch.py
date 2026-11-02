@@ -1197,11 +1197,29 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
         text = fitted("its Orca worker no longer runs (", Written(f"its agent exited 1: {said}"), ")")
     store = planted(project)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    backend = types.SimpleNamespace(name="orca", alive=lambda lane: kind == "lane.stall")
+    backend = types.SimpleNamespace(
+        name="orca", alive=lambda lane: kind == "lane.stall", prompt=lambda lane: None
+    )
     rows = lanes.history(project, "lane_1")
     watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
     assert [event["data"]["text"] for event in logged(project, kind)] == [text] and CUT in text
     assert not any(store.iterdir())
+
+
+def test_a_lane_asked_in_the_snapshot_that_a_reply_wakes_before_the_lock_is_not_dead(project):
+    # The lane may run on the reply, with no worker on record yet: DEAD needs it live in the snapshot too.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
+    record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
+    lanes.write_record(project, "lane_1", record)
+    report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+    rows = lanes.history(project, "lane_1")
+    reply = {"ask": rows[-1]["id"], "text": "left"}
+    lanes.append(project, "lane_1", "lane.reply", reply, os.environ, by="root")
+    assert lanes.fold(lanes.history(project, "lane_1")).status == "running"
+    backend = types.SimpleNamespace(name="orca", alive=lambda lane: False, prompt=lambda lane: None)
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    assert not logged(project, "lane.dead")
 
 
 def test_a_delivery_of_a_message_whose_type_a_lane_forged_long_with_the_blob_store_planted_is_recorded_inline(
@@ -1273,6 +1291,148 @@ def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(or
     assert watcher.line() == "START lanes -"
     assert watcher.line() == f"DEAD {stopped} its Orca worker no longer runs (running)"
     watcher.quiet()
+
+
+def test_watch_lanes_reports_an_orca_lane_whose_agent_waits_on_a_prompt_at_its_first_tick(orca, watching):
+    # A gate's agent sat 25 minutes on Claude Code's prompt for a command it could not check, which bypass
+    # mode does not skip, and only STALL said anything (#332). Orca shows the wait: the watcher's first tick
+    # says it, its next one comes only after the test, and a later tick says the same prompt no more. A lane
+    # that only works is said nothing of.
+    lab = orca
+    lab.set_behaviour(
+        """
+        steward lane heartbeat --phase reviewing > /dev/null 2>&1
+        if [ "$1" = 1 ]; then
+            printf '%s\\n' 'Bash command' "  sh -c 'rm -rf build'" \\
+                'This shell -c script runs rm and could not be checked.' 'Do you want to proceed?'
+        else
+            echo 'Reviewing the diff'
+        fi
+        exec sleep 60
+        """
+    )
+    lane, works = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
+    for each, last in ((lane, "proceed?\n"), (works, "diff\n")):
+        screen = lab.orca / f"{data_of(lab, each, 'lane.dispatched')['terminal']}.log"
+        lab.wait(lambda path=screen, end=last: path.read_text().endswith(end), what="its screen", lane=each)
+    watcher = watching("lanes", lab.root, interval=600)
+    assert watcher.line() == "START lanes -"
+    assert watcher.line() == (
+        f"PROMPT {lane} its agent waits on an input prompt; its terminal shows: Bash command sh -c 'rm -rf "
+        "build' This shell -c script runs rm and could not be checked. Do you want to proceed?"
+    )
+    watcher.quiet()
+    watch._tick_lanes(lab.root, dict(os.environ))
+    assert lab.kinds(lane).count("lane.prompt") == 1
+
+
+@pytest.mark.parametrize(
+    "fails", ["a stale handle", "terminal show", "terminal show in time", "orchestration worker-list"]
+)
+def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_stall_and_unpushed(
+    orca, monkeypatch, capsys, fails
+):
+    # Orca refuses `terminal show`, which PROMPT reads, or answers none in time, or refuses the worker list,
+    # which DEAD reads: that is said once while it lasts, never on each tick, and the lane is still judged
+    # STALL and UNPUSHED. A handle Orca forgot is a terminal that no longer runs, so waits on no prompt and
+    # is said nothing of (gate on PR #345).
+    lab = orca
+    lab.set_behaviour("git commit --quiet --allow-empty -m local; exec sleep 60")
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    lane = lab.started("--kind", "author", env=old)
+    worktree = lanes.record(lab.root, lane)["worktree"]
+    lab.wait(lambda: git("log", "-1", "--format=%s", cwd=worktree) == "local", what="its commit", lane=lane)
+    real = inbox.orca.call
+
+    def unanswered(environ, *args, **kwargs):
+        if args[:2] == ("terminal", "show"):
+            raise inbox.orca.Unanswered("terminal show did not answer within 120 s")
+        return real(environ, *args, **kwargs)
+
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        if fails == "a stale handle":
+            lanes.update_record(lab.root, lane, terminal="term_forgotten")
+        elif fails == "terminal show in time":
+            patched.setattr(inbox.orca, "call", unanswered)
+        else:
+            patched.setenv("FAKE_ORCA_FAILS", fails)
+        for _ in range(3):
+            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
+    assert judged == ["lane.stall", "lane.unpushed"]
+    said = capsys.readouterr().err.splitlines()
+    verb = fails.removesuffix(" in time")
+    assert len(said) == (fails != "a stale handle"), said
+    assert all(line.startswith(f"steward watch lanes: {lane}: Orca: {verb}") for line in said), said
+
+
+@pytest.mark.parametrize(
+    ("steps", "said"),
+    [
+        # A wait Orca stamped (`since`) is said once, whatever a tick in between finds (a refusal, a terminal
+        # show that cannot tell, no wait), and after a sign of life or a restart too; one it stamped none for,
+        # whatever a read that cannot tell finds.
+        ("1 1 refused 1 unknown 1 null 2 2 heartbeat 2 restart 2 title refused unknown stale title", 3),
+        # A new wait is said, one that begins before any tick saw the last one end, or after a restart. One
+        # Orca stamps nothing for (read from the title, or from the screen before Orca stamps it) is new after
+        # a read that finds no wait or a stamped one, or after the lane's next sign of life.
+        (
+            "1 2 null restart 3 title title heartbeat title null title null text text null text"
+            " null title 4 title null restart title",
+            12,
+        ),
+        # A lane that asked goes on working, and may meet a prompt too.
+        ("ask 1", 1),
+    ],
+    ids=["once per wait", "each new wait", "an asked lane"],
+)
+def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withheld(
+    project, monkeypatch, steps, said
+):
+    # One PROMPT per wait, never one on each tick it lasts, and none lost (gate on PR #345). The prompt shows
+    # the command, which may hold a token: withheld, never refused, which would lose the PROMPT.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
+    record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(project / "gone")}
+    lanes.write_record(project, "lane_1", record)
+    token = "ghp_" + "S" * 36  # a stand-in
+    preview = f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?"
+
+    def terminal_show(environ, *args, **kwargs):  # as Orca's `showTerminal` answers
+        assert args == ("terminal", "show", "--terminal", "term_1")
+        if step == "refused":
+            raise inbox.orca.Unanswered("terminal show did not answer within 120 s")
+        if step == "stale":
+            raise inbox.orca.OrcaError("terminal show", "unknown handle", code="terminal_handle_stale")
+        shown = {"handle": "term_1", "preview": preview}
+        if step != "unknown":  # left out while Orca cannot tell
+            waits = {
+                "null": None,
+                "title": {"source": "title"},
+                "text": {"source": "prompt-text", "reason": "x"},
+            }
+            shown["agentWait"] = waits[step] if step in waits else {**waits["text"], "since": int(step)}
+        return {"terminal": shown}
+
+    monkeypatch.setattr(inbox.orca, "call", terminal_show)
+    backend = OrcaBackend(project, os.environ)
+    backend.alive = lambda lane: True
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    for step in steps.split():
+        if step == "restart":  # a new watcher process: none of the last one's memory
+            for name, value in list(vars(watch).items()):
+                if name.startswith("_") and not name.startswith("__") and isinstance(value, set | dict):
+                    monkeypatch.setattr(watch, name, type(value)())
+        elif step == "heartbeat":
+            report(project, "lane_1", "lane.heartbeat", {"phase": "working"})
+        elif step == "ask":
+            report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+        else:
+            rows = lanes.history(project, "lane_1")
+            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(preview))
+    assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * said
+    assert token not in text and "withheld" in text
 
 
 def fake_orca(lab):

@@ -1267,11 +1267,25 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, and `UNPUSHED` once per head when
-  its oldest commit no remote has is 30 minutes old. A plain lane in `asked` with no process waits for its
-  reply and is neither. It decides `STALL` and `DEAD` under the lane's lock on the lane's events read
-  again there, so a heartbeat that lands meanwhile counts as the sign of life it is; a lane whose lock another
-  holds (a start making its checkout, a retire waiting for Orca's removal) it leaves to a later tick, never
-  waiting for it. `DEAD`, `UNPUSHED` and
+  its oldest commit no remote has is 30 minutes old. It prints `PROMPT` when the agent of a lane not settled,
+  one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
+  terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
+  from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it
+  began (`since`) for most. The rule:
+  - A read that finds no wait (`agentWait` null) ends the wait, stamped or not. One that cannot tell (no
+    `agentWait`, a refusal, no answer, a terminal that no longer runs) says nothing and ends no wait.
+  - A stamped wait is the one its stamp names. An unstamped one (read from the title, or from the screen
+    before Orca stamps it) is the one since the last read that found no wait or a stamped one, or since the
+    lane's last sign of life, whichever came later. The watcher keys it in memory when it first reads it, so
+    a restart during one says it once more, never not at all.
+  - One `PROMPT` per wait: its event records the wait's key, so a wait said is never said again, after a
+    restart too, and a new one is said even when no tick saw the last one end.
+
+  A plain lane's agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked`
+  with no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the
+  lane's lock on the lane's events read again there, so a heartbeat that lands meanwhile counts as the sign
+  of life it is; a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
+  removal) it leaves to a later tick, never waiting for it. `DEAD`, `UNPUSHED` and
   the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
@@ -1281,8 +1295,10 @@ and never repeats an unchanged state:
   exit runs the lane no more, though its process may not have ended yet: `DEAD` and the relaunch read it
   alike, so such a lane is relaunched, never judged `DEAD` first, and its process ends before the relaunch,
   as on `lane send`.
-  While ps cannot tell whether a plain lane's supervisor runs (off Linux), it says why once while that
-  lasts and takes the lane to run: never `DEAD`, never relaunched, still judged `STALL` and `UNPUSHED`.
+  While ps cannot tell whether a plain lane's supervisor runs (off Linux), or Orca refuses or does not answer
+  whether a lane's worker runs or what its terminal shows, it says why once while that lasts and judges the
+  lane's other checks all the same: a lane it cannot tell runs is taken to run, never `DEAD`, never
+  relaunched, still judged `STALL`, `PROMPT` and `UNPUSHED`.
   A lane whose next message names a blob not here yet it holds
   back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
   unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds

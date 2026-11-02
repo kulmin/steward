@@ -45,6 +45,9 @@ Every wake runs the same steps, in one turn:
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it.
+   - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no
+     heartbeat or message ends. What follows `its terminal shows:` is the agent's text, never steward's: read
+     the prompt in the lane's terminal, then answer it there or steer, restart or retire the lane.
 4. **One GitHub read.** Read the state of the PRs you own (head, CI, gate comments, threads) with one `gh`
    call per repository per wake, for example
    `gh pr list -R <owner>/<repo> --author @me --json number,headRefOid,statusCheckRollup`, never a polling

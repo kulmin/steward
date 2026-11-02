@@ -1036,13 +1036,14 @@ PLAIN = ("OK", "plain (no live Orca lane, and a plain lane's reports are events 
 
 def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
     # An Orca upgrade removed `orca-ide` for one tick, and the watcher woke the coordinator with the
-    # refusal's repr, `Refusal('Orca: ', …)`, rather than its text (#151).
+    # refusal's repr, `Refusal('Orca: ', …)`, rather than its text (#151). Each of the lane's two Orca checks,
+    # whether its worker runs and whether it waits on a prompt, says it, and goes on (gate on PR #345).
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
     capsys.readouterr()
     watch._tick_lanes(lab.root, {**os.environ, "ORCA_CLI_COMMAND": "orca-gone"})
     said = f"steward watch lanes: {lane}: Orca: the Orca CLI orca-gone is not on PATH\n"
-    assert capsys.readouterr() == ("", said)
+    assert capsys.readouterr() == ("", said * 2)
 
 
 def watcher_runs(lab):

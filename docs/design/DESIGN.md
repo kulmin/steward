@@ -620,17 +620,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So
   `git status` runs against an index steward builds from HEAD's tree, which hashes each file, never trusting
   the stat data or the skip-worktree and assume-unchanged flags of the lane's own index, and what that index
-  stages counts too. What `git status` never shows counts as well, each named by its kind and count: an
+  stages counts too, read as its entries against HEAD's, never through its extensions (a cache-tree that
+  names HEAD's directory). Each index of steward's is whole in its file: no split index, whose shared part
+  git would write into the lane's git directory. What `git status` never shows counts as well, each named by its kind and count: an
   ignored file, unless the rule that decides it (`git check-ignore`, each path given as `./<path>`, so none
   reads as pathspec magic) ignores it from a `.gitignore` HEAD holds and the tree holds unchanged (as pushed,
-  else its commit counts) or from the owner's own excludes file, so a `!` rule, a `.gitignore` HEAD lacks or
+  else its commit counts) or from the owner's own excludes file, as git names it, outside every lane's tree
+  and the shared git directory, so a `!` rule, a `.gitignore` HEAD lacks or
   the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
   git never looks into, below the tree's top or as a directory in place of its git link, unless such a rule
   ignores it (a clone in an ignored venv). The shared config's settings, `core.fileMode` and
   `core.excludesFile` among them, steward's git never reads (below). The cost: what the owner puts in
   `info/exclude` counts too, since every lane shares that file and steward cannot tell who wrote a line, so
   build output the owner wants ignored goes in a tracked `.gitignore` or the owner's own excludes file
-  (`core.excludesFile` in their global config, else `~/.config/git/ignore`). So do the caches and venvs that
+  (`core.excludesFile` in their global config, else `$XDG_CONFIG_HOME/git/ignore` or
+  `~/.config/git/ignore`), at an absolute path: git reads a relative one from the tree's top, so what it
+  ignores counts, as does what one in a lane's tree or the shared git directory ignores. So do the caches and venvs that
   write a `.gitignore` of `*` into their own directory, which a lane can write as well: pytest's
   `.pytest_cache/`, ruff's `.ruff_cache/`, mypy's `.mypy_cache/` and a venv of Python 3.13 or newer
   (`.venv/`). Unless the repository's tracked `.gitignore` lists them, every retire and resume of a lane that

@@ -1156,6 +1156,18 @@ run("add", "README")
 edited, index = bytes.fromhex(run("hash-object", "README")), run("rev-parse", "--git-path", "index")
 data = open(index, "rb").read()[:-20].replace(edited, head)
 open(index, "wb").write(data + hashlib.sha1(data).digest())'"""
+# A change only its index stages, below the top, behind a cache-tree that names HEAD's directory, by which
+# git takes the directory's entries as HEAD's: the index is HEAD's, but for the entry's blob, the staged one.
+TREE = """mkdir d && echo x > d/f && git add d && git commit -qm x && git push -q && echo draft >> d/f && \\
+git add d/f && git show HEAD:d/f > d/f && python3 -c 'import hashlib, subprocess
+run = lambda *args: subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+staged = bytes.fromhex(run("rev-parse", ":d/f"))
+run("read-tree", "HEAD")
+head, index = bytes.fromhex(run("rev-parse", "HEAD:d/f")), run("rev-parse", "--git-path", "index")
+data = open(index, "rb").read()[:-20].replace(head, staged)
+open(index, "wb").write(data + hashlib.sha1(data).digest())'"""
+# The owner's global config names an excludes file a lane writes (the test's lane shares its HOME).
+EXCLUDES = "git config --global core.excludesFile"
 IGNORED = "ignored files that no tracked .gitignore nor the owner's excludes file ignores"
 # What a lane writes that `git status` never shows as a change, and how a retire names it (#121).
 UNSHOWN = {
@@ -1172,6 +1184,7 @@ UNSHOWN = {
         "echo draft >> README && git add README && git show HEAD:README > README",
         "uncommitted changes",
     ),
+    "a change its index's cache-tree hides": (TREE, "uncommitted changes"),
     "a .gitignore of its own": (
         "mkdir d && printf '*\\n' > d/.gitignore && echo draft > d/notes",
         f"2 {IGNORED}",
@@ -1212,6 +1225,20 @@ UNSHOWN = {
         f"{WIDENED} && git add .gitignore && echo draft > notes",
         f"uncommitted changes, 1 {IGNORED}",
     ),
+    # Which git reads from the tree's top.
+    "an owner's excludes file named relative to the tree": (
+        f"{EXCLUDES} .mine && echo '*' > .mine && echo draft > notes",
+        f"2 {IGNORED}",
+    ),
+    "an owner's excludes file in the tree": (
+        f'{EXCLUDES} "$PWD/.mine" && echo "*" > .mine && echo draft > notes',
+        f"2 {IGNORED}",
+    ),
+    "an owner's excludes file in the shared git directory": (
+        'mine="$(git rev-parse --path-format=absolute --git-common-dir)/info/mine" && '
+        f'{EXCLUDES} "$mine" && echo notes > "$mine" && echo draft > notes',
+        f"1 {IGNORED}",
+    ),
     # Settings in the shared config steward's git never reads (`dispatch.own_common`).
     "a mode core.fileMode hides": (
         "git config core.fileMode false && chmod +x README",
@@ -1247,16 +1274,26 @@ def test_what_a_lane_hides_from_git_status_counts_as_work(lab, hidden, command):
     assert kept.returncode == 1 and said in kept.stderr and worktree.is_dir(), kept.stderr
 
 
-def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file_ignores(lab):
-    # What the repository's .gitignore ignores, as pushed, and what the owner's own excludes file does, a
-    # .git in either too (an editable install's clone in a venv) and a name that is not UTF-8, is no work:
-    # the retire removes the tree.
-    owned = Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "ignore"
-    owned.parent.mkdir(parents=True)
+@pytest.mark.parametrize("named", ["by default, XDG_CONFIG_HOME ending in /", "by core.excludesFile"])
+def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file_ignores(lab, named):
+    # What the repository's .gitignore files ignore, as pushed, the top one's and one below, and what the
+    # owner's own excludes file does, where git finds it (named with a doubled slash, as git builds it), a
+    # .git in either too (an editable install's clone in a venv) and a name that is not UTF-8, is no work: the
+    # retire removes the tree.
+    home, xdg = os.environ["HOME"], os.environ["XDG_CONFIG_HOME"]
+    if named == "by core.excludesFile":
+        with open(f"{home}/.gitconfig", "a") as config:
+            config.write("[core]\n\texcludesFile = ~/owned\n")
+        owned, env = Path(home, "owned"), {"HOME": f"{home}/"}
+    else:
+        owned, env = Path(xdg, "git", "ignore"), {"XDG_CONFIG_HOME": f"{xdg}/"}
+        owned.parent.mkdir(parents=True)
     owned.write_text("*.swp\n.venv/\n")
     lab.set_behaviour(
-        "printf '/build/\\n' > .gitignore && git add .gitignore && git commit --quiet -m ignore\n"
-        "git push --quiet && mkdir -p build .venv/src/x && echo out > build/out && echo x > notes.swp\n"
+        "printf '/build/\\n' > .gitignore && mkdir sub && printf 'out/\\n' > sub/.gitignore\n"
+        "git add .gitignore sub && git commit --quiet -m ignore && git push --quiet\n"
+        "mkdir -p build sub/out .venv/src/x && echo out > build/out && echo out > sub/out/x\n"
+        "echo x > notes.swp\n"
         "echo gitdir: x > build/.git && echo gitdir: x > .venv/src/x/.git\n"
         "printf '*\\n' > .venv/.gitignore && echo x > \"$(printf '\\377').swp\"\n"
         "steward lane done --outcome succeeded --body done"
@@ -1265,7 +1302,7 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
     lab.wait_kind(lane, "lane.exited")
     worktree = Path(worktree_of(lab, lane))
     assert (worktree / "build" / ".git").is_file() and os.path.isfile(os.fsencode(worktree) + b"/\xff.swp")
-    retired = steward("lane", "retire", lane, cwd=lab.root)
+    retired = steward("lane", "retire", lane, cwd=lab.root, env=env)
     assert retired.returncode == 0 and not worktree.exists(), retired.stderr
 
 

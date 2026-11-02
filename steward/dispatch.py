@@ -1074,14 +1074,20 @@ def lane_git(
     no host that config chose (`git`), so an object git lacks is never fetched lazily from a promisor remote
     the lane configured, nor by a command it names. Once the worktree's directory is gone, git runs in the git
     directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
-    worktree's path. An `index` file steward made stands in for the lane's own index."""
+    worktree's path. An `index` file steward made stands in for the lane's own index, whole in that file: no
+    split index, whose shared part git writes into, and reads from, the lane's git directory."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
     if index:
-        pinned["GIT_INDEX_FILE"] = index
+        pinned |= {
+            "GIT_INDEX_FILE": index,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.splitIndex",
+            "GIT_CONFIG_VALUE_0": "false",
+        }
     return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet)
 
 

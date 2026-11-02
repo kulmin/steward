@@ -618,7 +618,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   whatever else refused (a held submodule, an index steward cannot list, a lost git link): uncommitted
   changes, read as the index stages them and, with the directory there, as they differ from the index or are
   new, never through a submodule's git, and the commits no remote has, with HEAD; what git cannot read, it
-  says it could not check, with what git said. Where only `<gitdir>/modules` holds submodules, the refusal's
+  says it could not check, and only after the whole step, behind `Git said:`, what git said, which a lane's
+  files can make read as a step (a line in the shared `shallow`, #314). Where only `<gitdir>/modules` holds submodules, the refusal's
   step is the same words for it alone, then a retire or resume of the lane, whose own checks and backend
   remove the tree; a held gitlink path, and an index steward cannot list, whatever refused, no step short of the tree's removal clears:
   the refusal names the cause, says so and gives that removal. Whatever refuses, the refusal names what

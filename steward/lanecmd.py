@@ -102,9 +102,11 @@ CLEAN = re.compile(
 # writes no other. On files, one by any other name counts, whatever it holds: git's walk of loose refs skips
 # one below a dot or ending in .lock unread and fails on any other, and its walk of reflogs skips each unread
 # (probed on git 2.56). Each is a file below the git directory, its reflog one below `logs`; on reftable, a
-# ref in the tables `reftable/tables.list` lists (`_table_refs`), beside the stubs `HEAD` and `refs/heads` git
+# ref in the tables `reftable/tables.list` lists (`_table`), beside the stubs `HEAD` and `refs/heads` git
 # writes for older gits. `_work` counts each by the objects steward reads in it itself (`_unclean`): git's own
-# count reads no pseudo-ref, nor, on files, a reflog line dated 0.
+# count reads no pseudo-ref, nor, on files, a reflog line dated 0. On reftable, steward counts too each log
+# record by a name other than these, as git puts one in the tree's table under `worktrees/<tree>/…` and never
+# reads it back there.
 OWN_REF = re.compile(
     r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD"
     r"|(?!.*(\.\.|@\{))refs/(worktree|bisect|rewritten)"
@@ -880,11 +882,11 @@ def _work(
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
-        # counts as work (`quiet`); and what it never reads, a pseudo-ref or, on files, a reflog line dated 0,
-        # steward reads itself (`own`, #334). Of those, what neither HEAD, counted above,
-        # nor a tip or reflog there, nor origin holds goes with the tree; an object no commit is, as the tree
-        # AUTO_MERGE names, is none to count. A commit only a shared reflog holds survives the retire, but
-        # expires there as git's gc expires reflogs.
+        # counts as work (`quiet`); and what it never reads, a pseudo-ref, on files a reflog line dated 0, on
+        # reftable a log record under the tree's `worktrees/<tree>/` name, steward reads itself (`own`, #334).
+        # Of those, what neither HEAD, counted above, nor a tip or reflog there, nor origin holds goes with the
+        # tree; an object no commit is, as the tree AUTO_MERGE names, is none to count. A commit only a shared
+        # reflog holds survives the retire, but expires there as git's gc expires reflogs.
         reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
         named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
         kept = [*named, *own, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]
@@ -904,7 +906,8 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     """What the git directory of a lane's tree holds beyond a clean tree's, which `git status` never shows and
     the removal deletes (#334): a pending operation's state, a rebase's or merge's autostash, an am's patches,
     a notes merge's resolution, or what no git names, as paths below it and, in a reftable, ref names; and
-    apart, the object ids the tree's own refs and their reflogs name there, for `_work` to count. An
+    apart, the object ids the tree's own refs and their reflogs name there, and in a reftable those of each
+    log record under a name not the tree's own, which git never reads back there, for `_work` to count. An
     allowlist at every depth, as a list of the states known to hold work misses the next, and a name on it
     admits nothing below it: each file the walk finds (`dispatch.directories`), whatever it holds, unless it
     is a clean tree's (`CLEAN`) or what the repository's ref format reads there of the tree's own refs
@@ -940,31 +943,46 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
         raise Refusal("a reftable table list steward cannot read")
     tables = [f"reftable/{name.decode()}" for name in names]
     refs: dict[str, str | None] = {}
+    logs: dict[tuple[str, bytes], tuple[str, str] | None] = {}
     for table in tables:
-        refs.update(_table_refs(Path(gitdir, table)))
+        table_refs, table_logs = _table(Path(gitdir, table))
+        refs.update(table_refs)
+        logs.update(table_logs)
     held = files - {"HEAD", "refs/heads", "reftable/tables.list", *tables}
     held |= {name for name, oid in refs.items() if oid is not None and not OWN_REF.fullmatch(name)}
-    return held, {oid for name, oid in refs.items() if oid and OWN_REF.fullmatch(name)}
+    own = {oid for name, oid in refs.items() if oid and OWN_REF.fullmatch(name)}
+    # git's count reads the log records of the tree's own names, but `reflog write` also puts one here
+    # under `worktrees/<tree>/…`, which git never reads back: such a record's ids count.
+    own |= {
+        oid
+        for (name, _), ids in logs.items()
+        if ids and not OWN_REF.fullmatch(name)
+        for oid in ids
+        if oid.strip("0")
+    }
+    return held, own
 
 
-def _table_refs(table: Path) -> dict[str, str | None]:
-    """Each ref name the reftable `table` holds, with the object id it names, the tag's for a peeled one, ""
-    for a symref and None for a deletion, which a later table in the list overrides as git reads them: read
-    as git's own reader (v2.56) walks the ref blocks, its documented format (`reftable.adoc`), version 1 or 2,
-    so that no name the table holds, one no git command lists too, is missed. Only a shape git reads as this
-    walk does, in a lookup by name too, is read: a table git would refuse or could read otherwise raises
-    (`Refusal`), a block longer than the block size, a restart at no record the walk decoded, a ref index
-    that leads a lookup to a block the walk did not read, a prefix longer than the last name, names out of
-    order or holding a NUL, a footer that does not repeat the header or fails its CRC, as does one that is no
-    file (`_read`)."""
-    data, refs, pos = _read(table), dict[str, str | None](), 0
+def _table(table: Path) -> tuple[dict[str, str | None], dict[tuple[str, bytes], tuple[str, str] | None]]:
+    """What the reftable `table` holds, read as git's own reader (v2.56) reads its documented format
+    (`reftable.adoc`), version 1 or 2, so that no record it holds, one no git command lists too, is missed:
+    each ref name, with the object id it names, the tag's for a peeled one, "" for a symref and None for a
+    deletion; and each log record, by its name and update index, with its old and new object ids, or None for
+    a deletion. A later table in the list overrides both as git reads them. A table git would refuse, or
+    that this walk reads otherwise than git's lookup by name, raises (`Refusal`): a block longer than the
+    block size, a restart at no record the walk decoded, a ref index whose footer position or entry offsets
+    name a block the walk did not read, a prefix longer than the last name, names out of order or holding a
+    NUL, a log block that does not inflate to its length, a footer that does not repeat the header or fails
+    its CRC, as does one that is no file (`_read`). The keys and order of a ref index's entries are not
+    checked: git writes them in order, and a lane that forged them could as well delete its commits."""
+    data, refs, logs, pos = _read(table), dict[str, str | None](), {}, 0
 
-    def varint() -> int:
+    def varint(block: bytes) -> int:
         nonlocal pos
-        value = data[pos] & 0x7F
-        while data[pos] & 0x80:
+        value = block[pos] & 0x7F
+        while block[pos] & 0x80:
             pos += 1
-            value = (value + 1) << 7 | data[pos] & 0x7F
+            value = (value + 1) << 7 | block[pos] & 0x7F
         pos += 1
         return value
 
@@ -990,7 +1008,7 @@ def _table_refs(table: Path) -> dict[str, str | None]:
                 restarts = int.from_bytes(data[at + length - 2 : at + length], "big")
                 stop, pos, name, fresh = at + length - 2 - 3 * restarts, start + 4, b"", set()
                 while pos < stop:
-                    record, prefix, suffixed = pos - at, varint(), varint()
+                    record, prefix, suffixed = pos - at, varint(data), varint(data)
                     if not prefix:
                         fresh.add(record)
                     elif prefix > len(name):
@@ -999,15 +1017,15 @@ def _table_refs(table: Path) -> dict[str, str | None]:
                     if block == ord("i"):  # the last name of a block, and that block's offset
                         if suffixed & 7:
                             raise ValueError("an index record of a value type no git writes")
-                        pointed.add(varint())
+                        pointed.add(varint(data))
                         continue
                     if name <= last or b"\0" in name:
                         raise ValueError("a name out of order, or one git reads as another")
-                    varint()  # its update index
+                    varint(data)  # its update index
                     kind, last = suffixed & 7, name
                     oid = data[pos : pos + hashed].hex() if kind in (1, 2) else "" if kind == 3 else None
                     if kind == 3:  # a symref: its target
-                        target = varint()  # read before `pos` is, which it moves
+                        target = varint(data)  # read before `pos` is, which it moves
                         pos += target
                     elif kind in (1, 2):  # one object id, or a tag's and the one it peels to
                         pos += kind * hashed
@@ -1025,9 +1043,39 @@ def _table_refs(table: Path) -> dict[str, str | None]:
         # A lookup starts at the index the footer names and lands only on blocks the walk read.
         if index and (index not in walked[ord("i")] or not pointed <= walked[ord("r")] | walked[ord("i")]):
             raise ValueError("a ref index that leads a lookup to a block the walk did not read")
-    except (LookupError, ValueError):
+        # The log blocks, from where the footer names them, or right after the header in a table of logs
+        # alone: each deflated after its first 4 bytes, the next right after it, as git's reader finds it.
+        at = int.from_bytes(tail[header + 24 : header + 32], "big")
+        while at < end and data[start := at + (header if at == 0 else 0)] == ord("g"):
+            inflated, length = zlib.decompressobj(), int.from_bytes(data[start + 1 : start + 4], "big")
+            block = inflated.decompress(data[start + 4 : end])
+            # Its length, from `at`, the file's header too, its own 4 bytes inflated.
+            if not inflated.eof or start - at + 4 + len(block) != length:
+                raise ValueError("a log block git refuses")
+            at, restarts = end - len(inflated.unused_data), int.from_bytes(block[-2:], "big")
+            stop, pos, key = len(block) - 2 - 3 * restarts, 0, b""
+            while pos < stop:
+                prefix, suffixed = varint(block), varint(block)
+                key, pos = key[:prefix] + block[pos : pos + (suffixed >> 3)], pos + (suffixed >> 3)
+                ids = None
+                if suffixed & 7 == 1:  # an update: the old and new ids, then who, when and why
+                    ids = (block[pos : pos + hashed].hex(), block[pos + hashed : pos + 2 * hashed].hex())
+                    pos += 2 * hashed
+                    for _ in ("name", "email"):
+                        field = varint(block)  # read before `pos` is, which it moves
+                        pos += field
+                    varint(block)  # the time, then its zone
+                    pos += 2
+                    field = varint(block)  # the message
+                    pos += field
+                elif suffixed & 7:
+                    raise ValueError("a log value type no git writes")
+                logs[key[:-9].decode("utf-8", "surrogateescape"), key[-8:]] = ids
+            if pos != stop:
+                raise ValueError("a log record past its block")
+    except (LookupError, ValueError, zlib.error):
         raise Refusal("a reftable table steward cannot read") from None
-    return refs
+    return refs, logs
 
 
 def _read(path: Path) -> bytes:

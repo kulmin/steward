@@ -681,18 +681,25 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   anything else there counts. Every ref those tables hold counts too unless it is the tree's own:
   `MERGE_AUTOSTASH`, and a name no git command lists, as git keeps any name of capitals, dashes and
   underscores in the tree's table (`WIP_STASH`) and `for-each-ref --include-root-refs` lists only git's root
-  refs. So steward reads the tables itself, as git's reader (v2.56) walks their ref blocks, in the documented
-  format (`reftable.adoc`, versions 1 and 2, SHA-1 and SHA-256), and only in the shape git reads alike in that
-  walk and in a lookup by name: a list line that is no table name git writes, or a list without its last line
-  break, and a table git refuses or could read otherwise, a block longer than the block size, a restart at no
-  record the walk read, a ref index that leads a lookup to a block the walk did not read (git writes an index
-  past 3 ref blocks, and one whose entries name only the blocks the walk read is read), a prefix longer than
-  the last name, names out of order or holding a NUL, a footer that does not repeat the header or fails its
-  CRC, count. Every file is read whole, opened through no link and without blocking, so a FIFO in place of one
-  counts rather than stopping the retire, and any error at all counts, a ref format steward does not know too,
-  never stopping the retire. A reftable's reflogs need no reading: git's count above names every commit they
-  hold, a reflog's whose ref is gone (`reflog write` makes one) and a line dated 0 too (probed on git 2.56).
-  The cost: the table reader, some 70 lines that follow git's format; a file of gigabytes a lane wrote there
+  refs. So steward reads the tables itself, as git's reader (v2.56) walks their ref and log blocks, in the
+  documented format (`reftable.adoc`, versions 1 and 2, SHA-1 and SHA-256). A list line that is no table name
+  git writes, or a list without its last line break, counts, as does a table git refuses or that the walk
+  reads otherwise than git's lookup by name in a way steward checks: a block longer than the block size, a
+  restart at no record the walk read, a ref index whose footer position or entry offsets name a block the walk
+  did not read (git writes an index past 3 ref blocks), a prefix longer than the last name, names out of order
+  or holding a NUL, a log block that does not inflate to its length, a footer that does not repeat the header
+  or fails its CRC. The keys and order of a ref index's entries go unchecked: the check keeps the work that
+  git commands and common tools leave, not that of a lane forging git's binary formats to hide its own
+  commits, which such a lane could as well delete. Every file is read whole, opened through no link and
+  without blocking, so a FIFO in place of one counts rather than stopping the retire, and any error at all
+  counts, a ref format steward does not know too, never stopping the retire. Of a reftable's reflogs, git's
+  count above names every commit a log record under the tree's own names holds, one whose ref is gone
+  (`reflog write` makes one) and a line dated 0 too. But `reflog write worktrees/<tree>/refs/worktree/x`, run
+  in the tree or any other, puts a log record in the tree's table under that whole name, which git there never
+  reads back, as `reflog exists` says; so steward counts the object ids of each log record the tables hold by
+  a name not the tree's own, as it counts an own ref's (probed on git 2.56; a ref `update-ref` writes there
+  under such a name counts already, as above). The cost: the table reader, some 100 lines that follow git's
+  format; a file of gigabytes a lane wrote there
   costs as much memory, failing at worst, which counts; and an entry steward does not know, a pending merge
   with nothing put aside, a stopped cherry-pick or bisect, or a file a lane wrote there, refuses the retire.
   The refusal names each entry and the step that clears every one, the removal of the tree and its git

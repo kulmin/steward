@@ -2931,17 +2931,24 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
             f'printf "%s %s t <t@e> 0 +0000\\tkept\\n" "$(git rev-parse HEAD)" {MINE} > "$d/kept"',
             "files",
         ),
+        (
+            'git reflog write "worktrees/$(basename "$(git rev-parse --git-dir)")/refs/worktree/kept" '
+            f'"$(git rev-parse HEAD)" {MINE} kept',
+            "reftable",
+        ),
     ],
     ids=[
         "ORIG_HEAD",
         "ORIG_HEAD in a reftable",
         "REBASE_HEAD in a reftable",
         "a reflog line dated 0",
+        "a log record in a reftable under the tree's worktrees/ name",
     ],
 )
 def test_retire_counts_the_commits_only_an_own_ref_git_never_reads_holds(lab, work, fmt):
     # git's count of a tree's own refs reads no pseudo-ref, ORIG_HEAD or REBASE_HEAD, nor, on files, a
-    # reflog line dated 0. steward reads each itself, so a commit only one of them holds is work, and the
+    # reflog line dated 0, nor, on reftable, the log record `reflog write` puts in the tree's table under
+    # `worktrees/<tree>/…`. steward reads each itself, so a commit only one of them holds is work, and the
     # retire keeps the tree (#334).
     ref_format(lab, fmt)
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
@@ -3145,7 +3152,8 @@ def misled(data: bytes) -> bytes:
 
 
 def moved(data: bytes) -> bytes:
-    """A version 1 table `data` whose footer names its first ref block, not its index, as the ref index."""
+    """A version 1 table `data` whose footer names its second ref block, at 256, not its index, as the ref
+    index: the first, at 0, no footer can name, as 0 there means no index."""
     footer = data[:24] + (256).to_bytes(8, "big") + data[-36:-4]
     return data[:-68] + footer + zlib.crc32(footer).to_bytes(4, "big")
 
@@ -3190,7 +3198,7 @@ def restarted(data: bytes) -> bytes:
     ],
 )
 def test_a_reftable_table_git_reads_otherwise_or_refuses_counts_as_work(tmp_path, monkeypatch, shape):
-    # steward reads a tree's tables as git's walk does (`_table_refs`), and only the shape a lookup by name
+    # steward reads a tree's tables as git's walk does (`_table`), and only the shape a lookup by name
     # reads alike: a table git refuses, or could read otherwise than the walk, counts as work, so no ref git
     # reads in it is missed (#334). Each is a table git wrote, of HEAD, refs/heads/a, b and z, made into one
     # such shape; a ref index, which a lookup follows and a walk does not, is git's own, at a small block
@@ -3207,12 +3215,12 @@ def test_a_reftable_table_git_reads_otherwise_or_refuses_counts_as_work(tmp_path
     git("pack-refs", cwd=repo)
     table = repo / ".git" / "reftable" / (repo / ".git" / "reftable" / "tables.list").read_text().split()[0]
     assert bool(ref_index(table.read_bytes())) == indexed
-    assert lanecmd._table_refs(table)["refs/heads/b"] == head  # as git wrote it
+    assert lanecmd._table(table)[0]["refs/heads/b"] == head  # as git wrote it
     forged = shape(table.read_bytes())
     assert forged != table.read_bytes()
     table.write_bytes(forged)
     with pytest.raises(dispatch.Refusal, match="a reftable table steward cannot read"):
-        lanecmd._table_refs(table)
+        lanecmd._table(table)
 
 
 @pytest.mark.parametrize("hashing", ["sha1", "sha256"])
@@ -3220,7 +3228,7 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
     # steward reads a tree's reftable itself, as no git command lists every ref one holds (#334). Of tables
     # git wrote, blocks padded to a small block size, a ref index of two levels, which git writes past 3 ref
     # blocks and again past 3 index blocks, a symref, a peeled tag and deletions a later table holds, it reads
-    # what git reads, each ref by its name and object id.
+    # what git reads, each ref by its name and object id, and each reflog, a table of logs alone's too.
     repo = reftable_repo(tmp_path / "repo", monkeypatch, f"--object-format={hashing}")
     git("config", "reftable.blockSize", "256", cwd=repo)
     git("config", "reftable.autoCompact", "false", cwd=repo)
@@ -3233,11 +3241,17 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
         + f"create refs/tags/z {head}\n",
     ):
         subprocess.run(["git", "update-ref", "--stdin"], input=made, text=True, cwd=repo, check=True)
+    git("reflog", "write", "refs/heads/gone", "0" * len(head), head, "logged", cwd=repo)
     tables = repo / ".git" / "reftable"
+    *indexed, logged = (tables / "tables.list").read_text().split()
     read: dict[str, str | None] = {}
-    for table in (tables / "tables.list").read_text().split():
-        assert ref_index((tables / table).read_bytes())
-        read.update(lanecmd._table_refs(tables / table))
+    logs: dict[tuple[str, bytes], tuple[str, str] | None] = {}
+    for table in [*indexed, logged]:
+        assert table == logged or ref_index((tables / table).read_bytes())
+        table_refs, table_logs = lanecmd._table(tables / table)
+        read.update(table_refs)
+        logs.update(table_logs)
+    assert {name for (name, _), ids in logs.items() if ids} == set(git("reflog", "list", cwd=repo).split())
     listed = git(
         "for-each-ref", "--include-root-refs", "--format=%(refname) %(symref) %(objectname)", cwd=repo
     )

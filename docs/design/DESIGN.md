@@ -838,13 +838,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path. The tee
     ends when the agent exits, with every line it wrote (what its output holds then), never at the output's
     end: a child the agent left that still holds it (`server &`, a `nohup` job) never delays the steps below.
-    Steward guarantees nothing about such a leftover. A retire, a resume, and every relaunch of an exited
-    lane by a new supervisor (`spawn` with `relaunch`: a `lane reply` or `lane send` to it, or the
-    watcher's) end the supervisor's process group (`process.stop_group`) when steward can still identify it;
-    #337 names the cases where it cannot. A leftover may outlive the supervisor's read of the agent's output,
-    the pane, or everything steward does. A leftover that writes once the supervisor no longer reads may lose
-    that output or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process
-    it starts before `lane done`, and must not rely on a leftover;
+    Such a leftover may outlive the supervisor's read of the agent's output, and the pane. A retire, a
+    resume, and every relaunch of an exited lane by a new supervisor (`spawn` with `relaunch`: a `lane reply`
+    or `lane send` to it, or the watcher's) end the supervisor's process group (`process.stop_group`), with
+    every leftover still in it, or refuse, saying that steward cannot identify the group, or that a process
+    is left in it that steward could not end (Process identity, below). A leftover that left the group (`setsid`, a daemon) may outlive
+    everything steward does. A leftover that writes once the supervisor no longer reads may lose that output
+    or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process it starts
+    before `lane done`, and must not rely on a leftover;
   - when the agent exits, takes the lane's lock and either relaunches it resumed in that session, with every
     unread `lane.reply` and `lane.message` on stdin and a `lane.resumed` event naming them, or, when nothing
     is unread, writes `lane.exited` and ends. `lane.exited` names the agent's exit code and, when it is not
@@ -923,10 +924,25 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **Process identity.** Steward records the supervisor's PID together with its start time
   (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
   signal, so a reused PID is treated as gone and never signalled; before a signal the leader's command line
-  must still be `lane supervise <lane>`. A supervisor that died while its group
-  lives on (an orphaned agent) is still stopped through the group, since a PID is never reused while a
-  process group of that number exists; stopping signals the supervisor's
-  process group.
+  must still be `lane supervise <lane>`, or read empty, as a leader's does in its exit window (its memory
+  released before it is a zombie), when it runs no other program. Stopping signals the supervisor's process
+  group: SIGTERM, then SIGKILL for whatever is left once the leader has ended or 5 s passed. Steward signals
+  a group only once it identifies it as the supervisor's: its recorded leader, with its recorded start
+  time, or, when the leader is gone (an orphaned agent, a child the agent left), a living member that
+  started no earlier than that start time and whose environment holds the `STEWARD_LANE=<lane>` steward
+  gave the supervisor and everything it starts (read through `/proc`, so on Linux only). A group known only
+  by its number is never signalled: once its leader is gone, the number may be another group's, and a pid on
+  record without its start time identifies nothing. A live PID with another start time means nothing of the
+  recorded group is left, since a PID is not handed out again while a group of its number exists. The group
+  counts as ended only once no live process is left in it within 2 s of the SIGKILL. Where steward cannot
+  end the group, a retire or resume refuses in one line, steward's step first, naming the remedy (stop the
+  agent and whatever it left, then `--agent-stopped`), and a relaunch refuses, counted as one whose agent
+  could not start: when no pid is on record for a supervisor that may have run (a tmux one whose
+  `new-session` gave no answer and that then recorded its exit, or one that a start cut off never
+  recorded), when a group of the recorded number is left that steward cannot identify, when killpg refuses
+  (EPERM: every process left is another user's), and when processes are still left after the SIGKILL (one
+  of another user's beside the lane's). A tmux server older than the `new-session`'s send that answers
+  without its session is taken to run none (below), so nothing is left to end.
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
@@ -1192,9 +1208,11 @@ and never repeats an unchanged state:
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
-  orphaned never writes beside the relaunched one. A supervisor that recorded its exit runs the lane no
-  more, though its process may not have ended yet: `DEAD` and the relaunch read it alike, so such a lane
-  is relaunched, never judged `DEAD` first, and its process ends before the relaunch, as on `lane send`.
+  orphaned never writes beside the relaunched one; while steward cannot end that group (Process identity,
+  above), the relaunch refuses, counted as one whose agent could not start. A supervisor that recorded its
+  exit runs the lane no more, though its process may not have ended yet: `DEAD` and the relaunch read it
+  alike, so such a lane is relaunched, never judged `DEAD` first, and its process ends before the relaunch,
+  as on `lane send`.
   A lane whose next message names a blob not here yet it holds
   back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
   unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds

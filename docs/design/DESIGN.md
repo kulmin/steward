@@ -1287,8 +1287,10 @@ and never repeats an unchanged state:
 
   A plain lane's agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked`
   with no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the
-  lane's lock on the lane's events read again there, so a heartbeat that lands meanwhile counts as the sign
-  of life it is; a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
+  lane's lock on the lane's events read again there, never on the tick's first read: a heartbeat that lands
+  meanwhile counts as the sign of life it is, and an ask, exit, reply, `lane send` or relaunch is judged as it
+  left the lane, so a plain lane left with a reply or message to deliver is relaunched on the next tick,
+  never judged `DEAD` first (#351); a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
   removal) it leaves to a later tick, never waiting for it. `DEAD`, `UNPUSHED` and
   the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also

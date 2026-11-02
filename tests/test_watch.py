@@ -1206,8 +1206,57 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
     assert not any(store.iterdir())
 
 
-def test_a_lane_asked_in_the_snapshot_that_a_reply_wakes_before_the_lock_is_not_dead(project):
-    # The lane may run on the reply, with no worker on record yet: DEAD needs it live in the snapshot too.
+# What lands between the tick's snapshot of a running lane and its lock, while nothing runs the lane (#351).
+# Each but an exit that leaves nothing leaves the lane asked, or a reply or message the next tick relaunches
+# it for: neither is DEAD. FIRST stands for the id of the first of them.
+FIRST = "<first>"
+RACES = {
+    "ask": [("lane", "lane.ask", {"question": "Which way?", "options": []})],
+    "exit": [
+        ("root", "lane.message", {"text": "rebase"}),
+        ("lane", "lane.resumed", {"session": "s1", "delivered": [FIRST]}),
+        ("lane", "lane.exited", {"code": None, "error": "the agent could not start", "delivered": []}),
+    ],
+    "reply": [
+        ("lane", "lane.ask", {"question": "Which way?", "options": []}),
+        ("lane", "lane.exited", {"code": 0, "reason": "nothing unread"}),
+        ("root", "lane.reply", {"ask": FIRST, "text": "left"}),
+        ("root", "lane.supervisor", {"pid": 1, "relaunch": True}),
+    ],
+    "lane send": [
+        ("lane", "lane.exited", {"code": 0, "reason": "nothing unread"}),
+        ("root", "lane.message", {"text": "rebase"}),
+        ("root", "lane.supervisor", {"pid": 1, "relaunch": True}),
+    ],
+    "relaunch": [
+        ("root", "lane.message", {"text": "rebase"}),
+        ("lane", "lane.resumed", {"session": "s1", "delivered": [FIRST]}),
+    ],
+    "exit, nothing left": [("lane", "lane.exited", {"code": 1, "reason": "nothing unread"})],
+}
+
+
+@pytest.mark.parametrize("event", RACES)
+def test_a_lane_running_in_the_snapshot_is_judged_dead_as_its_events_under_the_lock_leave_it(project, event):
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    record = {"backend": "plain", "supervisor": {"pid": 1}, "session": "s1", "worktree": str(project / "no")}
+    lanes.write_record(project, "lane_1", record)
+    report(project, "lane_1", "lane.heartbeat", {"phase": "implementing"})
+    rows = lanes.history(project, "lane_1")
+    for by, kind, data in RACES[event]:
+        if first := lanes.history(project, "lane_1")[len(rows) :]:
+            data = json.loads(json.dumps(data).replace(json.dumps(FIRST), json.dumps(first[0]["id"])))
+        actor = "root" if by == "root" else lanes.actor("lane_1")
+        lanes.append(project, "lane_1", kind, data, {**os.environ, "STEWARD_CLOCK": T0}, by=actor)
+    assert lanes.fold(rows).status == "running"
+    backend = types.SimpleNamespace(name="plain", alive=lambda lane: False, prompt=lambda lane: False)
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    assert len(logged(project, "lane.dead")) == (event == "exit, nothing left")
+
+
+def test_an_orca_lane_a_reply_wakes_before_the_lock_is_dead_once_its_worker_is_gone(project):
+    # Nothing relaunches an Orca lane, so the reply it can no longer read leaves it DEAD on this tick.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
     record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
     lanes.write_record(project, "lane_1", record)
@@ -1219,7 +1268,7 @@ def test_a_lane_asked_in_the_snapshot_that_a_reply_wakes_before_the_lock_is_not_
     backend = types.SimpleNamespace(name="orca", alive=lambda lane: False, prompt=lambda lane: None)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
     watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
-    assert not logged(project, "lane.dead")
+    assert len(logged(project, "lane.dead")) == 1
 
 
 def test_a_delivery_of_a_message_whose_type_a_lane_forged_long_with_the_blob_store_planted_is_recorded_inline(
@@ -1393,7 +1442,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
     # One PROMPT per wait, never one on each tick it lasts, and none lost (gate on PR #345). The prompt shows
     # the command, which may hold a token: withheld, never refused, which would lose the PROMPT.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
-    record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(project / "gone")}
+    record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(project / "no")}
     lanes.write_record(project, "lane_1", record)
     token = "ghp_" + "S" * 36  # a stand-in
     preview = f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?"

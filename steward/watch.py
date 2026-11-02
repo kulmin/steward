@@ -39,6 +39,7 @@ _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which
 _UNSTARTED: dict[str, str] = {}  # and the failed launch of each whose agent it last said could not start
 _HELD: dict[str, str] = {}  # and the message whose blob each one's relaunch last waited for, which it said
 _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each one's supervisor runs, said
+_UNLISTED: dict[str, str] = {}  # and why ps last could not say whether each one's supervisor runs, said
 
 
 @dataclass(frozen=True)
@@ -334,7 +335,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
             record = lanes.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running", "exited")  # not settled since the snapshot
-            gone = live and launched and not backend.alive(state.id)
+            gone = live and launched and not _runs(state.id, lambda: backend.alive(state.id))
             # A lane still starting is DEAD only once a later tick finds it gone again (#27).
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
@@ -402,7 +403,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                     _UNRESOLVED.pop(state.id, None)
         return True
     _say_unstarted(state)
-    if not state.deliverable() or plain.running(record):
+    if not state.deliverable() or _runs(state.id, lambda: plain.running(record)):
         return False
     with lanes.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
         if not free:
@@ -412,7 +413,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             state.status in lanes.TERMINAL
             or not plain.resumable(record.get("session"))
             or not state.deliverable()
-            or plain.running(record)
+            or _runs(state.id, lambda: plain.running(record))
         ):
             return False
         if state.relaunching:
@@ -445,6 +446,21 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             # not start, as one whose supervisor could not start it.
             return bool(_unstarted(root, environ, state, dispatch.parts(error)).deliverable())
     return True
+
+
+def _runs(lane: str, alive: Callable[[], bool]) -> bool:
+    """`alive()`, whether the lane's agent runs, or True while ps cannot tell (#339), which is said once while
+    it lasts: taken to run, so the lane is neither judged DEAD nor relaunched, and still judged STALL and
+    UNPUSHED, which need no ps."""
+    try:
+        runs = alive()
+    except process.Unlisted as error:
+        if _UNLISTED.get(lane) != (said := str(error)):
+            _UNLISTED[lane] = said
+            say(lane, error)
+        return True
+    _UNLISTED.pop(lane, None)
+    return runs
 
 
 def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: tuple[str, ...]) -> Lane:

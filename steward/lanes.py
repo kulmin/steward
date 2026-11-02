@@ -360,11 +360,13 @@ RECORD = {
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     **dict.fromkeys(("launched", "retired", "exited"), bool),
     "argv": [events.ARGUMENT],
-    # A pid, as a C int; `sent`, the epoch second before a new-session was sent, whether it relaunched, and
-    # the id of the lane's last event then (`plain.resolve`).
+    # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch
+    # second before a new-session was sent, whether it relaunched, and the id of the lane's last event then
+    # (`plain.resolve`).
     "supervisor": {
         "pid": range(1, 2**31),
         "pid_start": str,
+        "unlisted": bool,
         "via": str,
         "tmux": str,
         "sent": int,

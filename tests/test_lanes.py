@@ -2,6 +2,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import locale
 import os
 import re
 import resource
@@ -5838,14 +5839,201 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
         else:
             with pytest.raises(dispatch.Refused) as refused:
                 plain.end_supervisor("lane_x", record)
-            said = f"steward cannot identify lane lane_x's supervisor's process group {group.pid}"
-            assert str(refused.value).startswith(said) and "--agent-stopped" in str(refused.value)
+            why = {
+                "another group's": "neither that supervisor nor a process it started is found in it",
+                "no start on record": "the supervisor's start time is not on record, so steward cannot tell "
+                "whether a process in it is that supervisor or one it started",
+            }[left]
+            assert str(refused.value) == (
+                f"steward cannot identify lane lane_x's supervisor's process group {group.pid}: {why}, so "
+                "nothing of it is signalled; stop the lane's agent and whatever it left yourself, then "
+                "retire or resume lane_x with `--agent-stopped`"
+            )
             assert process.start_time(member) is not None, "steward signalled a group it did not identify"
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(group.pid, signal.SIGKILL)
         group.stdout.close()
         group.wait()
+
+
+@pytest.mark.parametrize(
+    ("ps", "leader", "platform"),
+    [
+        ("fails", "gone", "linux"),
+        ("silent", "gone", "linux"),
+        ("missing", "gone", "linux"),
+        ("missing", "gone", "darwin"),
+        ("unrunnable", "gone", "darwin"),
+        ("fails", "live", "linux"),
+        ("missing", "live", "linux"),
+    ],
+)
+def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, platform, monkeypatch, tmp_path):
+    # A ps that exits non-zero, with a message or none, one that cannot run, or none on PATH, lists no
+    # process: steward refuses, its step first and what it was told behind its marker, never "nothing left"
+    # while the lane's orphaned agent runs, never "ended" while a live supervisor's group may still hold a
+    # process after the signals, and never a traceback, on any system, whatever bytes ps writes (#339).
+    if not sys.platform.startswith("linux"):
+        pytest.skip("steward reads a process's start time through /proc only on Linux, not through ps")
+    environ = {**os.environ, "STEWARD_LANE": "lane_x"}
+    leaving = ["sh", "-c", "sleep 60 & echo $!; read x", "lane supervise", "lane_x"]
+    group = subprocess.Popen(
+        leaving, start_new_session=True, env=environ, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
+    try:
+        member = int(group.stdout.readline())
+        record = {
+            "supervisor": {"via": "background", "pid": group.pid, "pid_start": process.start_time(group.pid)}
+        }
+        if leader == "gone":
+            group.stdin.close()
+            group.wait()
+        if ps != "missing":
+            said = b"" if ps == "silent" else b"echo 'ps: ung\xfcltig' >&2\n"
+            (tmp_path / "ps").write_bytes(b"#!/bin/sh\n" + said + b"exit 1\n")
+            (tmp_path / "ps").chmod(0o644 if ps == "unrunnable" else 0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(sys, "platform", platform)
+        with pytest.raises(dispatch.Refused) as refused:
+            plain.end_supervisor("lane_x", record)
+        monkeypatch.undo()
+        told = {
+            "fails": b"ps: ung\xfcltig".decode(locale.getpreferredencoding(False), "replace"),
+            "silent": "ps exited with status 1",
+            "unrunnable": "[Errno 13] Permission denied: 'ps'",
+            "missing": "[Errno 2] No such file or directory: 'ps'",
+        }[ps]
+        step = (
+            f"steward cannot list the processes in lane lane_x's supervisor's process group {group.pid}, so "
+            "cannot tell what is left; stop the lane's agent and whatever it left yourself, then retire or "
+            f"resume lane_x with `--agent-stopped`. The system said: {told}"
+        )
+        assert str(refused.value) == step
+        if leader == "gone":
+            assert process.start_time(member) is not None, "steward signalled a group it could not list"
+        else:
+            assert group.wait(WAIT) < 0, "the supervisor still runs"
+    finally:
+        monkeypatch.undo()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group.pid, signal.SIGKILL)
+        group.stdin.close()
+        group.stdout.close()
+        group.wait()
+
+
+def test_off_linux_a_process_that_ended_reads_as_gone(monkeypatch):
+    # ps exits 1 for a pid that names no process, on procps and BSD alike: off Linux that is a supervisor
+    # that ended, never a ps that failed, else every retire or resume of such a lane refuses (#339).
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert process.start_time(ended.pid) is None
+
+
+def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_may_run(lab, monkeypatch):
+    # Off Linux, spawn asks ps for the started supervisor's start time. A ps that fails then still leaves the
+    # new supervisor on record, as one that may run, never DEAD, and a later retire refuses, as it cannot
+    # identify its group: never ends the last supervisor's empty group, "nothing left", while the new one
+    # writes, nor relaunches it beside a second one. Once ps says no process holds its pid, it has ended
+    # (#339).
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    last = lanes.owned(lab.root, lane)["supervisor"]["pid"]
+    lab.wait(lambda: process.start_time(last) is None, what="the last supervisor's end")
+    lab.set_behaviour("sleep 60")
+    lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    environ, stand_ins, started, popen = dict(os.environ), lab.tmp / "stand-ins", [], subprocess.Popen
+    path = os.environ["PATH"]
+    stand_ins.mkdir()
+    # ps answers for the last supervisor, which has ended, and fails on the new one's state.
+    write_script(
+        stand_ins / "ps", f'[ "$2" = stat= ] && [ "$4" != {last} ] && exit 2\nexec {shutil.which("ps")} "$@"'
+    )
+
+    def spawned(argv, *args, **kwargs):
+        child = popen(argv, *args, **kwargs)
+        started.extend([child] if "supervise" in argv else [])
+        return child
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(subprocess, "Popen", spawned)
+            patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
+            patched.setattr(sys, "platform", "darwin")
+            with lanes.locked(lab.root, lane):
+                plain.spawn(lab.root, lane, environ, relaunch=True)
+            [supervisor], record = started, lanes.owned(lab.root, lane)
+            on_record = {"pid": supervisor.pid, "pid_start": None, "unlisted": True, "via": "background"}
+            assert record["supervisor"] == on_record
+            with pytest.raises(dispatch.Refused) as refused:
+                plain.end_supervisor(lane, record)
+            assert str(refused.value) == (
+                f"steward cannot identify lane {lane}'s supervisor's process group {supervisor.pid}: the "
+                "supervisor's start time is not on record, so steward cannot tell whether a process in it is "
+                "that supervisor or one it started, so nothing of it is signalled; stop the lane's agent and "
+                f"whatever it left yourself, then retire or resume {lane} with `--agent-stopped`"
+            )
+            assert supervisor.poll() is None, "steward signalled a group it could not identify"
+            patched.setenv("PATH", path)  # ps answers again
+            assert plain.running(record)
+            os.killpg(supervisor.pid, signal.SIGKILL)
+            supervisor.wait()
+            assert not plain.running(record)
+    finally:
+        for child in started:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+
+
+@pytest.mark.parametrize("fails", ["exit 2", "echo 'ps: illegal option -- o' >&2; exit 1"])
+def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_record_and_may_run(
+    project, monkeypatch, tmp_path, fails
+):
+    # As a spawn's (above), for the supervisor of a new-session that gave no answer, which `resolve` finds
+    # through tmux: its pid on record, as one that may run (#339). ps fails with an error status, or with
+    # status 1 and a message, as procps and BSD ps do for their errors: only an empty stderr is "no such
+    # process". While ps fails, whether it runs is the system's error, never "ended".
+    lane, stand_ins = "lane_x", tmp_path / "stand-ins"
+    lanes.append(
+        project,
+        lane,
+        "lane.started",
+        {"lane": lane, "kind": "author", "backend": "plain"},
+        os.environ,
+        by="root",
+    )
+    sent = {"via": "tmux", "tmux": f"steward-{lane}", "sent": int(time.time())}
+    lanes.write_record(project, lane, {"backend": "plain", "supervisor": sent})
+    pane = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        stand_ins.mkdir()
+        write_script(stand_ins / "tmux", f'echo "{sent["sent"]} {pane.pid} steward-{lane}"')
+        write_script(stand_ins / "ps", f'[ "$2" = stat= ] && {{ {fails}; }}\nexec {shutil.which("ps")} "$@"')
+        environ, path = {**os.environ, "STEWARD_TMUX": str(stand_ins / "tmux")}, os.environ["PATH"]
+        with monkeypatch.context() as patched:
+            patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
+            patched.setattr(sys, "platform", "darwin")
+            plain.resolve(project, lane, environ)
+            record = lanes.owned(project, lane)
+            found = {
+                "via": "tmux",
+                "pid": pane.pid,
+                "pid_start": None,
+                "unlisted": True,
+                "tmux": sent["tmux"],
+            }
+            assert record["supervisor"] == found
+            with pytest.raises(process.Unlisted):
+                plain.running(record)
+            patched.setenv("PATH", path)  # ps answers again
+            assert plain.running(record)
+    finally:
+        pane.kill()
+        pane.wait()
 
 
 def test_a_group_left_holding_a_process_after_the_signals_is_a_refusal(monkeypatch):

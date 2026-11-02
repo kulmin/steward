@@ -120,8 +120,9 @@ class OrcaBackend(DispatchBackend):
         return worktree
 
     def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
-        """While Orca keeps the worktree, all of it stays, so a `lane retire` asks Orca again rather than
-        leave it registered there. Orca lists the trees git lists (orca-ide 1.4.223 reads `git worktree
+        """While Orca keeps the worktree, steward deletes none of it, though a `worktree rm` that failed may
+        have taken part of it, its git link too, so a `lane retire` asks Orca again rather than leave it
+        registered there. Orca lists the trees git lists (orca-ide 1.4.223 reads `git worktree
         list`), one whose directory is gone too, until git prunes it, and drops its own record of one only in
         its `worktree rm`: so Orca removes every tree git still lists, whatever is left of its directory, and
         git one Orca never discovered. Orca's `worktree rm` also deletes the branch checked out there once it

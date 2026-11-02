@@ -248,10 +248,15 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
 
 def stop(lab):
     """Stop what the lab's lanes left on either backend: each plain supervisor, each of the fake Orca's
-    workers, and the test's own tmux server."""
+    workers, and the test's own tmux server. A group steward cannot identify as a lane's is left alone: its
+    number may be another's now."""
     for event in lab.events():
-        if event["kind"] == "lane.supervisor":
-            process.stop_group(event["data"].get("pid"), event["data"].get("pid_start"), grace=1)
+        if event["kind"] == "lane.supervisor" and event["data"].get("pid"):
+            lane = event["subject"].removeprefix("lane:")
+            with contextlib.suppress(process.Unidentified):
+                process.stop_group(
+                    event["data"]["pid"], event["data"].get("pid_start"), 1, marker=f"STEWARD_LANE={lane}"
+                )
     state = lab.tmp / "orca" / "state.json"
     for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
         with contextlib.suppress(ProcessLookupError):

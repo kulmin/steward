@@ -20,13 +20,14 @@ import itertools
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
@@ -35,6 +36,7 @@ from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
     DispatchBackend,
+    Marked,
     Refusal,
     Refused,
     Target,
@@ -244,8 +246,8 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
             "that gave no answer may have started: ",
             Written(err.strip().decode(errors="replace")),
             "; if steward's tmux server for this project still runs, its socket was deleted: send that "
-            "server SIGUSR1, which makes the socket anew; once none runs, stop the lane's agent yourself, "
-            f"then retire or resume {lane} with `--agent-stopped`",
+            "server SIGUSR1, which makes the socket anew; once none runs, stop the lane's agent and whatever "
+            f"it left yourself, then retire or resume {lane} with `--agent-stopped`",
         )
     panes = [line.split(" ", 2) for line in out.decode(errors="replace").splitlines()]
     pid = next((int(pid) for _, pid, name in panes if name == session), None)
@@ -253,7 +255,7 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
         raise Refused(
             f"the tmux server at steward's socket started after lane {lane}'s new-session was sent, so "
             f"its session {session} may still run on an earlier server whose socket was deleted: stop the "
-            f"lane's agent yourself, then retire or resume {lane} with `--agent-stopped`"
+            f"lane's agent and whatever it left yourself, then retire or resume {lane} with `--agent-stopped`"
         )
     found = {"pid": pid, "pid_start": process.start_time(pid), "tmux": session} if pid else {}
     lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
@@ -381,26 +383,66 @@ class PlainBackend(DispatchBackend):
         return running(lanes.owned(self.root, lane))
 
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
-        """Stop the supervisor's group, an `unresolved` one's once tmux names it, then end its tmux session. A
-        tmux call that refuses is why the agent may still write, so the retire or resume that asked still
-        records the lane stopped, and the watcher leaves it (#231), unless the owner stopped the agent
-        (`agent_stopped`)."""
+        """Stop the supervisor's group (`end_supervisor`), an `unresolved` one's once tmux names it, then end
+        its tmux session. A group steward cannot end, or a tmux call that refuses, is why the agent may still
+        write, so the retire or resume that asked still records the lane stopped, and the watcher leaves it
+        (#231), unless the owner stopped the agent (`agent_stopped`)."""
+        said = None
         try:
             resolve(self.root, lane, self.environ)
-            started = lanes.owned(self.root, lane).get("supervisor") or {}
-            process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
+            record = lanes.owned(self.root, lane)
+            try:
+                end_supervisor(lane, record)
+            except Refused as error:
+                said = dispatch.parts(error)
+            started = record.get("supervisor") or {}
             if started.get("tmux") and tmux(self.environ):
                 _run_tmux(self.root, self.environ, "kill-session", "-t", f"={started['tmux']}")
         except Refused as error:
-            if not agent_stopped:
-                return (f"its tmux session steward-{lane} may still run: ", *dispatch.parts(error))
-        return None
+            said = (f"its tmux session steward-{lane} may still run: ", *dispatch.parts(error))
+        return None if agent_stopped else said
+
+
+def end_supervisor(lane: str, record: dict) -> None:
+    """End the process group of the lane's last supervisor on its launch record (`process.stop_group`), or
+    refuse, saying why steward cannot (#337): no pid of a supervisor that may have run is on record (a tmux
+    one whose new-session gave no answer and that recorded its exit, or one a start that was cut off never
+    recorded), a group of its number is left that steward cannot identify as its, or the group still holds
+    processes after steward's signals. A tmux server older than the send that answers without the session
+    ran none (`resolve`), so nothing is left to end."""
+    started = record.get("supervisor") or {}
+    remedy = f"then retire or resume {lane} with `--agent-stopped`"
+    if not started.get("pid"):
+        if started.get("tmux") or (not started and record.get("launched", True)):
+            raise Refusal(
+                f"steward cannot identify lane {lane}'s supervisor's process group, as no pid of it is on "
+                f"record; stop the lane's agent and whatever it left yourself, {remedy}"
+            )
+        return
+    pid, step = started["pid"], f"stop the lane's agent and whatever it left yourself, {remedy}"
+    group = f"lane {lane}'s supervisor's process group {pid}"
+    try:
+        process.stop_group(
+            pid, started.get("pid_start"), runs=supervisor(lane), marker=f"STEWARD_LANE={lane}"
+        )
+    except process.Unidentified:
+        raise Refusal(
+            f"steward cannot identify {group}: neither that supervisor nor a process it started is found "
+            f"in it, so nothing of it is signalled; {step}"
+        ) from None
+    except process.Remains as error:
+        said = Marked((f"{group} still holds processes after steward's SIGKILL; {step}",))
+        raise Refusal(*said.marked("The processes left", Written(" ".join(map(str, *error.args))))) from None
+    except PermissionError as error:
+        said = Marked((f"{group} holds a process steward may not signal; {step}",))
+        raise Refusal(*said.marked("The system said", Written(str(error)))) from None
 
 
 def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
     """Start `steward lane supervise` for the lane, in tmux or in the background, and record its PID with
     its start time. A relaunch first ends the last supervisor's group, which may run though it recorded its
-    exit, or hold the agent it orphaned: never two writers in one tree. The caller holds the lane lock."""
+    exit, or hold the agent it orphaned, and refuses while it cannot (`end_supervisor`): never two writers in
+    one tree. The caller holds the lane lock."""
     supervise = [
         sys.executable,
         str(CHECKOUT / "bin" / "steward"),
@@ -412,8 +454,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     supervise += [lane, "--relaunch"] if relaunch else [lane]
     record = lanes.owned(root, lane)
     if relaunch:  # a session it leaves closes as it ends, which new-session waits for (SESSION_RETRY)
-        started = record.get("supervisor") or {}
-        process.stop_group(started.get("pid"), started.get("pid_start"), runs=supervisor(lane))
+        end_supervisor(lane, record)
     if any("\0" in part for part in record.get("argv") or ()):  # project.toml escapes one; Popen takes none
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])
@@ -597,11 +638,12 @@ def _run(
     root, lane, agent, argv, worktree: str, stdin: bytes, environ, output
 ) -> tuple[int | None, tuple[str, ...]]:
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
-    a Codex session from its `thread.started` line. Returns its exit code and, should it have failed, its
-    last line of output, the error, as parts: `claude -p`'s final result's message (`Not logged in · Please
-    run /login`) or `codex exec --json`'s `turn.failed` event (both verified 2026-10-19), that line already
-    `fitted`: it may be tens of MB, and its scan must not hold the lane lock, which `lane reply` and
-    `lane send` wait for. An agent that could not start has no code, only the error."""
+    a Codex session from its `thread.started` line, until the agent exits (`_lines`). Returns its exit code
+    and, should it have failed, its last line of output, the error, as parts: `claude -p`'s final result's
+    message (`Not logged in · Please run /login`) or `codex exec --json`'s `turn.failed` event (both verified
+    2026-10-19), that line already `fitted`: it may be tens of MB, and its scan must not hold the lane lock,
+    which `lane reply` and `lane send` wait for. An agent that could not start has no code, only the
+    error."""
     try:
         child = subprocess.Popen(
             argv,
@@ -627,7 +669,7 @@ def _run(
     writer.start()
     pane = sys.stdout.buffer if sys.stdout.isatty() else None
     session, last = None, b""
-    for line in child.stdout:
+    for line in _lines(child):
         output.write(line)
         output.flush()
         if pane:
@@ -642,6 +684,30 @@ def _run(
     writer.join()
     code = child.wait()  # only a failure records the line, so only a failure scans it
     return code, (fitted(Written(last.decode(errors="replace").strip())),) if code else ()
+
+
+def _lines(child: subprocess.Popen) -> Iterator[bytes]:
+    """The agent's output line by line, as `for line in child.stdout` gives it, but ending once the agent has
+    exited, with what its pipe holds then (`process.held`), never at the pipe's end: a child the agent left
+    that still holds its output (`server &`, a `nohup` job) keeps it open as long as it lives (#330). No one
+    reads that child's output after, so a lane must not rely on it; DESIGN §2, where the supervisor tees the
+    agent's output, says what ends such a child."""
+    fd, rest, ended = child.stdout.fileno(), bytearray(), False
+    while not ended:
+        if ended := child.poll() is not None:
+            said = process.held(fd)
+        elif select.select([fd], [], [], process.TICK)[0]:
+            said = os.read(fd, 32768)
+            ended = not said
+        else:
+            continue
+        *lines, tail = said.split(b"\n")
+        for line in lines:
+            yield bytes(rest) + line + b"\n"
+            rest.clear()
+        rest += tail
+    if rest:
+        yield bytes(rest)
 
 
 def fitted(*parts: str) -> str:

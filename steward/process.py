@@ -3,7 +3,8 @@
 A PID is reused once its process ends, so steward records the start time beside it and checks both before
 every liveness check and every signal; a reused PID is treated as gone and never signalled. Before a signal it
 also checks the command line, so even a PID and start time that match are signalled only while they still run
-what steward started.
+what steward started, or no program at all, as a leader in its exit window. A group whose leader is gone is
+signalled only through a member steward can identify as the lane's (`stop_group`), never by its number alone.
 
 Each child steward waits on that may block (a git on a repository, an Orca CLI call, a tmux call, an
 expectation's check) runs in a process group of its own (`group`), which ends with the call however steward
@@ -69,23 +70,42 @@ def alive(pid: int | None, started: str | None) -> bool:
     return bool(pid and started) and start_time(pid) == started
 
 
-def stop_group(
-    pid: int | None, started: str | None, grace: float = 5.0, *, runs: tuple[str, ...] = ()
-) -> bool:
-    """End the process group the recorded process leads: SIGTERM, then, once the leader has ended or
-    `grace` seconds passed, SIGKILL for whatever is left of the group.
+class Unidentified(Exception):
+    """A group of the recorded number exists, but steward cannot identify it as the recorded process's: it was
+    not signalled."""
 
-    Never signals a PID whose start time differs from the recorded one, nor a live leader whose command line
-    lacks any of `runs`. A leader that is gone while its group still has members (an agent orphaned by a
-    killed supervisor) is still stopped: a PID is never reused while a process group of that number exists,
-    so the group can only be the recorded one's.
+
+class Remains(Exception):
+    """A group still holds live processes after steward's signals (one steward may not signal, as another
+    user's): their PIDs."""
+
+
+def stop_group(
+    pid: int, started: str | None, grace: float = 5.0, *, runs: tuple[str, ...] = (), marker: str = ""
+) -> bool:
+    """End the process group the recorded process (`pid`, `started`) leads: SIGTERM, then, once the leader has
+    ended or `grace` seconds passed, SIGKILL for whatever is left of the group. True once the group is
+    ended, False when nothing of it was left to end.
+
+    It signals only a group it identifies as the recorded one's: one the recorded leader still leads, with its
+    start time, and whose command line holds every part of `runs` or reads empty (a leader in its exit window
+    runs no program: its memory is released before it is a zombie, #337); or, its leader gone, one with a
+    living member that started no earlier than the recorded start and whose environment holds `marker`, an
+    entry steward gave the leader and everything it starts. A group known only by its number, as one whose
+    leader is gone and whose number another group took since, is not identified: Unidentified, and nothing is
+    signalled. A live PID with a start time other than the recorded one means nothing of the recorded group
+    is left: a PID is not handed out again while a group of its number exists. The group is ended only once
+    no live process is left in it within REAP_WAIT seconds of the SIGKILL; else Remains. PermissionError when
+    killpg refuses, as for a group whose every process is another user's.
     """
-    if not pid or not started:
-        return False
-    if not alive(pid, started) and (start_time(pid) is not None or not _group_exists(pid)):
-        return False  # the PID is another process's now, or nothing of the group is left
-    if alive(pid, started) and not all(part in (command(pid) or "") for part in runs):
-        return False  # not what steward started there
+    leads = alive(pid, started)
+    if leads and (shown := command(pid)) and not all(part in shown for part in runs):
+        raise Unidentified  # not what steward started there
+    if not leads:
+        if (started and start_time(pid) is not None) or not _members(pid):
+            return False  # the PID is another process's now, or nothing of the group is left
+        if not _marked(pid, started, marker):
+            raise Unidentified
     try:
         os.killpg(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -95,17 +115,37 @@ def stop_group(
         time.sleep(0.05)
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL)
+    deadline = time.monotonic() + REAP_WAIT
+    while (left := _members(pid)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if left:
+        raise Remains(left)
     return True
 
 
-def _group_exists(pgid: int) -> bool:
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
+def _members(pgid: int) -> list[int]:
+    """The PIDs of the live processes in the process group, those ended but not reaped yet (Z) aside."""
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True)
+    rows = (line.split() for line in listed.stdout.splitlines())
+    return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
+
+
+def _marked(pgid: int, started: str | None, marker: str) -> bool:
+    """Whether a live member of the group started no earlier than `started` and holds `marker` in its
+    environment. Read through /proc, so never on another system: there steward identifies no leaderless
+    group."""
+    if not (started and marker and sys.platform.startswith("linux")):
         return False
-    except PermissionError:
-        return True
-    return True
+    for member in _members(pgid):
+        try:
+            with open(f"/proc/{member}/environ", "rb") as file:
+                environ = file.read().split(b"\0")
+        except OSError:  # gone since, or another user's
+            continue
+        begun = start_time(member)
+        if begun is not None and int(begun) >= int(started) and os.fsencode(marker) in environ:
+            return True
+    return False
 
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
@@ -162,10 +202,9 @@ class Leader(subprocess.Popen):
     only then may its timeout end the try. Once the leader has exited, every byte it wrote is in its pipes (a
     writer cannot exit while its write waits), so it reads what each pipe holds then, all of it and no more,
     whatever the clock says: what comes later is another process's. If a pipe has not reached its end then,
-    it SIGKILLs the leader's whole group, a member that closed the output too, as `stop_group` kills a group
-    whose leader is gone: a PID is never reused while a group of that number exists. As Popen's, a retried
-    `communicate` loses no output; the output is bytes, or, in text mode, text in its pipe's encoding, its
-    newlines as they are."""
+    it SIGKILLs the leader's whole group, a member that closed the output too: its leader is not reaped yet,
+    so its number is still its group's, never another's. As Popen's, a retried `communicate` loses no output;
+    the output is bytes, or, in text mode, text in its pipe's encoding, its newlines as they are."""
 
     _said: dict | None = None  # each output pipe's reads so far, kept across a retried `communicate`
     _unfinished = False  # from a `communicate`'s start until it returns: `_kill` ends the group meanwhile
@@ -194,11 +233,7 @@ class Leader(subprocess.Popen):
                             selector.unregister(self.stdin)
                             self.stdin.close()
                             continue
-                        held = fcntl.ioctl(key.fd, termios.FIONREAD, bytes(4))
-                        waiting = int.from_bytes(held, sys.byteorder)
-                        while waiting > 0 and (read := os.read(key.fd, waiting)):
-                            self._said[key.fileobj].append(read)
-                            waiting -= len(read)
+                        self._said[key.fileobj].append(held(key.fd))
                     ready = selector.select(0)  # which pipe is at its end
                 elif late:
                     raise subprocess.TimeoutExpired(self.args, timeout)
@@ -231,6 +266,17 @@ class Leader(subprocess.Popen):
             said = {pipe: read.decode(pipe.encoding, pipe.errors) for pipe, read in said.items()}
         self._unfinished = False
         return said.get(self.stdout), said.get(self.stderr)
+
+
+def held(fd: int) -> bytes:
+    """What the pipe `fd` holds now, all of it and no more: once its writer has exited, every byte that
+    writer wrote, whatever the clock says (`Leader.communicate`, and the lane supervisor's tee, #330)."""
+    waiting = int.from_bytes(fcntl.ioctl(fd, termios.FIONREAD, bytes(4)), sys.byteorder)
+    reads = []
+    while waiting > 0 and (read := os.read(fd, waiting)):
+        reads.append(read)
+        waiting -= len(read)
+    return b"".join(reads)
 
 
 def _kill(child: Leader) -> None:

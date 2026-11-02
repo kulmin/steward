@@ -6,7 +6,6 @@ import argparse
 import datetime
 import functools
 import json
-import mmap
 import os
 import re
 import shutil
@@ -16,6 +15,7 @@ import sys
 import tempfile
 import time
 import uuid
+import zlib
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -81,23 +81,30 @@ CHANGES = (
 )
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 # What git and steward leave in a clean tree's git directory on either ref format, by path below it, probed
-# on both (#334): an allowlist, as none of it holds uncommitted content. FETCH_HEAD names fetched commits,
-# COMMIT_EDITMSG holds the last commit's message, MERGE_RR a rerere merge's conflict ids (its resolutions are
-# in the shared `rr-cache`), `info/sparse-checkout` the patterns `git sparse-checkout` left, even once
-# disabled, and the rest is git's bookkeeping. And what steward refuses on apart: the lock of a tree git keeps
-# (`locked`, `_remove`) and a stale index.lock, which no git reads, a detach naming it (`orcabackend`); and
-# all below `modules` (`_no_submodules`).
-CLEAN = {
-    *("FETCH_HEAD", "COMMIT_EDITMSG", "MERGE_RR", "info/sparse-checkout", "index", "commondir", "gitdir"),
-    *("config.worktree", "locked", "index.lock"),
-}
-# The refs a tree's own ref store keeps that `_work` counts by the commits they name (#328), whatever the
-# format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a rebase or a stash pop wrote out) and REBASE_HEAD,
-# which a rebase that stopped leaves once continued or skipped, and refs/worktree, refs/bisect and
-# refs/rewritten. On files each is a file below the git directory, its reflog one below `logs`; on reftable,
-# a ref in the tables `reftable/tables.list` lists (`_table_refs`), beside the stubs `HEAD` and `refs/heads`
-# git writes for older gits.
+# on both with every git feature that writes there, run to its end (#334): an allowlist, as none of it holds
+# uncommitted content. FETCH_HEAD names fetched commits, COMMIT_EDITMSG holds the last commit's message,
+# MERGE_RR a rerere merge's conflict ids (its resolutions are in the shared `rr-cache`), EDIT_DESCRIPTION the
+# text `branch --edit-description` saved in the shared config, `info/sparse-checkout` the patterns `git
+# sparse-checkout` left, even once disabled, `sharedindex.<id>` the base of a split index (core.splitIndex),
+# kept after it is rewritten until git expires it, `fsmonitor--daemon.ipc` the socket of the core.fsmonitor
+# daemon, which outlives the lane's agent, and the rest is git's bookkeeping. And what steward refuses on
+# apart: the lock of a tree git keeps (`locked`, `_remove`) and a stale index.lock, which no git reads, a
+# detach naming it (`orcabackend`); and all below `modules` (`_no_submodules`).
+CLEAN = re.compile(
+    r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|info/sparse-checkout|index|commondir|gitdir"
+    r"|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})|fsmonitor--daemon\.ipc"
+    r"|locked|index\.lock|modules/.+"
+)
+# The refs a tree's own ref store keeps, whatever the format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a
+# rebase or a stash pop wrote out), REBASE_HEAD, which a rebase that stopped leaves once continued or skipped,
+# and refs/worktree, refs/bisect and refs/rewritten. On files each is a file below the git directory, its
+# reflog one below `logs`; on reftable, a ref in the tables `reftable/tables.list` lists (`_table_refs`),
+# beside the stubs `HEAD` and `refs/heads` git writes for older gits. `_work` counts each by the objects
+# steward reads in it itself (`_unclean`): git's own count reads no pseudo-ref, nor a name its walk skips
+# (`refs/worktree/a.lock`), nor a reflog whose ref is gone.
 OWN_REF = re.compile(r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD|refs/(worktree|bisect|rewritten)/.+")
+# A name `reftable/tables.list` lists, as git writes it: its update indexes, a random part, `.ref`.
+TABLE = re.compile(rb"0x[0-9a-f]{12,16}-0x[0-9a-f]{12,16}-[0-9a-f]{8}\.ref")
 # A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
 # itself, no object id and no shorthand git expands ever has (#53); one from elsewhere never moves it
 # (_check_names)
@@ -820,11 +827,13 @@ def _work(
         unchecked, quoted = _unchecked("uncommitted changes steward could not check", error)
         work.append(unchecked)
         said.append(quoted)
+    own: set[str] = set()
     try:
-        if held := _unclean(source, launch):
+        held, own = _unclean(source, launch)
+        if held:
             work.append((f"what its git directory {gitdir} holds beyond a clean tree's",))
             said.append(Marked(()).marked("Beyond a clean tree's, its git directory holds", _shown(held)))
-    except (OSError, Refused) as error:
+    except Exception as error:  # any, as a lane writes what is read: it counts, and never stops the retire
         unchecked, quoted = _unchecked(
             f"what its git directory {gitdir} holds, which steward could not list", error
         )
@@ -864,12 +873,14 @@ def _work(
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
-        # counts as work (`quiet`). Of those, what neither HEAD, counted above, nor a tip or reflog there,
-        # nor origin holds goes with the tree. A commit only a shared reflog holds survives the retire, but
+        # counts as work (`quiet`); and what it never reads, a pseudo-ref, a name its walk skips or a reflog
+        # whose ref is gone, steward reads itself (`own`, #334). Of those, what neither HEAD, counted above,
+        # nor a tip or reflog there, nor origin holds goes with the tree; an object no commit is, as the tree
+        # AUTO_MERGE names, is none to count. A commit only a shared reflog holds survives the retire, but
         # expires there as git's gc expires reflogs.
         reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
         named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
-        kept = [*named, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]
+        kept = [*named, *own, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]
         reflogs = [*counted, "--single-worktree", "--not", "--reflog"]
         private = int(dispatch.source_git(source, *reflogs, stdin="\n".join(kept)))
     except Refused as error:
@@ -882,24 +893,22 @@ def _work(
     return head, work, said
 
 
-def _unclean(source: Path, launch: dict) -> set[str]:
+def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     """What the git directory of a lane's tree holds beyond a clean tree's, which `git status` never shows and
     the removal deletes (#334): a pending operation's state, a rebase's or merge's autostash, an am's patches,
-    a notes merge's resolution, or what no git names, as paths below it and, in a reftable, ref names. An
+    a notes merge's resolution, or what no git names, as paths below it and, in a reftable, ref names; and
+    apart, the object ids the tree's own refs and their reflogs name there, for `_work` to count. An
     allowlist at every depth, as a list of the states known to hold work misses the next, and a name on it
     admits nothing below it: each file the walk finds (`dispatch.directories`), whatever it holds, unless it
-    is a clean tree's (`CLEAN`, `modules` apart) or what the repository's ref format reads there of the
-    tree's own refs (`OWN_REF`), so `refs`, `logs` and `reftable` admit only that; and on reftable each ref
-    the tables hold, MERGE_AUTOSTASH or a name git lists for no command (`WIP_STASH`) too, unless `OWN_REF`.
-    Empty directories hold nothing. A git directory that is gone holds nothing; any other error raises, for
-    `_work` to count as work."""
+    is a clean tree's (`CLEAN`) or what the repository's ref format reads there of the tree's own refs
+    (`OWN_REF`), so `refs`, `logs` and `reftable` admit only that; and on reftable each ref the tables hold,
+    MERGE_AUTOSTASH or a name git lists for no command (`WIP_STASH`) too, unless `OWN_REF`. Each own ref is
+    read as its file or record holds it, every object id in it, a reflog's old ones too, never through git,
+    whose count reads no pseudo-ref. Empty directories hold nothing. Any error raises, for `_work` to count
+    as work."""
     gitdir, files = launch["gitdir"], set[str]()
-    for at, _, entries, error, lookup in dispatch.directories(
-        gitdir, dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
-    ):
+    for at, _, entries, error, _ in dispatch.directories(gitdir, dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST):
         if error:
-            if lookup and lookup[1] is None and isinstance(error, (FileNotFoundError, NotADirectoryError)):
-                return set()  # `gitdir` itself, gone
             raise error
         below = os.path.relpath(at(), gitdir)
         files.update(
@@ -907,32 +916,40 @@ def _unclean(source: Path, launch: dict) -> set[str]:
             for entry in entries
             if not entry.is_dir(follow_symlinks=False)
         )
-    files = {path for path in files - CLEAN if not path.startswith("modules/")}
+    files = {path for path in files if not CLEAN.fullmatch(path)}
     storage = dispatch.lane_git(
         source, launch, "config", "--local", "--get", "extensions.refstorage", ok=(0, 1)
     ).strip()
     if storage in ("", "files"):  # a ref, or its reflog, as a file below `logs`
-        return {path for path in files if not OWN_REF.fullmatch(path.removeprefix("logs/"))}
+        own = {path for path in files if OWN_REF.fullmatch(path.removeprefix("logs/"))}
+        named = {oid for path in own for oid in re.findall(rb"[0-9a-fA-F]{40,}", _read(Path(gitdir, path)))}
+        return files - own, {oid.decode() for oid in named}
     if storage != "reftable":
         raise Refusal("a ref format steward does not read")
-    # The tables the list names; one that is no table there raises.
-    with _mapped(Path(gitdir, "reftable/tables.list")) as listed:
-        tables = [f"reftable/{name}" for name in listed[:].decode(errors="surrogateescape").splitlines()]
-    refs: dict[str, int] = {}
+    # The tables the list names, read as git reads it: a line each, and a list git would refuse, or read
+    # otherwise, raises.
+    *names, last = _read(Path(gitdir, "reftable/tables.list")).split(b"\n")
+    if last or not all(TABLE.fullmatch(name) for name in names):
+        raise Refusal("a reftable table list steward cannot read")
+    tables = [f"reftable/{name.decode()}" for name in names]
+    refs: dict[str, str | None] = {}
     for table in tables:
         refs.update(_table_refs(Path(gitdir, table)))
     held = files - {"HEAD", "refs/heads", "reftable/tables.list", *tables}
-    return held | {name for name, kind in refs.items() if kind and not OWN_REF.fullmatch(name)}
+    held |= {name for name, oid in refs.items() if oid is not None and not OWN_REF.fullmatch(name)}
+    return held, {oid for name, oid in refs.items() if oid and OWN_REF.fullmatch(name)}
 
 
-def _table_refs(table: Path) -> dict[str, int]:
-    """Each ref name the reftable `table` holds, with its value type, 0 for a deletion, which a later table
-    in the list overrides as git reads them: read as git's own reader walks the ref blocks, its documented
-    format (`reftable.adoc`), version 1 or 2, so that no name the table holds, one no git command lists too,
-    is missed. A file that is no such table raises (`Refusal`), as does one that is no file (`_mapped`)."""
-    data = _mapped(table)
-    refs: dict[str, int] = {}
-    pos = 0
+def _table_refs(table: Path) -> dict[str, str | None]:
+    """Each ref name the reftable `table` holds, with the object id it names, the tag's for a peeled one, ""
+    for a symref and None for a deletion, which a later table in the list overrides as git reads them: read
+    as git's own reader (v2.56) walks the ref blocks, its documented format (`reftable.adoc`), version 1 or 2,
+    so that no name the table holds, one no git command lists too, is missed. Only a shape git reads as this
+    walk does, in a lookup by name too, is read: a table git would refuse or could read otherwise raises
+    (`Refusal`), a block longer than the block size, a restart at no record the walk decoded, a ref index,
+    a prefix longer than the last name, names out of order or holding a NUL, a footer that does not repeat
+    the header or fails its CRC, as does one that is no file (`_read`)."""
+    data, refs, pos = _read(table), dict[str, str | None](), 0
 
     def varint() -> int:
         nonlocal pos
@@ -943,56 +960,62 @@ def _table_refs(table: Path) -> dict[str, int]:
         pos += 1
         return value
 
-    with data:
-        try:
-            if data[:4] != b"REFT" or data[4] not in (1, 2):
-                raise ValueError("no reftable")
-            header, footer = (24, 68) if data[4] == 1 else (28, 72)
-            size = int.from_bytes(data[5:8], "big")
-            hashed = 20 if data[4] == 1 or data[24:28] == b"sha1" else 32
-            end, at = len(data) - footer, 0
-            while at < end and data[start := at + (header if at == 0 else 0)] == ord("r"):
-                # Its length, from `at`, the file's header too.
-                length = int.from_bytes(data[start + 1 : start + 4], "big")
-                if not start + 4 < at + length <= end:
-                    raise ValueError("a block past its table")
-                restarts = int.from_bytes(data[at + length - 2 : at + length], "big")
-                stop, pos, name = at + length - 2 - 3 * restarts, start + 4, b""
-                while pos < stop:
-                    prefix, suffixed = varint(), varint()
-                    name, pos = name[:prefix] + data[pos : pos + (suffixed >> 3)], pos + (suffixed >> 3)
-                    varint()  # its update index
-                    kind = suffixed & 7
-                    if kind == 3:  # a symref: its target
-                        target = varint()  # read before `pos` is, which it moves
-                        pos += target
-                    elif kind in (1, 2):  # one object id, or a tag's and the one it peels to
-                        pos += kind * hashed
-                    elif kind:
-                        raise ValueError("a value type no git writes")
-                    refs[name.decode("utf-8", "surrogateescape")] = kind
-                if pos != stop:
-                    raise ValueError("a record past its block")
-                # The next block: past the padding to the block size, or right after this one where none
-                # follows, as git's reader finds it.
-                padded = size and length < size and (at + length >= end or data[at + length] == 0)
-                at += size if padded or length == size else length
-        except (IndexError, ValueError):
-            raise Refusal("a reftable table steward cannot read") from None
+    try:
+        header, footer = {1: (24, 68), 2: (28, 72)}[data[4]]
+        tail = data[-footer:]
+        if data[:4] != b"REFT" or len(data) < header + footer or tail[:header] != data[:header]:
+            raise ValueError("no reftable")
+        if zlib.crc32(tail[:-4]) != int.from_bytes(tail[-4:], "big") or any(tail[header : header + 8]):
+            raise ValueError("a footer git refuses, or a ref index, which a lookup follows and a walk not")
+        size = int.from_bytes(data[5:8], "big")
+        hashed = 20 if data[4] == 1 else {b"sha1": 20, b"s256": 32}[data[24:28]]
+        end, at, last = len(data) - footer, 0, b""
+        while at < end and data[start := at + (header if at == 0 else 0)] == ord("r"):
+            # Its length, from `at`, the file's header too.
+            length = int.from_bytes(data[start + 1 : start + 4], "big")
+            if not start + 4 < at + length <= end or (size and length > size):
+                raise ValueError("a block past its table or its block size")
+            restarts = int.from_bytes(data[at + length - 2 : at + length], "big")
+            stop, pos, name, fresh = at + length - 2 - 3 * restarts, start + 4, b"", set()
+            while pos < stop:
+                record, prefix, suffixed = pos - at, varint(), varint()
+                if not prefix:
+                    fresh.add(record)
+                elif prefix > len(name):
+                    raise ValueError("a prefix past the last name")
+                name, pos = name[:prefix] + data[pos : pos + (suffixed >> 3)], pos + (suffixed >> 3)
+                if name <= last or b"\0" in name:
+                    raise ValueError("a name out of order, or one git reads as another")
+                varint()  # its update index
+                kind, last = suffixed & 7, name
+                oid = data[pos : pos + hashed].hex() if kind in (1, 2) else "" if kind == 3 else None
+                if kind == 3:  # a symref: its target
+                    target = varint()  # read before `pos` is, which it moves
+                    pos += target
+                elif kind in (1, 2):  # one object id, or a tag's and the one it peels to
+                    pos += kind * hashed
+                elif kind:
+                    raise ValueError("a value type no git writes")
+                refs[name.decode("utf-8", "surrogateescape")] = oid
+            starts = {int.from_bytes(data[stop + 3 * i : stop + 3 * i + 3], "big") for i in range(restarts)}
+            if pos != stop or not starts <= fresh:
+                raise ValueError("a record past its block, or a restart at none the walk read")
+            # The next block: past the padding to the block size, or right after this one where none
+            # follows, as git's reader finds it.
+            at += size if size and (at + length >= end or not data[at + length]) else length
+    except (LookupError, ValueError):
+        raise Refusal("a reftable table steward cannot read") from None
     return refs
 
 
-def _mapped(path: Path) -> mmap.mmap:
-    """The file `path` of a reftable a lane writes, mapped to read, never read into memory, so a file of any
-    size costs no more than time; one that is no regular file, or empty, which git never writes there, raises
-    (`Refusal`), opened through no link and without blocking, so a FIFO there never stops the retire."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        if not stat.S_ISREG((st := os.fstat(fd)).st_mode) or not st.st_size:
-            raise Refusal("a reftable file that is no file steward can read")
-        return mmap.mmap(fd, 0, prot=mmap.PROT_READ)
-    finally:
-        os.close(fd)
+def _read(path: Path) -> bytes:
+    """The file `path` in a lane's git directory, whole, opened through no link and without blocking, so a
+    FIFO there never stops the retire; one that is no regular file raises (`Refusal`). A file of gigabytes a
+    lane wrote costs as much memory, and at worst fails, which `_work` counts as work."""
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise Refusal("a file in its git directory that is no file steward can read")
+        return file.read()
 
 
 def _unchecked(what: str, error: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:

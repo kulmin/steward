@@ -1139,28 +1139,50 @@ def test_a_retire_quotes_what_git_warns_of_naming_nothing_to_delete_until_that_i
     assert retired.returncode == 0 and not worktree.exists(), retired.stderr
 
 
-FLAGGED = "1 files the index marks skip-worktree or assume-unchanged"
-# A .gitignore the lane commits and pushes, then widens to ignore everything.
-WIDENED = (
-    "echo x > .gitignore && git add .gitignore && git commit -qm x && git push -q && echo '*' >> .gitignore"
-)
+# A .gitignore the lane wrote, committed and pushed, so it is the repository's own.
+PUSHED = "git add -f .gitignore && git commit -qm x && git push -q"
+# A .gitignore the lane pushes, then widens to ignore everything.
+WIDENED = f"echo x > .gitignore && {PUSHED} && echo '*' >> .gitignore"
+# An edit its index's stat data hides: the index records the edited file, as `git add` does, then names
+# HEAD's blob for it, so git trusts the stat data and reads the file as unchanged.
+STAT = """python3 -c 'import hashlib, os, subprocess, time
+run = lambda *args: subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+head = bytes.fromhex(run("rev-parse", "HEAD:README"))
+open("README", "a").write("draft\\n")
+os.utime("README", (time.time() - 5,) * 2)
+run("add", "README")
+edited, index = bytes.fromhex(run("hash-object", "README")), run("rev-parse", "--git-path", "index")
+data = open(index, "rb").read()[:-20].replace(edited, head)
+open(index, "wb").write(data + hashlib.sha1(data).digest())'"""
+IGNORED = "ignored files that no tracked .gitignore nor the owner's excludes file ignores"
 # What a lane writes that `git status` never shows as a change, and how a retire names it (#121).
 UNSHOWN = {
     "a file marked skip-worktree": (
         "git update-index --skip-worktree README && echo draft >> README",
-        FLAGGED,
+        "uncommitted changes",
     ),
     "a file marked assume-unchanged": (
         "git update-index --assume-unchanged README && echo draft >> README",
-        FLAGGED,
+        "uncommitted changes",
+    ),
+    "an edit its index's stat data hides": (STAT, "uncommitted changes"),
+    "a change only its index stages": (
+        "echo draft >> README && git add README && git show HEAD:README > README",
+        "uncommitted changes",
     ),
     "a .gitignore of its own": (
         "mkdir d && printf '*\\n' > d/.gitignore && echo draft > d/notes",
-        "2 ignored files that only an untracked .gitignore or info/exclude ignores",
+        f"2 {IGNORED}",
     ),
     "a line in info/exclude": (
         'echo notes >> "$(git rev-parse --git-common-dir)/info/exclude" && echo draft > notes',
-        "1 ignored files that only an untracked .gitignore or info/exclude ignores",
+        f"1 {IGNORED}",
+    ),
+    # A name that starts with `:`, which check-ignore would read as pathspec magic, and so as `x`.
+    "a name check-ignore reads as magic": (
+        f"echo x > .gitignore && {PUSHED} && echo ':x' >> \"$(git rev-parse --git-common-dir)/info/exclude\" "
+        "&& echo draft > ':x'",
+        f"1 {IGNORED}",
     ),
     "a .git directory at the top": (
         "rm .git && git init --quiet . && git commit --quiet --allow-empty -m draft",
@@ -1174,11 +1196,19 @@ UNSHOWN = {
         "mkdir d && echo draft > d/.git",
         "1 entries named .git below the tree's top",
     ),
-    # A tracked .gitignore the lane widened, as it is a change of its own (staged too).
-    "a tracked .gitignore it widened": (f"{WIDENED} && echo draft > notes", "uncommitted changes"),
+    # A pushed .gitignore whose last rule takes every directory back in, which ignores nothing.
+    "a .git a negated rule takes back in": (
+        f"printf '*\\n!*/\\n' > .gitignore && {PUSHED} && mkdir d d/.git && echo draft > d/.git/notes",
+        "1 entries named .git below the tree's top",
+    ),
+    # A tracked .gitignore the lane widened: a change, whose rules then keep nothing out (staged too).
+    "a tracked .gitignore it widened": (
+        f"{WIDENED} && echo draft > notes",
+        f"uncommitted changes, 1 {IGNORED}",
+    ),
     "a tracked .gitignore it widened and staged": (
         f"{WIDENED} && git add .gitignore && echo draft > notes",
-        "uncommitted changes",
+        f"uncommitted changes, 1 {IGNORED}",
     ),
     # Settings in the shared config steward's git never reads (`dispatch.own_common`).
     "a mode core.fileMode hides": (
@@ -4057,9 +4087,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            # the submodule's own .git too, which git never looks into (#121)
-            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
-            "pushed, at HEAD ",
+            # the submodule's own .git too, which git never looks into, nor check-ignore in a gitlink (#121)
+            "the work there (uncommitted changes steward could not check (git check-ignore -v -n -z --stdin "
+            "failed), 1 commits not pushed, at HEAD ",
         ),
         (
             "retire",
@@ -4141,9 +4171,9 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            # the submodule's own .git too, which git never looks into (#121)
-            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
-            "pushed, at HEAD ",
+            # the submodule's own .git too, which git never looks into, nor check-ignore in a gitlink (#121)
+            "the work there (uncommitted changes steward could not check (git check-ignore -v -n -z --stdin "
+            "failed), 1 commits not pushed, at HEAD ",
         ),
     ],
     ids=[

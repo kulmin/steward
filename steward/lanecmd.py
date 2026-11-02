@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Mapping
@@ -63,9 +64,10 @@ STARTED_INLINE = (
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 # A tree's uncommitted changes, read without a submodule's git, which reads what a lane wrote
-# (`_no_submodules`): what the index stages, a gitlink's commit too, and, while the tree's directory is
-# there, what differs from the index or is new, whatever `status.showUntrackedFiles` says, and each ignored
-# file or directory a pattern matches, listed apart (`!!`), for `_changed` to ask what rule ignores it. Each
+# (`_no_submodules`): what the lane's index stages, a gitlink's commit too, and, while the tree's directory
+# is there, run against an index of HEAD's tree (`_changed`), what differs from HEAD or is new, whatever
+# `status.showUntrackedFiles` says, and each ignored file or directory a pattern matches, listed apart (`!!`),
+# for `_changed` to ask what rule ignores it. Each
 # reads the same whatever ignore setting a lane writes in `.gitmodules` or its git config, which steward's git
 # never reads (`dispatch.own_common`); the ignore files a lane can write, `_changed` counts past.
 CHANGES = (
@@ -640,13 +642,16 @@ class Unseen(Refusal):
 
 def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     """The uncommitted changes in a lane's tree, each as a refusal's parts in steward's words, none when there
-    are none: what git lists (`CHANGES`), and what it never shows, as a lane can hide it with files it writes
-    (#121): files the index marks skip-worktree or assume-unchanged, which git does not compare; ignored files
-    that only a `.gitignore` the index does not track, or the repository's `info/exclude` (which steward's own
-    git directory links to, `dispatch.LINKED`), ignores, by the rule that decides (`check-ignore`), so only a
-    tracked `.gitignore` and the owner's own excludes file keep a file out of the count; and entries named
-    `.git`, which git never looks into, a directory in place of the tree's git link too, unless a rule that
-    counts ignores them, found by a walk that counts what it could not read. Refused (`Unseen`) while git
+    are none, decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules the
+    owner trusts, so whatever git cannot answer, or answers in a form steward does not read, counts (#121):
+    what git lists (`CHANGES`), each file hashed against HEAD, never by what the lane's index says of it (its
+    stat data, its skip-worktree and assume-unchanged flags), and what that index stages; ignored files
+    that no rule keeps out, as the rule that decides each says (`check-ignore`): only one in a `.gitignore`
+    of HEAD's the tree holds unchanged, or in the owner's own excludes file, that ignores the file (no `!`
+    rule) keeps it out, so one in a `.gitignore` HEAD lacks or in the repository's `info/exclude` (which
+    steward's own git directory links to, `dispatch.LINKED`) counts; and entries named `.git`, which git
+    never looks into, a directory in place of the tree's git link too, unless such a rule ignores them,
+    found by a walk that counts what it could not read. Refused (`Unseen`) while git
     cannot see all of the tree, whatever the reason, before any other check can answer, so a staged change
     never answers first and sends the owner to a step that deletes what git cannot see (#310). Run once
     `_no_submodules` found every directory and file of the tree readable by the owner (`dispatch.unreadable`),
@@ -661,61 +666,100 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     staged, status = CHANGES
     if not Path(worktree).is_dir():
         return [("uncommitted changes",)] if dispatch.lane_git(source, launch, *staged) else []
-    try:
-        listed = dispatch.lane_git(source, launch, *status, quiet=True, errors="surrogateescape")
-    except dispatch.Warned as warned:
-        cause = (
-            f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git says "
-            "(make a part it cannot read readable by you, or move what you need out of a part too deep for "
-            "it and delete that by hand), then retire or resume the lane again"
+    # An index of HEAD's tree alone, outside every lane's sandbox, in place of the lane's, whose stat data
+    # and flags a lane writes: git hashes each file it compares (#121).
+    with tempfile.TemporaryDirectory(prefix=".index.", dir=dispatch.own_common(source).parent) as scratch:
+        index = os.path.join(scratch, "index")
+        dispatch.lane_git(source, launch, "read-tree", "HEAD", index=index)
+        try:
+            listed = dispatch.lane_git(
+                source, launch, *status, errors="surrogateescape", index=index, quiet=True
+            )
+        except dispatch.Warned as warned:
+            cause = (
+                f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git "
+                "says (make a part it cannot read readable by you, or move what you need out of a part too "
+                "deep for it and delete that by hand), then retire or resume the lane again"
+            )
+            raise Unseen(*Marked((cause,)).marked("Git said", warned.args[-1])) from None
+        entries = [entry for entry in listed.split("\0") if entry]
+        ignored = [entry[3:] for entry in entries if entry.startswith("!! ")]
+        changed = {entry[3:] for entry in entries if not entry.startswith("!! ")}
+        found = [("uncommitted changes",)] if changed or dispatch.lane_git(source, launch, *staged) else []
+        # The paths of entries named .git below the top, whether a .git directory is at it, and whether the
+        # walk read all of the tree, which steward's own limits can cut short.
+        dotted, top, unread = [], False, False
+        for at, _, listing, error, _ in dispatch.directories(worktree, None, dispatch.DEEPEST):
+            unread = unread or error is not None
+            for entry in listing:
+                if entry.name.lower() == ".git":
+                    path = os.path.relpath(os.path.join(at(), entry.name), worktree)
+                    if path != ".git":
+                        dotted.append(path)
+                    elif entry.is_dir(follow_symlinks=False):
+                        top = True
+        if top:
+            found.append(("a .git directory in place of the tree's git link",))
+        if unread:
+            found.append(("what steward could not read of the tree, where an entry named .git may be",))
+        if not (asked := [*ignored, *dotted]):
+            return found
+        # The rules that may keep a file out: a .gitignore of HEAD's that the tree holds unchanged, and the
+        # owner's own excludes file, where git finds it.
+        tracked = dispatch.lane_git(
+            source,
+            launch,
+            "ls-files",
+            "-z",
+            "--",
+            ".gitignore",
+            "*/.gitignore",
+            errors="surrogateescape",
+            index=index,
         )
-        raise Unseen(*Marked((cause,)).marked("Git said", warned.args[-1])) from None
-    entries = [entry for entry in listed.split("\0") if entry]
-    ignored = [entry[3:] for entry in entries if entry.startswith("!! ")]
-    found = []
-    if len(ignored) < len(entries) or dispatch.lane_git(source, launch, *staged):
-        found.append(("uncommitted changes",))
-    tags = dispatch.lane_git(source, launch, "ls-files", "-v", "-z", errors="surrogateescape").split("\0")
-    if flagged := sum(1 for tag in tags if tag and (tag[0] == "S" or tag[0].islower())):
-        found.append((f"{flagged} files the index marks skip-worktree or assume-unchanged",))
-    # The paths of entries named .git below the top, whether a .git directory is at it, and whether the walk
-    # read all of the tree, which steward's own limits can cut short.
-    dotted, top, unread = [], False, False
-    for at, _, listing, error, _ in dispatch.directories(worktree, None, dispatch.DEEPEST):
-        unread = unread or error is not None
-        for entry in listing:
-            if entry.name.lower() == ".git":
-                path = os.path.relpath(os.path.join(at(), entry.name), worktree)
-                if path != ".git":
-                    dotted.append(path)
-                elif entry.is_dir(follow_symlinks=False):
-                    top = True
-    if top:
-        found.append(("a .git directory in place of the tree's git link",))
-    if unread:
-        found.append(("what steward could not read of the tree, where an entry named .git may be",))
-    if asked := [*ignored, *dotted]:
-        # The rule that decides each is ignored, as `source NUL line NUL pattern NUL path NUL`: one no rule
-        # ignores has no record, nor has any once git fails, so each then counts.
+        configured = dispatch.lane_git(
+            source,
+            launch,
+            "config",
+            "-z",
+            "--path",
+            "--get",
+            "core.excludesFile",
+            errors="surrogateescape",
+            ok=(0, 1),
+        )
+        home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", ""), ".config")
+        excludes = configured.removesuffix("\0") or os.path.join(home, "git", "ignore")
+        trusted = {*tracked.split("\0"), excludes} - {"", *changed}
+        # The rule that decides each, as `source NUL line NUL pattern NUL path NUL`, every path given as
+        # `./<path>`, so git reads none as pathspec magic, and echoed so: empty when no rule matches (`-n`), a
+        # `!` pattern when its rule takes the path back in. A path counts unless a trusted rule ignores it, so
+        # one with no record, or a record steward does not read, counts too; a git that fails refuses (1 says
+        # only that no rule matched).
         said = dispatch.lane_git(
             source,
             launch,
             "check-ignore",
             "-v",
+            "-n",
             "-z",
             "--stdin",
-            stdin="\0".join(asked),
-            check=False,
+            stdin="\0".join(f"./{path}" for path in asked),
             errors="surrogateescape",
+            index=index,
+            ok=(0, 1),
         ).split("\0")
-        written = {*ignored, str(dispatch.own_common(source) / "info" / "exclude")}
-        kept = {path for rule, path in zip(said[::4], said[3::4], strict=False) if rule not in written}
-        if hidden := sum(path not in kept for path in ignored):
-            found.append(
-                (f"{hidden} ignored files that only an untracked .gitignore or info/exclude ignores",)
-            )
-        if hidden := sum(path not in kept for path in dotted):
-            found.append((f"{hidden} entries named .git below the tree's top",))
+    kept = {
+        path
+        for rule, pattern, path in zip(said[::4], said[2::4], said[3::4], strict=False)
+        if rule in trusted and pattern[:1] not in ("", "!")
+    }
+    if hidden := sum(f"./{path}" not in kept for path in ignored):
+        found.append(
+            (f"{hidden} ignored files that no tracked .gitignore nor the owner's excludes file ignores",)
+        )
+    if hidden := sum(f"./{path}" not in kept for path in dotted):
+        found.append((f"{hidden} entries named .git below the tree's top",))
     return found
 
 

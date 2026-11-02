@@ -609,19 +609,29 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones aside, and commits no remote has, beyond, in a tree no
   agent ran in, what its start checked out (`checked_out`). Nor does what counts depend on a file a lane can
-  write (#121), so what `git status` never shows counts too, each named by its kind and count: files the
-  index marks skip-worktree or assume-unchanged, which git does not compare; an ignored file whose deciding
-  rule (`git check-ignore`) is in a `.gitignore` the index does not track or in the repository's
-  `info/exclude`, so only a tracked `.gitignore` (as pushed, else its commit counts) and the owner's own
-  excludes file keep a file out of the count; and an entry named `.git`, which git never looks into, below
-  the tree's top or as a directory in place of its git link, unless such a rule ignores it (a clone in an
-  ignored venv). A modified or staged `.gitignore` is a change itself. The shared config's settings,
-  `core.fileMode` and `core.excludesFile` among them, steward's git never reads (below). The cost: what the
-  owner puts in `info/exclude` counts too, since every lane shares that file and steward cannot tell who
-  wrote a line, so build output the owner wants ignored goes in a tracked `.gitignore` or the owner's own
-  excludes file (`core.excludesFile` in their global config, else `~/.config/git/ignore`). A tree that holds
-  submodules is refused first,
-  since steward never checks inside one (below): a gitlink path that is anything
+  write (#121): it is decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules
+  the owner trusts, and what git cannot answer, or answers in a form steward does not read, counts. So
+  `git status` runs against an index steward builds from HEAD's tree, which hashes each file, never trusting
+  the stat data or the skip-worktree and assume-unchanged flags of the lane's own index, and what that index
+  stages counts too. What `git status` never shows counts as well, each named by its kind and count: an
+  ignored file, unless the rule that decides it (`git check-ignore`, each path given as `./<path>`, so none
+  reads as pathspec magic) ignores it from a `.gitignore` HEAD holds and the tree holds unchanged (as pushed,
+  else its commit counts) or from the owner's own excludes file, so a `!` rule, a `.gitignore` HEAD lacks or
+  the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
+  git never looks into, below the tree's top or as a directory in place of its git link, unless such a rule
+  ignores it (a clone in an ignored venv). The shared config's settings, `core.fileMode` and
+  `core.excludesFile` among them, steward's git never reads (below). The cost: what the owner puts in
+  `info/exclude` counts too, since every lane shares that file and steward cannot tell who wrote a line, so
+  build output the owner wants ignored goes in a tracked `.gitignore` or the owner's own excludes file
+  (`core.excludesFile` in their global config, else `~/.config/git/ignore`). So do the caches and venvs that
+  write a `.gitignore` of `*` into their own directory, which a lane can write as well: pytest's
+  `.pytest_cache/`, ruff's `.ruff_cache/`, mypy's `.mypy_cache/` and a venv of Python 3.13 or newer
+  (`.venv/`). Unless the repository's tracked `.gitignore` lists them, every retire and resume of a lane that
+  ran such a tool, or whose setup made such a venv, refuses until the owner deletes them; steward's own lists
+  `.pytest_cache/`, `.ruff_cache/` and `.venv/` (it runs no mypy). A sparse checkout's absent files count as
+  deleted, and a `.git` in a checked-out submodule, which `check-ignore` refuses to check, as a check steward
+  could not make, after the submodule refusal below. A tree that holds submodules is refused first, since
+  steward never checks inside one (below): a gitlink path that is anything
   but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
   file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through
   `..`, as written, or through a symlink at any component, which steward never follows), or anything in the

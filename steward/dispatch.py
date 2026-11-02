@@ -297,6 +297,7 @@ def git(
     errors: str = "replace",
     stdin: str = "",
     remote: str | None = None,
+    ok: tuple[int, ...] = (0,),
     wait: int | None = None,
     quiet: bool = False,
 ) -> str:
@@ -325,9 +326,10 @@ def git(
     checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
     left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
     takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
-    without it (#229). One that exits non-zero refuses as `Failed`, on git's words. A git that cannot be set
-    up refuses in one line too. A `quiet` call refuses as `Warned` on whatever git says on stderr, even when
-    it succeeds, in git's own untranslated words (`LC_ALL=C`), so its caller can quote them."""
+    without it (#229). One that exits with a code not `ok` refuses as `Failed`, on git's words. A git that
+    cannot be set up refuses in one line too. A `quiet` call refuses as `Warned` on whatever git says on
+    stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so its caller can quote
+    them."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -373,7 +375,7 @@ def git(
         raise Refusal("git ", *command, f" could not run in {cwd}: {error.strerror}") from None
     except subprocess.SubprocessError as error:  # its setup in the child failed
         raise Refusal("git ", *command, f" could not be set up in {cwd}: ", Written(str(error))) from None
-    if check and child.returncode != 0:
+    if check and child.returncode not in ok:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
         raise Failed("git ", *command, " failed: ", Written(said))
     if quiet and (warned := stderr.decode(errors="surrogateescape").strip()):
@@ -1034,8 +1036,9 @@ def lane_git(
     source: Path,
     launch: dict,
     *args: str,
-    check: bool = True,
     errors: str = "replace",
+    index: str | None = None,
+    ok: tuple[int, ...] = (0,),
     stdin: str = "",
     quiet: bool = False,
 ) -> str:
@@ -1051,13 +1054,15 @@ def lane_git(
     no host that config chose (`git`), so an object git lacks is never fetched lazily from a promisor remote
     the lane configured, nor by a command it names. Once the worktree's directory is gone, git runs in the git
     directory as its work tree too, for what needs none (`update-ref` on its HEAD), whatever is left of the
-    worktree's path."""
+    worktree's path. An `index` file steward made stands in for the lane's own index."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
     tree = worktree if worktree.is_dir() else gitdir  # git dies on a work tree whose parent is gone, too
     pinned = {"GIT_DIR": str(gitdir), "GIT_COMMON_DIR": str(own_common(source)), "GIT_WORK_TREE": str(tree)}
-    return git(*args, cwd=tree, check=check, env=pinned, errors=errors, stdin=stdin, quiet=quiet)
+    if index:
+        pinned["GIT_INDEX_FILE"] = index
+    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet)
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

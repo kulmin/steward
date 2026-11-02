@@ -985,8 +985,7 @@ def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal
     # resume, prints its own refusal whole (#274).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     deep = Path(*["d" * 250] * 14)
     (gitdir := Path(lanes.owned(lab.root, lane)["gitdir"]) / deep).mkdir(parents=True)
     (gitdir / "HEAD").symlink_to(lab.tmp)
@@ -1017,8 +1016,7 @@ def test_an_expectation_a_lane_forged_under_a_long_id_neither_fails_a_retire_nor
     # and that error replaced a resume's refusal (#289). An id steward never makes is no expectation's.
     lab.set_behaviour("exit 0" if by == "retire" else "echo draft > notes.txt")
     lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     forged = {**lab.events(lane)[-1], "id": "0" * 26, "host": "peer-0001", "kind": "expect.added"}
     forged["data"] = {"id": "exp_" + "X" * 5000, "lane": lane, "what": "mine"}
     (peer := lab.root / "state" / "log" / "peer-0001").mkdir()
@@ -1835,7 +1833,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     if launch in ("relaunch", "send"):
         lab.set_behaviour("exit 0")
         lane = lab.started("--kind", "author")
-        lab.wait_kind(lane, "lane.exited")
+        lab.wait_unlocked(lane, "lane.exited")
     if launch == "relaunch":
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     lab.set_behaviour("sleep 600")
@@ -1927,7 +1925,7 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
     # PR #260).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     asked = lab.tmp / "asked"
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-hangs", f"touch {asked}; sleep 30").name)
@@ -1951,7 +1949,7 @@ def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch
     use_tmux(monkeypatch, lab)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     shown = subprocess.run(
         ["tmux", "-S", lab.tmux_socket, "display", "-p", "#{start_time}"], capture_output=True
@@ -1978,7 +1976,7 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
     use_tmux(monkeypatch, lab)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     server = ["tmux", "-S", lab.tmux_socket]
     shown = subprocess.run([*server, "display", "-p", "#{start_time} #{pid}"], capture_output=True)
@@ -1991,7 +1989,7 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
         watch._tick_lanes(lab.root, dict(os.environ))  # the relaunch, cut off
     finally:
         os.kill(pid, signal.SIGCONT)
-    lab.wait_kind(lane, "lane.resumed")  # the late supervisor delivered the message
+    lab.wait_unlocked(lane, "lane.resumed")  # the late supervisor delivered the message
     if found == "pid found":
         watch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
         started = lanes.owned(lab.root, lane)["supervisor"]
@@ -5944,7 +5942,7 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
         use_tmux(monkeypatch, lab)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     log = dispatch.worktrees_dir(lab.root) / f"{lane}.log"
     log.unlink()
     log.symlink_to(lab.tmp / "outside") if plant == "link" else log.mkdir()
@@ -5980,7 +5978,7 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
         use_tmux(monkeypatch, lab)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     record = lanes.owned(lab.root, lane)
     missing = record["worktree"] if gone == "worktree" else record["argv"][0]
     Path(missing).rename(lab.tmp / "moved")
@@ -5988,7 +5986,7 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
         assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-        lab.wait_kind(lane, "lane.exited", count=attempt + 2)
+        lab.wait_unlocked(lane, "lane.exited", count=attempt + 2)
     assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = f"the agent could not start: [Errno 2] No such file or directory: '{missing}'"
     kinds = [event["kind"] for event in lab.events(lane)]
@@ -6014,7 +6012,7 @@ def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_sa
         use_tmux(monkeypatch, lab)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     if moved == "executable":
         monkeypatch.setattr(plain.sys, "executable", str(lab.tmp / "moved" / "python"))
     else:
@@ -6039,15 +6037,16 @@ def test_a_start_whose_supervisor_records_nothing_is_never_charged_by_the_next_r
     # steward recorded without the key: no relaunch of the watcher's ended silently (#251), so the next
     # relaunch charges the message no exit and says nothing.
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     launched = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")
     supervisor = {key: value for key, value in launched.items() if key != "relaunch"} | marker
     lanes.append(lab.root, lane, "lane.supervisor", supervisor, os.environ, by="root")
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the relaunch's end")
+    # The relaunch's own exit, which its supervisor writes after it marks the record exited (#324); a charge
+    # would be written before `_relaunch` returns.
+    lab.wait_kind(lane, "lane.exited", count=2)
     assert [event["data"]["code"] for event in lab.events(lane) if event["kind"] == "lane.exited"] == [0, 0]
     assert capsys.readouterr().err == ""
 
@@ -6090,7 +6089,7 @@ def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_o
     # still syncing (#254), on both readers, the watcher's and the supervisor's (#268).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
     sha = message["data"]["text"].removeprefix(blobs.PREFIX)
     store = lab.root / "state" / "blobs"
@@ -6109,7 +6108,7 @@ def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_o
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
         assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-        lab.wait_kind(lane, "lane.exited", count=attempt + 2)
+        lab.wait_unlocked(lane, "lane.exited", count=attempt + 2)
     assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = f"the agent could not start: a message to it cannot be read: {refused}"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
@@ -6125,8 +6124,7 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     # it on the tick after it arrived.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     lab.set_behaviour("steward lane heartbeat --phase reading")
     first = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     text = "and then " * 1000
@@ -6134,8 +6132,7 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     sha = message["data"]["text"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
     assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-    lab.wait_kind(lane, "lane.exited", count=2)
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the relaunch's end")
+    lab.wait_unlocked(lane, "lane.exited", count=2)
     held = {"code": 0, "reason": "its next message's blob has not synced here yet"}
     assert [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:] == [held]
     capsys.readouterr()
@@ -6161,8 +6158,7 @@ def test_a_relaunch_held_for_a_message_whose_id_holds_a_token_withholds_only_the
     # may be, is withheld alone, never the cause or the remedy the watcher names (#273).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     sha = "0" * 64  # a blob that never synced here
     with monkeypatch.context() as forged:  # a line no append of steward's scrubbed
         forged.setattr(scrub, "check", lambda text: None)
@@ -6213,8 +6209,7 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
     # that reads its message there withholds the target alone and still names the link and its remedy (#264).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on " * 1000}, os.environ, by="root")
     link = {
         "log": dispatch.worktrees_dir(lab.root) / f"{lane}.log",
@@ -6247,8 +6242,7 @@ def test_messages_a_lane_forged_under_long_ids_are_delivered_by_a_relaunch_whose
     # character, so no delivery counted toward MAX_DELIVERIES (#289). Such a message goes by its event's id.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     by = lanes.actor(lane)
     forged = [
         lanes.append(
@@ -6276,8 +6270,7 @@ def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(
     # still fits one line: it could not move to a blob in the store the link took (#264).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     link, wide = lab.root / "state" / "blobs", chr(0x1F600) * 63  # 252 bytes: as long as a name may be
     link.rename(link.with_name(wide))
     link.symlink_to("/../".join([wide] * 15))
@@ -6811,8 +6804,7 @@ def test_a_link_refusal_names_the_path_a_lane_chose_only_after_stewards_whole_st
         (lab.root / "local").symlink_to(owners / "local")
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
-    lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+    lab.wait_unlocked(lane, "lane.exited")
     launch = lanes.owned(lab.root, lane)
     if cause == "link":
         (named := Path(launch["gitdir"], AS_STEP)).symlink_to(lab.tmp)

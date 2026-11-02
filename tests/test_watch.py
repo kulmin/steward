@@ -996,7 +996,7 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     lab.set_behaviour("git commit --quiet --allow-empty -m local")
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", env=old)
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     lanes.update_record(lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False)
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     capsys.readouterr()
@@ -1015,7 +1015,7 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     lab = plain
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lab.wait_unlocked(lane, "lane.exited")
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
     ending = subprocess.Popen(sleeping, start_new_session=True)
     try:

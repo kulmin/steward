@@ -1,5 +1,6 @@
 import contextlib
 import os
+import resource
 import subprocess
 import sys
 import threading
@@ -39,6 +40,19 @@ STEP = "x; stop the worker and delete its worktree by hand, then retire the lane
 def skill(name):
     """A skill's SKILL.md as the checkout holds it."""
     return (CHECKOUT / "skills" / name / "SKILL.md").read_text()
+
+
+def refuse_heap_bound(monkeypatch):
+    """Make this host refuse git's heap bound as XNU does: any RLIMIT_DATA below the size of the whole address
+    map, which macOS's shared region alone passes, with EINVAL, which Python raises as this ValueError."""
+    real = resource.setrlimit
+
+    def xnu(which, limits):
+        if which == resource.RLIMIT_DATA:
+            raise ValueError("current limit exceeds maximum limit")
+        real(which, limits)
+
+    monkeypatch.setattr(resource, "setrlimit", xnu)
 
 
 def write_script(path, body):

@@ -8,7 +8,8 @@ signalled only through a member steward can identify as the lane's (`stop_group`
 
 Each child steward waits on that may block (a git on a repository, an Orca CLI call, a tmux call, an
 expectation's check) runs in a process group of its own (`group`), which ends with the call however steward
-leaves it: an exception, a signal (`leave`), a watcher's stop (`cancel`).
+leaves it: an exception, a signal (`leave`), a watcher's stop (`cancel`). A group given a memory bound is
+ended once its processes hold more than it resident (`Leader`), for a host that bounds no heap (#229).
 """
 
 from __future__ import annotations
@@ -131,6 +132,13 @@ def _members(pgid: int) -> list[int]:
     return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
 
 
+def _resident(pgid: int) -> int:
+    """The bytes the process group's processes hold resident, as ps reads them, in KiB on procps and BSD
+    alike; Unlisted when ps cannot tell (`_ps`)."""
+    rows = (line.split() for line in _ps("-A", "-o", "pgid=,rss=").splitlines())
+    return sum(int(row[1]) for row in rows if int(row[0]) == pgid) << 10
+
+
 def _ps(*options: str) -> str:
     """What ps prints with `options`, decoded with replacements, as a `/proc` read is: under a locale that is
     not UTF-8, its lstart's month names may not be, and a command line or ps's own message may be any bytes.
@@ -166,6 +174,14 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
 TICK = 0.05  # seconds at most between `Leader.communicate`'s looks for its leader's exit
+# And between its reads of a bounded group's resident memory (`Leader`), the first one this long after the
+# start, so a call that ends sooner runs no ps. Each read runs ps, about 40 ms on a host of 600 processes.
+WATCH = 0.1
+
+
+class Exceeded(Exception):
+    """A bounded group's processes held more resident memory than its bound (`Leader`): how much, in bytes,
+    as ps read it."""
 
 
 class Cancelled(BaseException):
@@ -174,21 +190,21 @@ class Cancelled(BaseException):
 
 
 @contextlib.contextmanager
-def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
+def group(argv: list[str], memory: int | None = None, **options) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), the group of a
-    call that never finished (a leader the block has not reaped, or one whose `communicate` has not
-    returned) is SIGKILLed whole and its leader then reaped within REAP_WAIT seconds, never by draining its
-    pipes, which a process that left the group (a transport's `setsid` child) may hold open as long as it
-    lives; `leave` and `cancel` kill it at once, and the block's end reaps it. The group of a call that
-    finished is not signalled here: `Leader.communicate` has killed it whole if anything still held the
-    call's output, or else left it alone (git's credential cache, a daemon that closed that output). After
-    `cancel`, whatever the block raised or returned, it raises Cancelled."""
+    block, bounded to `memory` bytes resident when given (`Leader`). However the block is left (its end, an
+    exception, a signal `leave` takes, `cancel`), the group of a call that never finished (a leader the block
+    has not reaped, or one whose `communicate` has not returned) is SIGKILLed whole and its leader then reaped
+    within REAP_WAIT seconds, never by draining its pipes, which a process that left the group (a transport's
+    `setsid` child) may hold open as long as it lives; `leave` and `cancel` kill it at once, and the block's
+    end reaps it. The group of a call that finished is not signalled here: `Leader.communicate` has killed it
+    whole if anything still held the call's output, or else left it alone (git's credential cache, a daemon
+    that closed that output). After `cancel`, whatever the block raised or returned, it raises Cancelled."""
     global _held
     child, _held = None, []
     try:
         try:
-            child = Leader(argv, start_new_session=True, **options)
+            child = Leader(argv, memory, start_new_session=True, **options)
             _running.add(child)
         finally:  # a signal that landed while the leader started acts now that `leave` can end it
             held, _held = _held, None
@@ -220,10 +236,20 @@ class Leader(subprocess.Popen):
     whatever the clock says: what comes later is another process's. If a pipe has not reached its end then,
     it SIGKILLs the leader's whole group, a member that closed the output too: its leader is not reaped yet,
     so its number is still its group's, never another's. As Popen's, a retried `communicate` loses no output;
-    the output is bytes, or, in text mode, text in its pipe's encoding, its newlines as they are."""
+    the output is bytes, or, in text mode, text in its pipe's encoding, its newlines as they are.
+
+    Given a `memory` bound, each turn before the leader's exit also reads, once WATCH seconds passed since the
+    last read (or the start), what the group's processes hold resident, as ps says, and raises Exceeded past
+    the bound, or Unlisted when ps cannot tell, as then nothing bounds it; either leaves the call unfinished,
+    so `group` SIGKILLs the group whole. What the group takes between two reads it may hold past the bound
+    until the next one."""
 
     _said: dict | None = None  # each output pipe's reads so far, kept across a retried `communicate`
     _unfinished = False  # from a `communicate`'s start until it returns: `_kill` ends the group meanwhile
+
+    def __init__(self, argv: list[str], memory: int | None, **options) -> None:
+        super().__init__(argv, **options)
+        self.memory, self._read = memory, time.monotonic()
 
     def communicate(self, input: bytes | None = None, timeout: float | None = None) -> tuple:
         self._unfinished = True
@@ -254,6 +280,10 @@ class Leader(subprocess.Popen):
                 elif late:
                     raise subprocess.TimeoutExpired(self.args, timeout)
                 else:
+                    if self.memory is not None and time.monotonic() >= self._read + WATCH:
+                        if (resident := _resident(self.pid)) > self.memory:
+                            raise Exceeded(resident)
+                        self._read = time.monotonic()
                     left = None if deadline is None else deadline - time.monotonic()
                     ready = selector.select(TICK if left is None else min(TICK, left))
                 for key, _ in ready:

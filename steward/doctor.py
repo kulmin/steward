@@ -8,13 +8,12 @@ import json
 import os
 import platform
 import re
-import resource
 import shlex
 import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanecmd, lanes, log, orca, syncthing, watch
+from steward import dispatch, environment, lanecmd, lanes, log, orca, process, syncthing, watch
 from steward.config import ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
@@ -328,23 +327,16 @@ def _git(version: str | None) -> tuple[str, ...]:
 
 
 def _heap() -> tuple[str, ...]:
-    """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.bounded`
-    sets it, or, where the host refuses it, none (#216, #229)."""
-    limit, hard = dispatch.heap()
-    try:
-        subprocess.run(
-            ["git", "--version"],
-            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_DATA, (limit, hard)),
-            capture_output=True,
-        )
-    except subprocess.SubprocessError:  # as XNU refuses it
-        return (
-            "WARN",
-            "this host refuses steward's gits a heap bound, so they run without one: a file of a lane's that "
-            "git reads whole, a sparse ref or a commit-graph chain, or an object a lane wrote that inflates "
-            "can take all of its memory (#229)",
-        )
-    return "OK", f"at most {limit >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
+    """Which bound holds the memory of steward's gits on this host: `dispatch.heap`, as `dispatch.bounded`
+    sets it, or, where the host refuses it, the resident bound `dispatch.watched` gives (#216, #229)."""
+    if (resident := dispatch.watched()) is None:
+        return "OK", f"at most {dispatch.heap()[0] >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
+    return (
+        "OK",
+        f"this host refuses steward's gits a heap bound, so steward ends one whose processes hold more than "
+        f"{resident >> 20} MiB resident, as ps reads it every {process.WATCH} s, past which one may allocate "
+        "what it does between two reads (#229)",
+    )
 
 
 def _quoted(root: Path) -> str:

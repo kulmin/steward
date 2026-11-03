@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from helpers import fed_after, steward
+from helpers import fed_after, refuse_heap_bound, steward
 
 from steward import dispatch
 from steward.project import ProjectError, Resolution, registry_path, resolve
@@ -146,10 +146,14 @@ def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path
     assert time.monotonic() - began < 10
 
 
-def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_path, monkeypatch):
+@pytest.mark.parametrize("host", ["sets the heap bound", "refuses it"])
+def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_path, monkeypatch, host):
     # A lane-written `include.path` may name a FIFO that feeds one value without end: the git that reads the
-    # origin remote takes at most the heap bound of every git of steward's, past which it fails (#216), so the
-    # project resolves by no remote, in one line, rather than that git taking the host's memory.
+    # origin remote takes at most the heap bound of every git of steward's, past which it fails (#216), or,
+    # on a host that refuses that bound, as much resident, past which steward ends it (#229), so the project
+    # resolves by no remote, in one line, rather than that git taking the host's memory.
+    if host == "refuses it":
+        refuse_heap_bound(monkeypatch)
     make_project(tmp_path / "one", slug="o/app")
     worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
     fifo = tmp_path / "fifo"
@@ -157,11 +161,12 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
     os.mkfifo(fifo)
     monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
 
-    def feed():  # twice the bound, yet an end, so a git without the bound reads it whole and resolves
+    def feed():  # twice the bound, an end a second later, so a git without the bound reads it and resolves
         with contextlib.suppress(BrokenPipeError), open(fifo, "wb", buffering=0) as file:
             file.write(b"[a]\n\tb = ")
             for _ in range(128):
                 file.write(b"x" * (1 << 20))
+            time.sleep(1)
             file.write(b"\n")
 
     feeder = threading.Thread(target=feed, daemon=True)
@@ -179,8 +184,12 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
 def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatch):
     # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
     # refuses (a MemoryError there), refuses in one line, never a traceback (#216).
-    def failing(which, limits):
-        raise MemoryError
+    parent, real = os.getpid(), resource.setrlimit
+
+    def failing(which, limits):  # in the child: steward asks the host on its own limit first (`watched`)
+        if os.getpid() != parent:
+            raise MemoryError
+        real(which, limits)
 
     worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
     monkeypatch.setattr(resource, "setrlimit", failing)

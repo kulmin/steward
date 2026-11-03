@@ -31,6 +31,7 @@ from helpers import (
     WITHHELD,
     chained,
     fed_after,
+    refuse_heap_bound,
     skill,
     steward,
     write_script,
@@ -4648,6 +4649,61 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
     assert "Out of memory" in str(refused.value) and "\n" not in str(refused.value), refused.value
 
 
+@pytest.mark.parametrize(
+    ("host", "held"), [("linux", "past"), ("darwin", "past"), ("darwin", "at"), ("darwin", "unread")]
+)
+def test_where_the_heap_bound_cannot_be_set_a_git_past_its_memory_bound_is_ended(
+    tmp_path, monkeypatch, host, held
+):
+    # On a host that refuses git's heap bound, as macOS does, a git of steward's whose processes hold more
+    # than the bound resident, as ps reads it, is ended whole and refuses in one line, steward's cause and
+    # step before what ps read, never taking the host's memory; one that holds the bound answers as ever, and
+    # one whose memory ps cannot read is ended, as nothing would bound it (#229). On Linux the stand-in git
+    # grows to 192 MiB; on macOS, the stand-in ps answers for it as BSD's ps prints, in KiB.
+    refuse_heap_bound(monkeypatch)
+    monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
+    stand_ins, pid, asked = tmp_path / "stand-ins", tmp_path / "git.pid", tmp_path / "ps.asked"
+    stand_ins.mkdir()
+    grows = 12 if host == "linux" else 0
+    (stand_ins / "git").write_text(
+        f"#!{sys.executable}\nimport os, time\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\nheld = []\n"
+        f"for _ in range({grows}):\n    held.append(b'x' * (16 << 20))\n    time.sleep(0.05)\n"
+        "time.sleep(1)\nprint('answered')\n"
+    )
+    (stand_ins / "git").chmod(0o755)
+    if host == "darwin":
+        resident = {"past": "65537", "at": "65536"}.get(held)
+        answer = f'printf "    1 99999999\\n%6d %s\\n" "$(cat {pid})" {resident}' if resident else "exit 1"
+        write_script(
+            stand_ins / "ps",
+            f'[ "$*" = "-A -o pgid=,rss=" ] || exec {shutil.which("ps")} "$@"\necho asked >> {asked}\n'
+            f"[ -s {pid} ] || exit 0\n{'' if resident else 'echo ps: sysctl failed >&2'}\n{answer}",
+        )
+        monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
+    if held == "at":
+        assert dispatch.git("status", cwd=tmp_path) == "answered"
+        assert asked.exists(), "steward never read the git's memory"
+        return
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch.git("status", cwd=tmp_path)
+    monkeypatch.undo()
+    assert process.start_time(int(pid.read_text())) is None, "the git still runs"
+    if held == "unread":
+        assert str(refused.value) == (
+            f"git status in {tmp_path} was ended: steward bounds its memory by what ps reads, and ps could "
+            "not tell; make ps run, then try again. The system said: ps: sysctl failed"
+        )
+        return
+    cause, read = str(refused.value).split(". ps read: ")
+    assert cause == (
+        f"git status in {tmp_path} held more than 64 MiB resident, the bound steward sets a git on a host "
+        "that refuses its heap bound (#229), so steward ended it; a file a lane wrote that git reads whole, "
+        "or an object a lane wrote that inflates, does that: once no lane is live, delete it"
+    )
+    assert read == "65537 KiB" if host == "darwin" else int(read.removesuffix(" KiB")) > 65536, read
+
+
 def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
     # git gives index-pack half the CPUs, up to 20, and each thread holds a delta base and the object it
     # rebuilds, so a large fetch on a 40-CPU host took 3.6 GiB of heap, past the bound (#230). The owner's
@@ -4675,8 +4731,12 @@ def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
 def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
     # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
     # refuses (a MemoryError there), refuses in one line, never a traceback (#216).
-    def failing(which, limits):
-        raise MemoryError
+    parent, real = os.getpid(), resource.setrlimit
+
+    def failing(which, limits):  # in the child: steward asks the host on its own limit first (`watched`)
+        if os.getpid() != parent:
+            raise MemoryError
+        real(which, limits)
 
     monkeypatch.setattr(resource, "setrlimit", failing)
     with pytest.raises(dispatch.Refused) as refused:

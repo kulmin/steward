@@ -235,8 +235,8 @@ takes descriptors.
 - **Agent:** Claude Code (`CLAUDECODE` is set) or Codex (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` is set),
   else none.
 - **git's heap** (`git.heap`): which bound holds the memory of steward's gits on this host (§6, #216): the heap
-  bound, OK, or, where the host refuses it, as macOS does, a WARN that none holds, so a file of a lane's
-  git reads whole or an object a lane wrote that inflates can take all of the host's memory (§6, #229).
+  bound, or, where the host refuses it, as macOS does, the resident bound steward keeps instead, with how
+  often ps reads it (§6, #229). Both are OK.
 - **Orca's reads** (`orca.reads`): whenever doctor needs Orca (below), a WARN that Orca's own process and
   the git it runs read files lanes write without steward's bounds (known limits, #233).
 - **Role:** a lane when `$STEWARD_LANE` is set, or `ORCA_WORKTREE_ID`'s path is a lane worktree
@@ -883,8 +883,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   it rebuilds, so a large fetch stays within the bound on a host of any size (#230). Orca's own reads of
   those files, by its process and by the git it runs, have no such bound (known limits, #233). A host may
   refuse steward's bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's
-  shared region alone passes. There git runs without it, unbounded (known limits, #229); `doctor` says
-  which holds (`git.heap`, §2). A git that cannot be set up, for
+  shared region alone passes. There steward bounds what each git's process group holds resident instead:
+  while it waits on the git, it reads the group's resident size through ps every 0.1 s (`process.WATCH`),
+  and past the same 2 GiB it SIGKILLs the group and refuses in one line, steward's cause and step before
+  what ps read; a ps that cannot tell ends the git too, as then nothing bounds it. steward asks the host
+  which holds on its own RLIMIT_DATA, put back at once, before each git (`dispatch.watched`), so a host that
+  sets the bound runs no ps. A spike between two reads can pass the bound (known limits, #229); `doctor`
+  says which holds (`git.heap`, §2). A git that cannot be set up, for
   whatever reason, refuses in one line. The two
   gits that resolve a project from a checkout outside every project refuse once 60 s pass too, each in a
   session of its own (#141, #135). A bound that fires leaves nothing half-done on
@@ -1165,11 +1170,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     that ignores SIGHUP, a `nohup` child of an Orca terminal) may still swap one before those gits or Orca's
     `worktree rm`, which deletes by name. Only steward's own removal is closed: it deletes the tree and its git
     directory itself, never through a link (#214).
-  - On a host that refuses git's heap bound (macOS), nothing bounds the memory of steward's gits (#229): a
-    file a lane wrote that git reads whole, such as a sparse loose ref or tree's HEAD, or a commit-graph or
-    multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,
-    such as a commit a ref of its names, can each take all of the host's memory in the git that reads it;
-    `doctor` warns (`git.heap`).
+  - On a host that refuses git's heap bound (macOS), the resident bound that holds instead (§6) is read
+    every 0.1 s, so a git may hold past 2 GiB what it allocates between two reads and one ps run: at the
+    2 GiB/s at which git reads a sparse HEAD, some 300 MiB (#229). Memory macOS compresses or swaps out
+    leaves the resident size, so a git under memory pressure may hold more than the bound in all. A process
+    that leaves the git's group (`setsid`) is not counted.
   - Under Orca, nothing steward controls bounds Orca's reads of the files lanes write in the repo's git
     directory and trees (#233). Orca's own process and the git it runs read them (the registrations, the
     trees' `.git` files, the refs a HEAD names, and more) without steward's bounds, and a lane can plant them:

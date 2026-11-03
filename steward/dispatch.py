@@ -78,7 +78,8 @@ GIT_WAIT = 60  # seconds a git of steward's may take (`git`)
 # And the heap, in bytes (`git`, RLIMIT_DATA): so a file a lane made endless, a ref linked to /dev/zero or a
 # sparse HEAD of any size, which git reads to its end, costs the host no more (#216). No git of steward's
 # needs near it: a pack, which git maps from its file, never counts, and a fetch's index-pack runs on few
-# threads (`git`). A host may refuse it (`heap`).
+# threads (`git`). A host may refuse it, as macOS does: there it bounds what git's processes hold resident
+# (`watched`).
 GIT_MEMORY = 2 << 30
 CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktree`)
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -351,8 +352,9 @@ def git(
     process group of its own and refuses once `wait` seconds pass (`GIT_WAIT`, or `CHECKOUT_WAIT` for the
     checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
     left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
-    takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
-    without it (#229). One that exits with a code not `ok` refuses as `Failed`, git's words behind a marker.
+    takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, holds
+    about as much resident, past which steward ends it and refuses, as when ps cannot tell (`watched`, #229).
+    One that exits with a code not `ok` refuses as `Failed`, git's words behind a marker.
     A git that cannot be set up refuses in one line too. A `quiet` call refuses as `Warned` on whatever git
     says on stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so its caller can
     quote them."""
@@ -399,6 +401,7 @@ def git(
     try:  # its group too: the ssh or credential helper it started, which would outlive it
         with process.group(
             ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
+            memory=watched(),
             preexec_fn=bounded,
             cwd=cwd,
             stdin=subprocess.PIPE,
@@ -410,6 +413,22 @@ def git(
                 stdout, stderr = child.communicate(stdin.encode(errors="surrogateescape"), timeout=wait)
             except subprocess.TimeoutExpired:
                 raise Refusal(*named, f" in {cwd} gave no answer in {wait} s", *quoted) from None
+            except process.Exceeded as held:
+                cause = (
+                    f" in {cwd} held more than {child.memory >> 20} MiB resident, the bound steward sets a "
+                    "git on a host that refuses its heap bound (#229), so steward ended it; a file a lane "
+                    "wrote that git reads whole, or an object a lane wrote that inflates, does that: once no "
+                    "lane is live, delete it"
+                )
+                said = f"{held.args[0] >> 10} KiB"
+                raise Refusal(*Marked((*named, cause, *quoted)).marked("ps read", said)) from None
+            except process.Unlisted as error:
+                cause = (
+                    f" in {cwd} was ended: steward bounds its memory by what ps reads, and ps could not "
+                    "tell; make ps run, then try again"
+                )
+                said = Written(str(error))
+                raise Refusal(*Marked((*named, cause, *quoted)).marked("The system said", said)) from None
     except OSError as error:
         raise Refusal(*named, f" could not run in {cwd}: {error.strerror}", *quoted) from None
     except subprocess.SubprocessError as error:  # its setup in the child failed
@@ -425,15 +444,32 @@ def git(
 
 def bounded() -> None:
     """Every git of steward's, in its child before git runs (`preexec_fn`): its heap bound (`heap`), save on a
-    host that refuses it, as XNU does."""
+    host that refuses it, as XNU does, where `watched` bounds it instead."""
     with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_DATA, heap())
+
+
+def watched() -> int | None:
+    """The bytes a git of steward's, with what it runs, may hold resident (`process.group`) on a host that
+    refuses its heap bound (`bounded`): `heap`'s; None where that bound holds. The host is asked on steward's
+    own RLIMIT_DATA, put back at once: XNU refuses a limit below the size of the calling process's address
+    map, and a child before git runs maps what steward does. A git holds no more past it than what it
+    allocates in WATCH seconds and a ps's run, some 300 MiB at the 2 GiB/s at which git reads a sparse HEAD
+    (#229)."""
+    limit, hard = heap()
+    soft = resource.getrlimit(resource.RLIMIT_DATA)[0]
+    try:
+        resource.setrlimit(resource.RLIMIT_DATA, (limit, hard))
+    except (ValueError, OSError):
+        return limit
+    resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+    return None
 
 
 def heap() -> tuple[int, int]:
     """The heap bound each git of steward's runs with (`bounded`), RLIMIT_DATA's soft and hard limits:
     `GIT_MEMORY`, or the owner's lower limit. XNU refuses it, as any RLIMIT_DATA below the size of the whole
-    address map, which macOS's shared region alone passes, so there git runs without it (`doctor`)."""
+    address map, which macOS's shared region alone passes, so there `watched` bounds git instead."""
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)  # the owner's own, when lower, stays
     return (GIT_MEMORY if soft == resource.RLIM_INFINITY else min(soft, GIT_MEMORY), hard)
 

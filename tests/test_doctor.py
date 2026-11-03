@@ -1,14 +1,22 @@
 import errno
 import json
 import os
-import resource
 import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
+from helpers import (
+    FIXTURES,
+    GITHUB_TOKEN,
+    ORCA_FAKES,
+    STEP,
+    WITHHELD,
+    refuse_heap_bound,
+    steward,
+    write_script,
+)
 from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, environment, events, inbox, lanes, orca, watch
@@ -102,18 +110,10 @@ def test_doctor_fails_on_a_git_older_than_steward_needs(project, fake_bin, versi
 
 @pytest.mark.parametrize("host", ["sets it", "refuses it"])
 def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkeypatch, host):
-    # XNU refuses RLIMIT_DATA below the size of the whole address map, which macOS's shared region alone
-    # passes, with EINVAL, which Python raises as this ValueError: there every git of steward's runs without
-    # the heap bound, never a traceback, and doctor says that none holds (#216, #229).
+    # XNU refuses the heap bound: there every git of steward's runs without it, never a traceback, bounded
+    # instead by what its processes hold resident, and doctor says which bound holds (#216, #229).
     if host == "refuses it":
-        real = resource.setrlimit
-
-        def xnu(which, limits):
-            if which == resource.RLIMIT_DATA:
-                raise ValueError("current limit exceeds maximum limit")
-            real(which, limits)
-
-        monkeypatch.setattr(resource, "setrlimit", xnu)
+        refuse_heap_bound(monkeypatch)
     assert dispatch.git("--version", cwd=Path("/")).startswith("git version ")
     checks = {
         check["name"]: check for check in doctor.diagnose(str(project), dict(os.environ), project)["checks"]
@@ -122,10 +122,10 @@ def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkey
         ("OK", "at most 2048 MiB of heap for each git of steward's (RLIMIT_DATA)")
         if host == "sets it"
         else (
-            "WARN",
-            "this host refuses steward's gits a heap bound, so they run without one: a file of a lane's that "
-            "git reads whole, a sparse ref or a commit-graph chain, or an object a lane wrote that inflates "
-            "can take all of its memory (#229)",
+            "OK",
+            "this host refuses steward's gits a heap bound, so steward ends one whose processes hold more "
+            "than 2048 MiB resident, as ps reads it every 0.1 s, past which one may allocate what it does "
+            "between two reads (#229)",
         )
     )
 

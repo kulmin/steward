@@ -674,14 +674,17 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     # A lock doctor cannot take is a check line too, never a traceback (#47 F7).
     local = project / "local"
     (local / "orca.lock").unlink()
-    local.chmod(0o500)
-    try:
-        status, detail = orca_project("orca")
-    finally:
-        local.chmod(0o700)
-    cause = f"steward cannot take its Orca lock, so it cannot check {project} in Orca; make {local}{RESTORE}"
-    said = f"[Errno 13] Permission denied: '{local / 'orca.lock'}'"
-    assert (status, detail) == ("WARN", f"{cause}. The system said: {said}")
+    if os.geteuid() != 0:  # root creates a file in a mode-500 directory
+        local.chmod(0o500)
+        try:
+            status, detail = orca_project("orca")
+        finally:
+            local.chmod(0o700)
+        cause = (
+            f"steward cannot take its Orca lock, so it cannot check {project} in Orca; make {local}{RESTORE}"
+        )
+        said = f"[Errno 13] Permission denied: '{local / 'orca.lock'}'"
+        assert (status, detail) == ("WARN", f"{cause}. The system said: {said}")
     # A link planted there is steward's own refusal, which names its own remedy (`events.planted`).
     (local / "orca.lock").symlink_to(STEP)
     status, detail = orca_project("orca")

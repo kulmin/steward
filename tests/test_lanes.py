@@ -41,6 +41,8 @@ from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plai
 from steward.events import CACHE_REMEDY, REMEDY, fits
 from steward.project import ProjectError, remote_slug
 
+CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
+
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch, made):
@@ -1436,6 +1438,47 @@ def test_a_commit_and_push_in_a_lane_worktree_write_only_what_its_sandbox_grants
     written = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
     assert git("rev-parse", "refs/remotes/origin/lane", cwd=source) == git("rev-parse", "HEAD", cwd=tree)
     assert [path for path in written if not any(path.is_relative_to(each) for each in granted)] == []
+
+
+@pytest.mark.skipif(CODEX is None, reason="codex is not on PATH")
+@pytest.mark.parametrize("operation", ["cherry-pick", "rebase", "revert"])
+def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clean(lab, operation):
+    # In Codex's own sandbox, with the roots its launch grants, a conflicted cherry-pick, rebase or revert in
+    # a files-format repo, resolved and continued, then the preamble's clean-up, leaves no pseudo-ref and the
+    # next commit is the lane's own (#167). /tmp, which holds this repo, stays read-only, as it holds no
+    # real repo.
+    lab.configure(backend="plain")
+    lane = lab.started("--kind", "author", "--agent", "codex")
+    lab.wait_kind(lane, "lane.exited")
+    launch = lab.call(1)
+    clean = re.search(r"`([^`]*rm -f[^`]*)`", launch["stdin"])
+    assert clean, "the preamble gives no clean-up"
+    roots = [launch["argv"][index + 1] for index, arg in enumerate(launch["argv"]) if arg == "--add-dir"]
+    tree = Path(worktree_of(lab, lane))
+    (tree / "README").write_text("picked\n")
+    git("commit", "--quiet", "-am", "picked", "--author", "Picked <picked@example.com>", cwd=tree)
+    git("branch", "side", cwd=tree)
+    git("reset", "--quiet", "--hard", "HEAD~1", cwd=tree)
+    (tree / "README").write_text("lane\n")
+    git("commit", "--quiet", "-am", "lane", cwd=tree)
+    script = (
+        f"! git {operation} side && echo resolved > README && git add README && "
+        f"GIT_EDITOR=true git {operation} --continue && {clean[1]} && "
+        "echo next > next && git add next && git commit --quiet -m next"
+    )
+    sandbox = [CODEX, "sandbox", "-c", 'sandbox_mode="workspace-write"']
+    sandbox += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"]
+    sandbox += ["-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
+    sandbox += ["-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "--", "sh", "-c", script]
+    env = {**os.environ, "GIT_AUTHOR_NAME": "lanebot", "GIT_AUTHOR_EMAIL": "lanebot@example.com"}
+    ran = subprocess.run(sandbox, cwd=tree, env=env, capture_output=True, text=True, timeout=TIMEOUT)
+
+    assert ran.returncode == 0, ran.stderr
+    assert "packed-refs.lock" in ran.stderr  # the sandbox did keep git from deleting
+    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    pseudo = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "REVERT_HEAD", "AUTO_MERGE")
+    assert [name for name in pseudo if (gitdir / name).exists()] == []
+    assert git("log", "-1", "--format=%an", cwd=tree) == "lanebot"
 
 
 def tmux_gone(lab, monkeypatch, name="tmux-gone"):

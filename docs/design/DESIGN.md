@@ -1171,10 +1171,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     lane would stay unsandboxed anyway. A Codex lane can create and update refs but cannot delete one in a
     files-format repo (#165): a ref deletion takes `packed-refs.lock` in the git directory's root, which is not
     granted, because granting it would also grant `config` and `hooks`, which stay read-only. So any git
-    operation that has to delete a ref fails or leaves it behind: for example, a rebase or
-    cherry-pick, with or without conflicts, leaves `CHERRY_PICK_HEAD`, and `branch -m` fails. #167 tracks
-    making these work. A reftable-format repo has no such limit, because every ref write stays under
-    `reftable`.
+    operation that has to delete a ref fails or leaves it behind: a rebase, cherry-pick or revert, with or
+    without conflicts, leaves `CHERRY_PICK_HEAD` (a rebase also `REBASE_HEAD`, a revert `REVERT_HEAD`), and
+    `git status` reports it still in progress and the next commit can take the picked commit's author; a
+    merge leaves `AUTO_MERGE`; and `branch -D`, `branch -m`, `fetch --prune` and the last `stash pop` or
+    `stash drop` fail or leave their ref. These pseudo-refs lie in the lane's own git directory, which it
+    writes, so a Codex lane's preamble tells it to remove them after each such operation and to avoid the
+    rest (#167). Codex's macOS sandbox (Seatbelt) grants the same writable roots as its Linux one, so the
+    limit and the remedy are the same there. A reftable-format repo has no such limit, because every ref
+    write stays under `reftable`.
   - A repository that borrows objects from another (`objects/info/alternates`, as `clone --reference` or
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
     from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as

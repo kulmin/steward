@@ -1355,7 +1355,8 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
     # What the repository's .gitignore files ignore, as pushed, the top one's and one below, and what the
     # owner's own excludes file does, where git finds it (named with a doubled slash, as git builds it), a
     # .git in either too (an editable install's clone in a venv) and a name that is not UTF-8, is no work: the
-    # retire removes the tree.
+    # retire removes the tree, a tracked top-level file named HEAD too, which no revision git names may take
+    # for a path (#144).
     home, xdg = os.environ["HOME"], os.environ["XDG_CONFIG_HOME"]
     if named == "by core.excludesFile":
         with open(f"{home}/.gitconfig", "a") as config:
@@ -1367,7 +1368,8 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
     owned.write_text("*.swp\n.venv/\n")
     lab.set_behaviour(
         "printf '/build/\\n*.log\\n' > .gitignore && mkdir sub && printf 'out/\\n' > sub/.gitignore\n"
-        "echo x > i.log && git add .gitignore sub && git add -f i.log && git commit --quiet -m ignore\n"
+        "echo x > i.log && echo x > HEAD && git add .gitignore sub HEAD && git add -f i.log && "
+        "git commit --quiet -m ignore\n"
         "git push --quiet\n"
         "mkdir -p build sub/out .venv/src/x && echo out > build/out && echo out > sub/out/x\n"
         "echo x > notes.swp && echo x > '[id].log'\n"

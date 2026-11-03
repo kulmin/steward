@@ -730,14 +730,18 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Each git with its paths read as the names they are.
         lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
-        lane("read-tree", "HEAD", index=head, remote=url)  # all of HEAD's trees, which `ls-tree` reads too
+        # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
+        # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
+        lane("read-tree", "HEAD", "--", index=head, remote=url)
         if not gone:
             # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
             # the tree lacks), when the clone lacks one, which this `rev-list` lists (`?oid`) from the trees
             # alone, with no transport: fetched by a `status` of its own over the tracked files, decided by
             # exit status alone, on a copy of the index, whose stat data it writes, so the quiet one still
             # hashes every file (#121); a full clone hashes them once, as before #144
-            lacks = lane("rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "HEAD")
+            lacks = lane(
+                "rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "HEAD", "--"
+            )
             if "?" in lacks:
                 shutil.copyfile(head, fetching := f"{head}.fetching")
                 tracked = ("status", "--porcelain", "-z", "--untracked-files=no", "--ignored=no")

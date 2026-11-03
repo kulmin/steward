@@ -177,7 +177,7 @@ def _conflict(
 
     def changed(tip: str) -> set[str]:
         # fetching from origin the trees a partial clone lacks (#144)
-        diff = ("diff", "--no-renames", "--name-only", "-z", merge_base, tip)
+        diff = ("diff", "--no-renames", "--name-only", "-z", merge_base, tip, "--")
         listed = dispatch.source_git(source, *diff, errors="surrogateescape", remote=url)
         return set(listed.split("\0")) - {""}
 

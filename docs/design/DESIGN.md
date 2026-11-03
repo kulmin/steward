@@ -1575,6 +1575,7 @@ change is ON HOLD):
   steward/                                   # the steward project (Orca project; local git repository, no code)
     .git/, .gitignore                        #   the local repository: tracks project.toml and rules/ (.git NOT synced)
     project.toml, rules/, state/, memory/    #   synced, as below
+    drop/                                    #   synced, mode 700, as below
     src/steward/                             #   the tool + skills repo, an Orca repo (git; NOT synced)
   CargoClaimSolutions/                       # org
     freightclaims/                           # one steward project = the Orca project; the coordinator runs here

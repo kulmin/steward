@@ -51,7 +51,7 @@ class Command:
 COMMANDS: list[Command] = [
     Command(  # also outside its root, never in a lane
         "init",
-        "create a project root (project.toml, state/, rules/, a local git repository) or register one",
+        "create a project root (project.toml, state/, rules/, drop/, a local git repository) or register one",
         "init",
         WRITE,
     ),

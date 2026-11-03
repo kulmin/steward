@@ -41,6 +41,8 @@ from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plai
 from steward.events import CACHE_REMEDY, REMEDY, fits
 from steward.project import ProjectError, remote_slug
 
+APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
+
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch, made):
@@ -1394,16 +1396,16 @@ def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     base = git("rev-parse", "HEAD", cwd=source)
     git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=source)
     work = git("rev-parse", "HEAD", cwd=source)
-    dispatch.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch"))
+    dispatch.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch", APP))
     git("branch", "reused", base, cwd=source)
     dispatch.add_worktree(
-        source, tmp_path / "reused", dispatch.Target(work, "reused", "main", "new-branch", base)
+        source, tmp_path / "reused", dispatch.Target(work, "reused", "main", "new-branch", APP, base)
     )
     assert git("rev-parse", "made", "reused", cwd=source).split() == [base, work]
     git("branch", "changed", work, cwd=source)
     for checked in (None, base):  # it appeared since the check, or moved on since
         with pytest.raises(dispatch.Refused):
-            target = dispatch.Target(base, "changed", "main", "new-branch", checked)
+            target = dispatch.Target(base, "changed", "main", "new-branch", APP, checked)
             dispatch.add_worktree(source, tmp_path / f"changed-{checked}", target)
         assert git("rev-parse", "changed", cwd=source) == work
 
@@ -4419,7 +4421,7 @@ def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(la
     (crafted / "worktrees").symlink_to(outside / "worktrees")
     shutil.rmtree(own)
     own.symlink_to(crafted)
-    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached")
+    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached", APP)
     with pytest.raises(dispatch.Refused, match=f"is a link{FOUND}"):
         dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
     assert not (outside / "worktrees").exists()
@@ -4449,7 +4451,7 @@ def test_a_refused_checkout_deletes_its_registration_never_through_a_link_swappe
         return looks(source, *refs, registrations=registrations)
 
     monkeypatch.setattr(dispatch, "planted", swapped)
-    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached")
+    target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached", APP)
     with pytest.raises(dispatch.Refused) as refused:
         dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
     told = {
@@ -5718,6 +5720,33 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
     assert (lab.source / ".git").is_file() or (lab.source / ".git" / "shallow").is_file()
     lane = lab.started("--kind", "author", "--pr", "7")
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
+
+
+@pytest.mark.parametrize(
+    "clone", [["--filter=blob:none"], ["--filter=tree:0"], []], ids=["blob", "tree", "full"]
+)
+def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_objects(lab, clone):
+    # The owner's own fetch brought main's new commit without its blobs or trees, so the start's fetch brings
+    # nothing and its checkout fetches them from origin at steward's URL (#144); a full clone lacks none.
+    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
+    shutil.rmtree(lab.source)
+    git("clone", "--quiet", *clone, f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", APP, cwd=lab.source)
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    (lab.seed / "src").mkdir()
+    (lab.seed / "src" / "new").write_text("new\n")
+    git("add", "src", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "new", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    git("fetch", "--quiet", "origin", cwd=lab.source)
+    missing = git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
+    assert ("?" in missing) == bool(clone), missing
+    lane = lab.started("--kind", "author")
+    tree = Path(worktree_of(lab, lane))
+    assert (tree / "src" / "new").read_text() == "new\n"
+    lab.wait_kind(lane, "lane.exited")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not tree.exists(), retired.stderr
 
 
 def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):

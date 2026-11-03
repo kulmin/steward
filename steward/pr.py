@@ -21,9 +21,11 @@ PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run tha
 LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
 # A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
 # (U+2212): the word net and a signed count, in either order ("Net +36 / -4", "+22 -3 lines, so 19 lines
-# net"), or a count added and one removed beside the word lines ("+43 / -1 lines").
+# net"), or a count added and one removed beside the word lines ("+43 / -1 lines"). A sign follows no word
+# character, dot or hyphen, so the hyphen in a date or in step-2 is none.
 NET = re.compile(
-    r"^(?:(?=.*\bnet\b).*[-+\N{MINUS SIGN}]\s*\d|(?=.*\blines\b)(?=.*\+\s*\d).*[-\N{MINUS SIGN}]\s*\d)",
+    r"^(?:(?=.*\bnet\b).*(?<![\w.-])[-+\N{MINUS SIGN}]\s*\d"
+    r"|(?=.*\blines\b)(?=.*(?<![\w.-])\+\s*\d).*(?<![\w.-])[-\N{MINUS SIGN}]\s*\d)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A trailer or footer that names an author other than the owner: the owner's rule allows none, anywhere.
@@ -64,7 +66,7 @@ def run(args: argparse.Namespace) -> int:
         lines = ready(root, lanecmd._repo(config.load(root), args.repo), args.number)
     except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
         print(log.inert(f"steward pr ready: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
-        return 1
+        return 2 if isinstance(error, lanecmd.UsageError) else 1
     for line in lines:
         print(log.inert(lanecmd.recordable(*line)))
     return 0 if lines[0][0].startswith("READY") else 1

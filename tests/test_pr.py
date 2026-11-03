@@ -248,6 +248,12 @@ def test_pr_text_adds_no_line_and_a_secret_in_it_is_withheld(lab):
     ), result.stdout + result.stderr
 
 
+def test_a_repo_project_toml_does_not_name_is_a_usage_error(lab):
+    result = steward("pr", "ready", "7", "--repo", "nosuch", cwd=lab.root)
+    refusal = "steward pr ready: no repo 'nosuch' in project.toml (app)\n"
+    assert (result.returncode, result.stdout, result.stderr) == (2, "", refusal)
+
+
 @pytest.mark.folding
 def test_a_ref_of_another_case_is_refused_and_left_as_it_is(lab, folding):
     """On a filesystem that folds case, a loose origin/PR/7 is the file origin/pr/7 opens: the fetch of the
@@ -275,6 +281,9 @@ MINUS = chr(0x2212)
         ("Net +22/-16 (+6): one regex group", True),  # #346
         ("No net change to the docs.", False),
         ("The network-2 host, 3 lines", False),
+        ("No net change since 2026-11-03.", False),
+        ("Lines added +3 in step-2", False),
+        ("Shifts the log lines from UTC+2 to UTC -1", False),
     ],
 )
 def test_the_net_lines_check_takes_each_form_the_owners_bodies_use(line, states):

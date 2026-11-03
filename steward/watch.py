@@ -549,7 +549,8 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
-    revisions = [*dispatch.unpushed(record), "--not", "--remotes"]
+    # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
+    revisions = [*dispatch.unpushed(record), "--not", "--remotes", "--"]
     log = dispatch.lane_git(root / "src" / record["repo"], record, "log", "--format=%H %ct", *revisions)
     commits = [line.split() for line in log.splitlines()]
     if not commits:

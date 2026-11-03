@@ -374,8 +374,8 @@ _SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and sti
 def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None) -> None:
     """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
     remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
-    says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). A holder of the
-    Run (`orca.check`) that its pull's wait replaced by none closes as it ends."""
+    says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of
+    the Run the last tick left (`orca.check`) it closes, unless its own pull started one."""
     held = spare and spare.at
     try:
         unpulled, remedies, answered = deliver(

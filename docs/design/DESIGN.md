@@ -1136,9 +1136,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a tick that starts none, and the watcher's end close it; a Run with a holder left stays kept, and a Run
   kept with no live lane gets none, so its pulls end with no steward wait on it. An older Orca refuses the
   holder (`waiter_exists`), so a message between two waits still gets a nudge; the long wait makes it rare.
-  While a batch the pull
-  was handed is unacknowledged (as it logs it, or held for the next pull), only that batch's own messages
-  are held, so a new message can still get a nudge; only Orca can close that window (#30). A message whose text
+  While a batch the pull was handed is unacknowledged (as it logs it, or held for the next pull), only that
+  batch's own messages are held, so a new message can still get a nudge; only Orca can close that window
+  (#30). A message whose text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
   that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and

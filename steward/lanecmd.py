@@ -783,9 +783,7 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         else:
             excludes = "" if home is None else f"{home}/.config/git/ignore"
         written = (dispatch.worktrees_dir(source.parent.parent), Path(launch["gitdir"]).parent.parent)
-        if not os.path.isabs(excludes) or any(
-            Path(os.path.realpath(excludes)).is_relative_to(os.path.realpath(at)) for at in written
-        ):
+        if not os.path.isabs(excludes) or any(events.within(excludes, at) for at in written):
             excludes = ""
         compared = zip(rules.items(), hashed, strict=False)
         trusted = {path for (path, oid), raw in compared if raw == oid} | ({excludes} - {""})
@@ -1253,6 +1251,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if row is None and not history:
         raise Refused(f"no lane {args.lane} in {root}")
     lane = dict(row) if row else {"id": ident}
+    launch = lanes.record(root, ident) or {}
+    if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
+        lane["server"] = plain.socket(launch)
     if args.json:
         print(
             json.dumps(

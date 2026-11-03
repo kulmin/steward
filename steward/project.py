@@ -82,11 +82,12 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
 
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:
-    """Record `root` in the registry; False when it was already recorded."""
-    from steward.events import replace  # which imports this module
+    """Record `root` in the registry; False when it was already recorded, in any name for it (`events.same`),
+    as an earlier steward recorded a root in the case it was given."""
+    from steward.events import replace, same  # which imports this module
 
     projects = registered(environ)
-    if root in projects:
+    if any(same(root, project) for project in projects):
         return False
     path = registry_path(environ)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
@@ -104,32 +105,64 @@ def _string(text: str) -> str:
 
 def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resolution:
     """The first source that is present decides; a present source that names no project is an error."""
-    from steward.events import real  # which imports this module
+    from steward.events import same  # which imports this module
 
     for source, value in (("--project", flag), ("STEWARD_PROJECT", environ.get("STEWARD_PROJECT"))):
         if value:
-            root = Path(real(cwd / os.path.expanduser(value)))
+            root = stored(cwd / os.path.expanduser(value))
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
             return Resolution(root, source)
     for directory in (cwd, *cwd.parents):
         if (directory / "project.toml").is_file():
-            return Resolution(directory, "cwd")
+            return Resolution(stored(directory), "cwd")
     slug = remote_slug(cwd)
     if slug is None:
         raise ProjectError(
             f"no project: no --project or STEWARD_PROJECT, no project.toml at or above {cwd}, "
             "and no GitHub origin remote here"
         )
-    roots = [root for root in registered(environ) if slug.lower() in _slugs(root)]
+    roots: list[Path] = []
+    for root in registered(environ):  # each root once, whatever names an earlier steward recorded it by
+        if slug.lower() in _slugs(root) and not any(same(root, kept) for kept in roots):
+            roots.append(root)
     if len(roots) > 1:  # one GitHub repo in several projects: the one whose clone this checkout belongs to
         common = _common_dir(cwd)
-        owners = [root for root in roots if common and common in map(_common_dir, (root / "src").glob("*"))]
+        owners = [
+            root
+            for root in roots
+            if common
+            and any(theirs and same(common, theirs) for theirs in map(_common_dir, (root / "src").glob("*")))
+        ]
         roots = owners if len(owners) == 1 else roots
     if len(roots) != 1:
         where = f"is a repo of {', '.join(map(str, roots))}" if roots else "is in no registered project"
         raise ProjectError(f"the origin remote's repo {slug} {where}; pass --project")
-    return Resolution(roots[0], "git remote")
+    return Resolution(stored(roots[0]), "git remote")
+
+
+def stored(path: Path) -> Path:
+    """`path`'s real path (`events.real`), each directory named as the listing of the one above it holds it
+    (`dispatch.listed`), down to the deepest that exists and can be listed, the rest as given. Steward
+    compares paths by identity (`events.same`), but git and Orca are handed them as text (a lane's worktree,
+    which its launch record keeps, and the plain backend's tmux server with it), as is the registry: so a
+    root given in any case or normalization on a filesystem that folds them (macOS's APFS, a casefold ext4 or
+    tmpfs) is handed on in one name, run after run. Never getcwd's, which a casefold ext4 takes from the case
+    of a lookup, which a later one may change (#228)."""
+    from steward.dispatch import Refused, listed  # which imports this module
+    from steward.events import real
+
+    at = Path(real(path))
+    named = Path(at.anchor)
+    for index, part in enumerate(at.parts[1:], 1):
+        try:
+            entry = listed(named, part)
+        except Refused:
+            entry = None
+        if entry is None:
+            return Path(named, *at.parts[index:])
+        named /= entry
+    return named
 
 
 def _slugs(root: Path) -> set[str]:
@@ -151,7 +184,7 @@ def _slugs(root: Path) -> set[str]:
 def _common_dir(path: Path) -> Path | None:
     """The git directory shared by every worktree of the clone at `path`, or None outside a git checkout."""
     out = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", errors="surrogateescape")
-    return Path(out.strip()).resolve() if out is not None else None
+    return Path(out.strip()) if out is not None else None
 
 
 def remote_slug(cwd: Path) -> str | None:

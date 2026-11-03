@@ -274,10 +274,11 @@ def orca_runs(launches: Mapping[str, dict], kept: Collection[str] = ()) -> dict[
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:
     """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`. The
-    cwd is physical (getcwd), so each worktree compares as its real path: a symlinked `local/` still finds its
-    lane, and one past a chain of links Python cannot resolve holds none (`events.real`)."""
+    cwd is physical (getcwd), so each worktree compares by identity past every link (`events.within`): a
+    symlinked `local/`, or a worktree recorded in another case, still finds its lane, and one past a chain of
+    links Python cannot resolve holds none (`events.real`)."""
     return next(
-        (lane for lane, path in worktrees(launches).items() if cwd.is_relative_to(events.real(path))),
+        (lane for lane, path in worktrees(launches).items() if events.within(cwd, path)),
         None,
     )
 

@@ -174,6 +174,25 @@ A root whose path is not UTF-8 is refused in one line, by `steward init` and by 
 anything is written: `projects.toml` and each lane's brief hold the root as UTF-8 text. Every source returns
 its root through one check, made on the path a registered root's link leads to too, and the refusal shows each
 byte that is not UTF-8 and each control character as an escape, so it stays one inert line wherever it prints.
+Wherever steward decides that two paths name one directory (a root and the cwd, a registry entry, Orca's
+worktree root and repos, a lane's worktree, a common directory, steward's links into it, a registration's
+`commondir`), it compares their identity, device and inode, never their text (`events.same`): on a filesystem
+that folds case (macOS's default APFS, a casefold ext4 or tmpfs), `~/projects/x` given for `~/Projects/x` is
+the same root, a casefold ext4's getcwd names a directory in the case its first lookup used, and APFS opens a
+name given in NFC for one stored in NFD, so git, Orca, an earlier steward and the owner may each have written
+the same directory differently (#228). A path compared before it is made, or after it is gone, is the same as
+another only where the names that do not exist below their deepest common directory are the same text. Where
+one side is text steward recorded earlier, real then (a lane's `src/<repo>`, the targets of steward's links), a
+link on its way now leads elsewhere before any comparison, so a link a lane swaps in is never the same
+directory. Each source's root, and `steward init`'s, is named as the listing of each directory above it holds
+it (`project.stored`), never as getcwd names it, which follows lookups, so the text steward hands git and Orca,
+which use paths as text, is one name however and whenever the root was typed. Every lookup of an entry by its
+name in a directory goes through one rule (`dispatch.listed`): a sibling that goes while the listing is walked
+is skipped, and what steward cannot tell is a refusal. Two texts steward hands on stay fixed where they
+would otherwise move: a lane's tmux server is named from the root as the lane's own launch record holds it, so
+a lane an earlier steward started stays on its server; and Orca's `path:` selector of a repo compares text,
+case and all (orca-ide 1.4.245), so each repo selector steward sends names the repo by the text Orca holds it
+by.
 Steward does not depend on the locale: it runs in Python's UTF-8 mode wherever the locale is not UTF-8. Python
 encodes paths, argv and a child's argv in the filesystem encoding, and stdio and a file opened without an
 encoding in the locale's, so under ASCII or Latin-1 a UTF-8 root, message or body fails to encode or reads as
@@ -246,9 +265,10 @@ takes descriptors.
   otherwise unknown.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
-  may cd up out of its worktree. The cwd is physical, and `local/` and each worktree compare as real paths,
-  so a symlinked `local/` never moves a cwd out of its lane or out of `local/`, nor a lane out of the
-  worktree `ORCA_WORKTREE_ID` names: git records a worktree, and Orca names it, by its real path. A linked
+  may cd up out of its worktree. The cwd is physical, and `local/`, the root and each worktree compare by
+  identity past every link (`events.within`), so a symlinked `local/` never moves a cwd out of its lane or out
+  of `local/`, nor a lane out of the worktree `ORCA_WORKTREE_ID` names, in whatever case git recorded it or
+  Orca names it. A linked
   git worktree (its `.git` a file naming a `<common>/worktrees/<name>` git directory) that `ORCA_WORKTREE_ID`
   names is a lane's too, whatever root owns it or a command targets, and wherever its clone, `src/` or
   `local/` lie (#136). The rule fails safe: the coordinator's `ORCA_WORKTREE_ID` names its root, a main
@@ -1032,9 +1052,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
   owner's, nor another project's: the socket `steward-<hash>` in tmux's directory (`tmux -L`), where `<hash>`
-  is the first 16 hex digits of the SHA-256 of the project root's real path, so the socket's path stays within
-  the 108 bytes tmux takes. The owner attaches to a lane's session from the project root with `tmux -L
-  "steward-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-16)" attach -t steward-<lane>`. A tmux call (a lane's
+  is the first 16 hex digits of the SHA-256 of the real path of the project root as the lane's launch record
+  names it, so the socket's path stays within the 108 bytes tmux takes, and a lane stays on the server it
+  started on whatever text a later steward is given the root by (#228). `steward lane show <lane>` prints that
+  server (`server`) from the launch record, an earlier steward's lane's too, and the owner attaches to the
+  lane's session with `tmux -L <server> attach -t steward-<lane>`. A tmux call (a lane's
   `new-session`, a stop's `kill-session`, the watcher's look for a session) refuses in one line once 30 s pass
   (`TMUX_WAIT`), naming that socket and a remedy that acts only on that server: a tmux server listening there
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding

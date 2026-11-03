@@ -203,6 +203,19 @@ def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_t
     assert registered(os.environ) == [tmp_path / "café", root]
 
 
+@pytest.mark.folding
+def test_init_registers_a_root_given_in_another_case_once(tmp_path, folding):
+    # A root named in another case, existing or under a parent that does, is registered as the disk's
+    # listings name it, whatever case a lookup used. So a second init in yet another case registers no second
+    # root (#228).
+    (tmp_path / "Parent").mkdir()
+    assert steward("init", str(tmp_path / "parent" / "project")).returncode == 0
+    (root,) = registered(os.environ)
+    again = steward("init", str(tmp_path / "PARENT" / "PROJECT"))
+    assert again.returncode == 0 and again.stdout.startswith(f"ok: {root} is registered\n"), again.stdout
+    assert registered(os.environ) == [root]
+
+
 def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     (tmp_path / ".stfolder").mkdir()
     root = tmp_path / "project"
@@ -316,7 +329,9 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
 
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
-    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(root / "src" / "lib")]))
+    # Orca holds lib by another name of it, a link's, and is asked about it by that name.
+    (tmp_path / "linked").symlink_to(root)
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(tmp_path / "linked" / "src" / "lib")]))
     first, again = steward("init", str(root), cwd=root), steward("init", str(root), cwd=root)
     assert first.returncode == again.returncode == 0, first.stderr + again.stderr
     # Init, the owner's setup step, is the one command that sets a clone Orca had, and says so.
@@ -330,7 +345,7 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     # Each clone, also the one Orca had, shows the lane worktrees steward makes under the root; the root not.
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [
         f"path:{root / 'src' / 'app'}",
-        f"path:{root / 'src' / 'lib'}",
+        f"path:{tmp_path / 'linked' / 'src' / 'lib'}",
     ]
 
 

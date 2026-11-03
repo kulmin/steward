@@ -1095,6 +1095,20 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monk
     assert not worktree.exists() and not gitdir.exists()
 
 
+def test_orcas_late_removal_is_awaited_in_a_repo_orca_holds_by_another_name(lab, monkeypatch):
+    # The owner added the clone to Orca by another name of it: through a link to the root here, in another
+    # case where the filesystem folds it. Orca selects a repo by the text it holds (`path:`, orca-ide
+    # 1.4.245), so steward's `worktree list` names it so, as its `repo set` does, and waits out Orca's late
+    # removal rather than fail on a repo Orca does not find (#228).
+    (lab.tmp / "linked").symlink_to(lab.root)
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lab.tmp / "linked" / "src" / "app")]))
+    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    lab.set_behaviour("exec sleep 60")
+    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
+    assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
+    assert not Path(launch["worktree"]).exists()
+
+
 def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_drain_refuses(
     lab, monkeypatch, capsys
 ):
@@ -2067,6 +2081,24 @@ def test_a_stop_names_what_orca_said_only_after_its_cause_and_step(project, monk
     else:
         said = backend.stop(lane, False)
     assert lanecmd.recordable(*said) == told.format(lane=lane, step=STEP)
+
+
+def test_a_kept_terminal_orca_shows_at_another_name_of_the_lanes_worktree_is_closed(project, monkeypatch):
+    # Orca names a terminal's worktree as it found the path, which may be another name of the lane's: through
+    # an owner's link to the root, or in another case where the filesystem folds it. The stop still closes
+    # the worker's terminal Orca kept, as one at the lane's worktree (#228).
+    lane, worktree = "lane_x", project / "local" / "worktrees" / "lane_x"
+    worktree.mkdir(parents=True)
+    (project.parent / "linked").symlink_to(project)
+    record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(worktree)}
+    lanes.write_record(project, lane, record)
+    closed = []
+    shown = str(project.parent / "linked" / "local" / "worktrees" / lane)
+    monkeypatch.setattr(orca, "stop_worker", lambda *_: None)
+    monkeypatch.setattr(orca, "release_worker", lambda *_: "retained")
+    monkeypatch.setattr(orca, "terminal_worktree", lambda *_: None if closed else shown)
+    monkeypatch.setattr(orca, "close_terminal", lambda _, terminal: closed.append(terminal))
+    assert OrcaBackend(project, os.environ).stop(lane, False) is None and closed == ["term_1"]
 
 
 @pytest.mark.parametrize("failing", ["orchestration run-current", "orchestration task-create"])

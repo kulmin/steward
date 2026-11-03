@@ -42,7 +42,8 @@ FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, a
 and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
-them.
+them. A `path:` repo selector names the repo held by that text, NFC-normalized, case and all, else none
+(`repo_not_found`), as orca-ide 1.4.245 compares them on Linux and macOS.
 
 A terminal coordinates no Run until its `run-create`, which makes a new Run (the first is `run_test`) and
 rebinds that terminal to it, and `task-create` refuses `run_required` until then, as Orca does. A lane's
@@ -64,6 +65,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -240,8 +242,17 @@ def repo_add(args):
     ok({"repo": repo_row(path)})
 
 
+def selected(selector):
+    """The repo a `path:` selector names: the one held by its text, NFC-normalized, as Orca matches it."""
+    text = unicodedata.normalize("NFC", os.path.normpath(selector.removeprefix("path:")))
+    held = [path for path in repos() if unicodedata.normalize("NFC", os.path.normpath(path)) == text]
+    if not held:
+        emit({"id": "fake", "ok": False, "error": {"code": "repo_not_found", "message": "repo_not_found"}}, 1)
+    return held[0]
+
+
 def repo_set(args):
-    path = args["repo"].removeprefix("path:")
+    path = selected(args["repo"])
     with state() as data:
         shown = [other for other in data["shown"] if other != path]
         data["shown"] = [*shown, path] if args["external-worktree-visibility"] == "show" else shown
@@ -326,7 +337,7 @@ def worktree_list(args):
     """The repo's worktrees Orca found, but one its background removal has not finished, which Orca leaves
     out of a list until then, and lists again once that removal failed, as git still does. It follows
     orca-ide 1.4.223's `worktree.list` handler, not a recording: each row as `worktree show` answers one."""
-    repo = Path(args["repo"].removeprefix("path:"))
+    repo = Path(selected(args["repo"]))
     with state() as data:
         removing = list(data["removing"])
     listed = git("worktree", "list", "--porcelain", cwd=repo).splitlines()

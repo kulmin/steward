@@ -1592,6 +1592,7 @@ change is ON HOLD):
         legacy/fc-*-ms, fc-claimsUI, …       # the ~30 legacy repos, C# reference code, read-only (synced, without .git)
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
+      drop/                                  # the owner's files between machines, mode 700, no lane access (synced): drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in .vault/agents.kdbx (§6.5)
       local/                                 # machine-local, never synced: steward's runtime data (§2), dumps (legacy-prod-dump, mode 700), scratch
 ```
 

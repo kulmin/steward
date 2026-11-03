@@ -66,6 +66,11 @@ def _init(root: Path, environ: dict[str, str]) -> int:
         with toml.open("x", encoding="utf-8") as file:
             file.write(config.skeleton())
         print(log.inert(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}"))
+    try:  # the owner's own folder for files between machines; one there already is left as it is
+        (root / "drop").mkdir(mode=0o700)
+        print(log.inert(f"created: {root / 'drop'}/"))
+    except FileExistsError:
+        pass
     project = config.load(root)
     _repository(root)
     if register(root, environ):

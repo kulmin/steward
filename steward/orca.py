@@ -683,10 +683,11 @@ def check(
     acknowledges or reads anything unless the caller's terminal is that Run's coordinator (orca-ide
     1.4.223).
 
-    With `spare`, the inbox watcher's, a Run wait until `until` starts a holder halfway: the same wait with
-    no `--ack`, whose answer nothing reads, as orca-ide 1.4.245 wakes every waiter with the batch, which the
-    next wait then reads (an older Orca refuses it, `waiter_exists`). `spare` keeps it past this wait's
-    timeout, so a waiter holds the Run across the next wait's start (#30); any other end closes it."""
+    With `spare`, the inbox watcher's, a Run wait with `until` (its long wait, not the rest of an interval)
+    starts a holder halfway: the same wait with no `--ack`, whose answer nothing reads, as orca-ide 1.4.245
+    wakes every waiter with the batch, which the next wait then reads (an older Orca refuses it,
+    `waiter_exists`). `spare` keeps it past this wait's timeout, so a waiter holds the Run across the next
+    wait's start (#30); any other end closes it."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += ["--run", run] if run else []
     args += ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []

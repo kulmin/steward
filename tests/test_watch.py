@@ -2142,7 +2142,10 @@ def test_the_orca_inbox_watcher_never_leaves_a_batch_of_heartbeats_alone_holding
 ):
     # A lane reports while the watcher logs another lane's heartbeat (a window the test widens by holding
     # that lane's lock, which the logging takes), so the pull has an entry to deliver. It must not return
-    # holding only the heartbeat's batch, which that lane's worker_done makes hold nothing.
+    # holding only the heartbeat's batch, which that lane's worker_done makes hold nothing. Its no-nudge
+    # results hold under the fake's older whole-mailbox hold (`fakeorca`): on orca-ide 1.4.245 both reports
+    # land while a batch is unacknowledged (the first as the pull logs the heartbeat, the second while it
+    # leaves the first for the next pull), the window #30 keeps open as an upstream ask, and get a nudge.
     lab = orca
     lab.set_behaviour("exec sleep 60")
     reporting, beating = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")

@@ -327,15 +327,16 @@ class OrcaBackend(DispatchBackend):
         pull finds the mailbox empty.
 
         Orca nudges the coordinator's terminal for a message no waiter takes and no unacknowledged batch it
-        is in holds, so the inbox watcher's pull (`interval`, its tick) keeps a waiter there, with its holder
-        (`orca.check`): it waits up to WAITS intervals for each batch and acknowledges it as it waits again.
+        is in holds, so the inbox watcher's pull (`interval`, its tick) keeps a waiter there: it waits up to
+        WAITS intervals for each batch, with a holder (`orca.check`), and acknowledges it as it waits again.
         Once the log holds an entry no delivery holds (`undelivered`), however it got there, the pull returns
         on the first batch it logs that holds a message other than a heartbeat, leaving that batch to hold its
-        messages until the next pull acknowledges it. A batch of heartbeats only never does: Orca marks a
-        dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing. So until
-        such a batch comes, the pull waits on only until one interval after it started, when the watcher's
-        next tick is due. An entry no Orca message brings (a plain lane's report) ends the long wait at the
-        next interval, so it too is delivered within one."""
+        messages until the next pull acknowledges it; not on a batch of heartbeats only, which would not
+        stay held: Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch
+        then holds nothing. So until such a batch comes, the pull waits on only until one interval after it
+        started, when the watcher's next tick is due, with no holder: a message as the next wait starts
+        after it can get a nudge (DESIGN §2). An entry no Orca message brings (a plain lane's report) ends
+        the long wait at the next interval, so it too is delivered within one."""
         ack, due, deadline = None, False, time.monotonic() + interval
         while True:
             wait = max(0.0, deadline - time.monotonic()) if due else interval * WAITS

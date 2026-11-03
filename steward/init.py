@@ -11,7 +11,7 @@ from pathlib import Path
 
 from steward import config, dispatch, lanecmd, log, orca, syncthing, watch
 from steward.config import ConfigError
-from steward.dispatch import Written
+from steward.dispatch import Marked, Written
 from steward.project import ProjectError, register, registered, registry_path, utf8
 
 LAYOUT = ("state/log", "state/blobs", "rules")
@@ -77,8 +77,8 @@ def _init(root: Path, environ: dict[str, str]) -> int:
         if orca.cli(environ):  # Orca may run here
             if at is not None:  # the root ORCA_WORKTREE_ID names
                 why = ("this is the Orca terminal of ", Written(str(at)))
-            said = (f"not registered in Orca: {root} (", *why, ")")
-            print(log.inert(lanecmd.recordable(*said, "; run `steward init` in an Orca terminal there")))
+            said = Marked((f"not registered in Orca: {root}; run `steward init` in an Orca terminal there",))
+            print(log.inert(lanecmd.recordable(*said.marked("Why", *why))))
     elif orca.probe(environ) is not None:
         for path in (root, *clones(project)):
             outcome = orca.ensure_repo(environ, root, path, show=True)

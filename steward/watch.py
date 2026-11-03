@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import blobs, cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
-from steward.dispatch import Refusal, Refused, Written
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written
 from steward.lanes import Lane
 from steward.project import resolve
 
@@ -100,10 +100,17 @@ def run(args: argparse.Namespace) -> int:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, top: Path, timeout: float | None = None) -> Iterator[bool]:
+def locked(path: Path, *, top: Path, timeout: float | None = None, cause: str = "") -> Iterator[bool]:
     """Hold an exclusive lock on `path`, below `top` (`events.own_file`); with a `timeout`, yields False when
-    another still holds it after that many seconds."""
-    descriptor = events.own_file(path, "lock", top=top)
+    another still holds it after that many seconds. With a `cause`, a lock the system refuses takes the one
+    form (`refused`), so every command and watcher that prints it gives steward's cause first; a planted or
+    linked file's refusal, steward's own, stays the OSError it is."""
+    try:
+        descriptor = events.own_file(path, "lock", top=top)
+    except OSError as error:
+        if not cause or error.errno is None:
+            raise
+        raise Refusal(*refused(cause, top, error)) from None
     try:
         deadline = time.monotonic() + (timeout or 0)
         while True:
@@ -118,6 +125,17 @@ def locked(path: Path, *, top: Path, timeout: float | None = None) -> Iterator[b
         yield True
     finally:
         os.close(descriptor)
+
+
+def refused(cause: str, top: Path, error: OSError) -> tuple[str, ...]:
+    """Why a lock below `top`, the root's `local/` (`locked`, `held`), refused for `error`, in the one form
+    (`Marked`): steward's `cause`, then, when a permission bit refused it, the owner's bits back on `top` as
+    its step (`Denied`), and only then the system's words behind their marker. A refusal of steward's own,
+    which names no errno (a planted or linked file), names its own remedy, so it stays as it is."""
+    if error.errno is None:
+        return dispatch.parts(error)
+    own = Denied((cause,), str(top)) if isinstance(error, PermissionError) else Marked((cause,))
+    return own.marked("The system said", Written(str(error)))
 
 
 def held(path: Path, *, top: Path) -> bool:
@@ -164,7 +182,8 @@ def _lock(root: Path, name: str) -> Path:
 
 def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
     watcher, directory = WATCHERS[name], cache.monitors_dir(root)
-    with locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED) as alone:
+    runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
+    with locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED, cause=runs) as alone:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)

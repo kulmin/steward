@@ -648,7 +648,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   terminal:` and `It runs at:`. So do doctor's lines and the inbox's (#356): Orca's words last, behind `Orca
   said:`, the Run Orca says this terminal coordinates behind `The Run it coordinates:`, a remote's name git
   read behind `The remote:`, and the system's error at a lock under `local/` behind `The system said:`,
-  after steward's cause and, for a permission bit, the owner's bits back on `local/`.
+  after steward's cause and, for a permission bit, the owner's bits back on `local/`. The words come
+  marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
+  what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
+  behind `The dispatch:`, and every lock under `local/monitors/` that a drain, a watcher or a retire
+  takes refuses in that one form.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
   and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).

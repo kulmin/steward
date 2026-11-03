@@ -23,7 +23,8 @@ from helpers import CHECKOUT, STEP, steward, write_script
 from lanefixtures import WAIT, git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, lanecmd, lanes, process, watch
-from steward.dispatch import Refusal, Written
+from steward.dispatch import RESTORE, Refusal, Written
+from steward.expect import close_lane as expectations_close
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
 from steward.plain import CUT, PlainBackend, fitted
@@ -171,6 +172,61 @@ def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_dra
     unknown = steward("inbox", "drain", "--ack", "d_unknown", cwd=project)
     assert unknown.returncode == 1 and "no delivery d_unknown" in unknown.stderr
     assert steward("inbox", "drain", "--ack", after_ack.split()[1], cwd=project).stdout == ""
+
+
+LOCKS = {  # who takes a lock under `local/monitors`: its file, and the cause it gives when it cannot
+    "drain": ("inbox.pull.lock", "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"),
+    "watcher's tick": (
+        "inbox.pull.lock",
+        "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox",
+    ),
+    "watcher's start": (
+        "inbox.lock",
+        "steward cannot take the lock of `steward watch inbox`, so it does not run",
+    ),
+    "kept Runs": ("inbox.kept.lock", "steward cannot record which Orca Runs it keeps pulling"),
+    "expectations": (
+        "expectations.state.lock",
+        "steward cannot take the expectations' lock, so it neither closes nor judges one",
+    ),
+}
+
+
+@pytest.mark.parametrize("taker", LOCKS)
+def test_a_lock_under_an_unwritable_monitors_directory_gives_steward_s_cause_and_step_first(
+    project, capsys, taker
+):
+    # A lane may take a bit off what it reaches under `local/` (#104): a lock there then refuses, and the
+    # line that says so, the drain's or the inbox watcher's, gives steward's cause and the owner's step
+    # before the system's words (#356).
+    monitors = cache.monitors_dir(project)
+    monitors.mkdir(parents=True, exist_ok=True)
+    monitors.chmod(0o555)
+    take = {
+        "watcher's tick": lambda: watch._attempt(
+            "inbox", lambda: inbox._tick(project, dict(os.environ), 0.0)
+        ),
+        "watcher's start": lambda: watch._watch(project, "inbox", 0.1, dict(os.environ)),
+        "kept Runs": lambda: inbox.keep(project, "run_a", True),
+        "expectations": lambda: expectations_close(project, os.environ, "lane_a"),
+    }
+    try:
+        if taker == "drain":
+            drained = steward("inbox", "drain", cwd=project)
+            told = (drained.returncode, drained.stderr)
+        elif taker == "watcher's tick":
+            take[taker]()
+            told = (1, capsys.readouterr().err.removeprefix("steward watch inbox: "))
+        else:
+            with pytest.raises(Refusal) as refused:
+                take[taker]()
+            told = (1, f"{refused.value}\n")
+    finally:
+        monitors.chmod(0o755)
+    lock, cause = LOCKS[taker]
+    said = f"[Errno 13] Permission denied: '{monitors / lock}'"
+    line = f"{cause}; make {project / 'local'}{RESTORE}. The system said: {said}\n"
+    assert told == (1, f"steward inbox drain: {line}" if taker == "drain" else line)
 
 
 def test_one_drain_acknowledges_more_deliveries_than_one_event_holds(project):

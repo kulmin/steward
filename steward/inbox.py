@@ -131,10 +131,13 @@ def deliver(
     remedies: dict[str, str] = {}
     answered = False
     if pull:
-        with watch.locked(directory / "inbox.pull.lock", top=local, timeout=None if interval else 0) as alone:
+        wait = None if interval else 0
+        pulls = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
+        with watch.locked(directory / "inbox.pull.lock", top=local, timeout=wait, cause=pulls) as alone:
             if alone:
                 unpulled, remedies, answered = _pull(root, environ, interval)
-    with watch.locked(directory / "inbox.deliver.lock", top=local):
+    delivers = "steward cannot take the inbox's delivery lock, so it delivers nothing"
+    with watch.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
         fresh = _fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
@@ -192,7 +195,8 @@ def _pull(
     cannot = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
     remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held
-        cannot[mine] = (f"its batch stays unread there until a pull logs it, as {held} (drain again)",)
+        unread = Marked(("its batch stays unread there until a pull logs it, as ", *held))
+        cannot[mine] = unread.then(" (drain again)")
     return cannot, remedies, answered
 
 
@@ -208,13 +212,20 @@ def kept(root: Path) -> set[str]:
 
 
 def keep(root: Path, run: str, mark: bool) -> None:
-    """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another."""
-    path = cache.monitors_dir(root) / KEPT
-    with watch.locked(path.with_name(f"{KEPT}.lock"), top=events.local_dir(root)):
-        runs = kept(root)
-        if (run in runs) != mark:
-            runs = runs | {run} if mark else runs - {run}
-            events.replace(path, json.dumps(sorted(runs)), top=events.local_dir(root))
+    """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another. Both
+    the lock and the file are under `local/`, so a refusal of either takes the one form (`watch.refused`)."""
+    path, local = cache.monitors_dir(root) / KEPT, events.local_dir(root)
+    try:
+        with watch.locked(path.with_name(f"{KEPT}.lock"), top=local):
+            runs = kept(root)
+            if (run in runs) != mark:
+                runs = runs | {run} if mark else runs - {run}
+                events.replace(path, json.dumps(sorted(runs)), top=local)
+    except OSError as error:
+        if error.errno is None:  # a planted or linked file's refusal, steward's own (`watch.locked`)
+            raise
+        keeps = "steward cannot record which Orca Runs it keeps pulling"
+        raise Refusal(*watch.refused(keeps, local, error)) from None
 
 
 def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> Marked:

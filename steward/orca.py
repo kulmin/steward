@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import environment, events, lanes, log, process
-from steward.dispatch import Parted, Written
+from steward.dispatch import Marked, Parted, Written
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -38,7 +38,8 @@ READS = "orca-ide 1.4.223"  # the Orca whose answers steward reads, as recorded 
 
 
 class OrcaError(Parted):
-    """An Orca call failed; its parts name the command and Orca's reason, all steward did not write `Written`.
+    """An Orca call failed; its parts name the command and Orca's reason, all steward did not write `Written`,
+    and any of it not Orca's answer (the system's words, what ORCA_* say) behind a marker (`Marked`, #356).
     `said`, when Orca's answer holds words, ends them: those words and only them, never steward's for a
     field Orca left out, which its raiser says before them in steward's voice. The raiser names it, so a
     refusal puts Orca's words behind their marker (`orcabackend.said`) without a guess at where they start.
@@ -150,7 +151,8 @@ def _run(
     every: float = 0.0,
 ) -> tuple[int, str, str]:
     """Run the CLI in a process group of its own (`process.group`), which a timeout kills whole, and so
-    does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child."""
+    does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child, the
+    system's words behind their marker."""
     with contextlib.ExitStack() as stack:
         try:
             child = stack.enter_context(
@@ -166,7 +168,8 @@ def _run(
             )
         except (OSError, ValueError) as error:  # Popen's: a CLI with no shebang (ENOEXEC) or one naming no
             # interpreter (ENOENT), a fork that failed, a NUL in an id from Orca or a file (ValueError)
-            raise Uncalled(Written(str(error))) from None
+            unstarted = Marked(("the Orca CLI did not start",))
+            raise Uncalled(*unstarted.marked("The system said", Written(str(error)))) from None
         deadline = time.monotonic() + timeout
         while True:
             left = deadline - time.monotonic()
@@ -218,16 +221,17 @@ def call(
     if not own:
         root, why = coordinator(environ, pull)
         if root is None:
-            refused = ": refused: this is no coordinator's Orca terminal at its root ("
-            raise Uncalled(verb, refused, *why, ")")
+            refused = Marked((f"{verb}: refused: this is no coordinator's Orca terminal at its root",))
+            raise Uncalled(*refused.marked("Why", *why))  # what ORCA_* say, behind a marker (#356)
     if command is None:
-        raise Uncalled("the Orca CLI ", Written(_name(environ)), " is not on PATH")
+        raise Uncalled(*Marked(("the Orca CLI is not on PATH",)).marked("Its name", Written(_name(environ))))
     try:
         code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
     except Uncalled as error:
         raise Uncalled(f"{verb}: ", *error.args) from None
     except (OSError, ValueError) as error:  # once the child ran: reading it, or `until`, failed
-        raise OrcaError(f"{verb}: ", Written(str(error))) from None
+        failed = Marked((f"{verb}: steward could not read its answer",))
+        raise OrcaError(*failed.marked("The system said", Written(str(error)))) from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
     return _result(verb, code, out, err)

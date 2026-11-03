@@ -16,7 +16,7 @@ from pathlib import Path
 
 from steward import dispatch, environment, events, lanecmd, lanes, log, orca, syncthing, watch
 from steward.config import ConfigError, load
-from steward.dispatch import Denied, Marked, Written
+from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
 from steward.init import clones, made_by_steward, root_git
 from steward.orcabackend import said
@@ -220,9 +220,8 @@ def _watchers(root: Path) -> tuple[str, ...]:
     try:
         stopped = [name for name in names if not watch.running(root, name)]
     except OSError as error:  # a `local/` that loops or that this user cannot read
-        return "WARN", *_refused(
-            "steward cannot read the watchers' locks, so it cannot tell which run", root, error
-        )
+        cause = "steward cannot read the watchers' locks, so it cannot tell which run"
+        return "WARN", *watch.refused(cause, events.local_dir(root), error)
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"
@@ -291,9 +290,8 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
     except orca.OrcaError as error:
         return "WARN", *said(error).then("; ", fix)
     except OSError as error:  # the lock it takes (`orca._alone`)
-        return "WARN", *_refused(
-            f"steward cannot take its Orca lock, so it cannot check {path} in Orca", root, error
-        )
+        cause = f"steward cannot take its Orca lock, so it cannot check {path} in Orca"
+        return "WARN", *watch.refused(cause, events.local_dir(root), error)
     if outcome == "hidden":
         shows = f"`steward init {_quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
@@ -320,19 +318,6 @@ def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:
     if run:
         return "OK", Written(run), " bound"
     return "OK", "no Run bound yet; `lane start` creates and binds one"
-
-
-def _refused(cause: str, root: Path, error: OSError) -> tuple[str, ...]:
-    """A check's detail when a lock under the root's `local/` refused (`watch.locked`, `watch.held`) for
-    `error`, in the one form (`Marked`): steward's `cause`, then, when a permission bit refused it, the
-    owner's bits back on `local/` as its step (`Denied`), and only then the system's words behind their
-    marker. A refusal of steward's own, which names no errno (a planted or linked file), names its own
-    remedy, so it stays as it is."""
-    if error.errno is None:
-        return dispatch.parts(error)
-    local = str(events.local_dir(root))
-    own = Denied((cause,), local) if isinstance(error, PermissionError) else Marked((cause,))
-    return own.marked("The system said", Written(str(error)))
 
 
 def _git(version: str | None) -> tuple[str, ...]:

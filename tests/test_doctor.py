@@ -659,9 +659,9 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
 ):
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
 
-    def orca_project(state):
+    def orca_project(state, **variables):
         monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / state))
-        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project), **variables}, project)
         (check,) = [check for check in report["checks"] if check["name"] == "orca.project"]
         return check["status"], check["detail"]
 
@@ -691,6 +691,24 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     init = f"run `steward init '{project}'`"
     assert orca_project("orca") == ("WARN", f"repo list; {init}. Orca said: fake_failure: {STEP}")
     monkeypatch.delenv("FAKE_ORCA_FAILS")
+    # So do what ORCA_* say: from a tmux in the coordinator's terminal, which only a pull may call from (#81).
+    status, detail = orca_project("orca", TMUX="x", ORCA_TERMINAL_HANDLE=STEP)
+    refused = f"repo list: refused: this is no coordinator's Orca terminal at its root; {init}"
+    assert (status, detail) == (
+        "WARN",
+        f"{refused}. Why: ORCA_* inherited through tmux ($TMUX is set); they name {STEP} at {project}",
+    )
+    # And the system's words, for a CLI that does not start: its name, which the error names, a step.
+    unstartable = fake_bin / STEP
+    unstartable.write_text("echo never\n")
+    unstartable.chmod(0o755)
+    probe = orca.probe
+    monkeypatch.setattr(orca, "probe", lambda environ: {})  # so doctor calls it at all
+    status, detail = orca_project("orca", ORCA_CLI_COMMAND=str(unstartable))
+    unstarted = f"repo list: the Orca CLI did not start; {init}"
+    said = f"[Errno 8] Exec format error: {str(unstartable)!r}"  # as OSError names a file
+    assert (status, detail) == ("WARN", f"{unstarted}. The system said: {said}")
+    monkeypatch.setattr(orca, "probe", probe)
     shutil.rmtree(project / ".git")  # Orca hosts only a git repository
     status, detail = orca_project("fresh-orca")
     assert status == "WARN" and f"`steward init '{project}'`" in detail

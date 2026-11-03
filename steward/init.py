@@ -108,7 +108,7 @@ def made_by_steward(root: Path) -> bool:
     commit, never at a code checkout's or, with no commit at all, at a repository someone else began. A
     history git cannot read (a missing object, a damaged or unreadable .git) is not steward's either."""
     try:
-        roots = root_git(root, "log", "--max-parents=0", "--format=%s", "HEAD")
+        roots = root_git(root, "log", "--max-parents=0", "--format=%s", "HEAD", "--")
     except dispatch.Refused:
         return False
     return set(roots.splitlines()) == {COMMIT}

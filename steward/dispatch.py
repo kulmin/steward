@@ -911,7 +911,7 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
 
 
 def _contains(source: Path, tip: str | tuple[str, ...], commit: str) -> bool:
-    return source_git(source, "rev-list", "--count", commit, "--not", tip) == "0"
+    return source_git(source, "rev-list", "--count", commit, "--not", tip, "--") == "0"
 
 
 def _at(source: Path, target: Target) -> tuple[list[str], str]:

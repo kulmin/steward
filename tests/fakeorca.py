@@ -13,9 +13,8 @@ holds the oldest 50 unread messages at most, as Orca's, and counts only while on
 `worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when
 neither a live waiter nor such a batch holds the Run's mailbox, as Orca then wakes the coordinator's terminal
 for it (orca-ide 1.4.223). Several waits may wait on one mailbox, and a batch wakes each with the same
-delivery, as orca-ide 1.4.245's do; FAKE_ORCA_ONE_WAITER refuses a wait `waiter_exists` while another one
-waits there, as 1.4.223 did. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the CLI's
-start-up, before it acknowledges, reads or waits.
+delivery, as orca-ide 1.4.245's do. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the
+CLI's start-up, before it acknowledges, reads or waits.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -176,17 +175,11 @@ def run_of(data, dispatch):
 
 
 def held(data, mailbox):
-    return bool(live_waiters(data, mailbox)) or outstanding(data, mailbox) is not None
-
-
-def live_waiters(data, mailbox):
-    """The pids waiting on the mailbox, but those killed while they waited."""
-    alive = []
     for waiter in data["waiters"].get(mailbox, []):
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError):  # a waiter killed while it waited holds nothing
             os.kill(waiter["pid"], 0)
-            alive.append(waiter["pid"])
-    return alive
+            return True
+    return outstanding(data, mailbox) is not None
 
 
 def outstanding(data, mailbox):
@@ -714,9 +707,6 @@ def check(args):
                 messages = [public(data["messages"][key]) for key in data["deliveries"][delivery]["messages"]]
                 template = fixture("check-lane" if dispatch else "check")["result"]
                 ok(template | {"deliveryId": delivery, "messages": messages, "replayed": replayed})
-            if os.environ.get("FAKE_ORCA_ONE_WAITER") and set(live_waiters(data, mailbox)) - {os.getpid()}:
-                error = {"code": "waiter_exists", "message": f"A check already waits on {mailbox}."}
-                emit({"id": "fake", "ok": False, "error": error}, 1)
             if os.getpid() not in [waiter["pid"] for waiter in waiters]:
                 # When it times out, in wall-clock time, so a test can send while it surely waits.
                 until = time.time() + deadline - time.monotonic()

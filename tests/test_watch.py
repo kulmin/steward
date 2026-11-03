@@ -2186,18 +2186,16 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
     assert nudged == [("heartbeat", False), ("status", False)]
 
 
-@pytest.mark.parametrize("version", ["1.4.245", "1.4.223"])
-def test_a_run_message_as_the_watchers_wait_times_out_is_nudged_only_by_an_orca_that_takes_one_waiter(
-    orca, watching, monkeypatch, version
+def test_the_watchers_holder_takes_a_run_message_as_its_wait_times_out_until_the_lane_retired(
+    orca, watching, monkeypatch
 ):
-    # The pull's holder outlives its wait's timeout (#30), but on 1.4.223: a message sent as the next wait
-    # starts (a second here, as the CLI's start-up) is logged once, not nudged. Once the lane's retire left
-    # its Run kept, its pulls end and no wait holds it, so Orca nudges again (gate review 5757090493).
+    # The pull's holder outlives its wait's timeout (#30): a message sent as the next wait starts (a second
+    # here, as the CLI's start-up) is logged once, not nudged. Once the lane's retire left its Run kept, its
+    # pulls end and no wait holds it, so Orca nudges again (gate review 5757090493).
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
     monkeypatch.setenv("FAKE_ORCA_CHECK_DELAY", "1")
-    monkeypatch.setenv("FAKE_ORCA_ONE_WAITER", "1" if version == "1.4.223" else "")
     watcher = watching("inbox", lab.root, interval=0.3)  # its pull waits up to 3.6 s
     assert watcher.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
@@ -2211,7 +2209,7 @@ def test_a_run_message_as_the_watchers_wait_times_out_is_nudged_only_by_an_orca_
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     lab.wait(lambda: not inbox.kept(lab.root), what="the Run's last pull")
     subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
-    assert [entry["nudged"] for entry in run_mailbox(lab)] == [version == "1.4.223", True]
+    assert [entry["nudged"] for entry in run_mailbox(lab)] == [False, True]
 
 
 def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):

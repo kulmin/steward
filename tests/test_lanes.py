@@ -5750,6 +5750,44 @@ def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_
     assert retired.returncode == 0 and not tree.exists(), retired.stderr
 
 
+@pytest.mark.parametrize("journey", ["retire", "resume"])
+def test_a_lane_at_a_commit_its_own_fetch_brought_treeless_retires_and_resumes(either_lab, journey):
+    # The lane's own fetch brought origin's next commit of its branch without its trees, as the shared
+    # config's tree:0 filter asks, and HEAD moved there with no checkout, its index and tree already holding
+    # that commit's files. It holds no work, so a retire removes it and a resume takes it over, each fetching
+    # HEAD's trees from origin at steward's URL to see so (#144), writing nothing into steward's own config.
+    lab = either_lab
+    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
+    shutil.rmtree(lab.source)
+    git("clone", "--quiet", "--filter=tree:0", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", APP, cwd=lab.source)
+    lab.set_behaviour("steward lane done --outcome succeeded --body done")
+    paused = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(paused, "lane.done")
+    git("fetch", "--quiet", "origin", "feature", cwd=lab.seed)
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed)
+    (lab.seed / "next").write_text("next\n")
+    git("add", "next", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "next", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:feature", "HEAD:refs/pull/7/head", cwd=lab.seed)
+    tree = Path(worktree_of(lab, paused))
+    (tree / "next").write_text("next\n")
+    git("add", "next", cwd=tree)
+    git("fetch", "--quiet", "origin", cwd=tree)
+    git("reset", "--quiet", "--soft", "origin/feature", cwd=tree)
+    assert "?" in git("rev-list", "--objects", "--missing=print", "--no-walk", "HEAD", cwd=tree)
+    config = dispatch.own_common(lab.source) / "config"
+    own = config.read_bytes()
+    if journey == "retire":
+        retired = steward("lane", "retire", paused, cwd=lab.root)
+        assert retired.returncode == 0 and not tree.exists(), retired.stderr
+    else:
+        lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+        tip = git("rev-parse", "feature", cwd=lab.origin)
+        assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == tip
+    assert config.read_bytes() == own
+
+
 def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):
     # Its worktree's git directory, as git names it, holds a surrogate escape, which the launch record keeps
     # and reads back, so the owner's commands act on the lane. A --model not UTF-8, which goes into the

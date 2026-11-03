@@ -339,7 +339,7 @@ def git(
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
     `remote.origin.url`, with origin as the promisor, so a partial clone's lazy fetch asks that URL by these
     settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); it
-    allows https, ssh and file, and runs against steward's own common directory (`source_git`,
+    allows https, ssh and file, and runs against steward's own common directory (`source_git`, `lane_git`,
     `add_worktree`'s checkout), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
     owner's `pack.threads`, so it stays within `heap` (#230). The owner's global and system config applies,
     each `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which git
@@ -1084,6 +1084,7 @@ def lane_git(
     ok: tuple[int, ...] = (0,),
     stdin: str = "",
     quiet: bool = False,
+    remote: str | None = None,
 ) -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
@@ -1102,7 +1103,8 @@ def lane_git(
     count only count more, a retire's removal refuses a `commondir` that leads elsewhere (`followed`), and its
     count a ref planted in the git directory (`lanecmd._unclean`). As every git of steward's, it runs no
     command and reaches no host the lane's config chose (`git`), so an object git lacks is never fetched
-    lazily from a promisor remote the lane configured, nor by a command it names. Once the worktree's
+    lazily from a promisor remote the lane configured, nor by a command it names; a `remote` call fetches
+    what a partial clone lacks from origin at steward's URL instead (`git`, #144). Once the worktree's
     directory is gone, git runs in the git directory as its work tree too, for what needs none (`update-ref`
     on its HEAD), whatever is left of the worktree's path. An `index` file steward made stands in for the
     lane's own index, whole in that file: no split index, whose shared part git writes into, and reads from,
@@ -1123,7 +1125,7 @@ def lane_git(
             "GIT_CONFIG_KEY_0": "core.splitIndex",
             "GIT_CONFIG_VALUE_0": "false",
         }
-    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet)
+    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet, remote=remote)
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

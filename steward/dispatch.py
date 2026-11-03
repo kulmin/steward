@@ -537,7 +537,13 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             led = {name: os.readlink(own / name) for name in LINKED.split()}
         except OSError as error:
             return (f"{error.filename} is not the link steward made ({error.strerror})",)
-        wrong = [name for name, to in led.items() if to != str(common / name)]
+        # each leads to its own name in the common directory, a link there left to the walk below: not through
+        # a link on the way, as a lane swaps one in at src/<repo>, nor to another link that leads there
+        wrong = []
+        for name in led:
+            to, at = Path(own, led[name]), common / name
+            if linked([to.parent]) or to.name != at.name or not events.same(to.parent, at.parent):
+                wrong.append(name)
         if len(wrong) == len(led):
             moved = (
                 f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, check "
@@ -611,7 +617,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
                 through = Marked((*of_tree, f" leads through a link{FOUND}")).marked("The file", commondir)
                 return through.marked("The link", Written(str(link)))
-            if os.path.realpath(led) != str(common):
+            if not events.same(led, common):
                 elsewhere = (
                     " leads to another common directory than the repository's, so steward uses nothing there"
                 )
@@ -830,6 +836,33 @@ def folded(name: str) -> str:
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
+def listed(directory: Path, name: str) -> str | None:
+    """The entry of `directory`'s listing that is the file `name` opens there, None where it opens nothing
+    steward can stat, as git cannot open it either: the one lookup of an entry by its name, which a
+    filesystem that folds case and normalization opens under another (#228). A sibling gone or unstattable
+    mid-listing is skipped; refused, never a raw OSError, where the listing cannot be read or no entry is
+    `name`'s file, as when it went meanwhile."""
+    try:
+        found = os.lstat(directory / name)
+    except OSError:
+        return None
+    said: tuple[str, ...] = ()
+    try:
+        entries = os.listdir(directory)
+    except OSError as error:
+        said = (Written(str(error)),)
+    else:
+        if name in entries:
+            return name
+        for each in entries:
+            with contextlib.suppress(OSError):  # gone, or never there for steward
+                if os.path.samestat(os.lstat(directory / each), found):
+                    return each
+    refusal = Marked(("steward cannot tell which entry of a directory is the file a name opens there",))
+    refusal = refusal.marked("The directory", Written(str(directory))).marked("The name", Written(name))
+    raise Refusal(*refusal.marked("The system said", *said))
+
+
 def escaped(name: str) -> str:
     """A name read with surrogate escapes, as a refusal shows it: UTF-8 as it is, any other byte as a
     backslash escape, so a name that is not UTF-8 is never shown as one that is."""
@@ -852,11 +885,9 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
     for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
         at = common
         for part in "".join(path).split("/"):
-            if not os.path.lexists(at / part):  # nor anything below it: git reads a packed ref by its bytes
+            if (twin := listed(at, part)) is None:  # nor below it: git reads a packed ref by its bytes
                 break
-            if part not in (entries := os.listdir(at)):
-                found = os.lstat(at / part)
-                twin = next(each for each in entries if os.path.samestat(os.lstat(at / each), found))
+            if twin != part:
                 opened[path] = (at / part, at / twin)
                 break
             at /= part
@@ -968,7 +999,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
                 recorded = ""
             listed = (gitdir / recorded).parent  # this tree, when a top it cannot delete kept its `.git`
             # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
-            if recorded and os.path.exists(gitdir / recorded) and os.path.realpath(listed) != str(tree):
+            if recorded and os.path.exists(gitdir / recorded) and not events.same(listed, tree):
                 there = listed
         # None, or empty, is prunable too, and so is a git directory that is no directory, a file a lane left
         # there, but not once a link swapped in at the tree hid its `.git` from `exists`, which reads through
@@ -1151,13 +1182,15 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         paths = resolved(launch)
         if link := linked(paths):
             return (f"{link} is a link{FOUND}",)
-        if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
+        now = os.path.realpath(launch["worktree"])  # where a lane's link leads
+        if not events.same(now, paths[0]):
             astray = f"{launch['worktree']} leads elsewhere than to {paths[0]}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(now))
         source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
-        if source and launch.get("source") and (now := os.path.realpath(source)) != launch["source"]:
-            astray = f"{source} leads elsewhere than to {launch['source']}, as at its start"
-            return Marked((astray,)).marked("It leads to", Written(now))
+        recorded = launch.get("source")  # real then: a link on its way now, as a lane's swap, leads elsewhere
+        if source and recorded and (linked([Path(recorded)]) or not events.same(source, recorded)):
+            astray = f"{source} leads elsewhere than to {recorded}, as at its start"
+            return Marked((astray,)).marked("It leads to", Written(os.path.realpath(source)))
         if source and (cause := planted(source, registrations=registrations)):
             return cause
         return walked(launch["gitdir"]) if launch.get("gitdir") else None

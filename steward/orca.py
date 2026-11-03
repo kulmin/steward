@@ -104,7 +104,7 @@ def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, tupl
             return False, (f"ORCA_* inherited through {multiplexer} (${variable} is set); they name ", *named)
     if at is None:
         return False, ("no project or lane worktree to compare ORCA_* with; they name ", *named)
-    if not path or events.real(path) != events.real(at):
+    if not path or not events.same(path, at):
         return False, (f"ORCA_* are not for {at}; they name ", *named)
     return True, named
 
@@ -365,21 +365,29 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
     the owner's setting unless `show`, which only `steward init`, the owner's setup step, passes. Returns
     `added`; for a clone Orca had, `shown` when this call set it to show, `hidden` while it hides; else `ok`.
     Only `path` is ever added or set, so no other Orca repo or project changes."""
-    verb = "repo list"
     with _alone(root, f"it cannot check {path} in Orca"):
-        rows = _get(call(environ, "repo", "list"), "repos", list, verb)
-        paths = [Path(_get(row, "path", str, f"{verb}: repos[{index}]")) for index, row in enumerate(rows)]
-        added = path not in paths
+        row, held = _held(environ, path)
+        added = row is None
         if added:
-            row = _get(call(environ, "repo", "add", "--path", str(path)), "repo", dict, "repo add")
-        else:
-            row = rows[paths.index(path)]
-        if path == root or row.get("externalWorktreeVisibility") == "show":
+            row = _get(call(environ, "repo", "add", "--path", held), "repo", dict, "repo add")
+        if events.same(path, root) or row.get("externalWorktreeVisibility") == "show":
             return "added" if added else "ok"
         if not (added or show):
             return "hidden"
-        call(environ, "repo", "set", "--repo", f"path:{path}", "--external-worktree-visibility", "show")
+        call(environ, "repo", "set", "--repo", f"path:{held}", "--external-worktree-visibility", "show")
     return "added" if added else "shown"
+
+
+def _held(environ: Mapping[str, str], path: Path) -> tuple[dict | None, str]:
+    """Orca's row of the repo at `path`, by identity (`events.same`), and the text that selects it: the row's
+    path, which an owner may have added in another case, else `path`'s. Orca's `path:` selector of a repo
+    compares text, NFC-normalized, case and all, on Linux and macOS (orca-ide 1.4.245), so each selector of
+    a repo steward sends (`repo set`, `worktree list --repo`) names it by this one text (#228)."""
+    verb = "repo list"
+    for index, row in enumerate(_get(call(environ, "repo", "list"), "repos", list, verb)):
+        if events.same(held := _get(row, "path", str, f"{verb}: repos[{index}]"), path):
+            return row, held
+    return None, str(path)
 
 
 # Worktrees: steward makes each with git under the root, and Orca discovers it.
@@ -407,12 +415,12 @@ def remove_worktree(environ: Mapping[str, str], path: Path) -> bool:
 
 
 def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
-    """Whether Orca's background removal of the worktree at `path`, of the repo at `repo`, is still running:
+    """Whether Orca's background removal of the worktree at `path`, of the repo at `repo` (`_held`), runs:
     Orca's `worktree list` leaves such a tree out until its removal is done, and lists it again once that
     removal failed, as git still does (orca-ide 1.4.223)."""
-    verb = "worktree list"
-    rows = _get(call(environ, "worktree", "list", "--repo", f"path:{repo}"), "worktrees", list, verb)
-    return all(Path(_get(row, "path", str, f"{verb}: worktrees[]")) != path for row in rows)
+    verb, (_, held) = "worktree list", _held(environ, repo)
+    rows = _get(call(environ, "worktree", "list", "--repo", f"path:{held}"), "worktrees", list, verb)
+    return not any(events.same(_get(row, "path", str, f"{verb}: worktrees[]"), path) for row in rows)
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).

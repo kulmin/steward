@@ -62,7 +62,7 @@ def use_tmux(monkeypatch, lab, server_env=None):
         ["tmux", "-S", lab.tmux_socket, "new-session", "-d", "-s", "keepalive"], env=env, check=True
     )
     socket = subprocess.run(
-        ["tmux", "-L", plain.socket(lab.root), "display", "-p", "#{socket_path}"],
+        ["tmux", "-L", lab.tmux_socket.name, "display", "-p", "#{socket_path}"],
         capture_output=True,
         text=True,
     )
@@ -2106,7 +2106,8 @@ def test_projects_of_one_name_each_get_a_tmux_server_of_their_own():
     # ends no other project's lane sessions (gate r2 on PR #260).
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
-    names = [plain.socket(Path("/projects", parent, "a-project-" + "é" * 95)) for parent in ("work", "oss")]
+    roots = [Path("/projects", parent, "a-project-" + "é" * 95) for parent in ("work", "oss")]
+    names = [plain.socket({"worktree": root / "local" / "worktrees" / "lane_x"}) for root in roots]
     try:
         for name in names:
             started = subprocess.run(
@@ -2784,6 +2785,72 @@ def test_a_case_twin_of_a_name_steward_did_not_write_is_named_only_after_the_cau
     )
     assert str(refused.value).endswith(f"known limits: case twins){found}"), refused.value
     left_to_a_person(str(refused.value), [])
+
+
+@pytest.mark.folding
+def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(lab, folding):
+    # Named in a case the disk does not store, the root is still the same directory: steward's links into the
+    # common directory git names lead where it expects, so neither the start nor the retire refuses the
+    # repository as moved (#228).
+    env = {"STEWARD_PROJECT": str(lab.root.with_name(lab.root.name.upper()))}
+    lane = lab.started("--kind", "author", env=env)
+    lab.wait_unlocked(lane, "lane.exited")
+    retired = steward("lane", "retire", lane, cwd=lab.root, env=env)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+@pytest.mark.folding
+def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_the_upgrade(
+    lab, folding, monkeypatch
+):
+    # Before #228 steward named the root as it was given (`events.real`), and a lane's tmux server after it:
+    # an owner's STEWARD_PROJECT in another case than the disk's started lanes on that text's server. The
+    # upgraded steward names the root by the disk's names, and still reaches such a lane on the server it
+    # started on, never moving or orphaning it: a new-session cut off before tmux answered (#231) is resolved
+    # there, and `steward lane show` names that server from the record, for the owner to attach to.
+    if not HAS_TMUX:
+        pytest.skip("tmux is not on PATH")
+    monkeypatch.delenv("STEWARD_TMUX")
+    monkeypatch.setenv("STEWARD_PROJECT", str(lab.root.with_name(lab.root.name.upper())))
+    monkeypatch.chdir(lab.root)
+    lab.set_behaviour("exec sleep 60")
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    with monkeypatch.context() as earlier:  # the earlier steward's root, as given, and its events, no server
+        earlier.setattr("steward.project.stored", lambda path: Path(os.path.realpath(path)))
+        assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    started = lanes.owned(lab.root, lane)["supervisor"]
+    try:
+        cut = {"via": "tmux", "tmux": started["tmux"], "sent": int(time.time())}
+        lanes.update_record(lab.root, lane, supervisor=cut)
+        plain.resolve(lab.root, lane, dict(os.environ))
+        assert lanes.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
+        server = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]["server"]
+        given = os.fsencode(os.path.realpath(lab.root.with_name(lab.root.name.upper())))
+        assert server == "steward-" + hashlib.sha256(given).hexdigest()[:16]  # main's name for it
+        attach = ["tmux", "-L", server, "has-session", "-t", f"={started['tmux']}"]
+        assert subprocess.run(attach, capture_output=True).returncode == 0
+    finally:  # whichever servers the lane's tmux calls made, all in the test's own tmux directory
+        for server in Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}").iterdir():
+            subprocess.run(["tmux", "-S", str(server), "kill-server"], capture_output=True)
+
+
+@pytest.mark.folding
+def test_links_and_a_commondir_written_in_another_case_still_lead_into_the_repository(lab, folding):
+    # Steward's links into the common directory and a registration's commondir, written under another name of
+    # the root than git gives now (a casefold ext4's getcwd follows its first lookup, an owner's libgit2 tool
+    # writes an absolute commondir), lead into the same repository: the retire, which reads every
+    # registration, refuses neither as moved (#228).
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    common = lab.root.with_name(lab.root.name.upper()) / "src" / "app" / ".git"
+    own = lab.root / "local" / "git" / "app"
+    for name in dispatch.LINKED.split():
+        (own / name).unlink()
+        (own / name).symlink_to(common / name)
+    (lab.source / ".git" / "worktrees" / lane / "commondir").write_text(f"{common}\n")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
 FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows
@@ -4364,12 +4431,16 @@ def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
 
 
-@pytest.mark.parametrize("place", ["local/git/app/refs", "src/app", "src/app/.git"])
+@pytest.mark.parametrize(
+    "place", ["local/git/app/refs", "local/git/app/refs, hop", "src/app", "src/app, swapped", "src/app/.git"]
+)
 def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_lead_to(lab, place):
     # Steward's own common directory local/git/app links into the repository src/app/.git leads to
-    # (`own_common`): one of those links a lane re-points, an owner's link at src/app a lane re-points, or a
-    # `.git` file (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes refs and
-    # the branch's config, into another repository (#187). The start refuses in one line, naming what
+    # (`own_common`): one of those links a lane re-points, or points at a link of its own beside the entry,
+    # leading to it for now (#228), an owner's link at src/app a lane re-points, a link to another repository
+    # a lane swaps in for a plain src/app, which steward's links lead through (#228), or a `.git` file
+    # (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes refs and the branch's
+    # config, into another repository (#187). The start refuses in one line, naming what
     # disagrees, each path a link or `.git` gave marked as not steward's, so a secret-shaped one is withheld
     # alone; once the repository moved, as the owner may move it too, with the remedy in words. The other
     # repository is untouched.
@@ -4395,9 +4466,14 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
         (own / "refs").unlink()
         (own / "refs").symlink_to(other / "refs")
         told = f"{own / 'refs'} leads elsewhere than where {lab.source / '.git'} leads. It leads to: withheld"
-    elif place == "src/app":
-        shutil.copytree(lab.tmp / "owners" / "app", other, symlinks=True)
-        lab.source.unlink()
+    elif place == "local/git/app/refs, hop":
+        (hop := Path(os.path.realpath(lab.source / ".git"), GITHUB_TOKEN)).symlink_to("refs")
+        (own / "refs").unlink()
+        (own / "refs").symlink_to(hop)
+        told = f"{own / 'refs'} leads elsewhere than where {lab.source / '.git'} leads. It leads to: withheld"
+    elif place in ("src/app", "src/app, swapped"):
+        shutil.copytree(os.path.realpath(lab.source), other, symlinks=True)
+        lab.source.rename(lab.tmp / "moved") if place.endswith("swapped") else lab.source.unlink()
         lab.source.symlink_to(other)
         told = moved + remedy
     else:
@@ -6354,7 +6430,8 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
         by="root",
     )
     sent = {"via": "tmux", "tmux": f"steward-{lane}", "sent": int(time.time())}
-    lanes.write_record(project, lane, {"backend": "plain", "supervisor": sent})
+    worktree = str(plain.worktrees_dir(project) / lane)
+    lanes.write_record(project, lane, {"backend": "plain", "worktree": worktree, "supervisor": sent})
     pane = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
         stand_ins.mkdir()

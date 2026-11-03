@@ -1152,6 +1152,18 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     assert ran == [] and written == []
 
 
+def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_head(plain):
+    # A tracked top-level HEAD, or `head` where names fold (macOS), never makes the `git log` refuse its
+    # revision as ambiguous (#369): the lane's commit is still flagged.
+    lab = plain
+    lab.set_behaviour('echo x > HEAD && git add HEAD && git commit --quiet -m "not pushed"')
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    record, written = lanes.record(lab.root, lane), []
+    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text))
+    assert len(written) == 1 and written[0].startswith("1 commits not pushed")
+
+
 def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_lanes(plain, capsys):
     # A live lane may fill its git directory past the bound of the link check that runs before every git of
     # steward's there (#197): each tick stops reading it there, says once that it cannot check that lane,

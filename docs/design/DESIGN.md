@@ -181,9 +181,12 @@ that folds case (macOS's default APFS, a casefold ext4 or tmpfs), `~/projects/x`
 the same root, a casefold ext4's getcwd names a directory in the case its first lookup used, and APFS opens a
 name given in NFC for one stored in NFD, so git, Orca, an earlier steward and the owner may each have written
 the same directory differently (#228). A path compared before it is made, or after it is gone, is the same as
-another only where the names that do not exist below their deepest common directory are the same text. Each
-source's root, and `steward init`'s, is still named as getcwd names it from its deepest directory that exists,
-so the text steward hands git and Orca, which record paths as text, is one name however the root was typed.
+another only where the names that do not exist below their deepest common directory are the same text. Where
+one side is text steward recorded earlier, real then (a lane's `src/<repo>`, the targets of steward's links), a
+link on its way now leads elsewhere before any comparison, so a link a lane swaps in is never the same
+directory. Each source's root, and `steward init`'s, is named as the listing of each directory above it holds
+it (`project.stored`), never as getcwd names it, which follows lookups, so the text steward hands git, Orca and
+tmux, which use paths as text, is one name however and whenever the root was typed.
 Steward does not depend on the locale: it runs in Python's UTF-8 mode wherever the locale is not UTF-8. Python
 encodes paths, argv and a child's argv in the filesystem encoding, and stdio and a file opened without an
 encoding in the locale's, so under ASCII or Latin-1 a UTF-8 root, message or body fails to encode or reads as

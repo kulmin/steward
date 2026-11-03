@@ -2786,9 +2786,9 @@ def test_a_case_twin_of_a_name_steward_did_not_write_is_named_only_after_the_cau
 
 @pytest.mark.folding
 def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(lab, folding):
-    # Named in a case the disk does not store, the root is still the disk's: steward's links into the common
-    # directory git names (from getcwd, in the stored case) are the ones it expects, so neither the start nor
-    # the retire refuses the repository as moved (#228).
+    # Named in a case the disk does not store, the root is still the same directory: steward's links into the
+    # common directory git names lead where it expects, so neither the start nor the retire refuses the
+    # repository as moved (#228).
     env = {"STEWARD_PROJECT": str(lab.root.with_name(lab.root.name.upper()))}
     lane = lab.started("--kind", "author", env=env)
     lab.wait_unlocked(lane, "lane.exited")
@@ -4392,12 +4392,13 @@ def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
 
 
-@pytest.mark.parametrize("place", ["local/git/app/refs", "src/app", "src/app/.git"])
+@pytest.mark.parametrize("place", ["local/git/app/refs", "src/app", "src/app, swapped", "src/app/.git"])
 def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_lead_to(lab, place):
     # Steward's own common directory local/git/app links into the repository src/app/.git leads to
-    # (`own_common`): one of those links a lane re-points, an owner's link at src/app a lane re-points, or a
-    # `.git` file (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes refs and
-    # the branch's config, into another repository (#187). The start refuses in one line, naming what
+    # (`own_common`): one of those links a lane re-points, an owner's link at src/app a lane re-points, a
+    # link to another repository a lane swaps in for a plain src/app, which steward's links lead through
+    # (#228), or a `.git` file (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes
+    # refs and the branch's config, into another repository (#187). The start refuses in one line, naming what
     # disagrees, each path a link or `.git` gave marked as not steward's, so a secret-shaped one is withheld
     # alone; once the repository moved, as the owner may move it too, with the remedy in words. The other
     # repository is untouched.
@@ -4423,9 +4424,9 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
         (own / "refs").unlink()
         (own / "refs").symlink_to(other / "refs")
         told = f"{own / 'refs'} leads elsewhere than where {lab.source / '.git'} leads. It leads to: withheld"
-    elif place == "src/app":
-        shutil.copytree(lab.tmp / "owners" / "app", other, symlinks=True)
-        lab.source.unlink()
+    elif place in ("src/app", "src/app, swapped"):
+        shutil.copytree(os.path.realpath(lab.source), other, symlinks=True)
+        lab.source.rename(lab.tmp / "moved") if place.endswith("swapped") else lab.source.unlink()
         lab.source.symlink_to(other)
         told = moved + remedy
     else:

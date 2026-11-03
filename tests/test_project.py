@@ -9,7 +9,7 @@ import pytest
 from helpers import fed_after, steward
 
 from steward import dispatch
-from steward.project import ProjectError, Resolution, registered, registry_path, resolve
+from steward.project import ProjectError, Resolution, registered, registry_path, resolve, stored
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
@@ -135,7 +135,7 @@ def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone_even_wit
 def test_a_root_an_earlier_steward_registered_in_another_case_stays_one_root(tmp_path, folding):
     # An earlier steward registered each root in the case it was given, so one root twice when given in two.
     # An init in the disk's case registers it no third time, and a clone outside the root resolves by its
-    # remote to that one root, named as getcwd names it, as git and Orca are handed it (#228).
+    # remote to that one root, named as the disk's listings hold it, as git and Orca are handed it (#228).
     root = make_project(tmp_path / "project", slug="o/app")
     legacy = [tmp_path / "PROJECT", tmp_path / "Project"]
     registry_path(os.environ).write_text("".join(f'[[projects]]\nroot = "{path}"\n' for path in legacy))
@@ -143,6 +143,17 @@ def test_a_root_an_earlier_steward_registered_in_another_case_stays_one_root(tmp
     assert again.returncode == 0 and again.stdout.startswith(f"ok: {root} is registered\n"), again.stdout
     assert registered(os.environ) == legacy
     assert resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git")).root == root
+
+
+@pytest.mark.folding
+def test_a_root_given_in_any_case_is_handed_on_in_the_names_its_directories_hold(tmp_path, folding):
+    # Git, Orca and tmux are handed the root as text, so one root gives one text whatever case it was looked
+    # up in, run after run: the names the listings hold, never the lookup's, which a casefold ext4's getcwd
+    # follows (#228). A name below the deepest directory that exists stays as given.
+    (tmp_path / "Parent" / "Project").mkdir(parents=True)
+    for given in ("parent/project", "PARENT/PROJECT", "Parent/Project"):
+        assert stored(tmp_path / given) == tmp_path / "Parent" / "Project"
+    assert stored(tmp_path / "PARENT" / "New") == tmp_path / "Parent" / "New"
 
 
 def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path, monkeypatch):

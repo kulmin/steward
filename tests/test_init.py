@@ -205,9 +205,9 @@ def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_t
 
 @pytest.mark.folding
 def test_init_registers_a_root_given_in_another_case_once(tmp_path, folding):
-    # A root named in another case, existing or under a parent that does, is registered as getcwd names it:
-    # as the disk stores it on a tmpfs, as the first lookup named it on an ext4, as git names it on both. So
-    # a second init in yet another case registers no second root (#228).
+    # A root named in another case, existing or under a parent that does, is registered as the disk's
+    # listings name it, whatever case a lookup used. So a second init in yet another case registers no second
+    # root (#228).
     (tmp_path / "Parent").mkdir()
     assert steward("init", str(tmp_path / "parent" / "project")).returncode == 0
     (root,) = registered(os.environ)

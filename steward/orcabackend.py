@@ -523,7 +523,8 @@ class OrcaBackend(DispatchBackend):
         kept = Marked((f"Orca did not close the terminal of lane {lane}'s worker (", *answer)).then(")")
         kept = kept.marked("The terminal", Written(terminal))
         remedy = f"; close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"
-        if at not in (record.get("worktree"), record.get("resolved")):
+        recorded = (record.get("worktree"), record.get("resolved"))  # by identity: Orca may name it otherwise
+        if not at or not any(path and events.same(at, path) for path in recorded):
             where = "elsewhere than at the lane's worktree" if at else "at no worktree"
             refusal = kept.then(f", and it runs {where}, so steward leaves it", remedy)
             return refusal.marked("It runs at", *((Written(at),) if at else ()))

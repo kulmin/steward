@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import subprocess
@@ -106,17 +105,17 @@ def _string(text: str) -> str:
 
 def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resolution:
     """The first source that is present decides; a present source that names no project is an error."""
-    from steward.events import real, same  # which imports this module
+    from steward.events import same  # which imports this module
 
     for source, value in (("--project", flag), ("STEWARD_PROJECT", environ.get("STEWARD_PROJECT"))):
         if value:
-            root = Path(real(cwd / os.path.expanduser(value)))
+            root = stored(cwd / os.path.expanduser(value))
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
-            return Resolution(stored(root), source)
+            return Resolution(root, source)
     for directory in (cwd, *cwd.parents):
         if (directory / "project.toml").is_file():
-            return Resolution(directory, "cwd")
+            return Resolution(stored(directory), "cwd")
     slug = remote_slug(cwd)
     if slug is None:
         raise ProjectError(
@@ -143,20 +142,27 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
 
 
 def stored(path: Path) -> Path:
-    """`path` as getcwd names it from its deepest directory that exists, the rest as given. Steward compares
-    paths by identity (`events.same`), but git and Orca record the paths steward hands them as text (a lane's
-    worktree, Orca's `path:` selectors), as does the registry: so a root typed in another case on a filesystem
-    that folds case (macOS's APFS, a casefold ext4 or tmpfs) is handed on in one name, getcwd's, as a cwd
-    found from getcwd (`resolve`) is already (#228)."""
-    here = os.getcwd()
-    try:
-        for at in (path, *path.parents):
-            with contextlib.suppress(OSError):
-                os.chdir(at)
-                return Path(os.getcwd(), path.relative_to(at))
-        return path
-    finally:
-        os.chdir(here)
+    """`path`'s real path (`events.real`), each directory named as the listing of the one above it holds it,
+    down to the deepest that exists and can be listed, the rest as given. Steward compares paths by identity
+    (`events.same`), but git, Orca and tmux are handed them as text (a lane's worktree, Orca's `path:`
+    selectors, the plain backend's socket), as is the registry: so a root given in any case or normalization
+    on a filesystem that folds them (macOS's APFS, a casefold ext4 or tmpfs) is handed on in one name, run
+    after run. Never getcwd's, which a casefold ext4 takes from the case of a lookup, which a later one may
+    change (#228)."""
+    from steward.events import real  # which imports this module
+
+    at = Path(real(path))
+    named = Path(at.anchor)
+    for index, part in enumerate(at.parts[1:], 1):
+        try:
+            if part not in (entries := os.listdir(named)):  # given in another case or normalization
+                found = os.lstat(named / part)
+                twins = (each for each in entries if os.path.samestat(os.lstat(named / each), found))
+                part = next(twins, part)
+        except OSError:
+            return Path(named, *at.parts[index:])
+        named /= part
+    return named
 
 
 def _slugs(root: Path) -> set[str]:

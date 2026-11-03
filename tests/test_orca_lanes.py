@@ -2069,6 +2069,24 @@ def test_a_stop_names_what_orca_said_only_after_its_cause_and_step(project, monk
     assert lanecmd.recordable(*said) == told.format(lane=lane, step=STEP)
 
 
+def test_a_kept_terminal_orca_shows_at_another_name_of_the_lanes_worktree_is_closed(project, monkeypatch):
+    # Orca names a terminal's worktree as it found the path, which may be another name of the lane's: through
+    # an owner's link to the root, or in another case where the filesystem folds it. The stop still closes
+    # the worker's terminal Orca kept, as one at the lane's worktree (#228).
+    lane, worktree = "lane_x", project / "local" / "worktrees" / "lane_x"
+    worktree.mkdir(parents=True)
+    (project.parent / "linked").symlink_to(project)
+    record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(worktree)}
+    lanes.write_record(project, lane, record)
+    closed = []
+    shown = str(project.parent / "linked" / "local" / "worktrees" / lane)
+    monkeypatch.setattr(orca, "stop_worker", lambda *_: None)
+    monkeypatch.setattr(orca, "release_worker", lambda *_: "retained")
+    monkeypatch.setattr(orca, "terminal_worktree", lambda *_: None if closed else shown)
+    monkeypatch.setattr(orca, "close_terminal", lambda _, terminal: closed.append(terminal))
+    assert OrcaBackend(project, os.environ).stop(lane, False) is None and closed == ["term_1"]
+
+
 @pytest.mark.parametrize("failing", ["orchestration run-current", "orchestration task-create"])
 def test_a_start_orca_refuses_names_what_orca_said_only_after_its_cause(lab, monkeypatch, failing):
     # Orca's words come last, behind their marker, in a start's refusal before its lane id (binding the Run)

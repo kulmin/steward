@@ -214,8 +214,7 @@ def _refusal(
     except ProjectError:
         if args.command != "init":
             return None  # no project: the command says so
-        # `init` makes it one, unless a lane runs it (#124)
-        root = stored((cwd / os.path.expanduser(flag)).resolve())
+        root = stored(cwd / os.path.expanduser(flag))  # `init` makes it one, unless a lane runs it (#124)
     args.project = str(root)  # resolved once: the command acts on this root
     role, lane, why = environment.role(environ, cwd, root, lanes.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's

@@ -278,7 +278,7 @@ def _identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     for up in (at, *at.parents):
         try:
             stat = os.stat(up)
-        except (OSError, ValueError):
+        except OSError:
             continue
         return (stat.st_dev, stat.st_ino), at.parts[len(up.parts) :]
     return (0, 0), at.parts

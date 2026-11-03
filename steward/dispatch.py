@@ -532,7 +532,12 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             led = {name: os.readlink(own / name) for name in LINKED.split()}
         except OSError as error:
             return (f"{error.filename} is not the link steward made ({error.strerror})",)
-        wrong = [name for name in led if not events.same(own / name, common / name)]
+        # a link on the way to a link's target, as a lane swaps one in at src/<repo>, leads it elsewhere
+        wrong = [
+            name
+            for name in led
+            if linked([Path(own, led[name]).parent]) or not events.same(own / name, common / name)
+        ]
         if len(wrong) == len(led):
             moved = (
                 f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, check "
@@ -1147,8 +1152,9 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
             astray = f"{launch['worktree']} leads elsewhere than to {paths[0]}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(now))
         source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
-        if source and launch.get("source") and not events.same(source, launch["source"]):
-            astray = f"{source} leads elsewhere than to {launch['source']}, as at its start"
+        recorded = launch.get("source")  # real then: a link on its way now, as a lane's swap, leads elsewhere
+        if source and recorded and (linked([Path(recorded)]) or not events.same(source, recorded)):
+            astray = f"{source} leads elsewhere than to {recorded}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(os.path.realpath(source)))
         if source and (cause := planted(source, registrations=registrations)):
             return cause

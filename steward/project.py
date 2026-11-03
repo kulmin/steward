@@ -169,9 +169,9 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
     a command (#141), and runs in a process group of its own, which never outlives the call
     (`process.group`). Nor does it read such a file endless to its end: it takes at most the heap of every
     git of steward's (`dispatch.bounded`), past which it fails at once (#216), or, on a host that refuses that
-    bound, as much resident, past which it is ended (`dispatch.watched`, #229). A git that cannot be set up
-    refuses in one line too."""
-    from steward.dispatch import GIT_WAIT, bounded, watched  # which imports this module
+    bound, as much of its own, past which it is ended (`dispatch.watched`, #229). A git that cannot be set up,
+    or whose memory the system cannot read there, refuses in one line too."""
+    from steward.dispatch import GIT_WAIT, UNREAD, bounded, watched  # which imports this module
 
     try:
         with process.group(
@@ -188,6 +188,8 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
                 out, _ = child.communicate(timeout=GIT_WAIT)
             except subprocess.TimeoutExpired:
                 raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
+    except process.Unlisted as error:  # an OSError, yet steward's own cause
+        raise ProjectError(f"git {' '.join(args)} in {cwd} {UNREAD}. The system said: {error}") from None
     except (OSError, process.Exceeded):  # as a git past its heap bound fails
         return None
     except subprocess.SubprocessError as error:  # its setup in the child failed

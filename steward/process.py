@@ -9,12 +9,14 @@ signalled only through a member steward can identify as the lane's (`stop_group`
 Each child steward waits on that may block (a git on a repository, an Orca CLI call, a tmux call, an
 expectation's check) runs in a process group of its own (`group`), which ends with the call however steward
 leaves it: an exception, a signal (`leave`), a watcher's stop (`cancel`). A group given a memory bound is
-ended once its processes hold more than it resident (`Leader`), for a host that bounds no heap (#229).
+ended once its processes hold more than it of their own (`Leader`), for a host that bounds no heap (#229).
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import errno
 import fcntl
 import os
 import select
@@ -78,8 +80,9 @@ class Remains(Exception):
 
 class Unlisted(OSError):
     """steward cannot list a group's processes, or off Linux read a process's start time or command line, as
-    ps is missing or failed: what the system or ps said. An OSError, as a ps that could not run raised before
-    #339, so every caller's handler of one still takes it."""
+    ps is missing or failed, or read what a group holds of its own (`_footprint`): what the system or ps
+    said. An OSError, as a ps that could not run raised before #339, so every caller's handler of one still
+    takes it."""
 
 
 def stop_group(
@@ -132,11 +135,27 @@ def _members(pgid: int) -> list[int]:
     return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
 
 
-def _resident(pgid: int) -> int:
-    """The bytes the process group's processes hold resident, as ps reads them, in KiB on procps and BSD
-    alike; Unlisted when ps cannot tell (`_ps`)."""
-    rows = (line.split() for line in _ps("-A", "-o", "pgid=,rss=").splitlines())
-    return sum(int(row[1]) for row in rows if int(row[0]) == pgid) << 10
+def _footprint(pgid: int) -> int:
+    """The bytes of their own the process group's processes hold: the sum of each one's phys_footprint, as
+    macOS's libproc reads it (`proc_pid_rusage`), the figure Activity Monitor shows. It counts a process's
+    anonymous and other dirty memory, resident, compressed or swapped out, and never a clean page mapped from
+    a file, as git maps its packs, which RLIMIT_DATA never counts either. A process that ended since it was
+    listed holds none. Unlisted when the system cannot tell, as where no libproc is."""
+    try:
+        libproc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    except OSError as error:
+        raise Unlisted(str(error)) from None
+    size = libproc.proc_listpids(2, pgid, None, 0)  # PROC_PGRP_ONLY, no buffer: room for every process
+    pids = (ctypes.c_int * (max(size, 0) // ctypes.sizeof(ctypes.c_int)))()
+    if size < 0 or (listed := libproc.proc_listpids(2, pgid, pids, ctypes.sizeof(pids))) < 0:
+        raise Unlisted(os.strerror(ctypes.get_errno()))
+    total, usage = 0, (ctypes.c_uint64 * 12)()  # rusage_info_v0: a 16-byte uuid, then ri_user_time and on
+    for pid in pids[: listed // ctypes.sizeof(ctypes.c_int)]:
+        if libproc.proc_pid_rusage(pid, 0, usage) == 0:  # RUSAGE_INFO_V0
+            total += usage[9]  # ri_phys_footprint
+        elif ctypes.get_errno() != errno.ESRCH:
+            raise Unlisted(os.strerror(ctypes.get_errno()))
+    return total
 
 
 def _ps(*options: str) -> str:
@@ -174,14 +193,14 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
 TICK = 0.05  # seconds at most between `Leader.communicate`'s looks for its leader's exit
-# And between its reads of a bounded group's resident memory (`Leader`), the first one this long after the
-# start, so a call that ends sooner runs no ps. Each read runs ps, about 40 ms on a host of 600 processes.
+# And between its reads of what a bounded group holds (`Leader`), the first one this long after the start,
+# so a call that ends sooner reads none. Each read is a call into libproc for the group and one per process.
 WATCH = 0.1
 
 
 class Exceeded(Exception):
-    """A bounded group's processes held more resident memory than its bound (`Leader`): how much, in bytes,
-    as ps read it."""
+    """A bounded group's processes held more memory of their own than its bound (`Leader`): how much, in
+    bytes (`_footprint`)."""
 
 
 class Cancelled(BaseException):
@@ -192,7 +211,7 @@ class Cancelled(BaseException):
 @contextlib.contextmanager
 def group(argv: list[str], memory: int | None = None, **options) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block, bounded to `memory` bytes resident when given (`Leader`). However the block is left (its end, an
+    block, bounded to `memory` bytes of its own when given (`Leader`). However the block is left (its end, an
     exception, a signal `leave` takes, `cancel`), the group of a call that never finished (a leader the block
     has not reaped, or one whose `communicate` has not returned) is SIGKILLed whole and its leader then reaped
     within REAP_WAIT seconds, never by draining its pipes, which a process that left the group (a transport's
@@ -239,8 +258,9 @@ class Leader(subprocess.Popen):
     the output is bytes, or, in text mode, text in its pipe's encoding, its newlines as they are.
 
     Given a `memory` bound, each turn before the leader's exit also reads, once WATCH seconds passed since the
-    last read (or the start), what the group's processes hold resident, as ps says, and raises Exceeded past
-    the bound, or Unlisted when ps cannot tell, as then nothing bounds it; either leaves the call unfinished,
+    last read (or the start), what the group's processes hold of their own (`_footprint`), and raises Exceeded
+    past the bound, or Unlisted when the system cannot tell, as then nothing bounds it; either leaves the call
+    unfinished,
     so `group` SIGKILLs the group whole. What the group takes between two reads it may hold past the bound
     until the next one."""
 
@@ -281,8 +301,8 @@ class Leader(subprocess.Popen):
                     raise subprocess.TimeoutExpired(self.args, timeout)
                 else:
                     if self.memory is not None and time.monotonic() >= self._read + WATCH:
-                        if (resident := _resident(self.pid)) > self.memory:
-                            raise Exceeded(resident)
+                        if (own := _footprint(self.pid)) > self.memory:
+                            raise Exceeded(own)
                         self._read = time.monotonic()
                     left = None if deadline is None else deadline - time.monotonic()
                     ready = selector.select(TICK if left is None else min(TICK, left))

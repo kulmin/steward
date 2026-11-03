@@ -111,7 +111,7 @@ def test_doctor_fails_on_a_git_older_than_steward_needs(project, fake_bin, versi
 @pytest.mark.parametrize("host", ["sets it", "refuses it"])
 def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkeypatch, host):
     # XNU refuses the heap bound: there every git of steward's runs without it, never a traceback, bounded
-    # instead by what its processes hold resident, and doctor says which bound holds (#216, #229).
+    # instead by what its processes hold of their own, and doctor says which bound holds (#216, #229).
     if host == "refuses it":
         refuse_heap_bound(monkeypatch)
     assert dispatch.git("--version", cwd=Path("/")).startswith("git version ")
@@ -124,8 +124,8 @@ def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkey
         else (
             "OK",
             "this host refuses steward's gits a heap bound, so steward ends one whose processes hold more "
-            "than 2048 MiB resident, as ps reads it every 0.1 s, past which one may allocate what it does "
-            "between two reads (#229)",
+            "than 2048 MiB of their own (phys_footprint, never a pack git maps from its file), read every "
+            "0.1 s, past which one may allocate what it does between two reads (#229)",
         )
     )
 

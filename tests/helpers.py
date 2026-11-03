@@ -1,10 +1,13 @@
 import contextlib
 import os
+import re
 import resource
 import subprocess
 import sys
 import threading
 from pathlib import Path
+
+from steward import process
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 
@@ -53,6 +56,39 @@ def refuse_heap_bound(monkeypatch):
         real(which, limits)
 
     monkeypatch.setattr(resource, "setrlimit", xnu)
+
+
+def read_anonymous_memory(monkeypatch):
+    """Make what a process group holds of its own, which steward reads as macOS's phys_footprint
+    (`process._footprint`), the sum of its processes' RssAnon, Linux's resident anonymous memory, which never
+    counts a page mapped from a file either. The readings, in bytes, as steward takes them."""
+    readings = []
+
+    def footprint(pgid):
+        held = 0
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError):  # ended since
+                if int(stat.read_bytes().rsplit(b")", 1)[1].split()[2]) == pgid:  # field 5, pgrp
+                    anonymous = re.search(rb"RssAnon:\s+(\d+) kB", (stat.parent / "status").read_bytes())
+                    held += int(anonymous[1]) << 10 if anonymous else 0  # a zombie holds none
+        readings.append(held)
+        return held
+
+    monkeypatch.setattr(process, "_footprint", footprint)
+    return readings
+
+
+def fail_heap_bound_in_child(monkeypatch):
+    """Make the setting of git's heap bound fail with a MemoryError in the child, before git runs; steward's
+    own ask of the host on its own limit first (`dispatch.watched`) is left as it is."""
+    parent, real = os.getpid(), resource.setrlimit
+
+    def failing(which, limits):
+        if os.getpid() != parent:
+            raise MemoryError
+        real(which, limits)
+
+    monkeypatch.setattr(resource, "setrlimit", failing)
 
 
 def write_script(path, body):

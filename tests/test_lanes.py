@@ -30,7 +30,9 @@ from helpers import (
     TIMEOUT,
     WITHHELD,
     chained,
+    fail_heap_bound_in_child,
     fed_after,
+    read_anonymous_memory,
     refuse_heap_bound,
     skill,
     steward,
@@ -4650,58 +4652,74 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
 
 
 @pytest.mark.parametrize(
-    ("host", "held"), [("linux", "past"), ("darwin", "past"), ("darwin", "at"), ("darwin", "unread")]
+    ("by", "held"), [("git", "a mapped pack"), ("git", "heap"), ("git", "unread"), ("remote", "unread")]
 )
 def test_where_the_heap_bound_cannot_be_set_a_git_past_its_memory_bound_is_ended(
-    tmp_path, monkeypatch, host, held
+    tmp_path, monkeypatch, by, held
 ):
     # On a host that refuses git's heap bound, as macOS does, a git of steward's whose processes hold more
-    # than the bound resident, as ps reads it, is ended whole and refuses in one line, steward's cause and
-    # step before what ps read, never taking the host's memory; one that holds the bound answers as ever, and
-    # one whose memory ps cannot read is ended, as nothing would bound it (#229). On Linux the stand-in git
-    # grows to 192 MiB; on macOS, the stand-in ps answers for it as BSD's ps prints, in KiB.
+    # than the bound of their own memory is ended whole and refuses in one line, steward's cause and step
+    # before what it held, never taking the host's memory; one that maps a pack larger than the bound from
+    # its file, as git does, holds none of it as its own and answers, as under RLIMIT_DATA. One whose memory
+    # the system cannot read is ended, as nothing would bound it, and refuses with that cause, in project
+    # resolution too: here steward's own reader, on Linux, finds no libproc (#229). Elsewhere RssAnon stands
+    # in for macOS's phys_footprint, and the stand-in git grows to 192 MiB, or maps a pack of 128 MiB.
     refuse_heap_bound(monkeypatch)
+    readings = [] if held == "unread" else read_anonymous_memory(monkeypatch)
     monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
-    stand_ins, pid, asked = tmp_path / "stand-ins", tmp_path / "git.pid", tmp_path / "ps.asked"
+    stand_ins, pid, pack = tmp_path / "stand-ins", tmp_path / "git.pid", tmp_path / "pack"
     stand_ins.mkdir()
-    grows = 12 if host == "linux" else 0
+    if held == "a mapped pack":
+        with pack.open("wb") as file:
+            for _ in range(128):
+                file.write(b"p" * (1 << 20))
     (stand_ins / "git").write_text(
-        f"#!{sys.executable}\nimport os, time\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\nheld = []\n"
-        f"for _ in range({grows}):\n    held.append(b'x' * (16 << 20))\n    time.sleep(0.05)\n"
+        f"#!/bin/sh\necho $$ > {pid}\nexec sleep 5\n"
+        if held == "unread"
+        else f"#!{sys.executable}\nimport mmap, os, time\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\n"
+        f"kept = []\nfor _ in range({12 if held == 'heap' else 0}):\n    kept.append(b'x' * (16 << 20))\n"
+        f"    time.sleep(0.05)\nif {held == 'a mapped pack'}:\n    with open({str(pack)!r}, 'rb') as file:\n"
+        "        kept.append(mmap.mmap(file.fileno(), 0, prot=mmap.PROT_READ))\n    kept[0][::4096]\n"
         "time.sleep(1)\nprint('answered')\n"
     )
     (stand_ins / "git").chmod(0o755)
-    if host == "darwin":
-        resident = {"past": "65537", "at": "65536"}.get(held)
-        answer = f'printf "    1 99999999\\n%6d %s\\n" "$(cat {pid})" {resident}' if resident else "exit 1"
-        write_script(
-            stand_ins / "ps",
-            f'[ "$*" = "-A -o pgid=,rss=" ] || exec {shutil.which("ps")} "$@"\necho asked >> {asked}\n'
-            f"[ -s {pid} ] || exit 0\n{'' if resident else 'echo ps: sysctl failed >&2'}\n{answer}",
-        )
-        monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
-    if held == "at":
-        assert dispatch.git("status", cwd=tmp_path) == "answered"
-        assert asked.exists(), "steward never read the git's memory"
+    call = {"git": lambda: dispatch.git("status", cwd=tmp_path), "remote": lambda: remote_slug(tmp_path)}[by]
+    if held == "a mapped pack":
+        assert call() == "answered"
+        assert readings and max(readings) < 64 << 20, readings
         return
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.git("status", cwd=tmp_path)
+    with pytest.raises(ProjectError if by == "remote" else dispatch.Refused) as refused:
+        call()
     monkeypatch.undo()
     assert process.start_time(int(pid.read_text())) is None, "the git still runs"
     if held == "unread":
-        assert str(refused.value) == (
-            f"git status in {tmp_path} was ended: steward bounds its memory by what ps reads, and ps could "
-            "not tell; make ps run, then try again. The system said: ps: sysctl failed"
-        )
+        command = "git status" if by == "git" else "git config --get remote.origin.url"
+        assert str(refused.value).startswith(
+            f"{command} in {tmp_path} was ended: on this host steward bounds a git by the memory its "
+            "processes hold of their own, which the system could not read (#229); once it can, try again. "
+            "The system said: /usr/lib/libSystem.B.dylib: "
+        ), refused.value
+        assert "\n" not in str(refused.value)
         return
-    cause, read = str(refused.value).split(". ps read: ")
+    cause, read = str(refused.value).split(". It held: ")
     assert cause == (
-        f"git status in {tmp_path} held more than 64 MiB resident, the bound steward sets a git on a host "
-        "that refuses its heap bound (#229), so steward ended it; a file a lane wrote that git reads whole, "
-        "or an object a lane wrote that inflates, does that: once no lane is live, delete it"
+        f"git status in {tmp_path} held more than 64 MiB of its own memory, the bound steward sets a git on "
+        "a host that refuses its heap bound (#229), so steward ended it; a file a lane wrote that git reads "
+        "whole, or an object a lane wrote that inflates, does that: once no lane is live, delete it"
     )
-    assert read == "65537 KiB" if host == "darwin" else int(read.removesuffix(" KiB")) > 65536, read
+    assert int(read.removesuffix(" KiB")) > 65536, read
+
+
+@pytest.mark.parametrize("by", ["git", "remote"])
+def test_a_host_that_sets_the_heap_bound_reads_no_memory_of_stewards_gits(tmp_path, monkeypatch, by):
+    # Where the host sets git's heap bound, as Linux does, that bound alone holds: steward reads nothing of
+    # what a git's processes hold, however long the git runs, in project resolution neither (#229).
+    readings = read_anonymous_memory(monkeypatch)
+    write_script(tmp_path / "git", "sleep 0.3\necho answered")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    answered = dispatch.git("status", cwd=tmp_path) if by == "git" else remote_slug(tmp_path)
+    assert (answered, readings) == ("answered" if by == "git" else None, [])
 
 
 def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
@@ -4731,14 +4749,7 @@ def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
 def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
     # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
     # refuses (a MemoryError there), refuses in one line, never a traceback (#216).
-    parent, real = os.getpid(), resource.setrlimit
-
-    def failing(which, limits):  # in the child: steward asks the host on its own limit first (`watched`)
-        if os.getpid() != parent:
-            raise MemoryError
-        real(which, limits)
-
-    monkeypatch.setattr(resource, "setrlimit", failing)
+    fail_heap_bound_in_child(monkeypatch)
     with pytest.raises(dispatch.Refused) as refused:
         dispatch.git("--version", cwd=Path("/"))
     assert str(refused.value) == "git --version could not be set up in /: Exception occurred in preexec_fn."

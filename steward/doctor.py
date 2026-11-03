@@ -328,14 +328,15 @@ def _git(version: str | None) -> tuple[str, ...]:
 
 def _heap() -> tuple[str, ...]:
     """Which bound holds the memory of steward's gits on this host: `dispatch.heap`, as `dispatch.bounded`
-    sets it, or, where the host refuses it, the resident bound `dispatch.watched` gives (#216, #229)."""
-    if (resident := dispatch.watched()) is None:
+    sets it, or, where the host refuses it, the bound on what they hold of their own `dispatch.watched` gives
+    (#216, #229)."""
+    if (own := dispatch.watched()) is None:
         return "OK", f"at most {dispatch.heap()[0] >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
     return (
         "OK",
         f"this host refuses steward's gits a heap bound, so steward ends one whose processes hold more than "
-        f"{resident >> 20} MiB resident, as ps reads it every {process.WATCH} s, past which one may allocate "
-        "what it does between two reads (#229)",
+        f"{own >> 20} MiB of their own (phys_footprint, never a pack git maps from its file), read every "
+        f"{process.WATCH} s, past which one may allocate what it does between two reads (#229)",
     )
 
 

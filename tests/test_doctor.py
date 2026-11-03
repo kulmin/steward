@@ -494,6 +494,7 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
             raise error(code, STEP)
         return beneath(top, directory, **kwargs)
 
+    events.local_dir(project).mkdir(exist_ok=True)  # as it is when the system refuses what lies below it
     monkeypatch.setattr(events, "beneath", refused)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]

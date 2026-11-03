@@ -1129,9 +1129,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   delivered within that interval and the watcher's next tick, due by then, waits again at once. An entry no
   Orca message brings (a plain lane's report, while the pull is Orca's) ends the long wait at the next
   interval it finds it, so it too is delivered within one. `inbox drain` leaves the pull to the watcher while one runs on this
-  host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
-  per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
-  cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
+  host, and to any pull under way. Since orca-ide 1.4.245 a Run takes several waiters and wakes each with
+  the same batch, so the pull starts its next wait, with no `--ack`, halfway through the current one, and
+  once the current one times out, the next pull reads that next wait's answer instead of starting a CLI: a
+  waiter holds the Run across every timeout, the CLI's start included (about 0.4 s per wait), and a Run
+  message that lands then wakes no one (#30). Any other end of the current wait stops the next one unread,
+  as Orca hands a batch again until it is acknowledged, so no message is logged twice. An older Orca refuses
+  the second waiter (`waiter_exists`), and the pull then waits anew after each timeout, as before, so a
+  message that lands in that gap still gets Orca's nudge; the long wait makes it rare. While a batch the pull
+  was handed is unacknowledged (as it logs it, or held for the next pull), only that batch's own messages
+  are held, so a new message can still get a nudge; only Orca can close that window (#30). A message whose text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
   that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and

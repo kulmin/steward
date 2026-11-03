@@ -12,7 +12,10 @@ A mailbox replays its unacknowledged batch until `check --ack`, and `check --wai
 holds the oldest 50 unread messages at most, as Orca's, and counts only while one of them is unread, and a
 `worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when
 neither a live waiter nor such a batch holds the Run's mailbox, as Orca then wakes the coordinator's terminal
-for it (orca-ide 1.4.223).
+for it (orca-ide 1.4.223). Several waits may wait on one mailbox, and a batch wakes each with the same
+delivery, as orca-ide 1.4.245's do; FAKE_ORCA_ONE_WAITER refuses a wait `waiter_exists` while another one
+waits there, as 1.4.223 did. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the CLI's
+start-up, before it acknowledges, reads or waits.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -173,13 +176,17 @@ def run_of(data, dispatch):
 
 
 def held(data, mailbox):
-    waiter = data["waiters"].get(mailbox)
-    if waiter is not None:
-        try:
+    return bool(live_waiters(data, mailbox)) or outstanding(data, mailbox) is not None
+
+
+def live_waiters(data, mailbox):
+    """The pids waiting on the mailbox, but those killed while they waited."""
+    alive = []
+    for waiter in data["waiters"].get(mailbox, []):
+        with contextlib.suppress(ProcessLookupError):
             os.kill(waiter["pid"], 0)
-        except ProcessLookupError:  # a waiter killed while it waited
-            waiter = None
-    return waiter is not None or outstanding(data, mailbox) is not None
+            alive.append(waiter["pid"])
+    return alive
 
 
 def outstanding(data, mailbox):
@@ -657,6 +664,7 @@ def reply(args):
 
 
 def check(args):
+    time.sleep(float(os.environ.get("FAKE_ORCA_CHECK_DELAY", 0)))
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
     ack = args.get("ack")
     while True:
@@ -694,9 +702,9 @@ def check(args):
                 if pending:
                     delivery = new_id(data, "delivery_")
                     data["deliveries"][delivery] = {"mailbox": mailbox, "messages": pending}
+            waiters = data["waiters"].setdefault(mailbox, [])
             if delivery is not None or "wait" not in args or time.monotonic() >= deadline:
-                if data["waiters"].get(mailbox, {}).get("pid") == os.getpid():
-                    del data["waiters"][mailbox]
+                waiters[:] = [waiter for waiter in waiters if waiter["pid"] != os.getpid()]
                 if delivery is None:
                     timed_out = "wait" in args
                     ok(
@@ -706,9 +714,13 @@ def check(args):
                 messages = [public(data["messages"][key]) for key in data["deliveries"][delivery]["messages"]]
                 template = fixture("check-lane" if dispatch else "check")["result"]
                 ok(template | {"deliveryId": delivery, "messages": messages, "replayed": replayed})
-            # When it times out, in wall-clock time, so a test can send while it surely waits.
-            until = time.time() + deadline - time.monotonic()
-            data["waiters"][mailbox] = {"pid": os.getpid(), "until": until}
+            if os.environ.get("FAKE_ORCA_ONE_WAITER") and set(live_waiters(data, mailbox)) - {os.getpid()}:
+                error = {"code": "waiter_exists", "message": f"A check already waits on {mailbox}."}
+                emit({"id": "fake", "ok": False, "error": error}, 1)
+            if os.getpid() not in [waiter["pid"] for waiter in waiters]:
+                # When it times out, in wall-clock time, so a test can send while it surely waits.
+                until = time.time() + deadline - time.monotonic()
+                waiters.append({"pid": os.getpid(), "until": until})
         time.sleep(0.02)
 
 

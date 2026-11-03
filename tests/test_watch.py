@@ -1702,11 +1702,14 @@ def data_of(lab, lane, kind):
     return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)
 
 
+def waiters(lab):
+    """The waits on the Run's mailbox, each with its pid and when it times out."""
+    return fake_orca(lab)["waiters"].get("run:run_test", []) if (lab.orca / "state.json").exists() else []
+
+
 def waiting(lab):
     """Whether a pull waits on the Run's mailbox for more than another second."""
-    return (lab.orca / "state.json").exists() and fake_orca(lab)["waiters"].get("run:run_test", {}).get(
-        "until", 0
-    ) > time.time() + 1
+    return any(waiter["until"] > time.time() + 1 for waiter in waiters(lab))
 
 
 @pytest.mark.parametrize("backend", ["auto", "plain"], ids=["as-started", "plain-since"])
@@ -2183,6 +2186,50 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
     assert nudged == [("heartbeat", False), ("status", False)]
 
 
+def test_a_run_message_sent_as_the_watchers_wait_times_out_finds_the_next_wait_there(
+    orca, watching, monkeypatch
+):
+    # orca-ide 1.4.245 takes several waiters on a Run (#30), so the pull starts its next wait before the
+    # current one can time out: a message sent just after it did, while a wait started only then would still
+    # be starting (a second here, as the CLI's start-up), wakes no one and is logged once.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "investigate")
+    monkeypatch.setenv("FAKE_ORCA_CHECK_DELAY", "1")
+    inbox = watching("inbox", lab.root, interval=0.5)  # its pull waits up to 6 s
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    first = min(waiters(lab), key=lambda waiter: waiter["until"])["pid"]
+    lab.wait(lambda: first not in [waiter["pid"] for waiter in waiters(lab)], what="its first wait timed out")
+    status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
+    subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
+    assert masked(inbox.line()) == "DELIVERY d_* 1 status"
+    assert [entry["nudged"] for entry in run_mailbox(lab)] == [False]
+    logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
+    assert logged == ["busy"]
+
+
+def test_the_orca_inbox_watcher_waits_in_turn_on_an_orca_that_takes_one_waiter(orca, watching, monkeypatch):
+    # Before orca-ide 1.4.245 a Run took one waiter and refused another (`waiter_exists`): the pull's early
+    # next wait is refused, so after each timeout the pull waits anew, as before #30, and says nothing of it.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "investigate")
+    monkeypatch.setenv("FAKE_ORCA_ONE_WAITER", "1")
+    inbox = watching("inbox", lab.root, interval=0.2)  # its pull waits up to 2.4 s
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    first = waiters(lab)[0]["pid"]
+    lab.wait(
+        lambda: (pids := [waiter["pid"] for waiter in waiters(lab)]) and first not in pids,
+        what="a wait after the first one timed out",
+    )
+    status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
+    subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
+    assert masked(inbox.line()) == "DELIVERY d_* 1 status"
+    assert [entry["nudged"] for entry in run_mailbox(lab)] == [False]
+
+
 def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
     lab = orca
     lab.set_behaviour("exec sleep 60")
@@ -2190,10 +2237,10 @@ def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
     inbox = watching("inbox", lab.root, interval=60)  # its pull waits up to 12 minutes
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
-    pull = fake_orca(lab)["waiters"]["run:run_test"]["pid"]
+    pulls = [(pid, process.start_time(pid)) for pid in (waiter["pid"] for waiter in waiters(lab))]
     inbox.process.send_signal(signal.SIGINT)  # Ctrl-C, which the Orca CLI in its own session never gets
     assert inbox.process.wait(timeout=5) == 0
-    lab.wait(lambda: not process.alive(pull, process.start_time(pull)), what="the pull's Orca CLI ended")
+    lab.wait(lambda: not any(process.alive(*pull) for pull in pulls), what="the pull's Orca CLIs ended")
 
 
 def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing_when_rearmed(orca, watching):

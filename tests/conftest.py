@@ -45,6 +45,9 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     monkeypatch.setenv("NO_COLOR", "1")
     yield home
+    if orca._next:  # the next wait an in-process pull left in flight (#30)
+        orca._next[1].stack.close()
+        orca._next = None
     if not Path("/proc").is_dir():
         shutil.rmtree(tmux_tmpdir)
         warnings.warn(f"no leak check on {sys.platform}: it scans /proc, which is not there", stacklevel=1)

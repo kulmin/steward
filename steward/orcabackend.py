@@ -53,8 +53,9 @@ ORCA_TYPES = {kind: orca_type for orca_type, kind in INBOX_KINDS.items()}
 SUBJECT = 80  # characters of a body's first line that make a message's subject
 DISPATCH_WAIT = 30.0  # seconds a lane command waits for the coordinator to record lane.dispatched
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
-# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): Orca's mailbox is unheld
-# only between two waits, so the longer each is, the rarer that gap (DESIGN §2).
+# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): before orca-ide 1.4.245,
+# whose waits overlap (`orca.check`), Orca's mailbox is unheld between two waits, so the longer each is, the
+# rarer that gap (DESIGN §2).
 WAITS = 12
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held

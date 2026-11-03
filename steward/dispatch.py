@@ -532,7 +532,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             led = {name: os.readlink(own / name) for name in LINKED.split()}
         except OSError as error:
             return (f"{error.filename} is not the link steward made ({error.strerror})",)
-        wrong = [name for name, to in led.items() if to != str(common / name)]
+        wrong = [name for name in led if not events.same(own / name, common / name)]
         if len(wrong) == len(led):
             moved = (
                 f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, check "
@@ -606,7 +606,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
                 through = Marked((*of_tree, f" leads through a link{FOUND}")).marked("The file", commondir)
                 return through.marked("The link", Written(str(link)))
-            if os.path.realpath(led) != str(common):
+            if not events.same(led, common):
                 elsewhere = (
                     " leads to another common directory than the repository's, so steward uses nothing there"
                 )
@@ -961,7 +961,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
                 recorded = ""
             listed = (gitdir / recorded).parent  # this tree, when a top it cannot delete kept its `.git`
             # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
-            if recorded and os.path.exists(gitdir / recorded) and os.path.realpath(listed) != str(tree):
+            if recorded and os.path.exists(gitdir / recorded) and not events.same(listed, tree):
                 there = listed
         # None, or empty, is prunable too, and so is a git directory that is no directory, a file a lane left
         # there, but not once a link swapped in at the tree hid its `.git` from `exists`, which reads through
@@ -1142,13 +1142,14 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         paths = resolved(launch)
         if link := linked(paths):
             return (f"{link} is a link{FOUND}",)
-        if (now := os.path.realpath(launch["worktree"])) != str(paths[0]):  # where a lane's link leads
+        now = os.path.realpath(launch["worktree"])  # where a lane's link leads
+        if not events.same(now, paths[0]):
             astray = f"{launch['worktree']} leads elsewhere than to {paths[0]}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(now))
         source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
-        if source and launch.get("source") and (now := os.path.realpath(source)) != launch["source"]:
+        if source and launch.get("source") and not events.same(source, launch["source"]):
             astray = f"{source} leads elsewhere than to {launch['source']}, as at its start"
-            return Marked((astray,)).marked("It leads to", Written(now))
+            return Marked((astray,)).marked("It leads to", Written(os.path.realpath(source)))
         if source and (cause := planted(source, registrations=registrations)):
             return cause
         return walked(launch["gitdir"]) if launch.get("gitdir") else None

@@ -30,9 +30,10 @@ def role(
     an Orca lane's terminal, whose environment steward cannot set (#76); both hold wherever the lane cds. Else
     it is the one whose worktree in `launches` (the root's `lanes.records`) holds the cwd (`lanes.at`); every
     lane's worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is
-    never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`
-    and the worktrees compare as real paths, so a symlinked `local/` never moves a cwd out of its lane or
-    `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names by the real path git records. A linked
+    never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`,
+    the root and the worktrees compare by identity past every link (`events.within`), so a symlinked `local/`
+    never moves a cwd out of its lane or `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names,
+    in whatever case git recorded it. A linked
     git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
     (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone."""
     if environ.get("STEWARD_LANE"):
@@ -40,7 +41,7 @@ def role(
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
     if lanes.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
-        or (root is not None and events.real(path.parent) == events.real(worktrees_dir(root)))
+        or (root is not None and events.same(path.parent, worktrees_dir(root)))
         or _linked(path)
     ):
         return "lane", path.name, ("ORCA_WORKTREE_ID names the lane worktree ", Written(str(path)))
@@ -49,7 +50,7 @@ def role(
         return "lane", lane, (f"the cwd is the worktree of {lane}",)
     if root is not None and in_local(cwd, root):
         return "unknown", None, (f"the cwd is under {root / 'local'}, in no live lane's worktree",)
-    if root is not None and cwd.is_relative_to(root):
+    if root is not None and events.within(cwd, root):
         return "coordinator", None, ("the cwd is at or below the project root",)
     return "unknown", None, ("not a lane, and the cwd is outside the project root",)
 
@@ -67,9 +68,9 @@ def _linked(worktree: Path) -> bool:
 
 
 def in_local(cwd: Path, root: Path) -> bool:
-    """Whether the (physical) cwd is under the root's real `local/` (`events.real`): only a lane process is
-    there."""
-    return cwd.is_relative_to(events.real(root / "local"))
+    """Whether the (physical) cwd is under the root's `local/`, by identity (`events.within`): only a lane
+    process is there."""
+    return events.within(cwd, root / "local")
 
 
 def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[str, tuple[str, ...]]:

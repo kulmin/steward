@@ -783,9 +783,7 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         else:
             excludes = "" if home is None else f"{home}/.config/git/ignore"
         written = (dispatch.worktrees_dir(source.parent.parent), Path(launch["gitdir"]).parent.parent)
-        if not os.path.isabs(excludes) or any(
-            Path(os.path.realpath(excludes)).is_relative_to(os.path.realpath(at)) for at in written
-        ):
+        if not os.path.isabs(excludes) or any(events.within(excludes, at) for at in written):
             excludes = ""
         compared = zip(rules.items(), hashed, strict=False)
         trusted = {path for (path, oid), raw in compared if raw == oid} | ({excludes} - {""})

@@ -2796,6 +2796,24 @@ def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(l
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
+@pytest.mark.folding
+def test_links_and_a_commondir_written_in_another_case_still_lead_into_the_repository(lab, folding):
+    # Steward's links into the common directory and a registration's commondir, written under another name of
+    # the root than git gives now (a casefold ext4's getcwd follows its first lookup, an owner's libgit2 tool
+    # writes an absolute commondir), lead into the same repository: the retire, which reads every
+    # registration, refuses neither as moved (#228).
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    common = lab.root.with_name(lab.root.name.upper()) / "src" / "app" / ".git"
+    own = lab.root / "local" / "git" / "app"
+    for name in dispatch.LINKED.split():
+        (own / name).unlink()
+        (own / name).symlink_to(common / name)
+    (lab.source / ".git" / "worktrees" / lane / "commondir").write_text(f"{common}\n")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
 FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows
 
 

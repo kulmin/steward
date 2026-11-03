@@ -9,7 +9,7 @@ import pytest
 from helpers import fed_after, steward
 
 from steward import dispatch
-from steward.project import ProjectError, Resolution, registry_path, resolve
+from steward.project import ProjectError, Resolution, registered, registry_path, resolve
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
@@ -129,6 +129,20 @@ def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone_even_wit
     result = steward("now", cwd=worktree)  # the project's own command names its config error
     assert result.returncode == 1
     assert "timezone is not a known time zone" in result.stderr
+
+
+@pytest.mark.folding
+def test_a_root_an_earlier_steward_registered_in_another_case_stays_one_root(tmp_path, folding):
+    # An earlier steward registered each root in the case it was given, so one root twice when given in two.
+    # An init in the disk's case registers it no third time, and a clone outside the root resolves by its
+    # remote to that one root, named as getcwd names it, as git and Orca are handed it (#228).
+    root = make_project(tmp_path / "project", slug="o/app")
+    legacy = [tmp_path / "PROJECT", tmp_path / "Project"]
+    registry_path(os.environ).write_text("".join(f'[[projects]]\nroot = "{path}"\n' for path in legacy))
+    again = steward("init", str(root))
+    assert again.returncode == 0 and again.stdout.startswith(f"ok: {root} is registered\n"), again.stdout
+    assert registered(os.environ) == legacy
+    assert resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git")).root == root
 
 
 def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path, monkeypatch):

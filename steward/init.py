@@ -9,7 +9,7 @@ import stat
 import sys
 from pathlib import Path
 
-from steward import config, dispatch, lanecmd, log, orca, syncthing, watch
+from steward import config, dispatch, events, lanecmd, log, orca, syncthing, watch
 from steward.config import ConfigError
 from steward.dispatch import Marked, Written
 from steward.project import ProjectError, register, registered, registry_path, utf8
@@ -75,7 +75,7 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)
-    if at != root:
+    if at is None or not events.same(at, root):
         if orca.cli(environ):  # Orca may run here
             if at is not None:  # the root ORCA_WORKTREE_ID names
                 why = ("this is the Orca terminal of ", Written(str(at)))

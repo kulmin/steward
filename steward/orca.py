@@ -104,7 +104,7 @@ def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, tupl
             return False, (f"ORCA_* inherited through {multiplexer} (${variable} is set); they name ", *named)
     if at is None:
         return False, ("no project or lane worktree to compare ORCA_* with; they name ", *named)
-    if not path or events.real(path) != events.real(at):
+    if not path or not events.same(path, at):
         return False, (f"ORCA_* are not for {at}; they name ", *named)
     return True, named
 
@@ -369,12 +369,13 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
     with _alone(root, f"it cannot check {path} in Orca"):
         rows = _get(call(environ, "repo", "list"), "repos", list, verb)
         paths = [Path(_get(row, "path", str, f"{verb}: repos[{index}]")) for index, row in enumerate(rows)]
-        added = path not in paths
+        index = next((index for index, held in enumerate(paths) if events.same(held, path)), None)
+        added = index is None
         if added:
             row = _get(call(environ, "repo", "add", "--path", str(path)), "repo", dict, "repo add")
-        else:
-            row = rows[paths.index(path)]
-        if path == root or row.get("externalWorktreeVisibility") == "show":
+        else:  # by the name Orca holds it by, which an owner may have typed in another case
+            row, path = rows[index], paths[index]
+        if events.same(path, root) or row.get("externalWorktreeVisibility") == "show":
             return "added" if added else "ok"
         if not (added or show):
             return "hidden"
@@ -412,7 +413,7 @@ def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
     removal failed, as git still does (orca-ide 1.4.223)."""
     verb = "worktree list"
     rows = _get(call(environ, "worktree", "list", "--repo", f"path:{repo}"), "worktrees", list, verb)
-    return all(Path(_get(row, "path", str, f"{verb}: worktrees[]")) != path for row in rows)
+    return not any(events.same(_get(row, "path", str, f"{verb}: worktrees[]"), path) for row in rows)
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).

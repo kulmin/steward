@@ -48,8 +48,10 @@ _UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: it
 class Watcher:
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
-    # Write the events of what changed, given the interval, which a tick that waits for a change scales.
-    tick: Callable[[Path, dict[str, str], float], None]
+    # Write the events of what changed, given the interval, which a tick that waits for a change scales, and
+    # what `owns` made: what one tick leaves to the next, which the watcher closes as it ends however it ends.
+    tick: Callable[..., None]
+    owns: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext
 
 
 WATCHERS: dict[str, Watcher] = {}  # `inbox` and `expectations` register theirs; `lanes` is below
@@ -195,7 +197,8 @@ def _lock(root: Path, name: str) -> Path:
 def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
     watcher, directory = WATCHERS[name], cache.monitors_dir(root)
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
-    with locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED, cause=runs) as alone:
+    lock = locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED, cause=runs)
+    with lock as alone, watcher.owns() as owned:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
@@ -229,7 +232,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                 started = time.monotonic()
                 _attempt(
                     name,
-                    lambda: watcher.tick(root, environ, interval),
+                    lambda: watcher.tick(root, environ, interval, owned),
                     lambda: _emit(root, watcher, actor, monitor, file),
                 )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
@@ -568,5 +571,5 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
 WATCHERS["lanes"] = Watcher(
     "STALL, PROMPT, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
     {"lane.stall": "STALL", "lane.prompt": "PROMPT", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
-    lambda root, environ, _: _tick_lanes(root, environ),
+    lambda root, environ, *_: _tick_lanes(root, environ),
 )

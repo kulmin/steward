@@ -1117,21 +1117,33 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   removal) holds the watcher's batch too, rather than refuse; a drain's pull refuses, naming the lane, as any
   command does (#127). A watcher holds a batch quietly; a drain says on stderr what it held (#140). Orca wakes
   the coordinator's terminal for a Run message ("You have 1 orchestration
-  message") while neither a waiter nor a batch with an unread message holds the Run's mailbox, so `watch
-  inbox` keeps one there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
+  message") that no waiter takes and no unacknowledged batch it is in holds, so `watch inbox` keeps a waiter
+  there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
   intervals (120 s at the default, as Orca's own), and it acknowledges each batch as it waits again. Once the
   log holds an entry no delivery holds, however it got there (a batch Orca replays because no earlier pull
   logged it, a lane on this host that logged its own `lane.done`, a heartbeat logged as an `inbox.message`),
   the pull returns on the first batch it logs that holds a message other than a heartbeat, and leaves that
-  batch to hold the mailbox until the next pull acknowledges it. A batch of heartbeats only never holds it:
-  Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing.
+  batch to hold its messages until the next pull acknowledges it; not on a batch of heartbeats only, which
+  would not stay held: Orca marks a dispatch's unread heartbeats read on its `worker_done`, and their batch
+  then holds nothing.
   Until such a batch comes, the pull waits on only until one interval after it started, so the entry is
   delivered within that interval and the watcher's next tick, due by then, waits again at once. An entry no
   Orca message brings (a plain lane's report, while the pull is Orca's) ends the long wait at the next
   interval it finds it, so it too is delivered within one. `inbox drain` leaves the pull to the watcher while one runs on this
-  host, and to any pull under way. A Run message that lands between two waits (the CLI's start, about 0.4 s
-  per wait) while the coordinator is idle still gets Orca's nudge: Orca's waiter is exclusive, so two waits
-  cannot overlap, and only Orca can close that gap; the long wait makes it rare. A message whose text
+  host, and to any pull under way. Orca hands a batch to every waiter (orca-ide 1.4.245) until it is
+  acknowledged, so halfway through each long wait (the one of up to twelve intervals) the pull starts a
+  holder, the same wait with no `--ack` whose answer nothing reads, which the watcher keeps past that
+  wait's timeout: a Run message that lands as the next wait starts (about 0.4 s) is taken, and read by that
+  wait, never nudged (#30). Any other end of a pull, a tick that starts none, and the watcher's end close
+  it; a Run with a holder left stays kept, and a Run kept with no live lane gets none, so its pulls end with
+  no steward wait on it. The wait for the rest of an interval, once the log holds an entry to deliver,
+  starts no holder: it lasts at most one interval, and the pull looks in on a wait once an interval. So a
+  message that lands as the next wait starts after that wait's timeout still gets a nudge, as one does
+  after a pull that ends in an error or Ended, and one between any two waits on an older Orca, which
+  refuses the holder (`waiter_exists`); there the long wait makes it rare.
+  While a batch the pull was handed is unacknowledged (as it logs it, or held for the next pull), only that
+  batch's own messages are held, so a new message can still get a nudge; only Orca can close that window
+  (#30). A message whose text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
   that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and

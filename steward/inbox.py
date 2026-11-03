@@ -117,7 +117,13 @@ def run(args: argparse.Namespace) -> int:
 
 
 def deliver(
-    root: Path, environ: Mapping[str, str], *, actor: str, pull: bool = True, interval: float = 0.0
+    root: Path,
+    environ: Mapping[str, str],
+    *,
+    actor: str,
+    pull: bool = True,
+    interval: float = 0.0,
+    spare: orca.Spare | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
     """Pull the coordinator's Orca mailbox into the log (`_pull`; a watcher's, given its `interval`, waits
     until the log holds an entry to deliver), then group the entries no delivery holds into deliveries. Each
@@ -135,7 +141,7 @@ def deliver(
         pulls = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
         with watch.locked(directory / "inbox.pull.lock", top=local, timeout=wait, cause=pulls) as alone:
             if alone:
-                unpulled, remedies, answered = _pull(root, environ, interval)
+                unpulled, remedies, answered = _pull(root, environ, interval, spare)
     delivers = "steward cannot take the inbox's delivery lock, so it delivers nothing"
     with watch.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
         fresh = _fresh(root)
@@ -153,7 +159,7 @@ def deliver(
 
 
 def _pull(
-    root: Path, environ: Mapping[str, str], interval: float
+    root: Path, environ: Mapping[str, str], interval: float, spare: orca.Spare | None
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
     """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`) and those `kept`,
     that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca
@@ -179,7 +185,9 @@ def _pull(
         unpulled = {run: coordinates(mine) for run in runs if run != mine}
         if mine in runs:
             marks = functools.partial(keep, root, mine)
-            held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks)
+            # a Run kept with no live lane gets no holder (`orca.check`), so its pulls end
+            spare = spare if runs[mine] else None
+            held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks, spare)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(
             log.shown(f"steward: the Orca inbox: {lanecmd.recordable(*said(error))}"),
@@ -363,11 +371,19 @@ def _text(root: Path, value: object) -> str:
 _SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and still cannot, with their remedy
 
 
-def _tick(root: Path, environ: dict[str, str], interval: float) -> None:
+def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None) -> None:
     """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
     remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
-    says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153)."""
-    unpulled, remedies, answered = deliver(root, environ, actor="monitor:inbox", interval=interval)
+    says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of
+    the Run the last tick left (`orca.check`) it closes, unless its own pull started one."""
+    held = spare and spare.at
+    try:
+        unpulled, remedies, answered = deliver(
+            root, environ, actor="monitor:inbox", interval=interval, spare=spare
+        )
+    finally:
+        if spare and spare.at == held:
+            spare.close()
     for run in unpulled:
         if _SAID.get(run) != remedies[run]:
             data = {"text": lanecmd.recordable(*unpulled[run])}  # which may hold what Orca said
@@ -386,4 +402,5 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     "or `steward inbox drain --drop <run>`); read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
+    lambda: contextlib.closing(orca.Spare()),
 )

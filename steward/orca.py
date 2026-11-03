@@ -673,6 +673,7 @@ def check(
     wait: float = 0.0,
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
+    spare: Spare | None = None,
 ) -> tuple[str | None, list[Message]]:
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
     acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
@@ -680,17 +681,52 @@ def check(
     (Ended: Orca may have handed a batch the call was cut off from); when the wait runs out, there is no
     batch. With `run`, the mailbox is that Run's, which Orca refuses (`consumer_fenced`) before it
     acknowledges or reads anything unless the caller's terminal is that Run's coordinator (orca-ide
-    1.4.223)."""
+    1.4.223).
+
+    With `spare`, the inbox watcher's, a Run wait with `until` (its long wait, not the rest of an interval)
+    starts a holder halfway: the same wait with no `--ack`, whose answer nothing reads, as orca-ide 1.4.245
+    wakes every waiter with the batch, which the next wait then reads (an older Orca refuses it,
+    `waiter_exists`). `spare` keeps it past this wait's timeout, so a waiter holds the Run across the next
+    wait's start (#30); any other end closes it."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += ["--run", run] if run else []
-    args += [
-        *(["--ack", ack] if ack else []),
-        *(["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []),
-    ]
-    result = call(
-        environ, *args, timeout=CALL_TIMEOUT + wait, until=until, every=every, own=run is None, pull=True
-    )
-    return read_delivery(result), read_messages(result)
+    args += ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []
+    acked, begun, answer = [*args, "--ack", ack] if ack else args, time.monotonic(), None
+
+    def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
+        if (spare.at or 0) < begun <= time.monotonic() - wait / 2:  # none of this wait's yet
+            spare.hold([cli(environ) or _name(environ), *args, "--json"], environ)
+        return until()
+
+    try:
+        asked = holding if spare and until else until
+        result = call(
+            environ, *acked, timeout=CALL_TIMEOUT + wait, until=asked, every=every, own=run is None, pull=True
+        )
+        answer = read_delivery(result), read_messages(result)
+    finally:
+        if spare and (answer is None or answer[0] is not None):
+            spare.close()
+    return answer
+
+
+class Spare(contextlib.ExitStack):
+    """The holder of the inbox watcher's Run (`check`), which `steward watch inbox` owns and closes as it
+    ends, and which a tick whose pull started none closes (`inbox._tick`)."""
+
+    at: float | None = None  # when the holder it holds started
+
+    def hold(self, argv: list[str], environ: Mapping[str, str]) -> None:
+        self.close()
+        with contextlib.suppress(OSError, ValueError):  # Popen's: one that cannot start leaves the wait alone
+            self.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
+            quiet = {name: subprocess.DEVNULL for name in ("stdin", "stdout", "stderr")}
+            self.enter_context(process.group(argv, env=dict(environ), **quiet))
+            self.at = time.monotonic()
+
+    def close(self) -> None:
+        self.at = None
+        super().close()
 
 
 def messages(environ: Mapping[str, str]) -> list[Message]:

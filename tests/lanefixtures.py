@@ -96,8 +96,10 @@ class Lab:
         self.calls = tmp_path / "calls"
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
-        # Steward's own server's, in the test's tmux directory (isolated_env).
-        self.tmux_socket = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", plain.socket(root))
+        # Steward's own server's for a lane started under the root as named here, in the test's tmux directory
+        # (isolated_env).
+        server = plain.socket({"worktree": root / "local" / "worktrees" / "lane"})
+        self.tmux_socket = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", server)
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(

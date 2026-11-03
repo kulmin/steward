@@ -142,31 +142,26 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
 
 
 def stored(path: Path) -> Path:
-    """`path`'s real path (`events.real`), each directory named as the listing of the one above it holds it,
-    down to the deepest that exists and can be listed, the rest as given. Steward compares paths by identity
-    (`events.same`), but git, Orca and tmux are handed them as text (a lane's worktree, Orca's `path:`
-    selectors, the plain backend's socket), as is the registry: so a root given in any case or normalization
-    on a filesystem that folds them (macOS's APFS, a casefold ext4 or tmpfs) is handed on in one name, run
-    after run. Never getcwd's, which a casefold ext4 takes from the case of a lookup, which a later one may
-    change (#228)."""
-    from steward.events import real  # which imports this module
+    """`path`'s real path (`events.real`), each directory named as the listing of the one above it holds it
+    (`dispatch.listed`), down to the deepest that exists and can be listed, the rest as given. Steward
+    compares paths by identity (`events.same`), but git and Orca are handed them as text (a lane's worktree,
+    which its launch record keeps, and the plain backend's tmux server with it), as is the registry: so a
+    root given in any case or normalization on a filesystem that folds them (macOS's APFS, a casefold ext4 or
+    tmpfs) is handed on in one name, run after run. Never getcwd's, which a casefold ext4 takes from the case
+    of a lookup, which a later one may change (#228)."""
+    from steward.dispatch import Refused, listed  # which imports this module
+    from steward.events import real
 
     at = Path(real(path))
     named = Path(at.anchor)
     for index, part in enumerate(at.parts[1:], 1):
         try:
-            if part not in (entries := os.listdir(named)):  # given in another case or normalization
-                found = os.lstat(named / part)
-                for each in entries:
-                    try:
-                        if os.path.samestat(os.lstat(named / each), found):
-                            part = each
-                            break
-                    except OSError:  # a sibling removed while the listing is walked: the next one may be it
-                        continue
-        except OSError:
+            entry = listed(named, part)
+        except Refused:
+            entry = None
+        if entry is None:
             return Path(named, *at.parts[index:])
-        named /= part
+        named /= entry
     return named
 
 

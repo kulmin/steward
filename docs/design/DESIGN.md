@@ -185,8 +185,14 @@ another only where the names that do not exist below their deepest common direct
 one side is text steward recorded earlier, real then (a lane's `src/<repo>`, the targets of steward's links), a
 link on its way now leads elsewhere before any comparison, so a link a lane swaps in is never the same
 directory. Each source's root, and `steward init`'s, is named as the listing of each directory above it holds
-it (`project.stored`), never as getcwd names it, which follows lookups, so the text steward hands git, Orca and
-tmux, which use paths as text, is one name however and whenever the root was typed.
+it (`project.stored`), never as getcwd names it, which follows lookups, so the text steward hands git and Orca,
+which use paths as text, is one name however and whenever the root was typed. Every lookup of an entry by its
+name in a directory goes through one rule (`dispatch.listed`): a sibling that goes while the listing is walked
+is skipped, and what steward cannot tell is a refusal. Two texts steward hands on stay fixed where they
+would otherwise move: a lane's tmux server is named from the root as the lane's own launch record holds it, so
+a lane an earlier steward started stays on its server; and Orca's `path:` selector of a repo compares text,
+case and all (orca-ide 1.4.245), so each repo selector steward sends names the repo by the text Orca holds it
+by.
 Steward does not depend on the locale: it runs in Python's UTF-8 mode wherever the locale is not UTF-8. Python
 encodes paths, argv and a child's argv in the filesystem encoding, and stdio and a file opened without an
 encoding in the locale's, so under ASCII or Latin-1 a UTF-8 root, message or body fails to encode or reads as
@@ -1046,9 +1052,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
   owner's, nor another project's: the socket `steward-<hash>` in tmux's directory (`tmux -L`), where `<hash>`
-  is the first 16 hex digits of the SHA-256 of the project root's real path, so the socket's path stays within
-  the 108 bytes tmux takes. The owner attaches to a lane's session from the project root with `tmux -L
-  "steward-$(printf %s "$(pwd -P)" | sha256sum | cut -c1-16)" attach -t steward-<lane>`. A tmux call (a lane's
+  is the first 16 hex digits of the SHA-256 of the real path of the project root as the lane's launch record
+  names it, so the socket's path stays within the 108 bytes tmux takes, and a lane stays on the server it
+  started on whatever text a later steward is given the root by (#228). The lane's `lane.supervisor` event,
+  which `steward lane show <lane>` prints, names that server (`server`), and the owner attaches to the lane's
+  session with `tmux -L <server> attach -t steward-<lane>`. A tmux call (a lane's
   `new-session`, a stop's `kill-session`, the watcher's look for a session) refuses in one line once 30 s pass
   (`TMUX_WAIT`), naming that socket and a remedy that acts only on that server: a tmux server listening there
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding

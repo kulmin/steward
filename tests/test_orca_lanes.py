@@ -1095,6 +1095,20 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monk
     assert not worktree.exists() and not gitdir.exists()
 
 
+def test_orcas_late_removal_is_awaited_in_a_repo_orca_holds_by_another_name(lab, monkeypatch):
+    # The owner added the clone to Orca by another name of it: through a link to the root here, in another
+    # case where the filesystem folds it. Orca selects a repo by the text it holds (`path:`, orca-ide
+    # 1.4.245), so steward's `worktree list` names it so, as its `repo set` does, and waits out Orca's late
+    # removal rather than fail on a repo Orca does not find (#228).
+    (lab.tmp / "linked").symlink_to(lab.root)
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lab.tmp / "linked" / "src" / "app")]))
+    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    lab.set_behaviour("exec sleep 60")
+    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
+    assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
+    assert not Path(launch["worktree"]).exists()
+
+
 def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_drain_refuses(
     lab, monkeypatch, capsys
 ):

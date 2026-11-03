@@ -830,6 +830,33 @@ def folded(name: str) -> str:
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
+def listed(directory: Path, name: str) -> str | None:
+    """The entry of `directory`'s listing that is the file `name` opens there, None where it opens nothing
+    steward can stat, as git cannot open it either: the one lookup of an entry by its name, which a
+    filesystem that folds case and normalization opens under another (#228). A sibling gone or unstattable
+    mid-listing is skipped; refused, never a raw OSError, where the listing cannot be read or no entry is
+    `name`'s file, as when it went meanwhile."""
+    try:
+        found = os.lstat(directory / name)
+    except OSError:
+        return None
+    said: tuple[str, ...] = ()
+    try:
+        entries = os.listdir(directory)
+    except OSError as error:
+        said = (Written(str(error)),)
+    else:
+        if name in entries:
+            return name
+        for each in entries:
+            with contextlib.suppress(OSError):  # gone, or never there for steward
+                if os.path.samestat(os.lstat(directory / each), found):
+                    return each
+    refusal = Marked(("steward cannot tell which entry of a directory is the file a name opens there",))
+    refusal = refusal.marked("The directory", Written(str(directory))).marked("The name", Written(name))
+    raise Refusal(*refusal.marked("The system said", *said))
+
+
 def escaped(name: str) -> str:
     """A name read with surrogate escapes, as a refusal shows it: UTF-8 as it is, any other byte as a
     backslash escape, so a name that is not UTF-8 is never shown as one that is."""
@@ -852,11 +879,9 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
     for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
         at = common
         for part in "".join(path).split("/"):
-            if not os.path.lexists(at / part):  # nor anything below it: git reads a packed ref by its bytes
+            if (twin := listed(at, part)) is None:  # nor below it: git reads a packed ref by its bytes
                 break
-            if part not in (entries := os.listdir(at)):
-                found = os.lstat(at / part)
-                twin = next(each for each in entries if os.path.samestat(os.lstat(at / each), found))
+            if twin != part:
                 opened[path] = (at / part, at / twin)
                 break
             at /= part

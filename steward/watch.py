@@ -130,13 +130,14 @@ def locked(path: Path, *, top: Path, cause: str, timeout: float | None = None) -
 def refused(cause: str, top: Path, error: OSError) -> tuple[str, ...]:
     """Why a lock or a file below `top`, the root's `local/` or the registry's directory (`locked`, `held`),
     refused for `error`, in the one form (`Marked`): steward's `cause`, then, when a permission bit refused
-    it, the owner's bits back on `top` as its step (`Denied`), and only then the system's words behind their
-    marker. A refusal of steward's own, which names no errno (a planted or linked file), names its own
-    remedy, so it stays as it is."""
-    if error.errno is None:
-        return dispatch.parts(error)
-    own = Denied((cause,), str(top)) if isinstance(error, PermissionError) else Marked((cause,))
-    return own.marked("The system said", Written(str(error)))
+    it, the owner's bits back as its step (`Denied`), and only then the system's words behind their marker.
+    The step names `top`, or, when the system lets steward reach no `top` (one it could not make, or one in a
+    directory it cannot search), the nearest directory above it that it can reach, whose bits refused, so
+    the step recovers. Each caller passes a refusal of steward's own, which names no errno, as it is."""
+    if not isinstance(error, PermissionError):
+        return Marked((cause,)).marked("The system said", Written(str(error)))
+    reached = next(directory for directory in (top, *top.parents) if os.path.exists(directory))
+    return Denied((cause,), str(reached)).marked("The system said", Written(str(error)))
 
 
 def held(path: Path, *, top: Path, cause: str) -> bool:

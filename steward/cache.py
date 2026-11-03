@@ -169,22 +169,25 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     database, local = path(root), events.local_dir(root)
     try:
         directory = events.beneath(local, database.parent, make=not readonly)
+        try:
+            for name in (
+                database.name,
+                *(f"{database.name}-{suffix}" for suffix in ("journal", "wal", "shm")),
+            ):
+                with contextlib.suppress(FileNotFoundError), events.named(database.with_name(name)):
+                    found = os.lstat(name, dir_fd=directory)
+                    if not stat.S_ISREG(found.st_mode):
+                        raise events.planted(database.with_name(name))
+                    # SQLite removes the WAL and its index as its last connection closes, and a journal as a
+                    # commit ends: an lstat that found the name just before reads the count after, 0, no name.
+                    if found.st_nlink > 1:
+                        raise events.linked(database.with_name(name), "cache")
+        finally:
+            os.close(directory)
     except OSError as error:
-        if error.errno is None:  # a link on the way: steward's own refusal, which names its own remedy
+        if error.errno is None:  # a link or a planted file: steward's own refusal, which names its own remedy
             raise
         raise Unreachable(*watch.refused("steward cannot reach its cache", local, error)) from None
-    try:
-        for name in (database.name, *(f"{database.name}-{suffix}" for suffix in ("journal", "wal", "shm"))):
-            with contextlib.suppress(FileNotFoundError), events.named(database.with_name(name)):
-                found = os.lstat(name, dir_fd=directory)
-                if not stat.S_ISREG(found.st_mode):
-                    raise events.planted(database.with_name(name))
-                # SQLite removes the WAL and its index as its last connection closes, and a journal as a
-                # commit ends: an lstat that found the name just before reads the count after, 0, no name.
-                if found.st_nlink > 1:
-                    raise events.linked(database.with_name(name), "cache")
-    finally:
-        os.close(directory)
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(database)) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)

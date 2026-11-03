@@ -178,8 +178,10 @@ def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_dra
 
 
 PULLS = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
+CACHE = "steward cannot reach its cache"
 LOCKS = {  # who takes or probes a lock steward keeps, or reads its cache: what a lane took a bit off (#104),
-    # to what mode, the file the system then refuses, each below the lock's top, and the cause steward gives
+    # to what mode, the file the system then refuses, each below the directory steward's step names, and the
+    # cause steward gives
     "drain": ("monitors", 0o555, "monitors/inbox.pull.lock", PULLS),
     "watcher's tick": ("monitors", 0o555, "monitors/inbox.pull.lock", PULLS),
     "watcher's start": (
@@ -198,6 +200,12 @@ LOCKS = {  # who takes or probes a lock steward keeps, or reads its cache: what 
         "monitors",
         0o555,
         "monitors/inbox.kept.lock",
+        "steward cannot record which Orca Runs it keeps pulling",
+    ),
+    "kept file": (  # its lock taken, the kept file's write refused
+        "monitors",
+        0o555,
+        "monitors/.inbox.kept.staging",
         "steward cannot record which Orca Runs it keeps pulling",
     ),
     "expectations": (
@@ -242,23 +250,44 @@ LOCKS = {  # who takes or probes a lock steward keeps, or reads its cache: what 
         "init.lock",
         "steward cannot take its init lock, so it initialises no project",
     ),
-    "pull's wait": ("cache", 0o000, "cache", "steward cannot reach its cache"),
+    "first init lock": (  # the config directory holds no steward/ yet, so its bits refused
+        ".",
+        0o555,
+        "steward",
+        "steward cannot take its init lock, so it initialises no project",
+    ),
+    "pull's wait": ("cache", 0o000, "cache", CACHE),
+    "cache unsearchable, drain": ("cache", 0o644, "cache/steward.db", CACHE),
+    "cache unsearchable, now": ("cache", 0o644, "cache/steward.db", CACHE),
+}
+COMMANDS = {
+    "drain": ("inbox", "drain"),
+    "cache unsearchable, drain": ("inbox", "drain"),
+    "cache unsearchable, now": ("now",),
 }
 
 
 @pytest.mark.parametrize("taker", LOCKS)
-def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(project, capsys, tmp_path, taker):
+def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
+    project, capsys, tmp_path, monkeypatch, taker
+):
     # A lane may take a bit off what it reaches under `local/` (#104): every lock steward takes or probes
     # there then refuses, and so does a read of the cache, and the line that says so, a command's or a
     # watcher's, gives steward's cause and the owner's step before the system's words (#356). So does the
-    # lock of the projects' registry, which `steward init` takes.
-    top = registry_path(os.environ).parent if taker == "init lock" else events.local_dir(project)
+    # lock of the projects' registry, which `steward init` takes. The step names a directory the system lets
+    # steward reach, so it recovers.
+    tops = {"init lock": registry_path(os.environ).parent, "first init lock": tmp_path / "config"}
+    top = tops.get(taker, events.local_dir(project))
+    top.mkdir(exist_ok=True)
     bit, mode, refused, cause = LOCKS[taker]
     for directory in (cache.monitors_dir(project), lanes.state_dir(project)):
         directory.mkdir(parents=True, exist_ok=True)
     cache.refresh(project).close()
     if not (top / bit).exists():
         (top / bit).touch()
+    if taker == "kept file":
+        (cache.monitors_dir(project) / "inbox.kept.lock").touch()
+        monkeypatch.setattr(events.secrets, "token_hex", lambda size: "staging")
     slow = {**os.environ, "ORCA_CLI_COMMAND": str(write_script(tmp_path / "orca-slow", "exec sleep 60"))}
 
     def lane_lock():
@@ -272,6 +301,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(project,
         "watcher's start": lambda: watch._watch(project, "inbox", 0.1, dict(os.environ)),
         "delivery": lambda: inbox.deliver(project, os.environ, actor="root", pull=False),
         "kept Runs": lambda: inbox.keep(project, "run_a", True),
+        "kept file": lambda: inbox.keep(project, "run_a", True),
         "expectations": lambda: expectations_close(project, os.environ, "lane_a"),
         "watcher's probe": lambda: watch.running(project, "inbox"),
         "lane's lock": lane_lock,
@@ -279,15 +309,16 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(project,
         "launch record's lock": lambda: lanes.update_record(project, "lane_a", retired=True),
         "Orca lock": lambda: ensure_run(os.environ, project, "steward project"),
         "init lock": lambda: init.init(project, dict(os.environ)),
+        "first init lock": lambda: init.init(project, {**os.environ, "XDG_CONFIG_HOME": str(top)}),
         "pull's wait": lambda: orca_call(  # as the inbox's pull waits for an entry to deliver
             slow, "orchestration", "check", until=lambda: bool(inbox._fresh(project)), every=0.01, own=True
         ),
     }
     (top / bit).chmod(mode)
     try:
-        if taker == "drain":
-            drained = steward("inbox", "drain", cwd=project)
-            told = (drained.returncode, drained.stderr)
+        if taker in COMMANDS:
+            ran = steward(*COMMANDS[taker], cwd=project)
+            told = (ran.returncode, ran.stderr)
         elif taker == "watcher's tick":
             take[taker]()
             told = (1, capsys.readouterr().err.removeprefix("steward watch inbox: "))
@@ -299,7 +330,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(project,
         (top / bit).chmod(0o755 if (top / bit).is_dir() else 0o644)
     said = f"[Errno 13] Permission denied: '{top / refused}'"
     line = f"{cause}; make {top}{RESTORE}. The system said: {said}\n"
-    assert told == (1, f"steward inbox drain: {line}" if taker == "drain" else line)
+    assert told == (1, f"steward {' '.join(COMMANDS[taker])}: {line}" if taker in COMMANDS else line)
 
 
 def test_one_drain_acknowledges_more_deliveries_than_one_event_holds(project):

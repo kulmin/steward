@@ -1542,16 +1542,16 @@ demand"*. So:
 - **The root is a local git repository that holds no code.** `steward init` creates it when the root has no
   `.git` yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, an allow-list that ignores
   everything else in the root: `src/` (the code repos are their own clones), `state/` (the log and blobs sync
-  by Syncthing), `memory/`, `local/` and `archive/`. It gets one commit so that Orca has a HEAD to check out:
-  steward's own (its identity, unsigned, no hooks), and the `.git` appears only once that commit exists, so
-  an `init` that stops part way leaves a root the next `init` completes. It never gets a remote and is never
-  pushed, and its `.git` stays on each machine (§6.3). A second `init` changes nothing, and `init` refuses a
-  root whose repository does not start at that commit (a code checkout, one with no commit, or one whose
-  history git cannot give back readably); `doctor` warns about one. Every git call `init` and `doctor` make on
-  the root depends only on the root's own `.git`: it sees no `GIT_*` variable, no system or global config
-  file, and none of the machine's template, attributes or ignore file, so no setting of the user's changes
-  what they make or decide there. The coordinator still never works in it as code: it reads and writes the
-  project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
+  by Syncthing), `memory/`, `local/`, `archive/` and `drop/`. It gets one commit so that Orca has a HEAD to
+  check out: steward's own (its identity, unsigned, no hooks), and the `.git` appears only once that commit
+  exists, so an `init` that stops part way leaves a root the next `init` completes. It never gets a remote and
+  is never pushed, and its `.git` stays on each machine (§6.3). A second `init` changes nothing, and `init`
+  refuses a root whose repository does not start at that commit (a code checkout, one with no commit, or one
+  whose history git cannot give back readably); `doctor` warns about one. Every git call `init` and `doctor`
+  make on the root depends only on the root's own `.git`: it sees no `GIT_*` variable, no system or global
+  config file, and none of the machine's template, attributes or ignore file, so no setting of the user's
+  changes what they make or decide there. The coordinator still never works in it as code: it reads and writes
+  the project files, and every code change happens in a lane's worktree of a `src/<repo>` clone.
 - **Orca projects on demand.** `steward init`, and the coordinator's `steward doctor` when it finds it
   missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers and
   they run in the coordinator's Orca terminal at the root (§2), and never touch another Orca repo or project.
@@ -1575,6 +1575,7 @@ change is ON HOLD):
   steward/                                   # the steward project (Orca project; local git repository, no code)
     .git/, .gitignore                        #   the local repository: tracks project.toml and rules/ (.git NOT synced)
     project.toml, rules/, state/, memory/    #   synced, as below
+    drop/                                    #   synced, mode 700, as below
     src/steward/                             #   the tool + skills repo, an Orca repo (git; NOT synced)
   CargoClaimSolutions/                       # org
     freightclaims/                           # one steward project = the Orca project; the coordinator runs here
@@ -1592,6 +1593,7 @@ change is ON HOLD):
         legacy/fc-*-ms, fc-claimsUI, …       # the ~30 legacy repos, C# reference code, read-only (synced, without .git)
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
+      drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in .vault/agents.kdbx (§6.5)
       local/                                 # machine-local, never synced: steward's runtime data (§2), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
@@ -1636,7 +1638,7 @@ and *"so we can add write and read secret tooling"*.
 
 | Moves by | What |
 | --- | --- |
-| **Syncthing** (`~/Projects`) | Event logs, blobs, `project.toml`, `rules/`, project memory, reference code under `src/` that `project.toml` does not list as a repo (without its `.git`), archive, the encrypted agent vault |
+| **Syncthing** (`~/Projects`) | Event logs, blobs, `project.toml`, `rules/`, project memory, reference code under `src/` that `project.toml` does not list as a repo (without its `.git`), archive, the owner's `drop/`, the encrypted agent vault |
 | **git** (GitHub) | All code: the tool repo and every `src/<repo>` that `project.toml` lists (the ops repo among them). Lanes push branches; worktrees are recreated from branches; nothing unpushed survives a move. |
 | **Re-fetched** | GitHub mirrors (PRs, CI, threads, issues), the Orca worker list |
 | **Rebuilt** | The SQLite cache (`local/cache/`), `node_modules`, build outputs, dev stacks |

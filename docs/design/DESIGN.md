@@ -869,7 +869,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`CHECKOUT_WAIT`), apart from the `worktree add --no-checkout` that reads every registration. Nor does
   one read a file a lane made endless to its end, a sparse HEAD of any size as much as a device: each, with
   what it runs, takes at most 2 GiB of heap (`GIT_MEMORY`, RLIMIT_DATA, which no pack git maps from its file
-  counts), or the owner's lower limit, and fails at once past it, in one line (#216). Orca's own reads of
+  counts), or the owner's lower limit, and fails at once past it, in one line (#216). A fetch's index-pack
+  takes 3 threads, never git's own half of the CPUs up to 20, each of which holds a delta base and the object
+  it rebuilds, so a large fetch stays within the bound on a host of any size (#230). Orca's own reads of
   those files, by its process and by the git it runs, have no such bound (known limits, #233). A host may
   refuse steward's bound: XNU refuses any RLIMIT_DATA below the size of the whole address map, which macOS's
   shared region alone passes. There git runs without it, unbounded (known limits, #229); `doctor` says

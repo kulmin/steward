@@ -77,7 +77,8 @@ COPIED = (
 GIT_WAIT = 60  # seconds a git of steward's may take (`git`)
 # And the heap, in bytes (`git`, RLIMIT_DATA): so a file a lane made endless, a ref linked to /dev/zero or a
 # sparse HEAD of any size, which git reads to its end, costs the host no more (#216). No git of steward's
-# needs near it: a pack, which git maps from its file, never counts. A host may refuse it (`heap`).
+# needs near it: a pack, which git maps from its file, never counts, and a fetch's index-pack runs on few
+# threads (`git`). A host may refuse it (`heap`).
 GIT_MEMORY = 2 << 30
 CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktree`)
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -337,7 +338,9 @@ def git(
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
     `remote.origin.url`; it allows https, ssh and file, and runs in the source against steward's own common
-    directory (`source_git`). The owner's global and system config applies, each `includeIf` of theirs
+    directory (`source_git`), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
+    owner's `pack.threads`, so it stays within `heap` (#230). The owner's global and system config applies,
+    each `includeIf` of theirs
     matching as in the repository, save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and
     git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
     URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
@@ -370,7 +373,10 @@ def git(
             "SSH_ASKPASS_REQUIRE": "never",
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
         }
-    settings = (*OFF, f"remote.origin.url={remote}") if remote else OFF
+    # Each thread of a fetch's index-pack holds a delta base and the object it rebuilds from it, up to 100 MiB
+    # each on GitHub, and git's own count is half the CPUs, up to 20: a fetch of 3 million objects and 30
+    # files of 64 MiB took 3.6 GiB of heap at 20 threads, and 0.7 GiB, as fast, at 3 (#230).
+    settings = (*OFF, f"remote.origin.url={remote}", "pack.threads=3") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A

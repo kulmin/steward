@@ -4644,6 +4644,30 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
     assert "Out of memory" in str(refused.value) and "\n" not in str(refused.value), refused.value
 
 
+def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
+    # git gives index-pack half the CPUs, up to 20, and each thread holds a delta base and the object it
+    # rebuilds, so a large fetch on a 40-CPU host took 3.6 GiB of heap, past the bound (#230). The owner's
+    # pack.threads=20 stands in for that host, and a stack of a 16th of the bound for each thread for what it
+    # holds: 20 threads exceed the bound, the 3 of steward's fetch fit. Origin's own pack-objects, which runs
+    # here under the bound but at GitHub in use, keeps to one thread.
+    for n in range(150):  # past fetch.unpackLimit, so index-pack takes them; alike, so they are deltas
+        (lab.seed / f"f{n}").write_text(f"{n}\n" + "line of text\n" * 200)
+    git("add", ".", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "many", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    git("config", "pack.threads", "1", cwd=lab.origin)
+    git("config", "--global", "pack.threads", "20", cwd=lab.tmp)
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    resource.setrlimit(resource.RLIMIT_STACK, (dispatch.GIT_MEMORY // 16, hard))
+    try:
+        url, main = "https://github.com/kulmin/app.git", ("refs/heads/main",)
+        dispatch._fetch(lab.source, url, main, ("refs/remotes/origin/main",))
+    finally:
+        resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
+    fetched = git("rev-parse", "refs/remotes/origin/main", cwd=lab.source)
+    assert fetched == git("rev-parse", "HEAD", cwd=lab.seed)
+
+
 def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
     # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
     # refuses (a MemoryError there), refuses in one line, never a traceback (#216).

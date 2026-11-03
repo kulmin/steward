@@ -707,10 +707,11 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
     steward reads out of them, which a name a lane chose can make say anything, after a step that only says to
     clear it, whole, behind a fixed marker, so none of it can read as steward's step. A gone tree hides
     nothing, so only what its index stages is read, of which a warning is no refusal. A check git cannot make
-    refuses as git does. Its `read-tree` fetches what a partial clone lacks of HEAD's trees from origin at
-    `url` (`origin_url`), as no git of steward's without one can (#144), before any other git reads them;
-    the rest have no transport, so what a lazy fetch says (a renamed repository's redirect) never reads as a
-    warning of git's own, and a blob of HEAD's a partial clone lacks reads, at worst, as a change."""
+    refuses as git does. Its `read-tree`, and a `status` before the quiet one, fetch what a partial clone
+    lacks of HEAD's trees and of the blobs `status` reads from origin at `url` (`origin_url`), as no git of
+    steward's without one can (#144), before any other git reads them; the rest have no transport, so what a
+    lazy fetch says (a renamed repository's redirect) never reads as a warning of git's own, and a blob of
+    HEAD's that could not be fetched refuses as git's failure, never reads as clean."""
     worktree, own = launch["worktree"], dispatch.own_common(source)
     # An index of HEAD's tree, outside every lane's sandbox, in place of the lane's, whose stat data, flags
     # and extensions a lane writes: git hashes each file it compares (#121). Its directory is reached with no
@@ -730,6 +731,11 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
         lane("read-tree", "HEAD", index=head, remote=url)  # all of HEAD's trees, which `ls-tree` reads too
         if not gone:
+            # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
+            # the tree lacks), fetched by a `status` of its own, decided by exit status alone, on a copy of
+            # the index, whose stat data it writes, so the quiet one still hashes every file (#121)
+            shutil.copyfile(head, fetching := f"{head}.fetching")
+            lane(*CHANGES, index=fetching, remote=url)
             try:
                 listed = lane(*CHANGES, index=head, quiet=True)
             except dispatch.Warned as warned:

@@ -5800,26 +5800,32 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
 
 @pytest.mark.parametrize("partial", ["blob:none", "tree:0"])
 def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_objects(lab, partial):
-    # The owner's own fetch brought main's new commit without its blobs or trees, so the start's fetch brings
-    # nothing and its checkout fetches them from origin at steward's URL (#144), writing nothing into
-    # steward's own config, which a held lock would refuse and DESIGN §2 keeps steward's.
+    # The owner's own fetch brought main's new commit without its blobs or trees, and origin's main moved on
+    # again, changing one file of a directory big enough that origin sends its tree as a delta against that
+    # commit's, a base the source lacks: the start's fetch resolves it, and its checkout fetches what is
+    # missing, from origin at steward's URL (#144), writing nothing into steward's own config, which a held
+    # lock would refuse and DESIGN §2 keeps steward's.
     git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
     shutil.rmtree(lab.source)
     git("clone", "--quiet", f"--filter={partial}", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
     git("remote", "set-url", "origin", APP, cwd=lab.source)
     git("checkout", "--quiet", "main", cwd=lab.seed)
     (lab.seed / "src").mkdir()
-    (lab.seed / "src" / "new").write_text("new\n")
+    for name in range(200):
+        (lab.seed / "src" / str(name)).write_text(f"{name}\n")
     git("add", "src", cwd=lab.seed)
-    git("commit", "--quiet", "-m", "new", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "src", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
     git("fetch", "--quiet", "origin", cwd=lab.source)
     assert "?" in git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
+    (lab.seed / "src" / "0").write_text("new\n")
+    git("commit", "--quiet", "-am", "new", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
     config = dispatch.own_common(lab.source) / "config"
     own = config.read_bytes()
     lane = lab.started("--kind", "author")
     tree = Path(worktree_of(lab, lane))
-    assert (tree / "src" / "new").read_text() == "new\n"
+    assert (tree / "src" / "0").read_text() == "new\n"
     assert config.read_bytes() == own
     lab.wait_kind(lane, "lane.exited")
     retired = steward("lane", "retire", lane, cwd=lab.root)
@@ -5897,6 +5903,33 @@ def test_a_retire_whose_lazy_fetch_would_warn_refuses_for_the_work_alone(lab):
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 1 and tree.exists()
     assert " there (uncommitted changes); keep " in retired.stderr, retired.stderr
+
+
+def test_a_clean_lane_at_a_commit_whose_links_blob_it_lacks_retires(lab):
+    # A blob:none source; origin's main gains a symlink, which the lane wrote by hand, and the lane's own
+    # fetch, a restore of its index from that commit and a soft reset moved HEAD there, reading no blob, so
+    # the clone lacks the link's, which git status compares the link to. It holds no work, so a retire removes
+    # it, as a full clone's does, fetching that blob from origin at steward's URL (#144).
+    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
+    shutil.rmtree(lab.source)
+    git("clone", "--quiet", "--filter=blob:none", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", APP, cwd=lab.source)
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    os.symlink("target", lab.seed / "link")
+    git("add", "link", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "link", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    tree = Path(worktree_of(lab, lane))
+    os.symlink("target", tree / "link")
+    git("fetch", "--quiet", "origin", cwd=tree)
+    git("restore", "--staged", "--source=origin/main", "--", ".", cwd=tree)
+    git("reset", "--quiet", "--soft", "origin/main", cwd=tree)
+    missing = git("rev-list", "--objects", "--missing=print", "--no-walk", "HEAD", cwd=tree).split()
+    assert "?" + git("rev-parse", "HEAD:link", cwd=tree) in missing
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not tree.exists(), retired.stderr
 
 
 def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):

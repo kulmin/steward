@@ -19,8 +19,13 @@ from steward.project import resolve
 GH_WAIT = 60  # seconds a gh read may take
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
 LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
-# A line that names net lines and a signed count: "Net +36 / -4 lines", with a minus sign too.
-NET = re.compile(r"\bnet\b[^\n]*?[-+\N{MINUS SIGN}]\s*\d", re.IGNORECASE)
+# A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
+# (U+2212): the word net and a signed count, in either order ("Net +36 / -4", "+22 -3 lines, so 19 lines
+# net"), or a count added and one removed beside the word lines ("+43 / -1 lines").
+NET = re.compile(
+    r"^(?:(?=.*\bnet\b).*[-+\N{MINUS SIGN}]\s*\d|(?=.*\blines\b)(?=.*\+\s*\d).*[-\N{MINUS SIGN}]\s*\d)",
+    re.IGNORECASE | re.MULTILINE,
+)
 # A trailer or footer that names an author other than the owner: the owner's rule allows none, anywhere.
 ATTRIBUTION = re.compile(
     r"^[^\w\n]*(?:co-authored-by:|generated (?:with|by)\b).*$", re.IGNORECASE | re.MULTILINE
@@ -28,6 +33,7 @@ ATTRIBUTION = re.compile(
 THREADS = """query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      commits { totalCount }
       reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
     }
   }
@@ -42,10 +48,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "ready",
         parents=[global_options()],
         help="check that a PR may merge: READY with its head and base, or each blocker",
-        description="Check, on the PR's current head, its gate verdict, CI, conflict with its base, review "
-        "threads, signatures, draft state, issue link, net lines and attribution. Prints READY with the head "
-        "and base SHAs it checked and exits 0, or prints each blocker and exits 1. Reads GitHub, never "
-        "writes to it; fetches the base and the PR's head into the repo's checkout.",
+        description="Check, on the PR's current head, that it is open, its gate verdict, CI, conflict with "
+        "its base, review threads, signatures, draft state, issue link, net lines and attribution. Prints "
+        "READY with the head and base SHAs it checked and exits 0, or prints each blocker and exits 1; a "
+        "read that fails refuses. Reads GitHub, never writes to it; fetches the base and the PR's head into "
+        "the repo's checkout.",
     )
     ready.add_argument("number", type=int, metavar="<N>", help="the PR's number")
     ready.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
@@ -68,15 +75,18 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     steward-merge skill finds it on the head GitHub names now."""
     slug, pull = repo.slug, f"repos/{repo.slug}/pulls/{number}"
     pr = json.loads(
-        _gh("pr", "view", str(number), "-R", slug, "--json", "headRefOid,baseRefName,isDraft,body")
+        _gh("pr", "view", str(number), "-R", slug, "--json", "state,headRefOid,baseRefName,isDraft,body")
     )
     head, base, body = pr["headRefOid"], pr["baseRefName"], pr["body"]
     login = _gh("api", "user", "--jq", ".login").strip()  # the account every lane, and so every gate, runs as
     blockers: list[tuple[str, ...]] = []
+    if pr["state"] != "OPEN":
+        blockers.append(Marked(("the PR is not open",)).marked("Its state", Written(pr["state"])))
 
-    verdicts = [  # the first line of each gate verdict on the head by that account, in posting order
-        line
+    verdicts = [  # the first line of each submitted gate verdict on the head by that account, in order
+        line  # the list holds the account's own PENDING reviews too, which no one else sees
         for review in _items(_gh("api", "--paginate", f"{pull}/reviews?per_page=100"))
+        if review["state"] != "PENDING"
         if review["commit_id"] == head and (review["user"] or {}).get("login") == login
         if (line := review["body"].split("\n", 1)[0]).startswith("Gate verdict for ")
     ]
@@ -90,28 +100,35 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
         verdict = Marked(("the last gate verdict on the head is not CLEAN",))
         blockers.append(verdict.marked("It reads", Written(verdicts[-1])))
 
+    # CI reports as check runs and as commit statuses. The combined /status reads "pending" when there is no
+    # status, so the list itself is read: of each context, the latest status, which GitHub lists first.
     pages = _pages(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/check-runs?per_page=100"))
     checks = [check for page in pages for check in page["check_runs"]]
+    statuses: dict[str, str] = {}
+    for status in _items(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/statuses?per_page=100")):
+        statuses.setdefault(status["context"], status["state"])
     failing = [
         f"{c['name']} ({c['conclusion'] or c['status']})" for c in checks if c["conclusion"] not in PASSED
     ]
-    if not checks:
+    failing += [f"{context} ({state})" for context, state in statuses.items() if state != "success"]
+    if not checks and not statuses:
         blockers.append(("no CI check has run on the head",))
     elif failing:
         blockers.append(
             Marked(("CI has not passed on the head",)).marked("The checks", Written(", ".join(failing)))
         )
 
+    threads = ("api", "graphql", "--paginate", "-f", f"query={THREADS}", "-f", f"owner={slug.split('/')[0]}")
+    pages = _pages(_gh(*threads, "-f", f"name={slug.split('/')[1]}", "-F", f"number={number}"))
+    pulls = [page["data"]["repository"]["pullRequest"] for page in pages]
     commits = _items(_gh("api", "--paginate", f"{pull}/commits?per_page=100"))
+    if len(commits) != (total := pulls[0]["commits"]["totalCount"]):  # the list stops at 250
+        blockers.append((f"GitHub lists {len(commits)} of the PR's {total} commits: the rest go unchecked",))
     if unverified := [c["sha"] for c in commits if not c["commit"]["verification"]["verified"]]:
         blockers.append(
             Marked(("a commit is not verified",)).marked("The commits", Written(", ".join(unverified)))
         )
-
-    threads = ("api", "graphql", "--paginate", "-f", f"query={THREADS}", "-f", f"owner={slug.split('/')[0]}")
-    pages = _pages(_gh(*threads, "-f", f"name={slug.split('/')[1]}", "-F", f"number={number}"))
-    nodes = [n for page in pages for n in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]]
-    if unresolved := sum(not node["isResolved"] for node in nodes):
+    if unresolved := sum(not node["isResolved"] for each in pulls for node in each["reviewThreads"]["nodes"]):
         blockers.append((f"{unresolved} review thread{'s' * (unresolved > 1)} unresolved",))
 
     if pr["isDraft"]:
@@ -141,6 +158,7 @@ def _conflict(
     together."""
     url = dispatch.origin_url(dispatch.common_dir(source), slug)
     base_ref, head_ref = ("refs/remotes/origin/", Written(base)), (f"refs/remotes/origin/pr/{number}",)
+    dispatch.unfolded(source, {base_ref, head_ref})  # as `lane start` checks the same refs (`_check_names`)
     dispatch._fetch(source, url, ("refs/heads/", Written(base)), base_ref)
     dispatch._fetch(source, url, (f"refs/pull/{number}/head",), head_ref)
     base_sha = dispatch.source_git(source, "rev-parse", (*base_ref, "^{commit}"))

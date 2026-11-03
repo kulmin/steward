@@ -20,23 +20,25 @@ steward pr ready <N>
 
 It prints `READY: PR #<N> at <sha>, its base at <base-sha>. The base: <base>` and exits 0, or prints one
 `BLOCKED` line per check that fails and exits 1. Run it again after anything changes; never merge on an
-earlier READY. It checks, all on the head GitHub names now:
+earlier READY. A gh read that fails refuses, and prints no READY. It checks, all on the head GitHub
+names now:
 
-1. **The latest gate on the head is CLEAN:** of the reviews on that head by the account every lane runs as
-   (`gh api user`), the last whose first line starts `Gate verdict for <sha>: ` reads exactly
+1. **The latest gate on the head is CLEAN:** of the submitted reviews on that head by the account every
+   lane runs as (`gh api user`), the last whose first line starts `Gate verdict for <sha>: ` reads exactly
    `Gate verdict for <sha>: CLEAN` (the form in `steward-gate` step 8). A review by any other account is not
-   a gate, a later CHANGES REQUESTED on the same head overrides an earlier CLEAN, and a verdict on an
-   earlier head does not count, however small the delta.
-2. **CI passed on that head:** every latest check run on it succeeded, was skipped or was neutral, and at
-   least one ran.
+   a gate, a later CHANGES REQUESTED on the same head overrides an earlier CLEAN, and neither a PENDING
+   review, which no one else sees, nor a verdict on an earlier head counts, however small the delta.
+2. **CI passed on that head:** every latest check run on it succeeded, was skipped or was neutral, the
+   latest commit status of each context on it is success, and at least one check run or status is there.
 3. **No conflict:** the head origin holds is the head GitHub named, and the PR is up to date with its base,
    or no path changed on both sides since their merge base, a rename counting as both its paths. A shared
    path means the PR is updated and gated again, because a clean textual merge proves nothing about the
    combined behaviour.
 4. **0 unresolved review threads,** counted over every page.
-5. **Signed:** every commit on the PR is verified.
-6. **Not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).
-7. **The body states the net lines added and removed.** Read the one-line reason for each new file yourself
+5. **Signed:** every commit on the PR is verified, and GitHub lists them all (it lists at most 250).
+6. **Open, not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).
+7. **The body states the net lines added and removed:** a line with the word net and a signed count, or
+   with a count added and one removed and the word lines. Read the one-line reason for each new file yourself
    (the simplicity rule in the `steward-lane` contract); a PR without them goes back to its author.
 8. **No attribution line** in the body (`Co-Authored-By:`, `Generated with`): the owner allows none.
 

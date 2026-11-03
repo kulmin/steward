@@ -2607,15 +2607,6 @@ def test_a_lane_starts_beside_a_branch_that_only_looks_like_its_twin(
     assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == branch
 
 
-@pytest.fixture
-def folding(tmp_path):
-    """Skips unless `tmp_path` folds case: run the rows marked folding with a `--basetemp` there, as CI does
-    on a casefold ext4 (or a tmpfs mounted with `-o casefold`), with `chattr +F` on its root."""
-    (tmp_path / "Abc").touch()
-    if not (tmp_path / "abc").exists():
-        pytest.skip("the basetemp does not fold case: run `pytest -m folding --basetemp=<casefold dir>`")
-
-
 def left_to_a_person(refusal, read):
     """Asserts that a case twin's `refusal`, after what it found, names only `read`, the paths the start reads
     that open a twin, and leaves the twin to a person, with no remedy."""

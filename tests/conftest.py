@@ -95,6 +95,15 @@ def fake_bin(tmp_path, monkeypatch):
     assert not calls.exists(), f"bare `orca` ran with: {calls.read_text()}"
 
 
+@pytest.fixture
+def folding(tmp_path):
+    """Skips unless `tmp_path` folds case: run the rows marked folding with a `--basetemp` there, as CI does
+    on a casefold ext4 (or a tmpfs mounted with `-o casefold`), with `chattr +F` on its root."""
+    (tmp_path / "Abc").touch()
+    if not (tmp_path / "abc").exists():
+        pytest.skip("the basetemp does not fold case: run `pytest -m folding --basetemp=<casefold dir>`")
+
+
 @pytest.fixture(scope="session")
 def made(tmp_path_factory):
     """Where a worker keeps what its first row made of a fixture that every row starts from the same, so the

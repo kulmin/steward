@@ -30,12 +30,14 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert steward("init", str(root)).returncode == 0
     assert sorted(str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts) == [
         ".gitignore",
+        "drop",
         "project.toml",
         "rules",
         "state",
         "state/blobs",
         "state/log",
     ]
+    assert (root / "drop").stat().st_mode & 0o777 == 0o700  # for the owner alone
     assert registered(os.environ) == [root]
     # The local repository Orca hosts the coordinator in: one commit, no remote, only the config tracked.
     assert git("rev-list", "--count", "HEAD", cwd=root) == "1"
@@ -44,6 +46,7 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     rest = ["src/app", "state/log", "memory/MEMORY.md", "local/dumps/prod.sql", "archive/x.md"]
     assert git("check-ignore", *rest, cwd=root).split() == rest  # an allow-list: all but the config
 
+    (root / "drop" / "notes.txt").write_text("from the laptop")  # kept as it is by the second init
     before = snapshot(root, isolated_env / ".config")
     assert steward("init", cwd=root).returncode == 0
     assert snapshot(root, isolated_env / ".config") == before
@@ -67,6 +70,7 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
     assert sorted(path.name for path in root.iterdir()) == [
         ".git",
         ".gitignore",
+        "drop",
         "project.toml",
         "rules",
         "state",
@@ -222,11 +226,12 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert list(root.iterdir()) == []
     assert registered(os.environ) == []
 
-    # The other machine's project.toml arrives by sync; init registers it and adds only the local repository.
+    # The other machine's project.toml arrives by sync; init registers it and adds only the local repository
+    # and drop/.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
-    assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "project.toml"]
+    assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "drop", "project.toml"]
 
 
 def test_two_inits_at_once_register_both_roots(tmp_path, monkeypatch):

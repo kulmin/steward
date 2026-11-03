@@ -427,7 +427,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
             left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
         else:
-            left = _remove(root, lane, environ, record["checked_out"])
+            left = _remove(root, lane, backend, record, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
             step = (f"; left for `steward lane retire {lane}`: ", *_joined(left))
             return refuse(*_denied(source, error, step), **data)
@@ -1318,8 +1318,11 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # As it is now: a start in flight, or another retire, records under this lock.
         launch = lanes.owned(root, lane)
         if launch.get("retired"):
-            # A retire cut off between its record and its event leaves the event to this one.
-            if not any(row["kind"] == "lane.retired" for row in lanes.history(root, lane)):
+            # A retire cut off between its record and its event leaves the event to this one. Only root's
+            # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
+            if not any(
+                row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
+            ):
                 _retired(root, lane, environ)
             print(f"{lane} is already retired")
             return 0
@@ -1399,7 +1402,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 except Refused as error:
                     reasons.append(dispatch.parts(error))
         if not reasons:
-            reasons = [("could not remove ", *what) for what in _remove(root, lane, environ, head)]
+            reasons = [("could not remove ", *what) for what in _remove(root, lane, backend, launch, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = _joined(reasons)
             lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
@@ -1437,7 +1440,13 @@ def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
         inbox.keep(root, run, True)
     else:
         run = None
-    receipt = {"worktree": record.get("worktree"), "head": record.get("removing"), "branch": record["branch"]}
+    # Each field as the record has it: one a hand edit dropped would otherwise fail every retire after the
+    # record says retired, so none would write the event.
+    receipt = {
+        "worktree": record.get("worktree"),
+        "head": record.get("removing"),
+        "branch": record.get("branch"),
+    }
     lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
     return run
 
@@ -1457,15 +1466,17 @@ def _stop(
     return backend.stop(lane, agent_stopped)
 
 
-def _remove(root: Path, lane: str, environ: Mapping[str, str], head: str | None) -> list[tuple[str, ...]]:
+def _remove(
+    root: Path, lane: str, backend: dispatch.DispatchBackend, launch: dict, head: str | None
+) -> list[tuple[str, ...]]:
     """Remove the lane's worktree, as this host's launch record names it, never its branch. Returns what is
     still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
     of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
     and so does one a lane made a link on the way to, which a removal by name would follow (`followed`). The
     record holds the tree's `head` as `removing` while the removal runs, and after it only once the removal
-    took the tree's git link, so a retire trusts a lost link only when a removal took it."""
-    launch = lanes.owned(root, lane)
-    backend, worktree = BACKENDS[launch["backend"]](root, environ), launch.get("worktree")
+    took the tree's git link, so a retire trusts a lost link only when a removal took it. `launch` and
+    `backend` are the caller's, which holds the lane's lock."""
+    worktree = launch.get("worktree")
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None

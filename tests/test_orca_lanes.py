@@ -720,6 +720,52 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
+def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkeypatch):
+    # `git worktree add` may fail once it made part of the tree: recorded first, the tree is the refusal's
+    # to remove (#47 F11, M11).
+    made = orcabackend.add_worktree
+
+    def fails(source, path, target):
+        made(source, path, target)
+        raise dispatch.Refused("git worktree add failed")
+
+    monkeypatch.setattr(orcabackend, "add_worktree", fails)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
+    assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+
+
+@pytest.mark.parametrize("failure", ["unwritable", "unrecordable"])
+def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, monkeypatch, failure):
+    # A task no launch record names is never left ready, whatever keeps the record from naming it (#47 F6).
+    if failure == "unwritable":
+        update = lanes.update_record
+
+        def fails(root, lane, **changes):
+            if "run" in changes:
+                raise PermissionError(13, "Permission denied")  # a record the owner cannot write just then
+            return update(root, lane, **changes)
+
+        monkeypatch.setattr(lanes, "update_record", fails)
+    else:
+        create = orca.create_task
+
+        def surrogate(*args):  # a Run id a record cannot hold, so `update_record` refuses it
+            task, run = create(*args)
+            return task, run + chr(0xDC80)
+
+        monkeypatch.setattr(orca, "create_task", surrogate)
+    monkeypatch.chdir(lab.root)
+    spec = lab.tmp / "spec.md"
+    spec.write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(spec)]) == 1
+    (task,) = json.loads((lab.orca / "state.json").read_text())["tasks"].values()
+    assert task["status"] == "failed" and "orchestration worker-start" not in commands(lab)
+
+
 @pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
 def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_orca_call(
     lab, spec, rule, setup, refused

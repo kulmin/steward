@@ -11,13 +11,11 @@ steward does not read.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
-import os
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -328,19 +326,15 @@ def read_delivery(result: dict, verb: str = "check") -> str | None:
     return _get(result, "deliveryId", str, verb, optional=True)
 
 
-@contextlib.contextmanager
-def _alone(root: Path) -> Iterator[None]:
+def _alone(root: Path) -> contextlib.AbstractContextManager[bool]:
     """Hold the project's lock on what steward creates in Orca, so no other steward process checks between a
     check and the create it decides. In orca-ide 1.4.223 neither create refuses a duplicate: two `repo add`s
     of one path that overlap both add it, and every `run-create` makes a new Run and rebinds the coordinator
     to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too."""
+    from steward import watch  # which imports this module
+
     local = events.local_dir(root)
-    descriptor = events.own_file(local / "orca.lock", "lock", top=local)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(descriptor)
+    return watch.locked(local / "orca.lock", top=local)
 
 
 # Repos.

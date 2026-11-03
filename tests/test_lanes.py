@@ -1533,6 +1533,24 @@ def test_steward_git_never_reaches_a_repository_above_the_directory_it_names(tmp
         dispatch.git("checkout", "--quiet", "--detach", cwd=tree)
 
 
+def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkeypatch):
+    # `git worktree add` may fail once it made part of the tree: recorded first, the tree is the refusal's
+    # to remove (#47 F11, M11).
+    made = plain.add_worktree
+
+    def fails(source, path, target):
+        made(source, path, target)
+        raise dispatch.Refused("git worktree add failed")
+
+    monkeypatch.setattr(plain, "add_worktree", fails)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
+    assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+
+
 def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(
     lab, monkeypatch
 ):
@@ -1653,9 +1671,14 @@ def test_a_command_waiting_for_a_start_refuses_once_its_bound_passes(lab, monkey
 
 
 def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch):
+    # Neither a lane.retired the lane wrote, though it says the same, nor a record a hand edit took the
+    # branch off keeps the next retire from writing the receipt (#47 F8).
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    head = lanes.owned(lab.root, lane)["checked_out"]
+    record = lanes.owned(lab.root, lane)
+    head = record["checked_out"]
+    del record["branch"]
+    lanes.record_path(lab.root, lane).write_text(json.dumps(record))
     append = lanes.append
 
     def fails(root, lane, kind, *args, **kwargs):
@@ -1667,9 +1690,22 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 1 and lanes.owned(lab.root, lane)["retired"]
     monkeypatch.setattr(lanes, "append", append)
+    receipt = {"worktree": record["worktree"], "head": head, "branch": None}
+    lanes.append(lab.root, lane, "lane.retired", receipt, os.environ, by=f"lane:{lane}")
     assert cli.main(["lane", "retire", lane]) == 0 and cli.main(["lane", "retire", lane]) == 0
-    (receipt,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
-    assert receipt["head"] == head and lab.status(lane) == "retired"
+    receipts = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
+    assert receipts == [receipt, receipt] and lab.status(lane) == "retired"
+
+
+def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(lab, monkeypatch):
+    # A receipt an older steward wrote (pre-#97: no `removing` on the record) still counts (#47 F8).
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "retire", lane]) == 0
+    lanes.update_record(lab.root, lane, removing=None)
+    assert cli.main(["lane", "retire", lane]) == 0
+    assert [event["kind"] for event in lab.events(lane)].count("lane.retired") == 1
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
@@ -7446,7 +7482,7 @@ def test_a_link_at_the_tree_is_refused_in_words_true_whatever_would_run_there(tm
     if gitdir_is in ("gone", "removing"):
         gitdir.rmdir()
     lanes.write_record(root, "lane_01L", record)
-    left = lanecmd._remove(root, "lane_01L", {}, None)
+    left = lanecmd._remove(root, "lane_01L", lanecmd.BACKENDS[backend](root, {}), record, None)
     assert ["".join(each) for each in left] == [
         f"the worktree {tree}: {tree} is a link{FOUND}; clear that, then retire the lane"
     ]

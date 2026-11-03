@@ -635,8 +635,8 @@ def said(error: orca.OrcaError) -> Marked:
     """`error`'s parts in the one form (`Marked`, #322): steward's words, which name the Orca call that
     failed, then, behind `Orca said`, what Orca answered, the part its raiser named so (`OrcaError.said`),
     so a refusal adds its step before Orca's words (`Marked.then`), never after them. An error without words
-    of Orca's (an `Uncalled` one, a timeout, a duplicate reply) stays as it is."""
-    if not isinstance(error.said, Written):
+    of Orca's (an `Uncalled` one, a timeout, an answer of none, a duplicate reply) stays as it is."""
+    if error.said is None:
         return Marked(error.args)
     return Marked(("".join(error.args[:-1]).removesuffix(": "),)).marked("Orca said", error.said)
 

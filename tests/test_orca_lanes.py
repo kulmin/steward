@@ -329,24 +329,66 @@ STEP = "x; stop the worker and delete its worktree by hand, then retire the lane
 @pytest.mark.parametrize(
     "out, err, said",
     [
-        (f"orca-ide: lost the app with {KEY}", "", KEY_WITHHELD + "worker-start exited 1: withheld"),
-        (json.dumps({"ok": False, "error": {"message": KEY}}), "", KEY_WITHHELD + "worker-start: withheld"),
+        (
+            f"orca-ide: lost the app with {KEY}",
+            "",
+            KEY_WITHHELD + "worker-start exited 1. Orca said: withheld",
+        ),
+        (
+            json.dumps({"ok": False, "error": {"message": KEY}}),
+            "",
+            KEY_WITHHELD + "worker-start. Orca said: withheld",
+        ),
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
-        ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1: withheld"),
+        ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1. Orca said: withheld"),
         # The cut drops the `a` that makes it no token, so the tail starts after its `g` instead (#276).
-        ("", "e" * 99 + "a" + TAIL, "worker-start exited 1: " + TAIL[1:]),
-        ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
+        ("", "e" * 99 + "a" + TAIL, "worker-start exited 1. Orca said: " + TAIL[1:]),
+        ("orca-ide: no such worker", "\n", "worker-start exited 1. Orca said: orca-ide: no such worker"),
         # JSON, but no object: a shape steward does not read, which doctor names as such (#200).
-        ('["orca-ide"]', "", 'worker-start: the output is not a JSON object: ["orca-ide"]'),
-        ("null", "", "worker-start: the output is not a JSON object: null"),
+        ('["orca-ide"]', "", 'worker-start: the output is not a JSON object. Orca said: ["orca-ide"]'),
+        ("null", "", "worker-start: the output is not a JSON object. Orca said: null"),
+        # A field Orca left out is named in steward's words, never as Orca's (#322).
+        ("", "", "worker-start exited 1 with no output"),
+        (json.dumps({"ok": False}), "", "worker-start: the output is neither ok nor an error"),
+        (json.dumps({"result": {}}), "", "worker-start: the output is neither ok nor an error"),
+        (
+            json.dumps({"ok": False, "error": {"code": "c"}}),
+            "",
+            "worker-start: Orca gave no error message. Orca said: c",
+        ),
     ],
-    ids=["text", "json", "straddled", "tail-starts-a-token", "blank stderr", "no object", "null"],
+    ids=[
+        "text",
+        "json",
+        "straddled",
+        "tail-starts-a-token",
+        "blank stderr",
+        "no object",
+        "null",
+        "no output",
+        "no error",
+        "no ok",
+        "no message",
+    ],
 )
 def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, said):
-    # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).
+    # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171), and
+    # only Orca's go behind its marker (#322).
     with pytest.raises(orca.OrcaError) as refused:
         orca._result("worker-start", 1, out, err)
-    assert lanecmd.recordable(*dispatch.parts(refused.value)) == said
+    assert lanecmd.recordable(*orcabackend.said(refused.value)) == said
+
+
+def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
+    # Orca's not-ready answer names no stage: steward names none in Orca's words (#322).
+    failed = json.loads((FIXTURES / "orca" / "worker-start-failed.json").read_text())["result"]
+    answer = {key: value for key, value in failed.items() if key not in ("failedStage", "stage")}
+    monkeypatch.setattr(orca, "call", lambda *_, **__: answer)
+    with pytest.raises(orca.StartFailed) as refused:
+        orca.start_worker({}, "task_1", Path("/w"), "claude", None, None)
+    assert lanecmd.recordable(*orcabackend.said(refused.value)) == (
+        "worker-start: the worker is not ready. Orca said: failed"
+    )
 
 
 def mailbox(lab, handle):
@@ -937,8 +979,8 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
         monkeypatch.setattr(orca, "removing", unanswered)
     elif unknown == "unread":
 
-        def unread(*_):
-            raise orca.ContractError("worktree list: result.worktrees is missing or not a list")
+        def unread(*_):  # not ok, and no error named
+            orca._result("worktree list", 0, json.dumps({"ok": False}), "")
 
         monkeypatch.setattr(orca, "removing", unread)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
@@ -950,7 +992,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
             "wait until Orca answers and is done removing it",
         ),
         "unread": (
-            "Orca's `worktree list` failed (worktree list: result.worktrees is missing or not a list)",
+            "Orca's `worktree list` failed (worktree list: the output is neither ok nor an error)",
             "run orca-ide 1.4.223, whose answers steward reads, or a steward that reads this Orca's",
         ),
     }[unknown]

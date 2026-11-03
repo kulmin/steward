@@ -13,7 +13,7 @@ from pathlib import Path
 
 from steward import __version__, environment, lanes, log, process
 from steward.dispatch import Refused, parts
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, resolve, stored
 
 READ, WRITE, LANE = "read", "write", "lane"
 
@@ -214,7 +214,8 @@ def _refusal(
     except ProjectError:
         if args.command != "init":
             return None  # no project: the command says so
-        root = (cwd / os.path.expanduser(flag)).resolve()  # `init` makes it one, unless a lane runs it (#124)
+        # `init` makes it one, unless a lane runs it (#124)
+        root = stored((cwd / os.path.expanduser(flag)).resolve())
     args.project = str(root)  # resolved once: the command acts on this root
     role, lane, why = environment.role(environ, cwd, root, lanes.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's

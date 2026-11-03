@@ -29,7 +29,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        root = utf8(Path(os.path.expanduser(args.dir or args.project or ".")).resolve())
+        root = utf8(Path(args.project))  # as `cli` resolved it
         return init(root, dict(os.environ))
     except (ConfigError, ProjectError, OSError, dispatch.Refused, orca.OrcaError) as error:
         print(log.inert(f"steward init: {lanecmd.recordable(*dispatch.parts(error))}"), file=sys.stderr)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -111,7 +112,7 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
             root = Path(real(cwd / os.path.expanduser(value)))
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
-            return Resolution(root, source)
+            return Resolution(stored(root), source)
     for directory in (cwd, *cwd.parents):
         if (directory / "project.toml").is_file():
             return Resolution(directory, "cwd")
@@ -129,7 +130,24 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
     if len(roots) != 1:
         where = f"is a repo of {', '.join(map(str, roots))}" if roots else "is in no registered project"
         raise ProjectError(f"the origin remote's repo {slug} {where}; pass --project")
-    return Resolution(roots[0], "git remote")
+    return Resolution(stored(roots[0]), "git remote")
+
+
+def stored(path: Path) -> Path:
+    """`path` as getcwd names it from its deepest directory that exists, the rest as given. A filesystem that
+    folds case (macOS's APFS, a casefold ext4 or tmpfs) opens a root given in another case, but git names
+    every path in it from getcwd, in the case the kernel keeps: compared with those, a root as given would
+    differ from each, and every start refuse its repository as moved (#228). A cwd found from getcwd
+    (`resolve`) is so named already."""
+    here = os.getcwd()
+    try:
+        for at in (path, *path.parents):
+            with contextlib.suppress(OSError):
+                os.chdir(at)
+                return Path(os.getcwd(), path.relative_to(at))
+        return path
+    finally:
+        os.chdir(here)
 
 
 def _slugs(root: Path) -> set[str]:

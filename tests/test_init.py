@@ -199,6 +199,18 @@ def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_t
     assert registered(os.environ) == [tmp_path / "café", root]
 
 
+@pytest.mark.folding
+def test_init_registers_the_root_in_the_case_the_disk_keeps(tmp_path, folding):
+    # A root named in another case, existing or under a parent that does, is registered and set up as the
+    # disk names it, so a second init in yet another case registers no second root (#228).
+    (tmp_path / "Parent").mkdir()
+    assert steward("init", str(tmp_path / "parent" / "project")).returncode == 0
+    root = tmp_path / "Parent" / "project"
+    again = steward("init", str(tmp_path / "PARENT" / "PROJECT"))
+    assert again.returncode == 0 and again.stdout.startswith(f"ok: {root} is registered\n"), again.stdout
+    assert registered(os.environ) == [root]
+
+
 def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     (tmp_path / ".stfolder").mkdir()
     root = tmp_path / "project"

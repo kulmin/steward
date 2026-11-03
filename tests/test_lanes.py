@@ -2784,6 +2784,18 @@ def test_a_case_twin_of_a_name_steward_did_not_write_is_named_only_after_the_cau
     left_to_a_person(str(refused.value), [])
 
 
+@pytest.mark.folding
+def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(lab, folding):
+    # Named in a case the disk does not store, the root is still the disk's: steward's links into the common
+    # directory git names (from getcwd, in the stored case) are the ones it expects, so neither the start nor
+    # the retire refuses the repository as moved (#228).
+    env = {"STEWARD_PROJECT": str(lab.root.with_name(lab.root.name.upper()))}
+    lane = lab.started("--kind", "author", env=env)
+    lab.wait_unlocked(lane, "lane.exited")
+    retired = steward("lane", "retire", lane, cwd=lab.root, env=env)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
 FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 read with replacement shows
 
 

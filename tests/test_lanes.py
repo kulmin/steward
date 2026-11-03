@@ -902,10 +902,14 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
             "{worktree} {sha}. Git said: withheld",
             id="ref",
         ),
-        pytest.param("tmux", "tmux new-session failed: withheld", id="tmux"),
-        pytest.param("tmux, not UTF-8", "tmux new-session failed: withheld", id="tmux-bytes"),  # #169
+        pytest.param("tmux", "tmux new-session failed. Tmux said: withheld", id="tmux"),
+        pytest.param(
+            "tmux, not UTF-8", "tmux new-session failed. Tmux said: withheld", id="tmux-bytes"
+        ),  # #169
         # The OSError of a tmux that cannot run, which names it (#273).
-        pytest.param("tmux cannot run", "tmux new-session failed: withheld", id="tmux-gone"),
+        pytest.param(
+            "tmux cannot run", "tmux new-session could not run. The system said: withheld", id="tmux-gone"
+        ),
     ],
 )
 def test_a_refused_start_is_recorded_and_printed_without_a_token_its_cause_holds(
@@ -981,8 +985,8 @@ def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_pr
     assert result.returncode == 1 and store.is_symlink()
     refused = next(event for event in lab.events() if event["kind"] == "lane.refused")
     lane, reason = refused["subject"].removeprefix("lane:"), refused["data"]["reason"]
-    assert f"{lane}: tmux new-session failed: {said.strip()}\n" in result.stderr
-    assert reason == plain.fitted("tmux new-session failed: ", dispatch.Written(said.strip()))
+    assert f"{lane}: tmux new-session failed. Tmux said: {said.strip()}\n" in result.stderr
+    assert reason == plain.fitted("tmux new-session failed. Tmux said: ", dispatch.Written(said.strip()))
     assert plain.CUT in reason and lab.kinds(lane)[-1] == "lane.retired"
 
 
@@ -2138,10 +2142,19 @@ def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     lanes.update_record(lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False)
-    monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
+    # What tmux says, here shaped as a step, only after steward's cause and step, behind its marker (#322)
+    tmux = write_script(lab.bin / "tmux-fails", f"printf '%s\\n' '{STEP}' >&2; exit 1")
+    monkeypatch.setenv("STEWARD_TMUX", tmux.name)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 1 and lab.status(lane) == "stopped"
-    assert "--agent-stopped" in capsys.readouterr().err
+    assert capsys.readouterr().err == (
+        f"steward lane retire: stopped {lane}, not retired: its tmux session steward-{lane} may still run: "
+        f"no tmux server of steward's answered for lane {lane}'s session steward-{lane}, which a new-session "
+        "that gave no answer may have started; if steward's tmux server for this project still runs, its "
+        "socket was deleted: send that server SIGUSR1, which makes the socket anew; once none runs, stop the "
+        f"lane's agent and whatever it left yourself, then retire or resume {lane} with `--agent-stopped`. "
+        f"Tmux said: {STEP}\n"
+    )
     assert cli.main(["lane", "retire", lane, "--agent-stopped"]) == 0 and lab.status(lane) == "retired"
 
 

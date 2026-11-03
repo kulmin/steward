@@ -229,7 +229,8 @@ def _run_tmux(root: Path, environ: Mapping[str, str], *command: str) -> tuple[in
                 said = f"tmux {command[0]} gave no answer in {TMUX_WAIT} s{TMUX_FIX.format(path=path)}{again}"
                 raise Unanswered(said) from None
     except OSError as error:  # tmux cannot run, so nothing started
-        raise Refusal(f"tmux {command[0]} failed: ", *dispatch.parts(error)) from None
+        refusal = Marked((f"tmux {command[0]} could not run",))
+        raise Refusal(*refusal.marked("The system said", *dispatch.parts(error))) from None
     return child.returncode, out, err
 
 
@@ -256,14 +257,16 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
         root, environ, "list-panes", "-a", "-F", "#{start_time} #{pane_pid} #{session_name}"
     )
     if code != 0:  # it lists every pane of a server that answers, so none did
-        raise Refusal(
-            f"no tmux server of steward's answered for lane {lane}'s session {session}, which a new-session "
-            "that gave no answer may have started: ",
-            Written(err.strip().decode(errors="replace")),
-            "; if steward's tmux server for this project still runs, its socket was deleted: send that "
-            "server SIGUSR1, which makes the socket anew; once none runs, stop the lane's agent and whatever "
-            f"it left yourself, then retire or resume {lane} with `--agent-stopped`",
+        refusal = Marked(
+            (
+                f"no tmux server of steward's answered for lane {lane}'s session {session}, which a "
+                "new-session that gave no answer may have started; if steward's tmux server for this project "
+                "still runs, its socket was deleted: send that server SIGUSR1, which makes the socket anew; "
+                "once none runs, stop the lane's agent and whatever it left yourself, then retire or resume "
+                f"{lane} with `--agent-stopped`",
+            )
         )
+        raise Refusal(*refusal.marked("Tmux said", Written(err.strip().decode(errors="replace"))))
     panes = [line.split(" ", 2) for line in out.decode(errors="replace").splitlines()]
     pid = next((int(pid) for _, pid, name in panes if name == session), None)
     if pid is None and any(int(start) >= sent for start, _, _ in panes):  # a server another start made there
@@ -529,7 +532,8 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
                 time.sleep(0.1)  # the session of a supervisor that is just exiting has not closed yet
             if code != 0:
                 # Decoded with replacements, as git's refusals are: tmux's stderr may be any bytes.
-                raise Refusal("tmux new-session failed: ", Written(err.strip().decode(errors="replace")))
+                failed = Marked(("tmux new-session failed",))
+                raise Refusal(*failed.marked("Tmux said", Written(err.strip().decode(errors="replace"))))
         except Unanswered:  # it may still make the session: unresolved, as on record
             raise
         except Refused:  # tmux refused, or could not run: nothing started

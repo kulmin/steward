@@ -338,11 +338,12 @@ def git(
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
     `remote.origin.url`, with origin as the promisor, so a partial clone's lazy fetch asks that URL by these
-    settings, never a promisor a lane's config names (#144); it allows https, ssh and file, and runs against
-    steward's own common directory (`source_git`, `add_worktree`'s checkout), and its fetch's index-pack
-    takes 3 threads, whatever the host's CPUs and the owner's `pack.threads`, so it stays within `heap`
-    (#230). The owner's global and system config applies, each `includeIf` of theirs matching as in the
-    repository, save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and
+    settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); it
+    allows https, ssh and file, and runs against steward's own common directory (`source_git`,
+    `add_worktree`'s checkout), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
+    owner's `pack.threads`, so it stays within `heap` (#230). The owner's global and system config applies,
+    each `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which git
+    before 2.36 never matches, and
     git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
     URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
     picks its URL or transport. It asks no one: no terminal for ssh to ask on, with git's prompt and every
@@ -377,12 +378,10 @@ def git(
     # Each thread of a fetch's index-pack holds a delta base and the object it rebuilds from it, up to 100 MiB
     # each on GitHub, and git's own count is half the CPUs, up to 20: a fetch of 3 million objects and 30
     # files of 64 MiB took 3.6 GiB of heap at 20 threads, and 0.7 GiB, as fast, at 3 (#230).
-    # As the promisor, which a lazy fetch the call starts asks with these settings (#144).
-    settings = (
-        (*OFF, f"remote.origin.url={remote}", "remote.origin.promisor=true", "pack.threads=3")
-        if remote
-        else OFF
-    )
+    # As the promisor, which a lazy fetch the call starts asks with these settings (#144), with the filter
+    # that fetch asks by, so it never writes one into steward's own config.
+    promisor = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
+    settings = (*OFF, f"remote.origin.url={remote}", *promisor, "pack.threads=3") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A

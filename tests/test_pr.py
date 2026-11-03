@@ -1,6 +1,7 @@
 """`steward pr ready` against a fake gh and a local origin (`lanefixtures`): READY, and a row per blocker."""
 
 import json
+import shutil
 import sys
 
 import pytest
@@ -111,6 +112,21 @@ def test_a_pr_whose_checks_all_pass_on_its_head_is_ready(lab, case):
 
 def test_a_pr_behind_a_base_that_changed_only_other_paths_is_ready(lab):
     commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
+    result = ready(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr
+
+
+def test_a_pr_in_a_treeless_clone_that_lacks_its_bases_trees_is_ready(lab):
+    # The owner's own fetch brought the base's new commit without its trees, so the conflict check's diff
+    # fetches them from origin at steward's URL (#144).
+    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
+    shutil.rmtree(lab.source)
+    git("clone", "--quiet", "--filter=tree:0", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
+    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
+    git("fetch", "--quiet", "origin", cwd=lab.source)
+    assert "?" in git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
     result = ready(lab)
     base = git("rev-parse", "main", cwd=lab.seed)
     assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr

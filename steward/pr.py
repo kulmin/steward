@@ -176,9 +176,9 @@ def _conflict(
         return base_sha, []
 
     def changed(tip: str) -> set[str]:
-        listed = dispatch.source_git(
-            source, "diff", "--no-renames", "--name-only", "-z", merge_base, tip, errors="surrogateescape"
-        )
+        # fetching from origin the trees a partial clone lacks (#144)
+        diff = ("diff", "--no-renames", "--name-only", "-z", merge_base, tip)
+        listed = dispatch.source_git(source, *diff, errors="surrogateescape", remote=url)
         return set(listed.split("\0")) - {""}
 
     if shared := sorted(changed(base_sha) & changed(head)):

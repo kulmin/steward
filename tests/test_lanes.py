@@ -5722,15 +5722,14 @@ def test_a_start_fetches_and_checks_out_in_a_source_whose_git_directory_is_apart
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == git("rev-parse", "feature", cwd=lab.origin)
 
 
-@pytest.mark.parametrize(
-    "clone", [["--filter=blob:none"], ["--filter=tree:0"], []], ids=["blob", "tree", "full"]
-)
-def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_objects(lab, clone):
+@pytest.mark.parametrize("partial", ["blob:none", "tree:0"])
+def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_objects(lab, partial):
     # The owner's own fetch brought main's new commit without its blobs or trees, so the start's fetch brings
-    # nothing and its checkout fetches them from origin at steward's URL (#144); a full clone lacks none.
+    # nothing and its checkout fetches them from origin at steward's URL (#144), writing nothing into
+    # steward's own config, which a held lock would refuse and DESIGN §2 keeps steward's.
     git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
     shutil.rmtree(lab.source)
-    git("clone", "--quiet", *clone, f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("clone", "--quiet", f"--filter={partial}", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
     git("remote", "set-url", "origin", APP, cwd=lab.source)
     git("checkout", "--quiet", "main", cwd=lab.seed)
     (lab.seed / "src").mkdir()
@@ -5739,11 +5738,13 @@ def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_
     git("commit", "--quiet", "-m", "new", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
     git("fetch", "--quiet", "origin", cwd=lab.source)
-    missing = git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
-    assert ("?" in missing) == bool(clone), missing
+    assert "?" in git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
+    config = dispatch.own_common(lab.source) / "config"
+    own = config.read_bytes()
     lane = lab.started("--kind", "author")
     tree = Path(worktree_of(lab, lane))
     assert (tree / "src" / "new").read_text() == "new\n"
+    assert config.read_bytes() == own
     lab.wait_kind(lane, "lane.exited")
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and not tree.exists(), retired.stderr

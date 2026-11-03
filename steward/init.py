@@ -16,7 +16,7 @@ from steward.project import ProjectError, register, registered, registry_path, u
 
 LAYOUT = ("state/log", "state/blobs", "rules")
 # An allow-list: the code repos are their own clones, the state syncs by Syncthing and the rest (memory/,
-# local/, archive/) is no config, so the root's repository has none of them.
+# local/, archive/, drop/) is no config, so the root's repository has none of them.
 GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
 # The machine's attributes and ignore files, which git reads at their default paths even with no config file.

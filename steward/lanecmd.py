@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import functools
 import json
@@ -369,7 +370,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 "since its tmux new-session gave no answer: retire it first "
                 f"(`steward lane retire {other}`), which finds out and stops it"
             )
-    adopt = _hand_over(root, resumed, repo, args.agent_stopped, environ) if resumed else None
+    adopt = _hand_over(root, resumed, repo, url, args.agent_stopped, environ) if resumed else None
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
@@ -547,15 +548,16 @@ def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marke
 
 
 def _hand_over(
-    root: Path, lane: str, repo: config.Repo, agent_stopped: bool, environ: Mapping[str, str]
+    root: Path, lane: str, repo: config.Repo, url: str, agent_stopped: bool, environ: Mapping[str, str]
 ) -> tuple[str, str]:
     """Free the branch of the stopped author lane `lane` for the lane that resumes it (`lane start --resume`):
     its agent is stopped, as `lane retire` stops it, and so is the lane (`lane.stopped`), so neither `lane
     send`, a relaunch nor `watch lanes` runs or judges it again beside the lane that resumes it; its worktree,
-    clean and at its branch's tip, is detached there. Returns that branch and tip. They are this host's launch
-    record's, so the commits taken over are the lane's own, never a local branch's that no lane of steward's
-    held. A start refused after this leaves the lane detached, with nothing lost, and a second `--resume` of
-    it goes on from there."""
+    clean and at its branch's tip, is detached there, its check (`_changed`) fetching what a partial clone
+    lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Returns that branch and tip. They are
+    this host's launch record's, so the commits taken over are the lane's own, never a local branch's that no
+    lane of steward's held. A start refused after this leaves the lane detached, with nothing lost, and a
+    second `--resume` of it goes on from there."""
     from steward import expect  # which imports this module
 
     backend = _owner_backend(root, lane, environ)
@@ -593,7 +595,7 @@ def _hand_over(
             if not worktree.is_dir():
                 raise Refusal(f"lane {lane} has no worktree whose commits a lane could take over")
             _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
-            if changed := _changed(source, launch):  # as `_work`
+            if changed := _changed(source, launch, url):  # as `_work`
                 raise Refusal(
                     f"lane {lane}'s worktree has ",
                     *_joined(changed, ", "),
@@ -606,6 +608,8 @@ def _hand_over(
                 refusal = Marked((f"lane {lane}'s worktree is not at the tip of its branch",))
                 marked = refusal.marked("Its HEAD", head).marked("The tip", tip)
                 raise Refusal(*marked.marked("The branch", Written(branch)))
+            # It reads HEAD's trees with no transport: `_changed` fetched them all just before, under the lock
+            # with the agent stopped, so a partial clone lacks none (#144).
             dispatch.lane_git(source, launch, "checkout", "--quiet", "--detach")
         except Refused as error:
             refused = dispatch.parts(error)
@@ -680,7 +684,7 @@ class Unseen(Refusal):
     it, never counted as work a check could not make, whose step deletes the tree with what it hides."""
 
 
-def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
+def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...]]:
     """The uncommitted changes in a lane's tree, each as a refusal's parts in steward's words, none when there
     are none, decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules the owner
     trusts, so whatever git cannot answer, or answers in a form steward does not read, counts (#121): what git
@@ -703,7 +707,12 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
     steward reads out of them, which a name a lane chose can make say anything, after a step that only says to
     clear it, whole, behind a fixed marker, so none of it can read as steward's step. A gone tree hides
     nothing, so only what its index stages is read, of which a warning is no refusal. A check git cannot make
-    refuses as git does."""
+    refuses as git does. Its `read-tree`, and a `status` before the quiet one while HEAD's tree lacks a blob,
+    fetch what a partial clone lacks of HEAD's trees and of the blobs `status` reads from origin at `url`
+    (`origin_url`), as no git of steward's without one can (#144), before any other git reads them; the rest
+    have no transport, so what a lazy fetch says (a renamed repository's redirect) never reads as a warning of
+    git's own, and a blob of HEAD's that could not be fetched refuses, as git's failure or, on a git whose
+    failed lazy fetch does not stop it (2.32), as an uncommitted change, never as clean."""
     worktree, own = launch["worktree"], dispatch.own_common(source)
     # An index of HEAD's tree, outside every lane's sandbox, in place of the lane's, whose stat data, flags
     # and extensions a lane writes: git hashes each file it compares (#121). Its directory is reached with no
@@ -721,8 +730,22 @@ def _changed(source: Path, launch: dict) -> list[tuple[str, ...]]:
         # Each git with its paths read as the names they are.
         lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
+        # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
+        # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
+        lane("read-tree", "HEAD", "--", index=head, remote=url)
         if not gone:
-            lane("read-tree", "HEAD", index=head)
+            # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
+            # the tree lacks), when the clone lacks one, which this `rev-list` lists (`?oid`) from the trees
+            # alone, with no transport: fetched by a `status` of its own over the tracked files, decided by
+            # exit status alone, on a copy of the index, whose stat data it writes, so the quiet one still
+            # hashes every file (#121); a full clone hashes them once, as before #144
+            lacks = lane(
+                "rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "HEAD", "--"
+            )
+            if "?" in lacks:
+                shutil.copyfile(head, fetching := f"{head}.fetching")
+                tracked = ("status", "--porcelain", "-z", "--untracked-files=no", "--ignored=no")
+                lane(*tracked, "--ignore-submodules=all", index=fetching, remote=url)
             try:
                 listed = lane(*CHANGES, index=head, quiet=True)
             except dispatch.Warned as warned:
@@ -827,8 +850,11 @@ def _work(
     gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
+    url = None  # one steward cannot ask by counts below, as commits it could not check
+    with contextlib.suppress(Refused):
+        url = dispatch.origin_url(gitdir.parent.parent, slug)
     try:
-        work.extend(_changed(source, launch))
+        work.extend(_changed(source, launch, url))
     except Unseen:
         raise
     except Refused as error:
@@ -856,7 +882,7 @@ def _work(
         # save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches
         # on the remote URLs that config sets and, on a call that may reach origin, the URL steward asks
         # origin by (`origin_url`), never one the repository's config sets.
-        url = dispatch.origin_url(gitdir.parent.parent, slug)
+        url = url or dispatch.origin_url(gitdir.parent.parent, slug)
         listed = dispatch.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a

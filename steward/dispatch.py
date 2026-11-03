@@ -337,11 +337,13 @@ def git(
     git-lfs asks no host (`add_worktree`). A `cwd` that is gone, or no directory, refuses as git's failure
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
-    `remote.origin.url`; it allows https, ssh and file, and runs in the source against steward's own common
-    directory (`source_git`), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
+    `remote.origin.url`, with origin as the promisor, so a partial clone's lazy fetch asks that URL by these
+    settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); it
+    allows https, ssh and file, and runs against steward's own common directory (`source_git`, `lane_git`,
+    `add_worktree`'s checkout), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
     owner's `pack.threads`, so it stays within `heap` (#230). The owner's global and system config applies,
-    each `includeIf` of theirs
-    matching as in the repository, save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and
+    each `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which git
+    before 2.36 never matches, and
     git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
     URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
     picks its URL or transport. It asks no one: no terminal for ssh to ask on, with git's prompt and every
@@ -376,7 +378,10 @@ def git(
     # Each thread of a fetch's index-pack holds a delta base and the object it rebuilds from it, up to 100 MiB
     # each on GitHub, and git's own count is half the CPUs, up to 20: a fetch of 3 million objects and 30
     # files of 64 MiB took 3.6 GiB of heap at 20 threads, and 0.7 GiB, as fast, at 3 (#230).
-    settings = (*OFF, f"remote.origin.url={remote}", "pack.threads=3") if remote else OFF
+    # As the promisor, which a lazy fetch the call starts asks with these settings (#144), with the filter
+    # that fetch asks by, so it never writes one into steward's own config.
+    promisor = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
+    settings = (*OFF, f"remote.origin.url={remote}", *promisor, "pack.threads=3") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
@@ -689,6 +694,7 @@ class Target:
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
     mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
+    url: str  # origin's (`origin_url`), whence the checkout fetches what a partial clone lacks
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
 
@@ -730,13 +736,13 @@ def resolve_target(
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
         if sha != head:
             raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
-        return Target(sha, None, None, "detached")
+        return Target(sha, None, None, "detached", url)
     if pr is not None:
         name = Written(branch)
         _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         remote = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         if adopt is None:
-            return Target(remote, branch, None, "pr-branch", _local(source, branch, branch))
+            return Target(remote, branch, None, "pr-branch", url, _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
             refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
@@ -745,12 +751,12 @@ def resolve_target(
         if not _contains(source, tip, remote):
             refusal = Marked((f"origin's branch of PR #{pr} has commits that the resumed lane's tip lacks",))
             raise Refusal(*refusal.marked("The branch", name).marked("The tip", Written(tip)))
-        return Target(tip, branch, None, "pr-branch", tip)
+        return Target(tip, branch, None, "pr-branch", url, tip)
     base = base or repo.default_branch
     name = Written(base)
     _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
     sha = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
-    return Target(sha, branch, base, "new-branch", _local(source, branch, base))
+    return Target(sha, branch, base, "new-branch", url, _local(source, branch, base))
 
 
 def _fetch(source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...]) -> None:
@@ -950,9 +956,10 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     try:
         add = ("worktree", "add", "--quiet", "--no-checkout", *options, str(path), start)
         source_git(source, *add, writes=writes, registrations=True)
-        # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote.
+        # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote, fetching from origin
+        # what a partial clone lacks (#144).
         checkout = ("reset", "--hard", "--no-recurse-submodules", "--quiet")
-        git(*checkout, cwd=path, env={"GIT_COMMON_DIR": str(own)}, wait=CHECKOUT_WAIT)
+        git(*checkout, cwd=path, env={"GIT_COMMON_DIR": str(own)}, wait=CHECKOUT_WAIT, remote=target.url)
     except Refused:
         if made:
             delete(registration)
@@ -1108,6 +1115,7 @@ def lane_git(
     ok: tuple[int, ...] = (0,),
     stdin: str = "",
     quiet: bool = False,
+    remote: str | None = None,
 ) -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
@@ -1126,7 +1134,8 @@ def lane_git(
     count only count more, a retire's removal refuses a `commondir` that leads elsewhere (`followed`), and its
     count a ref planted in the git directory (`lanecmd._unclean`). As every git of steward's, it runs no
     command and reaches no host the lane's config chose (`git`), so an object git lacks is never fetched
-    lazily from a promisor remote the lane configured, nor by a command it names. Once the worktree's
+    lazily from a promisor remote the lane configured, nor by a command it names; a `remote` call fetches
+    what a partial clone lacks from origin at steward's URL instead (`git`, #144). Once the worktree's
     directory is gone, git runs in the git directory as its work tree too, for what needs none (`update-ref`
     on its HEAD), whatever is left of the worktree's path. An `index` file steward made stands in for the
     lane's own index, whole in that file: no split index, whose shared part git writes into, and reads from,
@@ -1147,7 +1156,7 @@ def lane_git(
             "GIT_CONFIG_KEY_0": "core.splitIndex",
             "GIT_CONFIG_VALUE_0": "false",
         }
-    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet)
+    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet, remote=remote)
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

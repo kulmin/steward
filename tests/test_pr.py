@@ -122,6 +122,13 @@ def renamed(lab):
     commit(lab, "main", "rm", "--quiet", "README")
 
 
+def renamed_on_pr_7(lab):
+    """As `renamed`, with the base on origin as pr/7, which the PR's own head is fetched as too."""
+    renamed(lab)
+    git("push", "--quiet", "origin", "main:pr/7", cwd=lab.seed)
+    lab.served["view"]["baseRefName"] = "pr/7"
+
+
 def moved(lab):
     """GitHub names a head that origin's PR ref is not."""
     lab.served = served("c" * 40)
@@ -161,6 +168,10 @@ BLOCKERS = {
     ),
     "a shared path": (
         renamed,
+        "the base and the PR both changed paths: update and gate it again. The paths: README",
+    ),
+    "a shared path on a base named pr/7": (
+        renamed_on_pr_7,
         "the base and the PR both changed paths: update and gate it again. The paths: README",
     ),
     "a moved head": (

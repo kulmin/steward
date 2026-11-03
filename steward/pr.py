@@ -160,8 +160,9 @@ def _conflict(
     base_ref, head_ref = ("refs/remotes/origin/", Written(base)), (f"refs/remotes/origin/pr/{number}",)
     dispatch.unfolded(source, {base_ref, head_ref})  # as `lane start` checks the same refs (`_check_names`)
     dispatch._fetch(source, url, ("refs/heads/", Written(base)), base_ref)
-    dispatch._fetch(source, url, (f"refs/pull/{number}/head",), head_ref)
+    # Read before the head's fetch: a base named pr/<N> is the head's ref, which that fetch moves.
     base_sha = dispatch.source_git(source, "rev-parse", (*base_ref, "^{commit}"))
+    dispatch._fetch(source, url, (f"refs/pull/{number}/head",), head_ref)
     fetched = dispatch.source_git(source, "rev-parse", (*head_ref, "^{commit}"))
     if fetched != head:
         moved = Marked(("the head moved while steward checked it: run it again",))

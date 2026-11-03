@@ -157,8 +157,13 @@ def stored(path: Path) -> Path:
         try:
             if part not in (entries := os.listdir(named)):  # given in another case or normalization
                 found = os.lstat(named / part)
-                twins = (each for each in entries if os.path.samestat(os.lstat(named / each), found))
-                part = next(twins, part)
+                for each in entries:
+                    try:
+                        if os.path.samestat(os.lstat(named / each), found):
+                            part = each
+                            break
+                    except OSError:  # a sibling removed while the listing is walked: the next one may be it
+                        continue
         except OSError:
             return Path(named, *at.parts[index:])
         named /= part

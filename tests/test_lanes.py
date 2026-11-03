@@ -4392,13 +4392,16 @@ def test_a_start_writes_no_ref_nor_reflog_through_a_lanes_link_in_the_repository
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
 
 
-@pytest.mark.parametrize("place", ["local/git/app/refs", "src/app", "src/app, swapped", "src/app/.git"])
+@pytest.mark.parametrize(
+    "place", ["local/git/app/refs", "local/git/app/refs, hop", "src/app", "src/app, swapped", "src/app/.git"]
+)
 def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_lead_to(lab, place):
     # Steward's own common directory local/git/app links into the repository src/app/.git leads to
-    # (`own_common`): one of those links a lane re-points, an owner's link at src/app a lane re-points, a
-    # link to another repository a lane swaps in for a plain src/app, which steward's links lead through
-    # (#228), or a `.git` file (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes
-    # refs and the branch's config, into another repository (#187). The start refuses in one line, naming what
+    # (`own_common`): one of those links a lane re-points, or points at a link of its own that leads into the
+    # repository for now (#228), an owner's link at src/app a lane re-points, a link to another repository a
+    # lane swaps in for a plain src/app, which steward's links lead through (#228), or a `.git` file
+    # (`--separate-git-dir`) a lane rewrites would lead the start's git, which writes refs and the branch's
+    # config, into another repository (#187). The start refuses in one line, naming what
     # disagrees, each path a link or `.git` gave marked as not steward's, so a secret-shaped one is withheld
     # alone; once the repository moved, as the owner may move it too, with the remedy in words. The other
     # repository is untouched.
@@ -4421,6 +4424,12 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
     )
     if place == "local/git/app/refs":
         shutil.copytree(os.path.realpath(lab.source / ".git"), other, symlinks=True)
+        (own / "refs").unlink()
+        (own / "refs").symlink_to(other / "refs")
+        told = f"{own / 'refs'} leads elsewhere than where {lab.source / '.git'} leads. It leads to: withheld"
+    elif place == "local/git/app/refs, hop":
+        other.mkdir(parents=True)
+        (other / "refs").symlink_to(os.path.realpath(lab.source / ".git" / "refs"))
         (own / "refs").unlink()
         (own / "refs").symlink_to(other / "refs")
         told = f"{own / 'refs'} leads elsewhere than where {lab.source / '.git'} leads. It leads to: withheld"

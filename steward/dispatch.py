@@ -532,12 +532,13 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             led = {name: os.readlink(own / name) for name in LINKED.split()}
         except OSError as error:
             return (f"{error.filename} is not the link steward made ({error.strerror})",)
-        # a link on the way to a link's target, as a lane swaps one in at src/<repo>, leads it elsewhere
-        wrong = [
-            name
-            for name in led
-            if linked([Path(own, led[name]).parent]) or not events.same(own / name, common / name)
-        ]
+        # each leads to its own name in the common directory, a link there left to the walk below: not through
+        # a link on the way, as a lane swaps one in at src/<repo>, nor to another link that leads there
+        wrong = []
+        for name in led:
+            to, at = Path(own, led[name]), common / name
+            if linked([to.parent]) or to.name != at.name or not events.same(to.parent, at.parent):
+                wrong.append(name)
         if len(wrong) == len(led):
             moved = (
                 f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, check "

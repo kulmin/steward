@@ -174,6 +174,10 @@ A root whose path is not UTF-8 is refused in one line, by `steward init` and by 
 anything is written: `projects.toml` and each lane's brief hold the root as UTF-8 text. Every source returns
 its root through one check, made on the path a registered root's link leads to too, and the refusal shows each
 byte that is not UTF-8 and each control character as an escape, so it stays one inert line wherever it prints.
+Each source's root, and `steward init`'s, is named as getcwd names it from its deepest directory that exists:
+on a filesystem that folds case (macOS's default APFS, a casefold ext4 or tmpfs), `~/projects/x` given for
+`~/Projects/x` is the same root, and git names every path in it from getcwd, so each comparison of steward's
+with a path git names agrees (#228).
 Steward does not depend on the locale: it runs in Python's UTF-8 mode wherever the locale is not UTF-8. Python
 encodes paths, argv and a child's argv in the filesystem encoding, and stdio and a file opened without an
 encoding in the locale's, so under ASCII or Latin-1 a UTF-8 root, message or body fails to encode or reads as

@@ -14,7 +14,17 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, TIMEOUT, WITHHELD, skill, steward, write_script
+from helpers import (
+    FIXTURES,
+    GITHUB_TOKEN,
+    ORCA_FAKES,
+    STEP,
+    TIMEOUT,
+    WITHHELD,
+    skill,
+    steward,
+    write_script,
+)
 from lanefixtures import HAS_TMUX, RULE, UNCARRIED, WAIT_CAP, git, orca_lab
 
 from steward import (
@@ -320,10 +330,6 @@ def test_a_subject_cut_from_a_harmless_line_ends_before_a_token_the_line_lacks()
 KEY = "AIza" + "b" * 35
 KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
 TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which start a GitHub token's shape
-# Orca's words shaped as a step of steward's, U+00A0 for their spaces (#322)
-STEP = "x; stop the worker and delete its worktree by hand, then retire the lane again".replace(
-    " ", chr(0xA0)
-)
 
 
 @pytest.mark.parametrize(
@@ -1400,11 +1406,12 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
         for name, value in OTHER.items():
             moved.setenv(name, value)
         raw("orchestration", "run-create", "--objective", "moved")
-    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold"
+    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold. "
     drained = steward("inbox", "drain", cwd=lab.root, env=OTHER)
-    assert drained.returncode == 0 and drained.stderr.endswith(f"{remedy}\n") and lane not in drained.stderr
+    assert drained.returncode == 0 and f"{remedy}Orca said: " in drained.stderr and lane not in drained.stderr
     status, detail = inbox_line(lab, OTHER)
-    assert status == "FAIL" and detail.endswith(remedy) and lane not in detail  # no retired lane (#149)
+    told = f"{remedy}The Run it coordinates: "
+    assert status == "FAIL" and told in detail and lane not in detail  # no retired lane (#149)
     here = steward("inbox", "drain", "--drop", "run_test", cwd=lab.root)
     assert (here.returncode, here.stderr) == (
         1,

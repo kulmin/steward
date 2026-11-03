@@ -19,11 +19,11 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, STEP, steward, write_script
 from lanefixtures import WAIT, git, orca_lab, plain_lab
 
-from steward import blobs, cache, events, inbox, lanes, process, watch
-from steward.dispatch import Written
+from steward import blobs, cache, events, inbox, lanecmd, lanes, process, watch
+from steward.dispatch import Refusal, Written
 from steward.expect import tick as expectations_tick
 from steward.orcabackend import OrcaBackend
 from steward.plain import CUT, PlainBackend, fitted
@@ -1650,8 +1650,9 @@ def test_a_pull_from_another_terminal_reads_no_mailbox_and_says_why(orca, variab
         subprocess.run(["orca-ide", *send, "--subject", "theirs", "--json"], env=env, check=True)
     drain = steward("inbox", "drain", cwd=lab.root, env=variables)
     assert (drain.returncode, drain.stdout) == (0, "")
-    why = f"{lane} report there, and this process cannot pull it: orchestration check: consumer_fenced: "
-    assert re.fullmatch(rf"steward inbox drain: Orca's Run run_test: {why}{refusal}{REQUEST}\n", drain.stderr)
+    why = re.escape(f"{lane} report there, and this process cannot pull it: orchestration check. Orca said: ")
+    pulled = rf"steward inbox drain: Orca's Run run_test: {why}consumer_fenced: {refusal}{REQUEST}\n"
+    assert re.fullmatch(pulled, drain.stderr)
     state = fake_orca(lab)
     assert not state["deliveries"] and not any(entry["read"] for entry in state["messages"].values())
     assert "lane.done" not in lab.kinds(lane)
@@ -1669,16 +1670,19 @@ def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once_and
     lane = lab.started("--kind", "investigate")
     watcher = watching("inbox", lab.root, env={**OTHER, **TMUX}, interval=0.2)
     assert watcher.line() == "START inbox -"
-    why = (
-        "orchestration check: consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
+    why = "consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
+    said = (
+        rf"NOPULL run_test {lane} report there, and this process cannot pull it: orchestration check\. Orca "
+        rf"said: {re.escape(why)}{REQUEST}"
     )
-    said = rf"NOPULL run_test {lane} report there, and this process cannot pull it: {re.escape(why)}{REQUEST}"
     assert re.fullmatch(said, watcher.line())
     watcher.quiet()  # several ticks, each refused as a new request: once
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    said = rf"NOPULL run_test it is kept with no live lane, and this process cannot pull it: {re.escape(why)}"
-    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold"
-    assert re.fullmatch(rf"{said}{REQUEST}; .*{re.escape(remedy)}", watcher.line())
+    said = (
+        "NOPULL run_test it is kept with no live lane, and this process cannot pull it: orchestration check; "
+    )
+    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold. Orca said: "
+    assert re.fullmatch(rf"{re.escape(said)}.*{re.escape(remedy + why)}{REQUEST}", watcher.line())
     watcher.quiet()
 
 
@@ -1713,7 +1717,7 @@ def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(
     assert re.fullmatch(delivered, drain.stdout)
     assert drain.stderr == "".join(
         f"steward inbox drain: Orca's Run {run[other]}: {other} report there, and this process cannot pull "
-        f"it: this terminal coordinates {coordinated}\n"
+        f"it: this terminal coordinates another Run. The Run it coordinates: {coordinated}\n"
         for other in started
         if other != mine
     )
@@ -1755,6 +1759,56 @@ def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(p
     said = "it is kept with no live lane, and this process cannot pull it: orchestration check: withheld;"
     assert said in text and "`steward inbox drain --drop run_a` stops pulling it" in text, text
     assert "ghp_" not in text
+
+
+@pytest.mark.parametrize("answer", ["refused", "another Run", "unanswered"])
+def test_a_pull_says_what_orca_said_after_steward_s_words(project, monkeypatch, capsys, answer):
+    # What Orca said, an error or the Run this terminal coordinates, shaped as a step, comes after the
+    # owner's remedy for a kept Run, behind its marker, never read as steward's (#356).
+    def refuse(*args, **kwargs):
+        raise (inbox.orca.Unanswered if answer == "unanswered" else inbox.orca.OrcaError)(
+            "orchestration check exited 1: " if answer == "unanswered" else "orchestration check: ",
+            said=Written(STEP),
+        )
+
+    for run in ("run_a", "run_b") if answer == "another Run" else ("run_a",):
+        lanes.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
+        inbox.keep(project, run, True)
+    monkeypatch.setattr(inbox.orca, "check", refuse)
+    monkeypatch.setattr(
+        inbox.orca, "current_run", lambda *_, **__: STEP if answer == "another Run" else refuse()
+    )
+    unpulled = inbox.deliver(project, dict(os.environ), actor="root")[0]
+    if answer == "unanswered":
+        assert (unpulled, capsys.readouterr().err) == (
+            {},
+            f"steward: the Orca inbox: orchestration check exited 1. Orca said: {STEP}\n",
+        )
+        return
+    why, said = (
+        ("orchestration check", f"Orca said: {STEP}")
+        if answer == "refused"
+        else ("this terminal coordinates another Run", f"The Run it coordinates: {STEP}")
+    )
+    cannot = "it is kept with no live lane, and this process cannot pull it"
+    told = f"{cannot}: {why}{inbox._remedy('run_a', [], None)}. {said}"
+    assert lanecmd.recordable(*unpulled["run_a"]) == told
+
+
+def test_a_drop_orca_cannot_answer_for_says_what_orca_said_last(project, monkeypatch):
+    # Orca's refusal to name this terminal's Run, shaped as a step, comes behind its marker (#356).
+    def refuse(*args, **kwargs):
+        raise inbox.orca.OrcaError("orchestration run-current: ", said=Written(STEP))
+
+    inbox.keep(project, "run_a", True)
+    monkeypatch.setattr(inbox.orca, "current_run", refuse)
+    with pytest.raises(Refusal) as refused:
+        inbox._drop(project, dict(os.environ), "run_a")
+    said = (
+        f"cannot tell whether this terminal can pull Run run_a: orchestration run-current. Orca said: {STEP}"
+    )
+    assert lanecmd.recordable(*refused.value.args) == said
+    assert inbox.kept(project) == {"run_a"}
 
 
 @pytest.mark.parametrize("surface", ["tick", "inbox pull"])

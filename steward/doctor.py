@@ -14,11 +14,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanecmd, lanes, log, orca, syncthing, watch
+from steward import dispatch, environment, events, lanecmd, lanes, log, orca, syncthing, watch
 from steward.config import ConfigError, load
-from steward.dispatch import Written
-from steward.inbox import cannot_pull, kept
+from steward.dispatch import Denied, Marked, Written
+from steward.inbox import cannot_pull, coordinates, kept
 from steward.init import clones, made_by_steward, root_git
+from steward.orcabackend import said
 from steward.project import ProjectError, resolve
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
@@ -177,7 +178,7 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:
         if environ is not None and not orca.messages(environ):
             unchecked.append("check --all has no messages")
     except orca.OrcaError as error:
-        return "FAIL", *dispatch.parts(error)
+        return "FAIL", *said(error)
     if unchecked:
         return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
     return "OK", "worker-list" + (" and check" if environ is not None else "")
@@ -194,21 +195,22 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
         return "FAIL", f"orca (Runs {', '.join(runs)}); Orca does not answer, so every pull fails"
     try:
         current = orca.current_run(environ, pull=True)
-        why: tuple[str, ...] = ("this terminal coordinates ", Written(current) if current else "no Run")
+        why = coordinates(current)
     except orca.OrcaError as error:
-        current, why = None, dispatch.parts(error)
+        current, why = None, said(error)
     pulled: tuple[str, ...] = ("orca",)
     if current in runs:
         names = runs[current]
         pulled += (f" (Run {current}, {'of ' + ', '.join(names) if names else 'kept with no live lane'})",)
+    own, theirs = why.split()  # what Orca said, behind its marker, once, after every Run's remedy
     problems = [
         part
         for run, names in runs.items()
         if run != current
-        for part in ("; ", f"Run {run}: ", *cannot_pull(run, names, why, current))
+        for part in ("; ", f"Run {run}: ", *cannot_pull(run, names, own, current))
     ]
     if problems:
-        return "FAIL", *pulled, *problems
+        return "FAIL", *pulled, *problems, *theirs
     return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
 
 
@@ -218,7 +220,9 @@ def _watchers(root: Path) -> tuple[str, ...]:
     try:
         stopped = [name for name in names if not watch.running(root, name)]
     except OSError as error:  # a `local/` that loops or that this user cannot read
-        return "WARN", "cannot tell which run: ", *dispatch.parts(error)
+        return "WARN", *_refused(
+            "steward cannot read the watchers' locks, so it cannot tell which run", root, error
+        )
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"
@@ -236,14 +240,14 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
     remove = (
-        f"; remove that remote's section from the git config of {root} by hand, after checking that git "
-        "does not reach its git directory or config through a link"
+        f"a remote, but it stays local; remove that remote's section from the git config of {root} by "
+        "hand, after checking that git does not reach its git directory or config through a link"
     )
-    # By their bytes, as git said them (`Written`), shown escaped: a name may hold U+00A0, or bytes that are
-    # not UTF-8.
+    # By their bytes, as git said them (`Written`), shown escaped and behind their marker, after the remedy:
+    # a name may hold U+00A0, or bytes that are not UTF-8.
     remotes = root_git(root, "remote", check=False, errors="surrogateescape").split("\n")
     problems: list[tuple[str, ...]] = [
-        ("remote ", Written(remote), ", but it stays local", remove) for remote in filter(None, remotes)
+        Marked((remove,)).marked("The remote", Written(remote)) for remote in filter(None, remotes)
     ]
     if syncthing.synced(root / ".git"):
         problems.append(
@@ -285,9 +289,11 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
     try:
         outcome = orca.ensure_repo(environ, root, path)
     except orca.OrcaError as error:
-        return "WARN", *dispatch.parts(error), f"; {fix}"
-    except OSError as error:  # the lock it takes (`orca._alone`); a planted file there names its own remedy
-        return "WARN", *dispatch.parts(error)
+        return "WARN", *said(error).then("; ", fix)
+    except OSError as error:  # the lock it takes (`orca._alone`)
+        return "WARN", *_refused(
+            f"steward cannot take its Orca lock, so it cannot check {path} in Orca", root, error
+        )
     if outcome == "hidden":
         shows = f"`steward init {_quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
@@ -305,15 +311,28 @@ def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:
             f": this Orca answers in a shape steward does not read (it reads {orca.READS}'s), so "
             "`lane start` refuses too; run that orca-ide, or a steward that reads this one"
         )
-        return "FAIL", *dispatch.parts(error), unread
+        return "FAIL", *said(error).then(unread)
     except orca.Unanswered as error:
-        return "FAIL", *dispatch.parts(error), "; until Orca answers, `lane start` refuses too"
+        return "FAIL", *said(error).then("; until Orca answers, `lane start` refuses too")
     except orca.OrcaError as error:  # Orca refused to name the caller's Run, as for any other terminal
         refuses = "; `lane start` refuses too: run steward from the coordinator's Orca terminal"
-        return "FAIL", *dispatch.parts(error), refuses
+        return "FAIL", *said(error).then(refuses)
     if run:
         return "OK", Written(run), " bound"
     return "OK", "no Run bound yet; `lane start` creates and binds one"
+
+
+def _refused(cause: str, root: Path, error: OSError) -> tuple[str, ...]:
+    """A check's detail when a lock under the root's `local/` refused (`watch.locked`, `watch.held`) for
+    `error`, in the one form (`Marked`): steward's `cause`, then, when a permission bit refused it, the
+    owner's bits back on `local/` as its step (`Denied`), and only then the system's words behind their
+    marker. A refusal of steward's own, which names no errno (a planted or linked file), names its own
+    remedy, so it stays as it is."""
+    if error.errno is None:
+        return dispatch.parts(error)
+    local = str(events.local_dir(root))
+    own = Denied((cause,), local) if isinstance(error, PermissionError) else Marked((cause,))
+    return own.marked("The system said", Written(str(error)))
 
 
 def _git(version: str | None) -> tuple[str, ...]:

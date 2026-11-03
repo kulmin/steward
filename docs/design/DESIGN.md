@@ -502,12 +502,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   as Orca's discovery and readiness may take longer, so the coordinator never hangs on a start; it says it waits only when its stderr is
   a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
   `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane
-  retire` appends it, with the receipt the record holds, unless the log holds that receipt: a lane can write
-  any row to its log, `root` as its actor too, so one it forged stands in only by saying the same. When Orca
-  refuses `worktree rm`, the worktree stays whole, in Orca and on disk. What steward deletes of a lane's
-  tree and the git directory its launch record names it deletes itself, never through git, which deletes by
-  name: on Linux and on macOS 11 or later that deletion never follows a link and deletes nothing that was not
-  in that tree or git directory (#214). A
+  retire` appends it, with the receipt the record holds, unless the log holds a `lane.retired` of `root`'s,
+  in whatever form an older steward wrote it; one the lane wrote does not count. When Orca refuses `worktree
+  rm`, the worktree stays whole, in Orca and on disk. What steward deletes of a lane's tree and the git
+  directory its launch record names it deletes itself, never through git, which deletes by name: on Linux and
+  on macOS 11 or later that deletion never follows a link and deletes nothing that was not in that tree or
+  git directory (#214). A
   file a lane left at either path, a FIFO too, it deletes as the rest; a link it finds there it names and
   never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
   It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or

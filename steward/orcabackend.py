@@ -189,7 +189,7 @@ class OrcaBackend(DispatchBackend):
         # worker may report before `worker-start` returns. A task no record names is failed, not left ready.
         try:
             lanes.update_record(self.root, lane, launched=True, run=run)
-        except OSError:
+        except BaseException:  # any failure: a refused run id or record too, and an interrupt
             with contextlib.suppress(orca.OrcaError):
                 orca.fail_task(self.environ, task)
             raise

@@ -1318,13 +1318,10 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
         # As it is now: a start in flight, or another retire, records under this lock.
         launch = lanes.owned(root, lane)
         if launch.get("retired"):
-            # A retire cut off between its record and its event leaves the event to this one. Only a row
-            # with this receipt counts: a lane can write any row to its log, `root` as its actor too, so a
-            # row it forged suppresses the receipt only by saying the same.
-            receipt = _receipt(launch)
+            # A retire cut off between its record and its event leaves the event to this one. Only root's
+            # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
             if not any(
-                row["kind"] == "lane.retired" and json.loads(row["data"]) == receipt
-                for row in lanes.history(root, lane)
+                row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
             ):
                 _retired(root, lane, environ)
             print(f"{lane} is already retired")
@@ -1443,18 +1440,15 @@ def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
         inbox.keep(root, run, True)
     else:
         run = None
-    lanes.append(root, lane, "lane.retired", _receipt(record), environ, by="root")
-    return run
-
-
-def _receipt(record: dict) -> dict:
-    """The lane.retired of a launch record (`_retired`), of each field it has: one a hand edit dropped would
-    otherwise fail every retire after the record says retired, so none would write the event."""
-    return {
+    # Each field as the record has it: one a hand edit dropped would otherwise fail every retire after the
+    # record says retired, so none would write the event.
+    receipt = {
         "worktree": record.get("worktree"),
         "head": record.get("removing"),
         "branch": record.get("branch"),
     }
+    lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
+    return run
 
 
 def _stop(

@@ -1671,7 +1671,7 @@ def test_a_command_waiting_for_a_start_refuses_once_its_bound_passes(lab, monkey
 
 
 def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch):
-    # Neither a lane.retired the lane forged (`root` as its actor too) nor a record a hand edit took the
+    # Neither a lane.retired the lane wrote, though it says the same, nor a record a hand edit took the
     # branch off keeps the next retire from writing the receipt (#47 F8).
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -1690,11 +1690,22 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 1 and lanes.owned(lab.root, lane)["retired"]
     monkeypatch.setattr(lanes, "append", append)
-    lanes.append(lab.root, lane, "lane.retired", {}, os.environ, by="root")
+    receipt = {"worktree": record["worktree"], "head": head, "branch": None}
+    lanes.append(lab.root, lane, "lane.retired", receipt, os.environ, by=f"lane:{lane}")
     assert cli.main(["lane", "retire", lane]) == 0 and cli.main(["lane", "retire", lane]) == 0
     receipts = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
-    assert receipts == [{}, {"worktree": record["worktree"], "head": head, "branch": None}]
-    assert lab.status(lane) == "retired"
+    assert receipts == [receipt, receipt] and lab.status(lane) == "retired"
+
+
+def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(lab, monkeypatch):
+    # A receipt an older steward wrote (pre-#97: no `removing` on the record) still counts (#47 F8).
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "retire", lane]) == 0
+    lanes.update_record(lab.root, lane, removing=None)
+    assert cli.main(["lane", "retire", lane]) == 0
+    assert [event["kind"] for event in lab.events(lane)].count("lane.retired") == 1
 
 
 def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):

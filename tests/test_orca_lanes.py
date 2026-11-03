@@ -738,16 +738,26 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
 
 
-def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, monkeypatch):
-    # A task no launch record names is never left ready (#47 F6).
-    update = lanes.update_record
+@pytest.mark.parametrize("failure", ["unwritable", "unrecordable"])
+def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, monkeypatch, failure):
+    # A task no launch record names is never left ready, whatever keeps the record from naming it (#47 F6).
+    if failure == "unwritable":
+        update = lanes.update_record
 
-    def fails(root, lane, **changes):
-        if "run" in changes:
-            raise PermissionError(13, "Permission denied")  # a launch record the owner cannot write just then
-        return update(root, lane, **changes)
+        def fails(root, lane, **changes):
+            if "run" in changes:
+                raise PermissionError(13, "Permission denied")  # a record the owner cannot write just then
+            return update(root, lane, **changes)
 
-    monkeypatch.setattr(lanes, "update_record", fails)
+        monkeypatch.setattr(lanes, "update_record", fails)
+    else:
+        create = orca.create_task
+
+        def surrogate(*args):  # a Run id a record cannot hold, so `update_record` refuses it
+            task, run = create(*args)
+            return task, run + chr(0xDC80)
+
+        monkeypatch.setattr(orca, "create_task", surrogate)
     monkeypatch.chdir(lab.root)
     spec = lab.tmp / "spec.md"
     spec.write_text("Do the thing.")

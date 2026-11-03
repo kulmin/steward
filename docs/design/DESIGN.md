@@ -1054,9 +1054,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   owner's, nor another project's: the socket `steward-<hash>` in tmux's directory (`tmux -L`), where `<hash>`
   is the first 16 hex digits of the SHA-256 of the real path of the project root as the lane's launch record
   names it, so the socket's path stays within the 108 bytes tmux takes, and a lane stays on the server it
-  started on whatever text a later steward is given the root by (#228). The lane's `lane.supervisor` event,
-  which `steward lane show <lane>` prints, names that server (`server`), and the owner attaches to the lane's
-  session with `tmux -L <server> attach -t steward-<lane>`. A tmux call (a lane's
+  started on whatever text a later steward is given the root by (#228). `steward lane show <lane>` prints that
+  server (`server`) from the launch record, an earlier steward's lane's too, and the owner attaches to the
+  lane's session with `tmux -L <server> attach -t steward-<lane>`. A tmux call (a lane's
   `new-session`, a stop's `kill-session`, the watcher's look for a session) refuses in one line once 30 s pass
   (`TMUX_WAIT`), naming that socket and a remedy that acts only on that server: a tmux server listening there
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding

@@ -201,8 +201,8 @@ def socket(record: dict) -> str:
     the owner's server, nor a remedy of steward's acts on it: `steward-` and the first SOCKET_NAME hex digits
     of the SHA-256 of the real path of the root as the record's worktree names it, which no other project
     shares and which keeps the socket's path within the 108 bytes tmux takes. So a lane stays on the server
-    it started on, an earlier steward's too, whatever text the root is given by later (#228). A tmux lane's
-    `lane.supervisor` event names it (`server`), for `tmux -L <server> attach -t steward-<lane>`."""
+    it started on, an earlier steward's too, whatever text the root is given by later (#228). `steward lane
+    show <lane>` prints it (`server`), for `tmux -L <server> attach -t steward-<lane>`."""
     root = Path(record["worktree"]).parents[2]
     digest = hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest()
     return "steward-" + digest[:SOCKET_NAME]
@@ -285,8 +285,7 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     rows = itertools.dropwhile(lambda row: row["id"] != after, lanes.history(root, lane))
     resumed = any(row["kind"] == "lane.resumed" for row in itertools.islice(rows, 1, None))
     relaunch = {"relaunch": record["supervisor"].get("relaunch") is True and not resumed}
-    said = {"via": "tmux", **found, **relaunch, "server": socket(record)}
-    lanes.append(root, lane, "lane.supervisor", said, environ, by="root")
+    lanes.append(root, lane, "lane.supervisor", {"via": "tmux", **found, **relaunch}, environ, by="root")
 
 
 def text_of(root: Path, value: object) -> str:
@@ -541,13 +540,13 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         except Refused:  # tmux refused, or could not run: nothing started
             lanes.update_record(root, lane, **before)
             raise
-        pid, via, server = int(out.split()[0]), {"via": "tmux", "tmux": session}, {"server": socket(record)}
+        pid, via = int(out.split()[0]), {"via": "tmux", "tmux": session}
     else:
-        pid, via, server = child.pid, {"via": "background"}, {}
+        pid, via = child.pid, {"via": "background"}
     data = {**_identified(pid), **via}
     lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
     # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
-    lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch} | server, environ, by="root")
+    lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:

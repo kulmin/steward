@@ -2805,7 +2805,7 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
     # an owner's STEWARD_PROJECT in another case than the disk's started lanes on that text's server. The
     # upgraded steward names the root by the disk's names, and still reaches such a lane on the server it
     # started on, never moving or orphaning it: a new-session cut off before tmux answered (#231) is resolved
-    # there, and the lane's lane.supervisor events name that server, for the owner to attach to.
+    # there, and `steward lane show` names that server from the record, for the owner to attach to.
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
     monkeypatch.delenv("STEWARD_TMUX")
@@ -2813,7 +2813,7 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
     monkeypatch.chdir(lab.root)
     lab.set_behaviour("exec sleep 60")
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    with monkeypatch.context() as earlier:  # the earlier steward's root, as given
+    with monkeypatch.context() as earlier:  # the earlier steward's root, as given, and its events, no server
         earlier.setattr("steward.project.stored", lambda path: Path(os.path.realpath(path)))
         assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -2823,10 +2823,9 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
         lanes.update_record(lab.root, lane, supervisor=cut)
         plain.resolve(lab.root, lane, dict(os.environ))
         assert lanes.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
-        said = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor"]
-        (server,) = {data.get("server") for data in said}
-        attach = ["tmux", "-L", str(server), "has-session", "-t", f"={started['tmux']}"]
-        assert len(said) == 2 and subprocess.run(attach, capture_output=True).returncode == 0
+        server = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]["server"]
+        attach = ["tmux", "-L", server, "has-session", "-t", f"={started['tmux']}"]
+        assert subprocess.run(attach, capture_output=True).returncode == 0
     finally:  # whichever servers the lane's tmux calls made, all in the test's own tmux directory
         for server in Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}").iterdir():
             subprocess.run(["tmux", "-S", str(server), "kill-server"], capture_output=True)

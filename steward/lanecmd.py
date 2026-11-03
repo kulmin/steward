@@ -1251,6 +1251,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if row is None and not history:
         raise Refused(f"no lane {args.lane} in {root}")
     lane = dict(row) if row else {"id": ident}
+    launch = lanes.record(root, ident) or {}
+    if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
+        lane["server"] = plain.socket(launch)
     if args.json:
         print(
             json.dumps(

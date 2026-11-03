@@ -329,7 +329,9 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
 
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
-    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(root / "src" / "lib")]))
+    # Orca holds lib by another name of it, a link's, and is asked about it by that name.
+    (tmp_path / "linked").symlink_to(root)
+    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(tmp_path / "linked" / "src" / "lib")]))
     first, again = steward("init", str(root), cwd=root), steward("init", str(root), cwd=root)
     assert first.returncode == again.returncode == 0, first.stderr + again.stderr
     # Init, the owner's setup step, is the one command that sets a clone Orca had, and says so.
@@ -343,7 +345,7 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     # Each clone, also the one Orca had, shows the lane worktrees steward makes under the root; the root not.
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [
         f"path:{root / 'src' / 'app'}",
-        f"path:{root / 'src' / 'lib'}",
+        f"path:{tmp_path / 'linked' / 'src' / 'lib'}",
     ]
 
 

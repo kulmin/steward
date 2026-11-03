@@ -151,7 +151,12 @@ class OrcaBackend(DispatchBackend):
         lane's read-only build stopped them (#275)."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         if counts_as_worktrees(gitdir):
-            # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch.
+            # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch. The
+            # checkout reads HEAD's trees with no transport, which a git of steward's fetched from origin at
+            # its URL before every path here, so a partial clone lacks none (#144): a retire's `_work`
+            # (`lanecmd._changed`), a refused start's own checkout (`add_worktree`), whose failed fetch this
+            # checkout then fails on too, naming the tree for a retire, and, once a removal took the git link,
+            # one of those two before that removal.
             detach = (
                 ("checkout", "--quiet", "--detach")
                 if worktree.is_dir()

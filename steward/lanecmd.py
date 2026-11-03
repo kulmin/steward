@@ -553,11 +553,11 @@ def _hand_over(
     """Free the branch of the stopped author lane `lane` for the lane that resumes it (`lane start --resume`):
     its agent is stopped, as `lane retire` stops it, and so is the lane (`lane.stopped`), so neither `lane
     send`, a relaunch nor `watch lanes` runs or judges it again beside the lane that resumes it; its worktree,
-    clean and at its branch's tip, is detached there, its git fetching what a partial clone lacks from origin
-    at `url` (`origin_url`, #144). Returns that branch and tip. They are this host's launch record's, so the
-    commits taken over are the lane's own, never a local branch's that no lane of steward's held. A start
-    refused after this leaves the lane detached, with nothing lost, and a second `--resume` of it goes on from
-    there."""
+    clean and at its branch's tip, is detached there, its check (`_changed`) fetching what a partial clone
+    lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Returns that branch and tip. They are
+    this host's launch record's, so the commits taken over are the lane's own, never a local branch's that no
+    lane of steward's held. A start refused after this leaves the lane detached, with nothing lost, and a
+    second `--resume` of it goes on from there."""
     from steward import expect  # which imports this module
 
     backend = _owner_backend(root, lane, environ)
@@ -608,7 +608,9 @@ def _hand_over(
                 refusal = Marked((f"lane {lane}'s worktree is not at the tip of its branch",))
                 marked = refusal.marked("Its HEAD", head).marked("The tip", tip)
                 raise Refusal(*marked.marked("The branch", Written(branch)))
-            dispatch.lane_git(source, launch, "checkout", "--quiet", "--detach", remote=url)
+            # It reads HEAD's trees with no transport: `_changed` fetched them all just before, under the lock
+            # with the agent stopped, so a partial clone lacks none (#144).
+            dispatch.lane_git(source, launch, "checkout", "--quiet", "--detach")
         except Refused as error:
             refused = dispatch.parts(error)
             reason += (", which refused: ", *refused)
@@ -705,8 +707,10 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
     steward reads out of them, which a name a lane chose can make say anything, after a step that only says to
     clear it, whole, behind a fixed marker, so none of it can read as steward's step. A gone tree hides
     nothing, so only what its index stages is read, of which a warning is no refusal. A check git cannot make
-    refuses as git does. Its git fetches what a partial clone lacks of HEAD's trees and blobs from origin at
-    `url` (`origin_url`), as no git of steward's without one can (#144)."""
+    refuses as git does. Its `read-tree` fetches what a partial clone lacks of HEAD's trees from origin at
+    `url` (`origin_url`), as no git of steward's without one can (#144), before any other git reads them;
+    the rest have no transport, so what a lazy fetch says (a renamed repository's redirect) never reads as a
+    warning of git's own, and a blob of HEAD's a partial clone lacks reads, at worst, as a change."""
     worktree, own = launch["worktree"], dispatch.own_common(source)
     # An index of HEAD's tree, outside every lane's sandbox, in place of the lane's, whose stat data, flags
     # and extensions a lane writes: git hashes each file it compares (#121). Its directory is reached with no
@@ -722,12 +726,10 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
             (common / name).symlink_to(own / name)
         (common / "info" / "attributes").write_text("* -ident\n")
         # Each git with its paths read as the names they are.
-        lane = functools.partial(
-            dispatch.lane_git, source, launch, errors="surrogateescape", common=common, remote=url
-        )
+        lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
+        lane("read-tree", "HEAD", index=head, remote=url)  # all of HEAD's trees, which `ls-tree` reads too
         if not gone:
-            lane("read-tree", "HEAD", index=head)
             try:
                 listed = lane(*CHANGES, index=head, quiet=True)
             except dispatch.Warned as warned:

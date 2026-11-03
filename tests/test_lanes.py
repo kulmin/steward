@@ -5750,12 +5750,13 @@ def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_
     assert retired.returncode == 0 and not tree.exists(), retired.stderr
 
 
-@pytest.mark.parametrize("journey", ["retire", "resume"])
+@pytest.mark.parametrize("journey", ["retire", "gone", "resume"])
 def test_a_lane_at_a_commit_its_own_fetch_brought_treeless_retires_and_resumes(either_lab, journey):
     # The lane's own fetch brought origin's next commit of its branch without its trees, as the shared
     # config's tree:0 filter asks, and HEAD moved there with no checkout, its index and tree already holding
-    # that commit's files. It holds no work, so a retire removes it and a resume takes it over, each fetching
-    # HEAD's trees from origin at steward's URL to see so (#144), writing nothing into steward's own config.
+    # that commit's files. It holds no work, so a retire removes it, its directory gone too, and a resume
+    # takes it over, each fetching HEAD's trees from origin at steward's URL to see so (#144), writing nothing
+    # into steward's own config.
     lab = either_lab
     git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
     shutil.rmtree(lab.source)
@@ -5778,7 +5779,9 @@ def test_a_lane_at_a_commit_its_own_fetch_brought_treeless_retires_and_resumes(e
     assert "?" in git("rev-list", "--objects", "--missing=print", "--no-walk", "HEAD", cwd=tree)
     config = dispatch.own_common(lab.source) / "config"
     own = config.read_bytes()
-    if journey == "retire":
+    if journey == "gone":  # so only what its index stages is read, against HEAD's tree
+        shutil.rmtree(tree)
+    if journey != "resume":
         retired = steward("lane", "retire", paused, cwd=lab.root)
         assert retired.returncode == 0 and not tree.exists(), retired.stderr
     else:
@@ -5786,6 +5789,38 @@ def test_a_lane_at_a_commit_its_own_fetch_brought_treeless_retires_and_resumes(e
         tip = git("rev-parse", "feature", cwd=lab.origin)
         assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == tip
     assert config.read_bytes() == own
+
+
+def test_a_retire_whose_lazy_fetch_would_warn_refuses_for_the_work_alone(lab):
+    # A blob:none source; the lane's own fetch brought a commit with a new .gitattributes without its blob,
+    # and HEAD moved there with no checkout, so the tree lacks that file. git status reads its attributes from
+    # the index, a blob the clone lacks, whose lazy fetch would say what origin's side says (a renamed repo's
+    # redirect, here a hook's line): no part of the tree git cannot see. The retire refuses for the missing
+    # file alone, its step to commit and push it or delete it (#144).
+    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
+    shutil.rmtree(lab.source)
+    git("clone", "--quiet", "--filter=blob:none", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
+    git("remote", "set-url", "origin", APP, cwd=lab.source)
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    (lab.seed / ".gitattributes").write_text("* text=auto\n")
+    git("add", ".gitattributes", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "attributes", cwd=lab.seed)
+    git("push", "--quiet", "origin", "main", cwd=lab.seed)
+    tree = Path(worktree_of(lab, lane))
+    git("fetch", "--quiet", "origin", cwd=tree)
+    git("reset", "--quiet", "--soft", "origin/main", cwd=tree)
+    assert "?" in git("rev-list", "--objects", "--missing=print", "--no-walk", "HEAD", cwd=tree)
+    hook = lab.tmp / "warns"
+    hook.write_text(
+        '#!/bin/sh\necho "warning: redirecting to https://github.com/kulmin/renamed/" >&2\nexec "$@"\n'
+    )
+    hook.chmod(0o755)
+    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 1 and tree.exists()
+    assert " there (uncommitted changes); keep " in retired.stderr, retired.stderr
 
 
 def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(lab, monkeypatch):

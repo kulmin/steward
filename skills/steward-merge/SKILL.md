@@ -38,8 +38,9 @@ names now:
 5. **Signed:** every commit on the PR is verified, and GitHub lists them all (it lists at most 250).
 6. **Open, not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).
 7. **The body states the net lines added and removed:** a line with the word net and a signed count, or
-   with a count added and one removed and the word lines. Read the one-line reason for each new file yourself
-   (the simplicity rule in the `steward-lane` contract); a PR without them goes back to its author.
+   with a count added and one removed and the word lines. This check is a heuristic aid, because you read
+   every body when writing the merge record. Read the one-line reason for each new file yourself (the
+   simplicity rule in the `steward-lane` contract); a PR without them goes back to its author.
 8. **No attribution line** in the body (`Co-Authored-By:`, `Generated with`): the owner allows none.
 
 Then verify that the pushed commits did not reverse an earlier decision or finding: read the delta since the

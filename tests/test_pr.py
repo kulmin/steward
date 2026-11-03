@@ -284,6 +284,7 @@ MINUS = chr(0x2212)
         ("No net change since 2026-11-03.", False),
         ("Lines added +3 in step-2", False),
         ("Shifts the log lines from UTC+2 to UTC -1", False),
+        ("- 2 fixes to the net check", False),
     ],
 )
 def test_the_net_lines_check_takes_each_form_the_owners_bodies_use(line, states):

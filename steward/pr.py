@@ -22,10 +22,12 @@ LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
 # A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
 # (U+2212): the word net and a signed count, in either order ("Net +36 / -4", "+22 -3 lines, so 19 lines
 # net"), or a count added and one removed beside the word lines ("+43 / -1 lines"). A sign follows no word
-# character, dot or hyphen, so the hyphen in a date or in step-2 is none.
+# character, dot or hyphen and comes directly before its digit, so the hyphen in a date, in step-2 or of a
+# bullet is none. The check is a heuristic aid: the coordinator reads every body when writing the merge
+# record.
 NET = re.compile(
-    r"^(?:(?=.*\bnet\b).*(?<![\w.-])[-+\N{MINUS SIGN}]\s*\d"
-    r"|(?=.*\blines\b)(?=.*(?<![\w.-])\+\s*\d).*(?<![\w.-])[-\N{MINUS SIGN}]\s*\d)",
+    r"^(?:(?=.*\bnet\b).*(?<![\w.-])[-+\N{MINUS SIGN}]\d"
+    r"|(?=.*\blines\b)(?=.*(?<![\w.-])\+\d).*(?<![\w.-])[-\N{MINUS SIGN}]\d)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A trailer or footer that names an author other than the owner: the owner's rule allows none, anywhere.

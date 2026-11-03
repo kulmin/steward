@@ -190,8 +190,13 @@ class OrcaBackend(DispatchBackend):
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
         task, run = self._orca(orca.create_task, brief, title)
         # The Run first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and the
-        # worker may report before `worker-start` returns.
-        lanes.update_record(self.root, lane, launched=True, run=run)
+        # worker may report before `worker-start` returns. A task no record names is failed, not left ready.
+        try:
+            lanes.update_record(self.root, lane, launched=True, run=run)
+        except BaseException:  # any failure: a refused run id or record too, and an interrupt
+            with contextlib.suppress(orca.OrcaError):
+                orca.fail_task(self.environ, task)
+            raise
         try:
             worker = orca.start_worker(
                 self.environ,

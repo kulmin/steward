@@ -286,6 +286,8 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
         outcome = orca.ensure_repo(environ, root, path)
     except orca.OrcaError as error:
         return "WARN", *dispatch.parts(error), f"; {fix}"
+    except OSError as error:  # the lock it takes (`orca._alone`); a planted file there names its own remedy
+        return "WARN", *dispatch.parts(error)
     if outcome == "hidden":
         shows = f"`steward init {_quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"

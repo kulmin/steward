@@ -215,16 +215,16 @@ def keep(root: Path, run: str, mark: bool) -> None:
     """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another. Both
     the lock and the file are under `local/`, so a refusal of either takes the one form (`watch.refused`)."""
     path, local = cache.monitors_dir(root) / KEPT, events.local_dir(root)
+    keeps = "steward cannot record which Orca Runs it keeps pulling"
     try:
-        with watch.locked(path.with_name(f"{KEPT}.lock"), top=local):
+        with watch.locked(path.with_name(f"{KEPT}.lock"), top=local, cause=keeps):
             runs = kept(root)
             if (run in runs) != mark:
                 runs = runs | {run} if mark else runs - {run}
                 events.replace(path, json.dumps(sorted(runs)), top=local)
     except OSError as error:
-        if error.errno is None:  # a planted or linked file's refusal, steward's own (`watch.locked`)
+        if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
             raise
-        keeps = "steward cannot record which Orca Runs it keeps pulling"
         raise Refusal(*watch.refused(keeps, local, error)) from None
 
 

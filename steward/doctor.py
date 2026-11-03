@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, events, lanecmd, lanes, log, orca, syncthing, watch
+from steward import dispatch, environment, lanecmd, lanes, log, orca, syncthing, watch
 from steward.config import ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
@@ -219,9 +219,8 @@ def _watchers(root: Path) -> tuple[str, ...]:
     names = watch.names()
     try:
         stopped = [name for name in names if not watch.running(root, name)]
-    except OSError as error:  # a `local/` that loops or that this user cannot read
-        cause = "steward cannot read the watchers' locks, so it cannot tell which run"
-        return "WARN", *watch.refused(cause, events.local_dir(root), error)
+    except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
+        return "WARN", *dispatch.parts(error)
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"
@@ -289,9 +288,8 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
         outcome = orca.ensure_repo(environ, root, path)
     except orca.OrcaError as error:
         return "WARN", *said(error).then("; ", fix)
-    except OSError as error:  # the lock it takes (`orca._alone`)
-        cause = f"steward cannot take its Orca lock, so it cannot check {path} in Orca"
-        return "WARN", *watch.refused(cause, events.local_dir(root), error)
+    except (dispatch.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first
+        return "WARN", *dispatch.parts(error)
     if outcome == "hidden":
         shows = f"`steward init {_quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"

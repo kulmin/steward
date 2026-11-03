@@ -12,7 +12,6 @@ writes, to machine-local state no lane may write. A lane with no record here is 
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import functools
 import json
 import os
@@ -303,10 +302,14 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     Only a watcher (`watch lanes`, the inbox watcher's pull) says how long it waits (`wait`) and gets whether
     it holds the lock, never a refusal: `lane retire` holds it while Orca removes the tree, up to
     REMOVAL_WAIT, as long as LOCK_WAIT, and a refusal would wake the coordinator with nothing to act on. A
-    command a human or the coordinator runs, `inbox drain` among them, refuses as above (#127)."""
+    command a human or the coordinator runs, `inbox drain` among them, refuses as above (#127). One the
+    system refuses gives steward's cause first (`watch.locked`)."""
     from steward import watch  # which imports this module
 
-    lock = functools.partial(watch.locked, _local(root, lane, ".lock"), top=events.local_dir(root))
+    cause = f"steward cannot take lane {lane}'s lock, so it leaves the lane as it is"
+    lock = functools.partial(
+        watch.locked, _local(root, lane, ".lock"), top=events.local_dir(root), cause=cause
+    )
     if wait is not None:
         with lock(timeout=wait) as free:
             yield free
@@ -328,7 +331,8 @@ def held(root: Path, lane: str) -> bool:
     """Whether a process holds the lane's lock now; it is released when that process ends, however."""
     from steward import watch  # which imports this module
 
-    return watch.held(_local(root, lane, ".lock"), top=events.local_dir(root))
+    cause = f"steward cannot read lane {lane}'s lock, so it cannot tell whether a command holds it"
+    return watch.held(_local(root, lane, ".lock"), top=events.local_dir(root), cause=cause)
 
 
 def _local(root: Path, lane: str, suffix: str) -> Path:
@@ -394,18 +398,15 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
     (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
     `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
+    from steward import watch  # which imports this module
+
     if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
         raise Refusal(f"lane {lane}'s launch record cannot hold its {wrong} ", Written(repr(changes[wrong])))
-    path = record_path(root, lane)
-    descriptor = events.own_file(
-        path.with_name(f"{lane}.launch.lock"), "lock", 0o600, top=events.local_dir(root)
-    )
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    path, local = record_path(root, lane), events.local_dir(root)
+    cause = f"steward cannot take the lock of lane {lane}'s launch record, so it leaves the record as it is"
+    with watch.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause=cause):
         updated = {**owned(root, lane), **changes}
-        events.replace(path, json.dumps(updated), top=events.local_dir(root))
-    finally:
-        os.close(descriptor)
+        events.replace(path, json.dumps(updated), top=local)
     return updated
 
 

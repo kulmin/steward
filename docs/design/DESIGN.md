@@ -651,8 +651,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   after steward's cause and, for a permission bit, the owner's bits back on `local/`. The words come
   marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
   what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
-  behind `The dispatch:`, and every lock under `local/monitors/` that a drain, a watcher or a retire
-  takes refuses in that one form.
+  behind `The dispatch:`. Every lock steward takes or probes, under `local/` or the registry's `init.lock`,
+  goes through `watch.locked` or `watch.held`, each of which requires steward's cause, so each refuses in
+  that one form, and so does the cache's directory (`cache.Unreachable`); what an Orca call's `until`, a
+  check of steward's own, raises passes as it is, for that check's own form.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
   and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).

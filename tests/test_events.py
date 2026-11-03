@@ -302,7 +302,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         raise OSError("not started")
 
     def alone():
-        with orca._alone(root):
+        with orca._alone(root, "it creates nothing"):
             pass
 
     target, write = {

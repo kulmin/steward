@@ -88,6 +88,16 @@ class Unusable(Parted, OSError):
         )
 
 
+class Unreachable(Parted, OSError):
+    """The cache's directory, which the system refused steward (a bit a lane took off what it reaches under
+    `local/`, #104), in the one form (`watch.refused`): steward's cause and step first, the system's words
+    last. An OSError, as every refusal of the cache is, so each caller that catches one still does."""
+
+    def __init__(self, *parts: str):
+        super().__init__()
+        self.args = parts  # set here, as OSError's own init keeps only the first two of three or more
+
+
 class _Connection(sqlite3.Connection):
     """The cache open, whose statements run on `_Cursor`s."""
 
@@ -153,9 +163,16 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     cache SQLite reads as no database, wherever a statement meets it (`_Cursor`), or that holds what steward
     cannot clear (`refresh`). Its directory is reached from `local/` (`events.beneath`), made first unless
     `readonly`, so a link on the way refuses (#227); SQLite takes paths alone, so it then opens each file by
-    its path (DESIGN §2)."""
-    database = path(root)
-    directory = events.beneath(events.local_dir(root), database.parent, make=not readonly)
+    its path (DESIGN §2). One the system refuses is Unreachable."""
+    from steward import watch  # which imports this module
+
+    database, local = path(root), events.local_dir(root)
+    try:
+        directory = events.beneath(local, database.parent, make=not readonly)
+    except OSError as error:
+        if error.errno is None:  # a link on the way: steward's own refusal, which names its own remedy
+            raise
+        raise Unreachable(*watch.refused("steward cannot reach its cache", local, error)) from None
     try:
         for name in (database.name, *(f"{database.name}-{suffix}" for suffix in ("journal", "wal", "shm"))):
             with contextlib.suppress(FileNotFoundError), events.named(database.with_name(name)):

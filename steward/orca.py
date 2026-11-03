@@ -151,8 +151,9 @@ def _run(
     every: float = 0.0,
 ) -> tuple[int, str, str]:
     """Run the CLI in a process group of its own (`process.group`), which a timeout kills whole, and so
-    does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child, the
-    system's words behind their marker."""
+    does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child, and
+    OrcaError when reading the child failed, the system's words behind their marker; what `until` raises,
+    a check of steward's own, passes as it is, for its caller to say."""
     with contextlib.ExitStack() as stack:
         try:
             child = stack.enter_context(
@@ -181,6 +182,9 @@ def _run(
                     raise
                 if until():
                     raise Ended from None
+            except (OSError, ValueError) as error:  # once the child ran
+                unread = Marked(("steward could not read its answer",))
+                raise OrcaError(*unread.marked("The system said", Written(str(error)))) from None
     return child.returncode, out, err
 
 
@@ -227,11 +231,8 @@ def call(
         raise Uncalled(*Marked(("the Orca CLI is not on PATH",)).marked("Its name", Written(_name(environ))))
     try:
         code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
-    except Uncalled as error:
-        raise Uncalled(f"{verb}: ", *error.args) from None
-    except (OSError, ValueError) as error:  # once the child ran: reading it, or `until`, failed
-        failed = Marked((f"{verb}: steward could not read its answer",))
-        raise OrcaError(*failed.marked("The system said", Written(str(error)))) from None
+    except OrcaError as error:  # it started no child, or steward could not read it
+        raise type(error)(f"{verb}: ", *error.args) from None
     except subprocess.TimeoutExpired:
         raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
     return _result(verb, code, out, err)
@@ -340,15 +341,18 @@ def read_delivery(result: dict, verb: str = "check") -> str | None:
     return _get(result, "deliveryId", str, verb, optional=True)
 
 
-def _alone(root: Path) -> contextlib.AbstractContextManager[bool]:
+def _alone(root: Path, cause: str) -> contextlib.AbstractContextManager[bool]:
     """Hold the project's lock on what steward creates in Orca, so no other steward process checks between a
     check and the create it decides. In orca-ide 1.4.223 neither create refuses a duplicate: two `repo add`s
     of one path that overlap both add it, and every `run-create` makes a new Run and rebinds the coordinator
-    to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too."""
+    to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too. The
+    system's refusal of it gives steward's `cause` first (`watch.locked`)."""
     from steward import watch  # which imports this module
 
     local = events.local_dir(root)
-    return watch.locked(local / "orca.lock", top=local)
+    return watch.locked(
+        local / "orca.lock", top=local, cause=f"steward cannot take its Orca lock, so {cause}"
+    )
 
 
 # Repos.
@@ -362,7 +366,7 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
     `added`; for a clone Orca had, `shown` when this call set it to show, `hidden` while it hides; else `ok`.
     Only `path` is ever added or set, so no other Orca repo or project changes."""
     verb = "repo list"
-    with _alone(root):
+    with _alone(root, f"it cannot check {path} in Orca"):
         rows = _get(call(environ, "repo", "list"), "repos", list, verb)
         paths = [Path(_get(row, "path", str, f"{verb}: repos[{index}]")) for index, row in enumerate(rows)]
         added = path not in paths
@@ -428,7 +432,7 @@ def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> None:
     """Create and bind a Run for the caller's coordinator terminal of the project at `root` unless one is
     bound: `run-create` always makes a new Run and rebinds to it, which would leave every running lane's
     messages in the old one."""
-    with _alone(root):
+    with _alone(root, "it cannot check the coordinator's Run in Orca"):
         if current_run(environ) is None:
             call(environ, "orchestration", "run-create", "--objective", objective)
 

@@ -39,7 +39,9 @@ def run(args: argparse.Namespace) -> int:
 def init(root: Path, environ: dict[str, str]) -> int:
     # One at a time on this host: two inits of one root would each take the other's `.git.partial` for one an
     # init left, and two of any roots would each write the registry without the other's root.
-    with watch.locked(registry_path(environ).with_name("init.lock"), top=registry_path(environ).parent):
+    registry = registry_path(environ)
+    cause = "steward cannot take its init lock, so it initialises no project"
+    with watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause):
         return _init(root, environ)
 
 

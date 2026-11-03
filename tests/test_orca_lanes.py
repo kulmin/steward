@@ -1194,17 +1194,18 @@ def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
     assert capsys.readouterr() == ("", said * 2)
 
 
-def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(tmp_path):
-    # An OSError once the CLI ran (here its `until`), shaped as a step, comes behind its marker, so a step a
-    # refusal adds comes before it (#356).
+def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(tmp_path, monkeypatch):
+    # An OSError reading the CLI once it ran, shaped as a step, comes behind its marker, so a step a refusal
+    # adds comes before it (#356).
     cli = write_script(tmp_path / "orca-slow", "exec sleep 60")
 
-    def until():
+    def unread(*_, **__):
         raise OSError(5, STEP)
 
+    monkeypatch.setattr(process.Leader, "communicate", unread)
     environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
     with pytest.raises(orca.OrcaError) as failed:
-        orca.call(environ, "orchestration", "check", until=until, every=0.01, own=True)
+        orca.call(environ, "orchestration", "check", own=True)
     told = "".join(orcabackend.said(failed.value).then("; drain again"))
     unread = "orchestration check: steward could not read its answer; drain again"
     assert told == f"{unread}. The system said: [Errno 5] {STEP}"
@@ -1212,7 +1213,9 @@ def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(t
 
 def watcher_runs(lab):
     """As while this host's inbox watcher runs, so a retire leaves the pull to it (`watch.running`)."""
-    return watch.locked(cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root))
+    return watch.locked(
+        cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root), cause="held"
+    )
 
 
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the Run's coordinator

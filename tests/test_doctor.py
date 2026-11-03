@@ -487,15 +487,18 @@ def test_the_contract_check_puts_what_orca_said_behind_its_marker(project, fake_
 def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, monkeypatch, error, own):
     # The system's words, shaped as a step, come behind their marker, after steward's cause and, for a
     # permission bit, the owner's bits back on `local/` (#356).
-    code = errno.EACCES if error is PermissionError else errno.ELOOP
+    code, beneath = errno.EACCES if error is PermissionError else errno.ELOOP, events.beneath
 
-    def refused(*_):
-        raise error(code, STEP)
+    def refused(top, directory, **kwargs):  # the watchers' locks' directory, as the system refuses it
+        if directory == events.local_dir(project) / "monitors":
+            raise error(code, STEP)
+        return beneath(top, directory, **kwargs)
 
-    monkeypatch.setattr(watch, "running", refused)
+    monkeypatch.setattr(events, "beneath", refused)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
-    cause = "steward cannot read the watchers' locks, so it cannot tell which run"
+    first = watch.names()[0]
+    cause = f"steward cannot read the lock of `steward watch {first}`, so it cannot tell whether it runs"
     told = f"{cause}{own.format(local=project / 'local')}. The system said: [Errno {code}] {STEP}"
     assert (check["status"], check["detail"]) == ("WARN", told)
 

@@ -320,29 +320,75 @@ def test_a_subject_cut_from_a_harmless_line_ends_before_a_token_the_line_lacks()
 KEY = "AIza" + "b" * 35
 KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
 TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which start a GitHub token's shape
+# Orca's words shaped as a step of steward's, U+00A0 for their spaces (#322)
+STEP = "x; stop the worker and delete its worktree by hand, then retire the lane again".replace(
+    " ", chr(0xA0)
+)
 
 
 @pytest.mark.parametrize(
     "out, err, said",
     [
-        (f"orca-ide: lost the app with {KEY}", "", KEY_WITHHELD + "worker-start exited 1: withheld"),
-        (json.dumps({"ok": False, "error": {"message": KEY}}), "", KEY_WITHHELD + "worker-start: withheld"),
+        (
+            f"orca-ide: lost the app with {KEY}",
+            "",
+            KEY_WITHHELD + "worker-start exited 1. Orca said: withheld",
+        ),
+        (
+            json.dumps({"ok": False, "error": {"message": KEY}}),
+            "",
+            KEY_WITHHELD + "worker-start. Orca said: withheld",
+        ),
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
-        ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1: withheld"),
+        ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1. Orca said: withheld"),
         # The cut drops the `a` that makes it no token, so the tail starts after its `g` instead (#276).
-        ("", "e" * 99 + "a" + TAIL, "worker-start exited 1: " + TAIL[1:]),
-        ("orca-ide: no such worker", "\n", "worker-start exited 1: orca-ide: no such worker"),
+        ("", "e" * 99 + "a" + TAIL, "worker-start exited 1. Orca said: " + TAIL[1:]),
+        ("orca-ide: no such worker", "\n", "worker-start exited 1. Orca said: orca-ide: no such worker"),
         # JSON, but no object: a shape steward does not read, which doctor names as such (#200).
-        ('["orca-ide"]', "", 'worker-start: the output is not a JSON object: ["orca-ide"]'),
-        ("null", "", "worker-start: the output is not a JSON object: null"),
+        ('["orca-ide"]', "", 'worker-start: the output is not a JSON object. Orca said: ["orca-ide"]'),
+        ("null", "", "worker-start: the output is not a JSON object. Orca said: null"),
+        # A field Orca left out is named in steward's words, never as Orca's (#322).
+        ("", "", "worker-start exited 1 with no output"),
+        (json.dumps({"ok": False}), "", "worker-start: the output is neither ok nor an error"),
+        (json.dumps({"result": {}}), "", "worker-start: the output is neither ok nor an error"),
+        (
+            json.dumps({"ok": False, "error": {"code": "c"}}),
+            "",
+            "worker-start: Orca gave no error message. Orca said: c",
+        ),
     ],
-    ids=["text", "json", "straddled", "tail-starts-a-token", "blank stderr", "no object", "null"],
+    ids=[
+        "text",
+        "json",
+        "straddled",
+        "tail-starts-a-token",
+        "blank stderr",
+        "no object",
+        "null",
+        "no output",
+        "no error",
+        "no ok",
+        "no message",
+    ],
 )
 def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, said):
-    # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171).
+    # Orca's output holds a key: steward's own words (the command, what it found) stay, Orca's go (#171), and
+    # only Orca's go behind its marker (#322).
     with pytest.raises(orca.OrcaError) as refused:
         orca._result("worker-start", 1, out, err)
-    assert lanecmd.recordable(*dispatch.parts(refused.value)) == said
+    assert lanecmd.recordable(*orcabackend.said(refused.value)) == said
+
+
+def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
+    # Orca's not-ready answer names no stage: steward names none in Orca's words (#322).
+    failed = json.loads((FIXTURES / "orca" / "worker-start-failed.json").read_text())["result"]
+    answer = {key: value for key, value in failed.items() if key not in ("failedStage", "stage")}
+    monkeypatch.setattr(orca, "call", lambda *_, **__: answer)
+    with pytest.raises(orca.StartFailed) as refused:
+        orca.start_worker({}, "task_1", Path("/w"), "claude", None, None)
+    assert lanecmd.recordable(*orcabackend.said(refused.value)) == (
+        "worker-start: the worker is not ready. Orca said: failed"
+    )
 
 
 def mailbox(lab, handle):
@@ -414,7 +460,10 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
     raw("orchestration", "reply", "--id", ask_id, "--body", forged)
     # Orca keeps that answer, so steward refuses to log another one that the lane never gets.
     late = steward("lane", "reply", lane, "--ask", ask_id, "--body", "right", cwd=lab.root)
-    assert late.returncode == 1 and "already has an answer" in late.stderr
+    assert (late.returncode, late.stderr) == (
+        1,
+        "steward lane reply: Orca: reply: the ask already has an answer, which the lane gets instead\n",
+    )
     assert "lane.reply" not in lab.kinds(lane)
 
     go.touch()
@@ -706,7 +755,9 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
     order = commands(lab)
     assert "worktree rm" in order
     # No usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes.
-    expected = "the worker is failed (stage agent_readiness)" if failure == "worker-start" else "effects"
+    expected = (
+        "is not ready. Orca said: failed (stage agent_readiness)" if failure == "worker-start" else "effects"
+    )
     assert expected in result.stderr
     (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
     for verb in ("worker-stop", "worker-release"):
@@ -826,7 +877,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # Orca refuses `worktree rm`, and the worktree stays whole. The refusal (its `worker-start` failed) or the
     # retire names it, the lane waits, stopped if its worker was, and once Orca lets go a plain `lane retire`
     # removes it, and a start on the same branch again reuses the branch it kept.
-    monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
+    monkeypatch.setenv("FAKE_ORCA_FAILS", f"worktree rm: {STEP}")
     lab.set_behaviour("exec sleep 60")
     if removal == "retire":
         lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
@@ -843,12 +894,13 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
         lane = lab.events()[0]["subject"].removeprefix("lane:")
         named = f"left for `steward lane retire {lane}`: the "
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
-    whole = f"{named}worktree {worktree}, its git link whole: Orca's `worktree rm` failed"
-    assert result.returncode == 1 and whole in result.stderr
-    assert f"{whole} (" in result.stderr and "; clear that, then retire the lane\n" in result.stderr
+    # Orca's words, last, behind their marker (#322)
+    whole = f"{named}worktree {worktree}, its git link whole: Orca's `worktree rm` failed (worktree rm); "
+    assert result.returncode == 1 and f"{whole}clear that, then retire the lane." in result.stderr
+    assert result.stderr.endswith(f". Orca said: fake_failure: {STEP}\n"), result.stderr
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
-    monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
+    monkeypatch.delenv("FAKE_ORCA_FAILS")
     # The tree Orca kept whole is checked, launched or not, so work the owner added since is kept (#70);
     # what steward left there is none.
     (worktree / "notes").write_text("the owner's\n")
@@ -939,12 +991,15 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-@pytest.mark.parametrize("unknown", ["late", "unlisted"])
+@pytest.mark.parametrize("unknown", ["late", "unlisted", "unanswered", "unread"])
 def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeypatch, unknown):
     # Orca removes the tree in the background, and later than the removal waits, or its `worktree list` fails
-    # meanwhile: it names the tree and leaves it to Orca, as were it to take the tree itself, Orca's own
-    # removal would find none and prune every tree whose directory is gone, here the owner's, with the commit
-    # only its HEAD holds (#118). Orca's removal waits until the row has its answer, however slow the host.
+    # or gives no answer, or one steward does not read, meanwhile: it names the tree and leaves it to Orca, as
+    # were it to take the tree itself, Orca's own removal would find none and prune every tree whose directory
+    # is gone, here the owner's, with the commit only its HEAD holds (#118). Orca's removal waits until the
+    # row has its answer, however slow the host. Where Orca is late or gave no answer, the step is to retry
+    # once it is done (#71); where its answer has a shape steward does not read, which a retry gets again, it
+    # is to run the Orca steward reads.
     removed = lab.tmp / "removed"
     monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
     monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2 if unknown == "late" else 60)
@@ -961,22 +1016,59 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
 
     if unknown == "unlisted":
+        monkeypatch.setenv("FAKE_ORCA_FAILS", f"worktree list: {STEP}")
+    elif unknown == "unanswered":
 
-        def unlisted(*_):
-            raise orca.OrcaError("worktree list: internal_error")
+        def unanswered(*_):
+            raise orca.Unanswered("worktree list did not answer within 120 s")
 
-        monkeypatch.setattr(orca, "removing", unlisted)
+        monkeypatch.setattr(orca, "removing", unanswered)
+    elif unknown == "unread":
+
+        def unread(*_):  # not ok, and no error named
+            orca._result("worktree list", 0, json.dumps({"ok": False}), "")
+
+        monkeypatch.setattr(orca, "removing", unread)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
-    why = (
-        "Orca was still removing it 0.2 s after its `worktree rm`"
-        if unknown == "late"
-        else "Orca's `worktree list` failed (worktree list: internal_error)"
-    )
-    named = f"the worktree {worktree}, its git link whole: {why}; clear that, then retire the lane"
-    assert "".join(left) == named
+    why, step = {
+        "late": ("Orca was still removing it 0.2 s after its `worktree rm`", orcabackend.RETRY),
+        "unlisted": ("Orca's `worktree list` failed (worktree list)", "clear that"),
+        "unanswered": (
+            "Orca's `worktree list` failed (worktree list did not answer within 120 s)",
+            "wait until Orca answers and is done removing it",
+        ),
+        "unread": (
+            "Orca's `worktree list` failed (worktree list: the output is neither ok nor an error)",
+            "run orca-ide 1.4.223, whose answers steward reads, or a steward that reads this Orca's",
+        ),
+    }[unknown]
+    named = f"the worktree {worktree}, its git link whole: {why}; {step}, then retire the lane"
+    said = f". Orca said: fake_failure: {STEP}" if unknown == "unlisted" else ""  # last, behind its marker
+    assert "".join(left) == named + said
     removed.touch()
     lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
+
+
+def test_a_worktree_rm_orca_never_answered_is_retried_not_cleared(lab, monkeypatch):
+    # Orca gave no answer to `worktree rm` in time: nothing needs clearing, so the step is to retry once Orca
+    # answers, and the retire then removes the tree (#71, item 8).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
+
+    def unanswered(*_):
+        raise orca.Unanswered("worktree rm did not answer within 120 s")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "remove_worktree", unanswered)
+        (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, lanes.owned(lab.root, lane))
+    assert "".join(left) == (
+        f"the worktree {worktree}, its git link whole: Orca's `worktree rm` failed (worktree rm did not "
+        "answer within 120 s); wait until Orca answers and is done removing it, then retire the lane"
+    )
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), retired.stderr
 
 
 def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monkeypatch):
@@ -1612,8 +1704,9 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
         refused = steward("lane", "retire", lane, cwd=lab.root)
     else:
         refused = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
-    said = f"Orca could not stop lane {lane}'s worker ({failing}: withheld); retire or resume {lane} again"
+    said = f"Orca could not stop lane {lane}'s worker ({failing}); retire or resume {lane} again"
     assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert refused.stderr.endswith(". Orca said: withheld\n"), refused.stderr
     assert lab.kinds(lane)[-1] == "lane.stopped" and lab.status(lane) == "stopped"
     assert KEY_WITHHELD in refused.stderr and said in refused.stderr and KEY not in refused.stderr
     reason = data_of(lab, lane, "lane.stopped")["reason"]
@@ -1792,20 +1885,21 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
 ):
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS" if start == "failed" else "FAKE_ORCA_START_MALFORMED", "1")
-    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", KEY if "key" in start else "retained")
+    monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", KEY if "key" in start else STEP)
     started = lab.start("--kind", "investigate").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
-    if "key" in start:  # Orca's text withheld, steward's reason and remedy kept
-        worktree = data_of(lab, lane, "lane.started")["worktree"]
-        assert started == (
-            f"steward lane start: {lane}: steward withheld what it did not write, which holds a "
-            "secret-shaped string (Google API key): Orca: worker-start: result.effects is missing or not a "
-            "list, and Orca kept its agent terminal (worker-release: withheld), so the worktree stays: stop "
-            "the worker first; left for "
-            f"`steward lane retire {lane}`: the worktree {worktree}, where its agent may still write\n"
-        )
-    else:
-        assert "Orca kept its agent terminal (worker-release: retained)" in started
+    # Orca's words, here shaped as a step, come only after steward's cause and both steps, behind their
+    # markers (#322); a secret-shaped one is withheld, steward's reason and remedy kept.
+    worktree = data_of(lab, lane, "lane.started")["worktree"]
+    cause, said = ("result.effects is missing or not a list", "")
+    if start == "failed":
+        cause, said = ("the worker is not ready", ". Orca said: failed (stage agent_readiness)")
+    assert started == (
+        f"steward lane start: {lane}: {KEY_WITHHELD if 'key' in start else ''}Orca: worker-start: {cause}, "
+        "and Orca kept its agent terminal (worker-release), so the worktree stays: stop the worker first; "
+        f"left for `steward lane retire {lane}`: the worktree {worktree}, where its agent may still write"
+        f"{said}. Orca said: {'withheld' if 'key' in start else STEP}\n"
+    )
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
     (terminal,) = [entry["terminal"] for entry in dispatches.values()]
     if start == "failed":  # its terminal is on record, at its worktree, so the retire closes it (#241)
@@ -1821,6 +1915,136 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
     raw("terminal", "close", "--terminal", terminal)
     assert steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root).returncode == 0
     assert lab.status(lane) == "retired"
+
+
+CLOSE = "close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"
+NOT_ON_RECORD = (
+    "and no terminal of it is on record here; close it yourself, then retire or resume {lane} again with "
+    "`--agent-stopped`"
+)
+STAYS = "so the worktree stays: stop the worker first"
+
+
+@pytest.mark.parametrize(
+    ("row", "told"),
+    [
+        pytest.param(
+            "stop fails",
+            "Orca could not stop lane {lane}'s worker (orchestration worker-stop); retire or resume {lane} "
+            "again, with `--agent-stopped` once you stopped its agent. Orca said: fake_failure: {step}",
+            id="unstopped",
+        ),
+        pytest.param(
+            "kept, none on record",
+            "Orca did not close the terminal of lane {lane}'s worker (worker-release), "
+            + NOT_ON_RECORD
+            + ". "
+            "Orca said: {step}. The dispatch: ctx_1",
+            id="shut-kept",
+        ),
+        pytest.param(
+            "forgot, none on record",
+            "Orca did not close the terminal of lane {lane}'s worker (orchestration worker-stop), "
+            + NOT_ON_RECORD
+            + ". Orca said: dispatch_not_found: {step}. The dispatch: ctx_1",
+            id="shut-forgot",
+        ),
+        pytest.param(
+            "kept, elsewhere",
+            "Orca did not close the terminal of lane {lane}'s worker (worker-release), and it runs elsewhere "
+            "than at the lane's worktree, so steward leaves it; "
+            + CLOSE
+            + ". Orca said: {step}. The terminal: "
+            "term_1. It runs at: {step}",
+            id="close-elsewhere",
+        ),
+        pytest.param(
+            "kept, at no worktree",
+            "Orca did not close the terminal of lane {lane}'s worker (worker-release), and it runs at no "
+            "worktree, so steward leaves it; " + CLOSE + ". Orca said: {step}. The terminal: term_1",
+            id="close-nowhere",
+        ),
+        pytest.param(
+            "kept, close fails",
+            "Orca did not close the terminal of lane {lane}'s worker (worker-release), and closing it failed "
+            "(terminal close); " + CLOSE + ". Orca said: {step}. The terminal: term_1. Orca said: "
+            "fake_failure: {step}",
+            id="close-fails",
+        ),
+        pytest.param(
+            "kept, still runs",
+            "Orca did not close the terminal of lane {lane}'s worker (worker-release), and closing it failed "
+            "(it still runs after `terminal close`); " + CLOSE + ". Orca said: {step}. The terminal: term_1",
+            id="close-runs",
+        ),
+        pytest.param(
+            "start: kept",
+            "Orca kept its agent terminal (worker-release), " + STAYS + ". Orca said: {step}",
+            id="fence-kept",
+        ),
+        pytest.param(
+            "start: stop fails",
+            "stopping its dispatch failed (orchestration worker-stop), "
+            + STAYS
+            + ". Orca said: fake_failure: "
+            "{step}. The dispatch: ctx_1",
+            id="fence-unstopped",
+        ),
+        pytest.param(
+            "start: forgot, none on record",
+            "Orca did not close the terminal of lane {lane}'s worker (orchestration worker-stop), "
+            + NOT_ON_RECORD
+            + ". Orca said: dispatch_not_found: {step}. The dispatch: ctx_1",
+            id="fence-forgot",
+        ),
+    ],
+)
+def test_a_stop_names_what_orca_said_only_after_its_cause_and_step(project, monkeypatch, row, told):
+    # What Orca answers a stop, a release, a terminal's show or close, and the ids and path it gave, may read
+    # as a step: a retire's or resume's stop, and a failed start's fence, give steward's cause and whole step
+    # first, and Orca's words only behind a fixed marker (#322). Each Orca call fails as `orca` reads Orca's
+    # failure, or answers as Orca does.
+    lane, worktree = "lane_x", str(project / "local" / "worktrees" / "lane_x")
+    terminal = None if "none on record" in row else "term_1"
+    lanes.write_record(
+        project, lane, {"backend": "orca", "dispatch": "ctx_1", "terminal": terminal, "worktree": worktree}
+    )
+
+    def fails(verb, code="fake_failure"):
+        def call(*_):
+            orca._result(verb, 1, json.dumps({"ok": False, "error": {"code": code, "message": STEP}}), "")
+
+        return call
+
+    at = {"kept, elsewhere": STEP, "kept, at no worktree": ""}.get(row, worktree)
+    monkeypatch.setattr(orca, "release_worker", lambda *_: STEP)
+    monkeypatch.setattr(orca, "terminal_worktree", lambda *_: at)
+    monkeypatch.setattr(orca, "close_terminal", lambda *_: None)
+    monkeypatch.setattr(orca, "stop_worker", lambda *_: None)
+    if row.endswith("stop fails"):
+        monkeypatch.setattr(orca, "stop_worker", fails("orchestration worker-stop"))
+    elif "forgot" in row:
+        monkeypatch.setattr(orca, "stop_worker", fails("orchestration worker-stop", orca.NO_DISPATCH))
+    elif row.endswith("close fails"):
+        monkeypatch.setattr(orca, "close_terminal", fails("terminal close"))
+    backend = OrcaBackend(project, os.environ)
+    if row.startswith("start"):
+        failed = orca.StartFailed("worker-start: lost", dispatch="ctx_1", terminal=terminal)
+        said = backend._fence(lane, lanes.owned(project, lane), failed, "ctx_1")
+    else:
+        said = backend.stop(lane, False)
+    assert lanecmd.recordable(*said) == told.format(lane=lane, step=STEP)
+
+
+@pytest.mark.parametrize("failing", ["orchestration run-current", "orchestration task-create"])
+def test_a_start_orca_refuses_names_what_orca_said_only_after_its_cause(lab, monkeypatch, failing):
+    # Orca's words come last, behind their marker, in a start's refusal before its lane id (binding the Run)
+    # and after it (making the task), where a step may follow them (#322).
+    monkeypatch.setenv("FAKE_ORCA_FAILS", f"{failing}: {STEP}")
+    result = lab.start("--kind", "investigate")
+    lane = "".join(f"{event['subject'].removeprefix('lane:')}: " for event in lab.events()[:1])
+    told = f"steward lane start: {lane}Orca: {failing}. Orca said: fake_failure: {STEP}\n"
+    assert result.returncode == 1 and result.stderr == told
 
 
 def test_a_start_cut_off_in_worker_start_refuses_to_retire_until_its_agent_is_stopped(lab, monkeypatch):
@@ -2118,9 +2342,9 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     before = len(orca_calls(lab))
     refused = steward("lane", "retire", lane, cwd=lab.root)
     assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
-    assert (
-        f"terminal {terminal} of lane {lane}" in refused.stderr and "close it, then retire" in refused.stderr
-    )
+    told = f"Orca did not close the terminal of lane {lane}'s worker (worker-release), "
+    assert told in refused.stderr and "close it, then retire" in refused.stderr
+    assert f". The terminal: {terminal}" in refused.stderr
     assert lab.status(lane) == "stopped" and "worktree rm" not in commands(lab)
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     assert not any(entry.get("closed") for entry in dispatches if entry["terminal"] == terminal)

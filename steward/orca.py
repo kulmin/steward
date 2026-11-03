@@ -142,39 +142,6 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     return root, why
 
 
-@dataclass
-class Started:
-    """A CLI call `_start` began and nothing has read yet: the stack that ends its process group, its
-    leader, and when it started."""
-
-    stack: contextlib.ExitStack
-    child: process.Leader
-    at: float
-
-
-def _start(command: str, args: list[str], environ: Mapping[str, str]) -> Started:
-    """Start the CLI in a process group of its own (`process.group`), which closing `stack` ends; Uncalled
-    when it started no child."""
-    stack = contextlib.ExitStack()
-    try:
-        child = stack.enter_context(
-            process.group(
-                [command, *args],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=dict(environ),
-                encoding="utf-8",  # Orca's JSON, under any locale
-                errors="replace",  # and any byte not UTF-8 a replacement, so the answer never raises
-            )
-        )
-    except (OSError, ValueError) as error:  # Popen's: a CLI with no shebang (ENOEXEC) or one naming no
-        # interpreter (ENOENT), a fork that failed, a NUL in an id from Orca or a file (ValueError)
-        unstarted = Marked(("the Orca CLI did not start",))
-        raise Uncalled(*unstarted.marked("The system said", Written(str(error)))) from None
-    return Started(stack, child, time.monotonic())
-
-
 def _run(
     command: str,
     args: list[str],
@@ -182,15 +149,29 @@ def _run(
     timeout: float,
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
-    started: Started | None = None,
 ) -> tuple[int, str, str]:
-    """Run the CLI (`_start`), or read the one `started` began, which a timeout from its start kills whole,
-    and so does `until`, asked every `every` seconds, once it holds (Ended). OrcaError when reading the child
-    failed, the system's words behind their marker; what `until` raises, a check of steward's own, passes as
-    it is, for its caller to say."""
-    started = started or _start(command, args, environ)
-    with started.stack:
-        child, deadline = started.child, started.at + timeout
+    """Run the CLI in a process group of its own (`process.group`), which a timeout kills whole, and so
+    does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child, and
+    OrcaError when reading the child failed, the system's words behind their marker; what `until` raises,
+    a check of steward's own, passes as it is, for its caller to say."""
+    with contextlib.ExitStack() as stack:
+        try:
+            child = stack.enter_context(
+                process.group(
+                    [command, *args],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=dict(environ),
+                    encoding="utf-8",  # Orca's JSON, under any locale
+                    errors="replace",  # and any byte not UTF-8 a replacement, so the answer never raises
+                )
+            )
+        except (OSError, ValueError) as error:  # Popen's: a CLI with no shebang (ENOEXEC) or one naming no
+            # interpreter (ENOENT), a fork that failed, a NUL in an id from Orca or a file (ValueError)
+            unstarted = Marked(("the Orca CLI did not start",))
+            raise Uncalled(*unstarted.marked("The system said", Written(str(error)))) from None
+        deadline = time.monotonic() + timeout
         while True:
             left = deadline - time.monotonic()
             try:  # a retried `communicate` loses no output
@@ -233,14 +214,12 @@ def call(
     every: float = 0.0,
     own: bool = False,
     pull: bool = False,
-    started: Started | None = None,
 ) -> dict:
-    """Run one Orca command with `--json` and return its `result`, or read the one `started` began with
-    these arguments; OrcaError when it failed, Ended when `until` (see `_run`) ended it. A command that is
-    not `own`, a lane's own message or mailbox read, is the coordinator's and may register, create, change or
-    remove something in the owner's Orca, which a lane reaches too: it runs only with the evidence that this
-    is the coordinator (`coordinator`, which a `pull` of the coordinator's own Run reads without its
-    multiplexer clause), and never without it (#124)."""
+    """Run one Orca command with `--json` and return its `result`; OrcaError when it failed, Ended when
+    `until` (see `_run`) ended it. A command that is not `own`, a lane's own message or mailbox read, is the
+    coordinator's and may register, create, change or remove something in the owner's Orca, which a lane
+    reaches too: it runs only with the evidence that this is the coordinator (`coordinator`, which a `pull`
+    of the coordinator's own Run reads without its multiplexer clause), and never without it (#124)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if not own:
@@ -251,7 +230,7 @@ def call(
     if command is None:
         raise Uncalled(*Marked(("the Orca CLI is not on PATH",)).marked("Its name", Written(_name(environ))))
     try:
-        code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every, started)
+        code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
     except OrcaError as error:  # it started no child, or steward could not read it
         raise type(error)(f"{verb}: ", *error.args) from None
     except subprocess.TimeoutExpired:
@@ -694,6 +673,7 @@ def check(
     wait: float = 0.0,
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
+    spare: Spare | None = None,
 ) -> tuple[str | None, list[Message]]:
     """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
     acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
@@ -703,59 +683,49 @@ def check(
     acknowledges or reads anything unless the caller's terminal is that Run's coordinator (orca-ide
     1.4.223).
 
-    Waiting on a Run until `until` (the watcher's pull waiting for its next batch), it starts the next such
-    wait, with no `--ack`, once half of this one's wait has passed, so a waiter holds the Run across this
-    one's timeout (#30): orca-ide 1.4.245 takes several waiters on one mailbox and hands a batch to each it
-    wakes. When this one times out, the next stays in flight, and the next check with its arguments, no
-    `ack` and this environment reads its answer instead of starting a CLI; any other end stops it unread, as
-    Orca hands a batch again until it is acknowledged. Once Orca refused it as a second waiter
-    (`waiter_exists`, as before 1.4.245), the check that reads it waits anew instead, as without it."""
-    global _next
+    With `spare`, the inbox watcher's, a Run wait until `until` starts a holder halfway: the same wait with
+    no `--ack`, whose answer nothing reads, as orca-ide 1.4.245 wakes every waiter with the batch, which the
+    next wait then reads (an older Orca refuses it, `waiter_exists`). `spare` keeps it past this wait's
+    timeout, so a waiter holds the Run across the next wait's start (#30); any other end closes it."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += ["--run", run] if run else []
     args += ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []
-    key, taken, ahead = (args, dict(environ)), None, []
-    if _next:
-        (kept, taken), _next = _next, None
-        if ack or kept != key:
-            taken.stack.close()
-            taken = None
+    acked, begun, answer = [*args, "--ack", ack] if ack else args, time.monotonic(), None
 
-    def overlapping() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
-        if not ahead and time.monotonic() >= begun + wait / 2:
-            ahead.append(_start(cli(environ) or _name(environ), [*args, "--json"], environ))
+    def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
+        if (spare.at or 0) < begun <= time.monotonic() - wait / 2:  # none of this wait's yet
+            spare.hold([cli(environ) or _name(environ), *args, "--json"], environ)
         return until()
 
     try:
-        while True:
-            begun = taken.at if taken else time.monotonic()
-            try:
-                result = call(
-                    environ,
-                    *args,
-                    *(["--ack", ack] if ack else []),
-                    timeout=CALL_TIMEOUT + wait,
-                    until=overlapping if run and until else until,
-                    every=every,
-                    own=run is None,
-                    pull=True,
-                    started=taken,
-                )
-                break
-            except OrcaError as error:
-                if not (taken and error.code == "waiter_exists"):
-                    raise
-                taken = None
-        delivery = read_delivery(result)
-        if ahead and delivery is None:
-            _next = key, ahead.pop()
+        asked = holding if spare and until else until
+        result = call(
+            environ, *acked, timeout=CALL_TIMEOUT + wait, until=asked, every=every, own=run is None, pull=True
+        )
+        answer = read_delivery(result), read_messages(result)
     finally:
-        for started in ahead:
-            started.stack.close()
-    return delivery, read_messages(result)
+        if spare and (answer is None or answer[0] is not None):
+            spare.close()
+    return answer
 
 
-_next: tuple[tuple[list[str], dict[str, str]], Started] | None = None  # that next wait, read by no check yet
+class Spare(contextlib.ExitStack):
+    """The holder of the inbox watcher's Run (`check`), which `steward watch inbox` owns and closes as it
+    ends, and which a tick whose pull started none closes (`inbox._tick`)."""
+
+    at: float | None = None  # when the holder it holds started
+
+    def hold(self, argv: list[str], environ: Mapping[str, str]) -> None:
+        self.close()
+        with contextlib.suppress(OSError, ValueError):  # Popen's: one that cannot start leaves the wait alone
+            self.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
+            quiet = {name: subprocess.DEVNULL for name in ("stdin", "stdout", "stderr")}
+            self.enter_context(process.group(argv, env=dict(environ), **quiet))
+            self.at = time.monotonic()
+
+    def close(self) -> None:
+        self.at = None
+        super().close()
 
 
 def messages(environ: Mapping[str, str]) -> list[Message]:

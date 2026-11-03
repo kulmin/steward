@@ -53,9 +53,8 @@ ORCA_TYPES = {kind: orca_type for orca_type, kind in INBOX_KINDS.items()}
 SUBJECT = 80  # characters of a body's first line that make a message's subject
 DISPATCH_WAIT = 30.0  # seconds a lane command waits for the coordinator to record lane.dispatched
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
-# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): before orca-ide 1.4.245,
-# whose waits overlap (`orca.check`), Orca's mailbox is unheld between two waits, so the longer each is, the
-# rarer that gap (DESIGN §2).
+# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): an Orca before 1.4.245
+# leaves its mailbox unheld between two waits (`orca.check`), so the longer each is, the rarer that gap.
 WAITS = 12
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
@@ -301,7 +300,12 @@ class OrcaBackend(DispatchBackend):
         return message
 
     def inbox(
-        self, run: str, interval: float, undelivered: Callable[[], bool], keep: Callable[[bool], None]
+        self,
+        run: str,
+        interval: float,
+        undelivered: Callable[[], bool],
+        keep: Callable[[bool], None],
+        spare: orca.Spare | None = None,
     ) -> Marked | None:
         """Pull the mailbox of `run`, the coordinator's Run, into the log, a batch at a time; returns why it
         holds a batch it read, or None when it logged every message it read. Orca gives a Run's mailbox only
@@ -313,31 +317,33 @@ class OrcaBackend(DispatchBackend):
         does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
         drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` on each
         batch Orca hands it, before it logs any of it, and `keep(False)` only once Orca answers it with no
-        batch, which means every message there is logged: so the Run stays kept (`inbox.kept`) while a batch
-        it read may not be all logged, or more may wait behind it, until a pull finds the mailbox empty.
+        batch and leaves no holder (`spare`), which means every message there is logged: so the Run stays
+        kept (`inbox.kept`) while a batch it read may not be all logged, or more may wait behind it, until a
+        pull finds the mailbox empty.
 
-        Orca nudges the coordinator's terminal for a message while neither a waiter nor a batch with an
-        unread message holds the mailbox, so the inbox watcher's pull (`interval`, its tick) keeps one there:
-        it waits up to WAITS intervals for each batch and acknowledges it as it waits again. Once the log
-        holds an entry no delivery holds (`undelivered`), however it got there, the pull returns on the first
-        batch it logs that holds a message other than a heartbeat, leaving that batch to hold the mailbox
-        until the next pull acknowledges it. A batch of heartbeats only never does: Orca marks a dispatch's
-        unread heartbeats read on its `worker_done`, and their batch then holds nothing. So until such a
-        batch comes, the pull waits on only until one interval after it started, when the watcher's next
-        tick is due. An entry no Orca message brings (a plain lane's report) ends the long wait at the next
-        interval, so it too is delivered within one."""
+        Orca nudges the coordinator's terminal for a message no waiter takes and no unacknowledged batch it
+        is in holds, so the inbox watcher's pull (`interval`, its tick) keeps a waiter there, with its holder
+        (`orca.check`): it waits up to WAITS intervals for each batch and acknowledges it as it waits again.
+        Once the log holds an entry no delivery holds (`undelivered`), however it got there, the pull returns
+        on the first batch it logs that holds a message other than a heartbeat, leaving that batch to hold its
+        messages until the next pull acknowledges it. A batch of heartbeats only never does: Orca marks a
+        dispatch's unread heartbeats read on its `worker_done`, and their batch then holds nothing. So until
+        such a batch comes, the pull waits on only until one interval after it started, when the watcher's
+        next tick is due. An entry no Orca message brings (a plain lane's report) ends the long wait at the
+        next interval, so it too is delivered within one."""
         ack, due, deadline = None, False, time.monotonic() + interval
         while True:
             wait = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
             try:
                 delivery, messages = orca.check(
-                    self.environ, run=run, ack=ack, wait=wait, until=until, every=interval
+                    self.environ, run=run, ack=ack, wait=wait, until=until, every=interval, spare=spare
                 )
             except orca.Ended:  # cut off from an answer, which may hand a batch: the mark stays
                 return None
             if delivery is None:  # Orca replays a batch until it is acknowledged: no message is unlogged
-                keep(False)
+                if not (spare and spare.at):  # nor in one the holder may yet take
+                    keep(False)
                 return None
             keep(True)
             for message in messages:

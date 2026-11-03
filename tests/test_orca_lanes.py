@@ -413,8 +413,8 @@ def mailbox(lab, handle):
     ids=["until-holds", "deadline", "until-raises"],
 )
 def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(monkeypatch, answer, raised):
-    # The inbox pull's `check --wait` holds Orca's one waiter on the Run: a CLI left running after the call
-    # (an `until` that holds or raises, or a hung Orca past the deadline) keeps it, out of `cancel`'s reach.
+    # The inbox pull's `check --wait` is a waiter on the Run: a CLI left running after the call (an `until`
+    # that holds or raises, or a hung Orca past the deadline) stays one, out of `cancel`'s reach.
     seen, started = [], time.monotonic()
 
     def until():
@@ -1155,6 +1155,37 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     assert lab.kinds(lane).count("lane.escalation") == 1 and all(
         entry["read"] for entry in mailbox(lab, "run:run_test")
     )
+
+
+def test_the_watchers_holder_keeps_its_run_until_a_pull_reads_what_it_took(lab, monkeypatch):
+    # The watcher's pull leaves a holder on its Run past its wait's timeout (#30): the Run stays kept until a
+    # pull reads what it took, and a batch ends every CLI of the wait it woke (gate review 5757090493).
+    raw("orchestration", "run-create", "--objective", "steward")
+    environ, sent = dict(os.environ), []
+    status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject"]
+
+    def late():  # past the wait's halfway, as its holder waits too
+        if not sent and time.monotonic() > begun + 0.7:
+            sent.append(raw(*status, "late"))
+        return False
+
+    with orca.Spare() as spare:
+        begun = time.monotonic()
+        delivery, _ = orca.check(environ, run="run_test", wait=1.0, until=late, every=0.05, spare=spare)
+        assert delivery and process._running == set()
+        orca.check(environ, run="run_test", ack=delivery)
+        lanes.write_record(lab.root, "lane_x", {"backend": "orca", "run": "run_test", "retired": True})
+        inbox.keep(lab.root, "run_test", True)  # as its retire wrote both while the pull below waited
+        with monkeypatch.context() as live:
+            live.setattr(lanes, "orca_runs", lambda *_: {"run_test": ["lane_x"]})  # as that pull started
+            inbox._tick(lab.root, environ, 0.05, spare)  # which waits 0.6 s
+        raw(*status, "taken")  # by the holder that outlived it
+        for _ in range(2):  # the next pull reads it; the one after finds the Run empty, and starts no holder
+            inbox._tick(lab.root, environ, 0.05, spare)
+        assert not inbox.kept(lab.root) and process._running == set()
+    assert [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"] == [
+        "taken"
+    ]
 
 
 def test_a_pull_cut_off_before_its_ack_keeps_the_run_its_last_lane_retired_from_and_logs_nothing_twice(

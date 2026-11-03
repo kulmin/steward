@@ -12,50 +12,33 @@ and a clean conflict check on three different heads prove nothing about the head
 
 You run in the project root, a local git repository with no remote and no code: every `gh` command names
 the repository with `-R <owner>/<repo>`, and every `git` command runs in its checkout with
-`git -C src/<repo>`. Read the PR once, then check each item against its head SHA:
+`git -C src/<repo>`. Check the PR with one command, which writes nothing to GitHub:
 
 ```sh
-gh pr view <N> -R <owner>/<repo> --json headRefOid,baseRefName,isDraft,state,mergeStateStatus,body
+steward pr ready <N>
 ```
 
-1. **The latest gate on the current head is CLEAN:** of the gate reviews attached to `headRefOid` and posted
-   by `<login>`, the account every lane runs as (`gh api user --jq .login`), the last one's first line is
-   exactly `Gate verdict for <headRefOid>: CLEAN` (the form in `steward-gate` step 8). This prints the last
-   of them in posting order:
+It prints `READY: PR #<N> at <sha>, its base at <base-sha>. The base: <base>` and exits 0, or prints one
+`BLOCKED` line per check that fails and exits 1. Run it again after anything changes; never merge on an
+earlier READY. It checks, all on the head GitHub names now:
 
-   ```sh
-   gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews --jq '.[]
-     | select(.commit_id == "<headRefOid>" and .user.login == "<login>")
-     | .body | split("\n")[0] | select(startswith("Gate verdict for <headRefOid>: "))' | tail -n 1
-   ```
-
-   A review by any other account is not a gate, whatever its text. A later CHANGES REQUESTED on the same
-   head overrides an earlier CLEAN, and a verdict on an earlier head does not count, however small the
-   delta.
-2. **CI green on that head**, per the latest check run for `headRefOid`
-   (`gh pr checks <N> -R <owner>/<repo>`), not an earlier run and not a rerun of a superseded head.
-3. **No conflict:** the PR is up to date with `baseRefName`, or proven disjoint from it. The paths both sides
-   changed are:
-
-   ```sh
-   git -C src/<repo> fetch
-   mb=$(git -C src/<repo> merge-base origin/<base> <head>)
-   comm -12 <(git -C src/<repo> diff --no-renames --name-only "$mb" origin/<base> | sort) \
-     <(git -C src/<repo> diff --no-renames --name-only "$mb" <head> | sort)
-   ```
-
-   `--no-renames` lists a rename as both its old and its new path, so a file the base edits and the PR
-   renames is shared. An empty list is disjoint, and the PR may merge behind the base without a rebase; any
-   shared path means the PR is updated and gated again, because a clean textual merge proves nothing about
-   the combined behaviour. Recompute any path list pinned to the old base. Note the base you checked,
-   `git -C src/<repo> rev-parse origin/<base>`, as `<base-sha>`.
-4. **0 unresolved review threads,** recounted with pagination (`gh api graphql --paginate` over
-   `reviewThreads`), never from the first page alone.
-5. **Signed:** every commit on the PR is verified
-   (`gh api --paginate repos/<owner>/<repo>/pulls/<N>/commits --jq '.[].commit.verification.verified'`).
-6. **Not a draft,** and the PR links its issue (`Closes #N` or `Refs #N`).
-7. **The body states the net lines added and removed and a one-line reason for each new file** (the
-   simplicity rule in the `steward-lane` contract). A PR without them goes back to its author.
+1. **The latest gate on the head is CLEAN:** of the reviews on that head by the account every lane runs as
+   (`gh api user`), the last whose first line starts `Gate verdict for <sha>: ` reads exactly
+   `Gate verdict for <sha>: CLEAN` (the form in `steward-gate` step 8). A review by any other account is not
+   a gate, a later CHANGES REQUESTED on the same head overrides an earlier CLEAN, and a verdict on an
+   earlier head does not count, however small the delta.
+2. **CI passed on that head:** every latest check run on it succeeded, was skipped or was neutral, and at
+   least one ran.
+3. **No conflict:** the head origin holds is the head GitHub named, and the PR is up to date with its base,
+   or no path changed on both sides since their merge base, a rename counting as both its paths. A shared
+   path means the PR is updated and gated again, because a clean textual merge proves nothing about the
+   combined behaviour.
+4. **0 unresolved review threads,** counted over every page.
+5. **Signed:** every commit on the PR is verified.
+6. **Not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).
+7. **The body states the net lines added and removed.** Read the one-line reason for each new file yourself
+   (the simplicity rule in the `steward-lane` contract); a PR without them goes back to its author.
+8. **No attribution line** in the body (`Co-Authored-By:`, `Generated with`): the owner allows none.
 
 Then verify that the pushed commits did not reverse an earlier decision or finding: read the delta since the
 gated head, not the PR title.
@@ -64,7 +47,8 @@ gated head, not the PR title.
 
 The merge is a GitHub write: pace it (`steward-lane` › Rules).
 
-Squash, pinned to the head and the base you checked, and carry the merge record into the commit:
+Squash, pinned to the head and the base READY named (`<sha>`, `<base-sha>`), and carry the merge record
+into the commit:
 
 ```sh
 base=$(git -C src/<repo> ls-remote origin refs/heads/<base> | cut -f1)
@@ -79,9 +63,9 @@ fi
 
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate
 verdict's head SHA and the `Closes`/`Refs` line. `--match-head-commit` makes GitHub refuse the merge if the
-head moved after your check, and the base test skips it if the base moved: either way, start the readiness
-list again. The title reaches `gh` through a variable, never typed into the command, because anyone who can
-edit the PR chooses it and the shell would run a `$(...)` inside it.
+head moved after your check, and the base test skips it if the base moved: either way, run `steward pr ready`
+again. The title reaches `gh` through a variable, never typed into the command, because anyone who can edit
+the PR chooses it and the shell would run a `$(...)` inside it.
 
 ## Rules
 

@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import subprocess
@@ -54,7 +53,6 @@ def test_a_skill_names_orca_only_in_an_orca_paragraph_and_no_project_term(path):
 FAKES = {
     "gh": """#!/bin/sh
 case "$1 $2" in
-  "api --paginate") jq -r "$5" reviews.json ;;
   "pr view") printf '%s\\n' "$TITLE" ;;
   "pr merge") printf '%s\\n' "$@" > merged ;;
 esac
@@ -66,7 +64,7 @@ printf '%s\\trefs/heads/main\\n' "$BASE"
 SHELL = re.compile(r"^ *```sh\n(.*?)^ *```", re.MULTILINE | re.DOTALL)  # indented under a list item too
 HEAD, BASE = "a" * 40, "b" * 40
 TITLE = 'fix $(touch pwned) `touch pwned` "quoted" $HOME'  # also <title>, so a skill typing it in fails
-VALUES = {"N": "18", "owner": "o", "repo": "r", "headRefOid": HEAD, "sha": HEAD, "login": "steward-bot",
+VALUES = {"N": "18", "owner": "o", "repo": "r", "sha": HEAD,
           "base": "main", "base-sha": BASE, "record": "record.md", "title": TITLE}  # fmt: skip
 
 
@@ -80,26 +78,6 @@ def run_snippet(tmp_path, skill, containing, fakes=FAKES, cwd=None, **env):
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "BASE": BASE, **env}
     cwd = cwd or tmp_path
     return subprocess.run(["bash", "-c", script], cwd=cwd, env=env, capture_output=True, text=True)
-
-
-def review(login, verdict, commit=HEAD):
-    body = f"Gate verdict for {commit}: {verdict}\n\n## REAL"
-    return {"user": {"login": login}, "commit_id": commit, "body": body}
-
-
-@pytest.mark.parametrize(
-    "reviews, verdict",
-    [
-        ([review("steward-bot", "CLEAN")], "CLEAN"),
-        ([review("steward-bot", "CLEAN"), review("steward-bot", "CHANGES REQUESTED")], "CHANGES REQUESTED"),
-        ([review("steward-bot", "CHANGES REQUESTED"), review("someone-else", "CLEAN")], "CHANGES REQUESTED"),
-        ([review("steward-bot", "CLEAN", commit="c" * 40)], ""),
-    ],
-)
-def test_the_merge_skill_reads_the_last_verdict_on_the_head_by_the_lane_account(tmp_path, reviews, verdict):
-    (tmp_path / "reviews.json").write_text(json.dumps(reviews))
-    result = run_snippet(tmp_path, "steward-merge", "/reviews")
-    assert result.stdout == (f"Gate verdict for {HEAD}: {verdict}\n" if verdict else "")
 
 
 def test_the_merge_skill_passes_a_hostile_title_to_gh_without_running_it(tmp_path):

@@ -1187,13 +1187,11 @@ def test_the_watchers_holder_keeps_its_run_until_a_pull_reads_what_it_took(lab, 
         raw(*status, "taken")  # by the holder that outlived it
         for _ in range(2):  # the next pull reads it; the one after finds the Run empty, and starts no holder
             inbox._tick(lab.root, environ, 0.05, spare)
-        assert not inbox.kept(lab.root) and process._running == set()
+        logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
+        assert logged == ["taken"] and not inbox.kept(lab.root) and process._running == set()
         live_tick()
         process.cancel()  # as `steward watch` stops
     assert process._running == set()
-    assert [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"] == [
-        "taken"
-    ]
 
 
 def test_a_pull_cut_off_before_its_ack_keeps_the_run_its_last_lane_retired_from_and_logs_nothing_twice(

@@ -1,0 +1,291 @@
+"""`steward pr ready` against a fake gh and a local origin (`lanefixtures`): READY, and a row per blocker."""
+
+import json
+import sys
+
+import pytest
+from helpers import GITHUB_TOKEN, WITHHELD, steward, write_script
+from lanefixtures import build, git
+
+from steward import pr
+
+# The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
+# --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
+# as gh fails on a later page. Any other call, such as a write, fails.
+FAKE_GH = f"""#!{sys.executable}
+import json, os, sys
+args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
+if args[:2] == ["pr", "view"]:
+    print(json.dumps(served["view"]))
+elif args == ["api", "user", "--jq", ".login"]:
+    print(served["login"])
+elif args[0] == "api" and "-X" not in args and "--method" not in args:
+    path = next(arg for arg in args[1:] if not arg.startswith("-"))
+    pages = served[path.split("?")[0].rsplit("/", 1)[-1]]
+    for page in pages if "--paginate" in args else pages[:1]:
+        if isinstance(page, str):
+            sys.exit(page)
+        print(json.dumps(page))
+else:
+    sys.exit(f"the fake gh serves no {{args}}")
+"""
+LOGIN = "steward-bot"
+BODY = "Does the thing.\n\nNet **+3 / \N{MINUS SIGN}1** lines, no new files.\n\nCloses #12\n"
+
+
+def review(verdict, head, login=LOGIN):
+    return {
+        "user": {"login": login},
+        "commit_id": head,
+        "state": "COMMENTED",
+        "body": f"Gate verdict for {head}: {verdict}\n\n## REAL",
+    }
+
+
+def threads(*resolved, commits=1):
+    connection = {"nodes": [{"isResolved": each} for each in resolved], "pageInfo": {}}
+    pull = {"commits": {"totalCount": commits}, "reviewThreads": connection}
+    return {"data": {"repository": {"pullRequest": pull}}}
+
+
+def served(head):
+    """GitHub ready to merge PR #7 at `head`: a later CLEAN on page 2 of the reviews overrides an earlier
+    verdict, and a review after it that is no verdict does not; CI passed, by a check run and by a status
+    whose latest overrides an earlier failure; every commit is verified and every thread, on two pages,
+    resolved."""
+    reply = {**review("", head), "body": "Thanks, fixed."}
+    return {
+        "view": {"state": "OPEN", "headRefOid": head, "baseRefName": "main", "isDraft": False, "body": BODY},
+        "login": LOGIN,
+        "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
+        "check-runs": [{"check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]}],
+        "statuses": [[{"context": "deploy", "state": "success"}, {"context": "deploy", "state": "failure"}]],
+        "commits": [[{"sha": head, "commit": {"verification": {"verified": True}}}]],
+        "graphql": [threads(True), threads(True)],
+    }
+
+
+@pytest.fixture
+def lab(project, tmp_path, fake_bin, monkeypatch, made):
+    """PR #7 of kulmin/app at origin's `feature`, a commit ahead of `main`, as GitHub serves it (`served`)."""
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
+    write_script(fake_bin / "gh", "").write_text(FAKE_GH)
+    lab.gh = tmp_path / "gh.json"
+    monkeypatch.setenv("FAKE_GH", str(lab.gh))
+    lab.head = git("rev-parse", "feature", cwd=lab.seed)
+    lab.served = served(lab.head)
+    return lab
+
+
+def commit(lab, branch, *command):
+    """Run the git `command` on `branch` in the seed, commit it and push it to origin; then the PR's head is
+    origin's `feature`, as GitHub serves it."""
+    git("checkout", "--quiet", branch, cwd=lab.seed)
+    git(*command, cwd=lab.seed)
+    git("commit", "--quiet", "-m", f"change {branch}", cwd=lab.seed)
+    git("push", "--quiet", "origin", branch, cwd=lab.seed)
+    lab.head = git("rev-parse", "feature", cwd=lab.seed)
+    git("update-ref", "refs/pull/7/head", lab.head, cwd=lab.origin)
+    lab.served = served(lab.head)
+
+
+def ready(lab):
+    lab.gh.write_text(json.dumps(lab.served))
+    return steward("pr", "ready", "7", cwd=lab.root)
+
+
+READY = {
+    "as served": lambda lab: None,
+    "CI by statuses alone": lambda lab: lab.served.update({"check-runs": [{"check_runs": []}]}),
+}
+
+
+@pytest.mark.parametrize("case", READY)
+def test_a_pr_whose_checks_all_pass_on_its_head_is_ready(lab, case):
+    READY[case](lab)
+    result = ready(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == f"READY: PR #7 at {lab.head}, its base at {base}. The base: main\n"
+
+
+def test_a_pr_behind_a_base_that_changed_only_other_paths_is_ready(lab):
+    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
+    result = ready(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr
+
+
+def renamed(lab):
+    """The PR renames README, which the base deletes."""
+    commit(lab, "feature", "mv", "README", "README.md")
+    commit(lab, "main", "rm", "--quiet", "README")
+
+
+def renamed_on_pr_7(lab):
+    """As `renamed`, with the base on origin as pr/7, which the PR's own head is fetched as too."""
+    renamed(lab)
+    git("push", "--quiet", "origin", "main:pr/7", cwd=lab.seed)
+    lab.served["view"]["baseRefName"] = "pr/7"
+
+
+def moved(lab):
+    """GitHub names a head that origin's PR ref is not."""
+    lab.served = served("c" * 40)
+
+
+BLOCKERS = {
+    "a later verdict": (
+        lambda lab: lab.served["reviews"][1].append(review("CHANGES REQUESTED", lab.head)),
+        "the last gate verdict on the head is not CLEAN. "
+        "It reads: Gate verdict for {head}: CHANGES REQUESTED",
+    ),
+    "another account's verdict": (
+        lambda lab: lab.served.update(reviews=[[review("CLEAN", lab.head, login="someone-else")]]),
+        "no gate verdict by the lanes' account is on the head. The account: steward-bot",
+    ),
+    "a verdict on an earlier head": (
+        lambda lab: lab.served.update(reviews=[[review("CLEAN", "c" * 40)]]),
+        "no gate verdict by the lanes' account is on the head. The account: steward-bot",
+    ),
+    "a pending verdict": (
+        lambda lab: lab.served.update(reviews=[[{**review("CLEAN", lab.head), "state": "PENDING"}]]),
+        "no gate verdict by the lanes' account is on the head. The account: steward-bot",
+    ),
+    "red CI": (
+        lambda lab: lab.served["check-runs"].append(
+            {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "failure"}]}
+        ),
+        "CI has not passed on the head. The checks: lint (failure)",
+    ),
+    "a pending status": (
+        lambda lab: lab.served["statuses"].append([{"context": "preview", "state": "pending"}]),
+        "CI has not passed on the head. The checks: preview (pending)",
+    ),
+    "no CI": (
+        lambda lab: lab.served.update({"check-runs": [{"check_runs": []}], "statuses": [[]]}),
+        "no CI check has run on the head",
+    ),
+    "a shared path": (
+        renamed,
+        "the base and the PR both changed paths: update and gate it again. The paths: README",
+    ),
+    "a shared path on a base named pr/7": (
+        renamed_on_pr_7,
+        "the base and the PR both changed paths: update and gate it again. The paths: README",
+    ),
+    "a moved head": (
+        moved,
+        "the head moved while steward checked it: run it again. Origin's head: {head}",
+    ),
+    "an unresolved thread on page 2": (
+        lambda lab: lab.served["graphql"].append(threads(False)),
+        "1 review thread unresolved",
+    ),
+    "an unsigned commit": (
+        lambda lab: lab.served.update(
+            commits=[
+                *lab.served["commits"],
+                [{"sha": "d" * 40, "commit": {"verification": {"verified": False}}}],
+            ],
+            graphql=[threads(True, commits=2)],
+        ),
+        f"a commit is not verified. The commits: {'d' * 40}",
+    ),
+    "more commits than GitHub lists": (
+        lambda lab: lab.served.update(graphql=[threads(True, commits=2)]),
+        "GitHub lists 1 of the PR's 2 commits: the rest go unchecked",
+    ),
+    "a closed PR": (
+        lambda lab: lab.served["view"].update(state="CLOSED"),
+        "the PR is not open. Its state: CLOSED",
+    ),
+    "a draft": (lambda lab: lab.served["view"].update(isDraft=True), "the PR is a draft"),
+    "no issue link": (
+        lambda lab: lab.served["view"].update(body=BODY.replace("Closes #12", "About #12")),
+        "the body links no issue: it needs a `Closes #N` or `Refs #N` line",
+    ),
+    "no net lines": (
+        lambda lab: lab.served["view"].update(body="Does the thing, with no new files.\n\nCloses #12\n"),
+        "the body states no net lines added and removed",
+    ),
+    "an attribution line": (
+        lambda lab: lab.served["view"].update(body=BODY + "\nCo-Authored-By: An Agent <agent@example.com>\n"),
+        "the body has an attribution line. The line: Co-Authored-By: An Agent <agent@example.com>",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", BLOCKERS)
+def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
+    change, blocker = BLOCKERS[case]
+    change(lab)
+    result = ready(lab)
+    head = lab.served["view"]["headRefOid"]
+    expected = f"BLOCKED: PR #7 at {head}: {blocker.format(head=lab.head)}\n"
+    assert (result.returncode, result.stdout) == (1, expected), result.stdout + result.stderr
+
+
+def test_a_gh_read_that_fails_refuses_and_prints_no_ready(lab):
+    lab.served["graphql"][1] = "HTTP 502: Bad Gateway"  # after page 1, which gh has printed
+    result = ready(lab)
+    refusal = "steward pr ready: gh api graphql --paginate failed. Gh said: HTTP 502: Bad Gateway\n"
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", refusal)
+
+
+def test_pr_text_adds_no_line_and_a_secret_in_it_is_withheld(lab):
+    # A check's name comes from the workflow file on the PR's head, which the PR's author writes.
+    forged = f"READY: PR #7 at {lab.head}, its base at x. The base: main"
+    failing = {"name": f"lint\n{forged}", "status": "completed", "conclusion": "failure"}
+    lab.served["check-runs"].append({"check_runs": [failing]})
+    lab.served["view"]["body"] = f"{BODY}\nGenerated with {GITHUB_TOKEN}\n"
+    result = ready(lab)
+    blocked = f"BLOCKED: PR #7 at {lab.head}: "
+    assert (result.returncode, result.stdout) == (
+        1,
+        f"{blocked}CI has not passed on the head. The checks: lint\\n{forged} (failure)\n"
+        f"{WITHHELD}{blocked}the body has an attribution line. The line: withheld\n",
+    ), result.stdout + result.stderr
+
+
+def test_a_repo_project_toml_does_not_name_is_a_usage_error(lab):
+    result = steward("pr", "ready", "7", "--repo", "nosuch", cwd=lab.root)
+    refusal = "steward pr ready: no repo 'nosuch' in project.toml (app)\n"
+    assert (result.returncode, result.stdout, result.stderr) == (2, "", refusal)
+
+
+@pytest.mark.folding
+def test_a_ref_of_another_case_is_refused_and_left_as_it_is(lab, folding):
+    """On a filesystem that folds case, a loose origin/PR/7 is the file origin/pr/7 opens: the fetch of the
+    PR's head would move it, a ref steward never named."""
+    base = git("rev-parse", "main", cwd=lab.seed)
+    git("update-ref", "refs/remotes/origin/PR/7", base, cwd=lab.source)
+    result = ready(lab)
+    assert result.returncode == 1 and result.stdout == "", result.stdout + result.stderr
+    assert result.stderr.startswith("steward pr ready: a ref or reflog steward needs opens another's"), (
+        result.stderr
+    )
+    assert git("rev-parse", "refs/remotes/origin/PR/7", cwd=lab.source) == base
+
+
+MINUS = chr(0x2212)
+
+
+@pytest.mark.parametrize(
+    ("line", "states"),
+    [
+        (f"+22 {MINUS}3 lines, so 19 lines net.", True),  # #192
+        (f"+43 / {MINUS}1 lines against main", True),  # #52
+        ("Net +275 lines (402 added, 127 removed)", True),  # #355
+        (f"Net **+73 / {MINUS}17** in 3 files", True),  # #353
+        ("Net +22/-16 (+6): one regex group", True),  # #346
+        ("No net change to the docs.", False),
+        ("The network-2 host, 3 lines", False),
+        ("No net change since 2026-11-03.", False),
+        ("Lines added +3 in step-2", False),
+        ("Shifts the log lines from UTC+2 to UTC -1", False),
+        ("- 2 fixes to the net check", False),
+    ],
+)
+def test_the_net_lines_check_takes_each_form_the_owners_bodies_use(line, states):
+    assert bool(pr.NET.search(f"Does the thing.\n\n{line}\n\nCloses #12")) is states

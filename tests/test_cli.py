@@ -150,6 +150,7 @@ ONE_PER_COMMAND = [
     ["now"],
     ["pin", "x"],
     ["unpin", "x"],
+    ["pr", "ready", "7"],
     ["view"],
 ]
 

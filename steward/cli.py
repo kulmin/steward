@@ -118,6 +118,9 @@ COMMANDS: list[Command] = [
         run="run_pin",
     ),
     Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
+    Command(  # WRITE: it fetches the PR's head and base into the repo's checkout
+        "pr", "check a PR's merge readiness, reading GitHub only", "pr", {"ready": WRITE}
+    ),
     Command("view", "serve the Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only", "view", READ),
 ]
 # The hint of every refusal of a lane: a scratch project runs apart from the lane's own.

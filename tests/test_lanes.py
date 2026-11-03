@@ -2824,6 +2824,8 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
         plain.resolve(lab.root, lane, dict(os.environ))
         assert lanes.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
         server = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]["server"]
+        given = os.fsencode(os.path.realpath(lab.root.with_name(lab.root.name.upper())))
+        assert server == "steward-" + hashlib.sha256(given).hexdigest()[:16]  # main's name for it
         attach = ["tmux", "-L", server, "has-session", "-t", f"={started['tmux']}"]
         assert subprocess.run(attach, capture_output=True).returncode == 0
     finally:  # whichever servers the lane's tmux calls made, all in the test's own tmux directory

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import blobs, cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
-from steward.dispatch import Refusal, Refused, Written
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written
 from steward.lanes import Lane
 from steward.project import resolve
 
@@ -100,10 +100,17 @@ def run(args: argparse.Namespace) -> int:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, top: Path, timeout: float | None = None) -> Iterator[bool]:
+def locked(path: Path, *, top: Path, cause: str, timeout: float | None = None) -> Iterator[bool]:
     """Hold an exclusive lock on `path`, below `top` (`events.own_file`); with a `timeout`, yields False when
-    another still holds it after that many seconds."""
-    descriptor = events.own_file(path, "lock", top=top)
+    another still holds it after that many seconds. Every lock steward takes is taken here, and a lock the
+    system refuses takes the one form (`refused`), so every command and watcher that prints it gives
+    steward's `cause` first; a planted or linked file's refusal, steward's own, stays the OSError it is."""
+    try:
+        descriptor = events.own_file(path, "lock", top=top)
+    except OSError as error:
+        if error.errno is None:
+            raise
+        raise Refusal(*refused(cause, top, error)) from None
     try:
         deadline = time.monotonic() + (timeout or 0)
         while True:
@@ -120,7 +127,25 @@ def locked(path: Path, *, top: Path, timeout: float | None = None) -> Iterator[b
         os.close(descriptor)
 
 
-def held(path: Path, *, top: Path) -> bool:
+def refused(cause: str, top: Path, error: OSError) -> tuple[str, ...]:
+    """Why a lock or a file below `top`, the root's `local/` or the registry's directory (`locked`, `held`),
+    refused for `error`, in the one form (`Marked`): steward's `cause`, then, when a permission bit refused
+    it, the owner's bits back as its step (`Denied`), and only then the system's words behind their marker.
+    The step names `top`, or, when the system lets steward reach no `top` (one it could not make, or one in a
+    directory it cannot search), the nearest directory above it that it can reach, whose bits refused, so
+    the step recovers. It names that directory only when the owner owns it: one they do not (`/` for a
+    config home below a missing `HOME`) no bits of theirs restore, so the step only asks them to check the
+    path's permissions. Each caller passes a refusal of steward's own, which names no errno, as it is."""
+    if not isinstance(error, PermissionError):
+        return Marked((cause,)).marked("The system said", Written(str(error)))
+    reached = next(directory for directory in (top, *top.parents) if os.path.exists(directory))
+    if os.stat(reached).st_uid != os.geteuid():
+        step = "; check the permissions on the path the system names and on each directory above it"
+        return Marked((cause, step)).marked("The system said", Written(str(error)))
+    return Denied((cause,), str(reached)).marked("The system said", Written(str(error)))
+
+
+def held(path: Path, *, top: Path, cause: str) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
     process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
     write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
@@ -130,7 +155,7 @@ def held(path: Path, *, top: Path) -> bool:
     regular file is probed whatever other names it has: its lock is the same under each, and a name added
     after a watcher took it (a lane's `ln`, the owner's `cp -al`) leaves it held, so no pull runs beside
     it. Its directory is reached from `top`, so a link in place of one on the way refuses (`events.beneath`).
-    """
+    A probe the system refuses takes `locked`'s form (`refused`), steward's `cause` first."""
     try:
         directory = events.beneath(top, path.parent)
         try:
@@ -143,6 +168,10 @@ def held(path: Path, *, top: Path) -> bool:
         descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=top)
     except FileNotFoundError:  # nothing ever took it
         return False
+    except OSError as error:
+        if error.errno is None:
+            raise
+        raise Refusal(*refused(cause, top, error)) from None
     try:
         fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
@@ -155,7 +184,8 @@ def held(path: Path, *, top: Path) -> bool:
 def running(root: Path, name: str) -> bool:
     """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs: the one test of a
     live watcher, as no event can record an end a kill -9 makes (#174)."""
-    return held(_lock(root, name), top=events.local_dir(root))
+    cause = f"steward cannot read the lock of `steward watch {name}`, so it cannot tell whether it runs"
+    return held(_lock(root, name), top=events.local_dir(root), cause=cause)
 
 
 def _lock(root: Path, name: str) -> Path:
@@ -164,7 +194,8 @@ def _lock(root: Path, name: str) -> Path:
 
 def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
     watcher, directory = WATCHERS[name], cache.monitors_dir(root)
-    with locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED) as alone:
+    runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
+    with locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED, cause=runs) as alone:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)

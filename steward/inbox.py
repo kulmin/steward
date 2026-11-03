@@ -24,8 +24,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
-from steward.dispatch import Refusal, Refused, Written, parts
-from steward.orcabackend import OrcaBackend
+from steward.dispatch import Marked, Refusal, Refused, Written, parts
+from steward.orcabackend import OrcaBackend, said
 from steward.project import resolve
 
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
@@ -131,10 +131,13 @@ def deliver(
     remedies: dict[str, str] = {}
     answered = False
     if pull:
-        with watch.locked(directory / "inbox.pull.lock", top=local, timeout=None if interval else 0) as alone:
+        wait = None if interval else 0
+        pulls = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
+        with watch.locked(directory / "inbox.pull.lock", top=local, timeout=wait, cause=pulls) as alone:
             if alone:
                 unpulled, remedies, answered = _pull(root, environ, interval)
-    with watch.locked(directory / "inbox.deliver.lock", top=local):
+    delivers = "steward cannot take the inbox's delivery lock, so it delivers nothing"
+    with watch.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
         fresh = _fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
@@ -173,27 +176,28 @@ def _pull(
             mine = next(iter(runs))
         else:
             mine = coordinated = orca.current_run(environ, pull=True)
-        unpulled = {run: (f"this terminal coordinates {mine or 'no Run'}",) for run in runs if run != mine}
+        unpulled = {run: coordinates(mine) for run in runs if run != mine}
         if mine in runs:
             marks = functools.partial(keep, root, mine)
             held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(
-            log.shown(f"steward: the Orca inbox: {lanecmd.recordable(*parts(error))}"),
+            log.shown(f"steward: the Orca inbox: {lanecmd.recordable(*said(error))}"),
             file=sys.stderr,
             flush=True,
         )
         answered = False
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
-        unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), parts(error))
+        unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), said(error))
         if len(runs) == 1:  # any error refuses it, so its remedy hangs on whose it is, as beside other Runs
             with contextlib.suppress(orca.OrcaError):
                 coordinated = orca.current_run(environ, pull=True)
-    said = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
+    cannot = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
     remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held
-        said[mine] = (f"its batch stays unread there until a pull logs it, as {held} (drain again)",)
-    return said, remedies, answered
+        unread = Marked(("its batch stays unread there until a pull logs it, as ", *held))
+        cannot[mine] = unread.then(" (drain again)")
+    return cannot, remedies, answered
 
 
 def kept(root: Path) -> set[str]:
@@ -208,23 +212,39 @@ def kept(root: Path) -> set[str]:
 
 
 def keep(root: Path, run: str, mark: bool) -> None:
-    """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another."""
-    path = cache.monitors_dir(root) / KEPT
-    with watch.locked(path.with_name(f"{KEPT}.lock"), top=events.local_dir(root)):
-        runs = kept(root)
-        if (run in runs) != mark:
-            runs = runs | {run} if mark else runs - {run}
-            events.replace(path, json.dumps(sorted(runs)), top=events.local_dir(root))
+    """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another. Both
+    the lock and the file are under `local/`, so a refusal of either takes the one form (`watch.refused`)."""
+    path, local = cache.monitors_dir(root) / KEPT, events.local_dir(root)
+    keeps = "steward cannot record which Orca Runs it keeps pulling"
+    try:
+        with watch.locked(path.with_name(f"{KEPT}.lock"), top=local, cause=keeps):
+            runs = kept(root)
+            if (run in runs) != mark:
+                runs = runs | {run} if mark else runs - {run}
+                events.replace(path, json.dumps(sorted(runs)), top=local)
+    except OSError as error:
+        if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
+            raise
+        raise Refusal(*watch.refused(keeps, local, error)) from None
 
 
-def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> tuple[str, ...]:
-    """Why this process cannot pull `run`, as NOPULL, a drain, a retire and doctor say it, as a refusal's
-    parts, `why` among them (what Orca said is `Written`, so `lanecmd.recordable` withholds it and keeps the
-    rest): naming the live lanes that report there (`lanes.orca_runs`), or, for a kept Run with none, what
-    the owner can do (`_remedy`), given the Run Orca says this terminal coordinates (`mine`, None when it did
-    not say)."""
+def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> Marked:
+    """Why this process cannot pull `run`, as NOPULL, a drain, a retire and doctor say it, in the one form
+    (`Marked`): steward's words, `why`'s among them, naming the live lanes that report there
+    (`lanes.orca_runs`), or, for a kept Run with none, what the owner can do (`_remedy`), given the Run Orca
+    says this terminal coordinates (`mine`, None when it did not say); only then what Orca said, behind the
+    markers `why` holds (`said`, `coordinates`), `Written`, so `lanecmd.recordable` withholds it and keeps
+    the rest."""
     who = f"{', '.join(names)} report there" if names else "it is kept with no live lane"
-    return (f"{who}, and this process cannot pull it: ", *why, _remedy(run, names, mine))
+    return Marked((f"{who}, and this process cannot pull it: ", *why)).then(_remedy(run, names, mine))
+
+
+def coordinates(run: str | None) -> Marked:
+    """Which Run Orca says this terminal coordinates, as a refusal's parts: its id, Orca's, behind a marker,
+    so no remedy after it reads as Orca's."""
+    if run is None:
+        return Marked(("this terminal coordinates no Run",))
+    return Marked(("this terminal coordinates another Run",)).marked("The Run it coordinates", Written(run))
 
 
 def _remedy(run: str, names: list[str], mine: str | None) -> str:
@@ -256,7 +276,7 @@ def _drop(root: Path, environ: Mapping[str, str], run: str) -> None:
     try:
         mine = orca.current_run(environ, pull=True)
     except orca.OrcaError as error:
-        raise Refusal(f"cannot tell whether this terminal can pull Run {run}: ", *parts(error)) from None
+        raise Refusal(f"cannot tell whether this terminal can pull Run {run}: ", *said(error)) from None
     if mine == run:
         raise Refused(f"this terminal coordinates Run {run}, so a drain here pulls it")
     keep(root, run, False)

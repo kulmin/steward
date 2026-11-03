@@ -19,14 +19,18 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, STEP, steward, write_script
 from lanefixtures import WAIT, git, orca_lab, plain_lab
 
-from steward import blobs, cache, events, inbox, lanes, process, watch
-from steward.dispatch import Written
+from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
+from steward.dispatch import RESTORE, Refusal, Written
+from steward.expect import close_lane as expectations_close
 from steward.expect import tick as expectations_tick
+from steward.orca import call as orca_call
+from steward.orca import ensure_run
 from steward.orcabackend import OrcaBackend
 from steward.plain import CUT, PlainBackend, fitted
+from steward.project import registry_path
 
 T0 = "2026-10-16T10:00:00Z"
 LATER = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour on: past every stall and unpushed threshold
@@ -173,6 +177,189 @@ def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_dra
     assert steward("inbox", "drain", "--ack", after_ack.split()[1], cwd=project).stdout == ""
 
 
+PULLS = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
+CACHE = "steward cannot reach its cache"
+LOCKS = {  # who takes or probes a lock steward keeps, or reads its cache: what a lane took a bit off (#104),
+    # to what mode, the file the system then refuses, each below the directory steward's step names, and the
+    # cause steward gives
+    "drain": ("monitors", 0o555, "monitors/inbox.pull.lock", PULLS),
+    "watcher's tick": ("monitors", 0o555, "monitors/inbox.pull.lock", PULLS),
+    "watcher's start": (
+        "monitors",
+        0o555,
+        "monitors/inbox.lock",
+        "steward cannot take the lock of `steward watch inbox`, so it does not run",
+    ),
+    "delivery": (
+        "monitors",
+        0o555,
+        "monitors/inbox.deliver.lock",
+        "steward cannot take the inbox's delivery lock, so it delivers nothing",
+    ),
+    "kept Runs": (
+        "monitors",
+        0o555,
+        "monitors/inbox.kept.lock",
+        "steward cannot record which Orca Runs it keeps pulling",
+    ),
+    "kept file": (  # its lock taken, the kept file's write refused
+        "monitors",
+        0o555,
+        "monitors/.inbox.kept.staging",
+        "steward cannot record which Orca Runs it keeps pulling",
+    ),
+    "expectations": (
+        "monitors",
+        0o555,
+        "monitors/expectations.state.lock",
+        "steward cannot take the expectations' lock, so it neither closes nor judges one",
+    ),
+    "watcher's probe": (
+        "monitors",
+        0o000,
+        "monitors",
+        "steward cannot read the lock of `steward watch inbox`, so it cannot tell whether it runs",
+    ),
+    "lane's lock": (
+        "lanes/lane_a.lock",
+        0o000,
+        "lanes/lane_a.lock",
+        "steward cannot take lane lane_a's lock, so it leaves the lane as it is",
+    ),
+    "lane's probe": (
+        "lanes/lane_a.lock",
+        0o000,
+        "lanes/lane_a.lock",
+        "steward cannot read lane lane_a's lock, so it cannot tell whether a command holds it",
+    ),
+    "launch record's lock": (
+        "lanes/lane_a.launch.lock",
+        0o000,
+        "lanes/lane_a.launch.lock",
+        "steward cannot take the lock of lane lane_a's launch record, so it leaves the record as it is",
+    ),
+    "Orca lock": (
+        "orca.lock",
+        0o000,
+        "orca.lock",
+        "steward cannot take its Orca lock, so it cannot check the coordinator's Run in Orca",
+    ),
+    "init lock": (
+        "init.lock",
+        0o000,
+        "init.lock",
+        "steward cannot take its init lock, so it initialises no project",
+    ),
+    "first init lock": (  # the config directory holds no steward/ yet, so its bits refused
+        ".",
+        0o555,
+        "steward",
+        "steward cannot take its init lock, so it initialises no project",
+    ),
+    "pull's wait": ("cache", 0o000, "cache", CACHE),
+    "cache unsearchable, drain": ("cache", 0o644, "cache/steward.db", CACHE),
+    "cache unsearchable, now": ("cache", 0o644, "cache/steward.db", CACHE),
+}
+COMMANDS = {
+    "drain": ("inbox", "drain"),
+    "cache unsearchable, drain": ("inbox", "drain"),
+    "cache unsearchable, now": ("now",),
+}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root passes the bits a lane took off")
+@pytest.mark.parametrize("taker", LOCKS)
+def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
+    project, capsys, tmp_path, monkeypatch, taker
+):
+    # A lane may take a bit off what it reaches under `local/` (#104): every lock steward takes or probes
+    # there then refuses, and so does a read of the cache, and the line that says so, a command's or a
+    # watcher's, gives steward's cause and the owner's step before the system's words (#356). So does the
+    # lock of the projects' registry, which `steward init` takes. The step names a directory the system lets
+    # steward reach, so it recovers.
+    tops = {"init lock": registry_path(os.environ).parent, "first init lock": tmp_path / "config"}
+    top = tops.get(taker, events.local_dir(project))
+    top.mkdir(exist_ok=True)
+    bit, mode, refused, cause = LOCKS[taker]
+    for directory in (cache.monitors_dir(project), lanes.state_dir(project)):
+        directory.mkdir(parents=True, exist_ok=True)
+    cache.refresh(project).close()
+    if not (top / bit).exists():
+        (top / bit).touch()
+    if taker == "kept file":
+        (cache.monitors_dir(project) / "inbox.kept.lock").touch()
+        monkeypatch.setattr(events.secrets, "token_hex", lambda size: "staging")
+    slow = {**os.environ, "ORCA_CLI_COMMAND": str(write_script(tmp_path / "orca-slow", "exec sleep 60"))}
+
+    def lane_lock():
+        with lanes.locked(project, "lane_a"):
+            pass
+
+    take = {
+        "watcher's tick": lambda: watch._attempt(
+            "inbox", lambda: inbox._tick(project, dict(os.environ), 0.0)
+        ),
+        "watcher's start": lambda: watch._watch(project, "inbox", 0.1, dict(os.environ)),
+        "delivery": lambda: inbox.deliver(project, os.environ, actor="root", pull=False),
+        "kept Runs": lambda: inbox.keep(project, "run_a", True),
+        "kept file": lambda: inbox.keep(project, "run_a", True),
+        "expectations": lambda: expectations_close(project, os.environ, "lane_a"),
+        "watcher's probe": lambda: watch.running(project, "inbox"),
+        "lane's lock": lane_lock,
+        "lane's probe": lambda: lanes.held(project, "lane_a"),
+        "launch record's lock": lambda: lanes.update_record(project, "lane_a", retired=True),
+        "Orca lock": lambda: ensure_run(os.environ, project, "steward project"),
+        "init lock": lambda: init.init(project, dict(os.environ)),
+        "first init lock": lambda: init.init(project, {**os.environ, "XDG_CONFIG_HOME": str(top)}),
+        "pull's wait": lambda: orca_call(  # as the inbox's pull waits for an entry to deliver
+            slow, "orchestration", "check", until=lambda: bool(inbox._fresh(project)), every=0.01, own=True
+        ),
+    }
+    (top / bit).chmod(mode)
+    try:
+        if taker in COMMANDS:
+            ran = steward(*COMMANDS[taker], cwd=project)
+            told = (ran.returncode, ran.stderr)
+        elif taker == "watcher's tick":
+            take[taker]()
+            told = (1, capsys.readouterr().err.removeprefix("steward watch inbox: "))
+        else:
+            with pytest.raises((Refusal, OSError)) as raised:
+                take[taker]()
+            told = (1, f"{raised.value}\n")
+    finally:
+        (top / bit).chmod(0o755 if (top / bit).is_dir() else 0o644)
+    said = f"[Errno 13] Permission denied: '{top / refused}'"
+    line = f"{cause}; make {top}{RESTORE}. The system said: {said}\n"
+    assert told == (1, f"steward {' '.join(COMMANDS[taker])}: {line}" if taker in COMMANDS else line)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root makes the missing directories")
+@pytest.mark.parametrize(
+    "name, value, refused",
+    [
+        ("HOME", "/nonexistent", "/nonexistent"),  # a service account's home
+        ("XDG_CONFIG_HOME", "/mnt/gone/cfg", "/mnt/gone"),  # a drive that is not mounted
+    ],
+    ids=["no home", "unmounted"],
+)
+def test_a_first_init_below_a_directory_the_owner_does_not_own_names_no_directory(
+    project, monkeypatch, name, value, refused
+):
+    # The config home lies below a directory that is not there, in one the owner does not own, such as `/`:
+    # no bits of the owner's bring that one back, so the step names none and the system's words name the
+    # path (#356).
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(Refusal) as raised:
+        init.init(project, dict(os.environ))
+    assert str(raised.value) == (
+        "steward cannot take its init lock, so it initialises no project; check the permissions on the path"
+        " the system names and on each directory above it. The system said:"
+        f" [Errno 13] Permission denied: '{refused}'"
+    )
+
+
 def test_one_drain_acknowledges_more_deliveries_than_one_event_holds(project):
     acked = [f"d_{events.ulid(number)}" for number in range(3 * lanes.BATCH)]  # about 4.6 KB of ids
     for ident in acked:
@@ -238,7 +425,9 @@ def logged(root, kind):
 
 def test_one_inbox_watcher_per_project(project, watching):
     # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
-    with watch.locked(cache.monitors_dir(project) / "inbox.lock", top=events.local_dir(project)):
+    with watch.locked(
+        cache.monitors_dir(project) / "inbox.lock", top=events.local_dir(project), cause="held"
+    ):
         first = watching("inbox", project)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == "START inbox -"
@@ -750,7 +939,8 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
 
-    with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project)):  # the first tick waits
+    # The first tick waits.
+    with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
         watcher = watching("inbox", project)
         assert watcher.line() == "START inbox -"
         unreadable.touch(mode=0o000)
@@ -761,7 +951,8 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
         while not watch.running(project, "inbox.deliver"):  # then here, past the pull lock
             assert time.monotonic() < deadline, "the first tick never took the deliver lock"
             time.sleep(0.01)
-        with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project)):  # the next tick waits
+        # The next tick waits.
+        with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
             holder.execute("COMMIT")
             assert select.select([watcher.process.stderr], [], [], 20)[0]  # the first tick ended
             said = os.read(watcher.process.stderr.fileno(), 4096).decode()
@@ -1650,8 +1841,9 @@ def test_a_pull_from_another_terminal_reads_no_mailbox_and_says_why(orca, variab
         subprocess.run(["orca-ide", *send, "--subject", "theirs", "--json"], env=env, check=True)
     drain = steward("inbox", "drain", cwd=lab.root, env=variables)
     assert (drain.returncode, drain.stdout) == (0, "")
-    why = f"{lane} report there, and this process cannot pull it: orchestration check: consumer_fenced: "
-    assert re.fullmatch(rf"steward inbox drain: Orca's Run run_test: {why}{refusal}{REQUEST}\n", drain.stderr)
+    why = re.escape(f"{lane} report there, and this process cannot pull it: orchestration check. Orca said: ")
+    pulled = rf"steward inbox drain: Orca's Run run_test: {why}consumer_fenced: {refusal}{REQUEST}\n"
+    assert re.fullmatch(pulled, drain.stderr)
     state = fake_orca(lab)
     assert not state["deliveries"] and not any(entry["read"] for entry in state["messages"].values())
     assert "lane.done" not in lab.kinds(lane)
@@ -1669,16 +1861,19 @@ def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once_and
     lane = lab.started("--kind", "investigate")
     watcher = watching("inbox", lab.root, env={**OTHER, **TMUX}, interval=0.2)
     assert watcher.line() == "START inbox -"
-    why = (
-        "orchestration check: consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
+    why = "consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
+    said = (
+        rf"NOPULL run_test {lane} report there, and this process cannot pull it: orchestration check\. Orca "
+        rf"said: {re.escape(why)}{REQUEST}"
     )
-    said = rf"NOPULL run_test {lane} report there, and this process cannot pull it: {re.escape(why)}{REQUEST}"
     assert re.fullmatch(said, watcher.line())
     watcher.quiet()  # several ticks, each refused as a new request: once
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    said = rf"NOPULL run_test it is kept with no live lane, and this process cannot pull it: {re.escape(why)}"
-    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold"
-    assert re.fullmatch(rf"{said}{REQUEST}; .*{re.escape(remedy)}", watcher.line())
+    said = (
+        "NOPULL run_test it is kept with no live lane, and this process cannot pull it: orchestration check; "
+    )
+    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold. Orca said: "
+    assert re.fullmatch(rf"{re.escape(said)}.*{re.escape(remedy + why)}{REQUEST}", watcher.line())
     watcher.quiet()
 
 
@@ -1713,7 +1908,7 @@ def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(
     assert re.fullmatch(delivered, drain.stdout)
     assert drain.stderr == "".join(
         f"steward inbox drain: Orca's Run {run[other]}: {other} report there, and this process cannot pull "
-        f"it: this terminal coordinates {coordinated}\n"
+        f"it: this terminal coordinates another Run. The Run it coordinates: {coordinated}\n"
         for other in started
         if other != mine
     )
@@ -1755,6 +1950,56 @@ def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(p
     said = "it is kept with no live lane, and this process cannot pull it: orchestration check: withheld;"
     assert said in text and "`steward inbox drain --drop run_a` stops pulling it" in text, text
     assert "ghp_" not in text
+
+
+@pytest.mark.parametrize("answer", ["refused", "another Run", "unanswered"])
+def test_a_pull_says_what_orca_said_after_steward_s_words(project, monkeypatch, capsys, answer):
+    # What Orca said, an error or the Run this terminal coordinates, shaped as a step, comes after the
+    # owner's remedy for a kept Run, behind its marker, never read as steward's (#356).
+    def refuse(*args, **kwargs):
+        raise (inbox.orca.Unanswered if answer == "unanswered" else inbox.orca.OrcaError)(
+            "orchestration check exited 1: " if answer == "unanswered" else "orchestration check: ",
+            said=Written(STEP),
+        )
+
+    for run in ("run_a", "run_b") if answer == "another Run" else ("run_a",):
+        lanes.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
+        inbox.keep(project, run, True)
+    monkeypatch.setattr(inbox.orca, "check", refuse)
+    monkeypatch.setattr(
+        inbox.orca, "current_run", lambda *_, **__: STEP if answer == "another Run" else refuse()
+    )
+    unpulled = inbox.deliver(project, dict(os.environ), actor="root")[0]
+    if answer == "unanswered":
+        assert (unpulled, capsys.readouterr().err) == (
+            {},
+            f"steward: the Orca inbox: orchestration check exited 1. Orca said: {STEP}\n",
+        )
+        return
+    why, said = (
+        ("orchestration check", f"Orca said: {STEP}")
+        if answer == "refused"
+        else ("this terminal coordinates another Run", f"The Run it coordinates: {STEP}")
+    )
+    cannot = "it is kept with no live lane, and this process cannot pull it"
+    told = f"{cannot}: {why}{inbox._remedy('run_a', [], None)}. {said}"
+    assert lanecmd.recordable(*unpulled["run_a"]) == told
+
+
+def test_a_drop_orca_cannot_answer_for_says_what_orca_said_last(project, monkeypatch):
+    # Orca's refusal to name this terminal's Run, shaped as a step, comes behind its marker (#356).
+    def refuse(*args, **kwargs):
+        raise inbox.orca.OrcaError("orchestration run-current: ", said=Written(STEP))
+
+    inbox.keep(project, "run_a", True)
+    monkeypatch.setattr(inbox.orca, "current_run", refuse)
+    with pytest.raises(Refusal) as refused:
+        inbox._drop(project, dict(os.environ), "run_a")
+    said = (
+        f"cannot tell whether this terminal can pull Run run_a: orchestration run-current. Orca said: {STEP}"
+    )
+    assert lanecmd.recordable(*refused.value.args) == said
+    assert inbox.kept(project) == {"run_a"}
 
 
 @pytest.mark.parametrize("surface", ["tick", "inbox pull"])

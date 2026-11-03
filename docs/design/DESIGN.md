@@ -645,7 +645,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   So do the stop's and the start's refusals that quote Orca or tmux (#322): the Orca call that failed, or
   the tmux command, in steward's words, then the steps, and Orca's or tmux's words last, behind `Orca
   said:` or `Tmux said:`, with the dispatch, terminal and path Orca named behind `The dispatch:`, `The
-  terminal:` and `It runs at:`.
+  terminal:` and `It runs at:`. So do doctor's lines and the inbox's (#356): Orca's words last, behind `Orca
+  said:`, the Run Orca says this terminal coordinates behind `The Run it coordinates:`, a remote's name git
+  read behind `The remote:`, and the system's error at a lock under `local/` behind `The system said:`,
+  after steward's cause and, for a permission bit, the owner's bits back on `local/`. The words come
+  marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
+  what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
+  behind `The dispatch:`. Every lock steward takes or probes, under `local/` or the registry's `init.lock`,
+  goes through `watch.locked` or `watch.held`, each of which requires steward's cause, so each refuses in
+  that one form, and so does the cache's directory (`cache.Unreachable`); what an Orca call's `until`, a
+  check of steward's own, raises passes as it is, for that check's own form.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
   `status.showUntrackedFiles` says and ignored ones unless a rule the owner trusts ignores them (below),
   and commits no remote has, beyond, in a tree no agent ran in, what its start checked out (`checked_out`).

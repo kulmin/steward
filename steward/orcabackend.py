@@ -301,7 +301,7 @@ class OrcaBackend(DispatchBackend):
 
     def inbox(
         self, run: str, interval: float, undelivered: Callable[[], bool], keep: Callable[[bool], None]
-    ) -> str | None:
+    ) -> Marked | None:
         """Pull the mailbox of `run`, the coordinator's Run, into the log, a batch at a time; returns why it
         holds a batch it read, or None when it logged every message it read. Orca gives a Run's mailbox only
         to its coordinator's terminal and refuses any other caller before it reads or acknowledges anything
@@ -347,21 +347,23 @@ class OrcaBackend(DispatchBackend):
                 return None
             ack = delivery
 
-    def _log(self, message: orca.Message, interval: float) -> str | None:
-        """Log one mailbox message unless an event already records it; else why its batch is held."""
+    def _log(self, message: orca.Message, interval: float) -> Marked | None:
+        """Log one mailbox message unless an event already records it; else why its batch is held, in the one
+        form (`Marked`): the dispatch id a worker sends with it (`--dispatch-id`) behind its marker."""
         lane = self._lane_of(message)
         kind = INBOX_KINDS.get(message.type)
         dispatch = message.payload.get("dispatchId")
         if lane is None and isinstance(dispatch, str):
             if self._dispatching():
-                return f"a message of dispatch {dispatch} waits for a lane's start to record that dispatch"
+                waits = Marked(("a message waits for a lane's start to record its dispatch",))
+                return waits.marked("The dispatch", Written(dispatch))
             lane = self._lane_of(message)  # a start that ended since the lookup recorded its dispatch first
         if lane and kind:
             data = self._data(kind, message)
             wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
             record = functools.partial(self._record, lane, kind, by=lanes.actor(lane), wait=wait)
             if not _written(record, data):
-                return f"lane {lane} is locked"
+                return Marked((f"lane {lane} is locked",))
             return None
         subject = f"orca:{message.id}"
         connection = cache.refresh(self.root)

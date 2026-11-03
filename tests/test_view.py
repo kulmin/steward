@@ -205,7 +205,8 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
     assert versions[0]["/"] != versions[1]["/"] and versions[0]["/monitors"] != versions[1]["/monitors"]
     assert versions[0]["/log"] == versions[1]["/log"]
     # So does a watcher's end, after which it beats no more: the pages say it no longer runs (#174).
-    with watch.locked(watcher.with_suffix(".lock"), top=events.local_dir(project)):  # as the watcher holds it
+    # As the watcher holds it.
+    with watch.locked(watcher.with_suffix(".lock"), top=events.local_dir(project), cause="held"):
         running = {page: version(viewer, page) for page in pages}
         assert "<td>running</td>" in fetch(viewer, "/monitors")[2]
     assert running["/"] != versions[1]["/"] and running["/monitors"] != versions[1]["/monitors"]

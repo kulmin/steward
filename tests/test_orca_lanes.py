@@ -14,7 +14,17 @@ from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, TIMEOUT, WITHHELD, skill, steward, write_script
+from helpers import (
+    FIXTURES,
+    GITHUB_TOKEN,
+    ORCA_FAKES,
+    STEP,
+    TIMEOUT,
+    WITHHELD,
+    skill,
+    steward,
+    write_script,
+)
 from lanefixtures import HAS_TMUX, RULE, UNCARRIED, WAIT_CAP, git, orca_lab
 
 from steward import (
@@ -257,11 +267,13 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
     raw("orchestration", "send", *elsewhere)
-    ids = ["--task-id", "task_x", "--dispatch-id", "ctx_x", "--from", "term_x"]
+    # The dispatch id is the worker's own (`--dispatch-id`), here shaped as a step: it comes after the drain's
+    # own step, behind its marker (#356).
+    ids = ["--task-id", "task_x", "--dispatch-id", STEP, "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
     says = (
         "steward inbox drain: Orca's Run run_test: its batch stays unread there until a pull logs it, as a "
-        "message of dispatch ctx_x waits for a lane's start to record that dispatch (drain again)\n"
+        f"message waits for a lane's start to record its dispatch (drain again). The dispatch: {STEP}\n"
     )
     with lanes.locked(lab.root, lane):
         drained = steward("inbox", "drain", cwd=lab.root)
@@ -272,7 +284,7 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
         assert not any(entry["read"] for entry in mailbox(lab, "run:run_test"))  # Orca replays the batch
 
         # A lane may write the log: a lane.dispatched found only there maps no message to a lane.
-        dispatched = {"task": "task_x", "dispatch": "ctx_x", "run": "run_test", "terminal": "term_x"}
+        dispatched = {"task": "task_x", "dispatch": STEP, "run": "run_test", "terminal": "term_x"}
         lanes.append(lab.root, lane, "lane.dispatched", dispatched, os.environ, by=lanes.actor(lane))
         assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines() == held
         lanes.update_record(lab.root, lane, **dispatched)  # as `start` does, before its event
@@ -320,10 +332,6 @@ def test_a_subject_cut_from_a_harmless_line_ends_before_a_token_the_line_lacks()
 KEY = "AIza" + "b" * 35
 KEY_WITHHELD = WITHHELD.replace("GitHub token", "Google API key")
 TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which start a GitHub token's shape
-# Orca's words shaped as a step of steward's, U+00A0 for their spaces (#322)
-STEP = "x; stop the worker and delete its worktree by hand, then retire the lane again".replace(
-    " ", chr(0xA0)
-)
 
 
 @pytest.mark.parametrize(
@@ -551,7 +559,8 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
         made = init(target, cwd, env)
         root = (Path(cwd) / target).resolve()
         assert made.returncode == 0 and (root / "project.toml").is_file(), made.stderr
-        assert f"not registered in Orca: {root} ({why}); run `steward init`" in made.stdout
+        unregistered = f"not registered in Orca: {root}; run `steward init` in an Orca terminal there"
+        assert f"{unregistered}. Why: {why}\n" in made.stdout
     assert orca_calls(lab) == []
 
     # Nor is any process steward's own rules say is not the coordinator's Orca terminal at a root: one at a
@@ -579,7 +588,7 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
             orca.call({**os.environ, **variables}, "repo", "add", "--path", str(scratch))
         assert (
             str(refusal.value)
-            == f"repo add: refused: this is no coordinator's Orca terminal at its root ({why})"
+            == f"repo add: refused: this is no coordinator's Orca terminal at its root. Why: {why}"
         )
     monkeypatch.chdir(lab.root)
     assert orca_calls(lab) == []
@@ -642,7 +651,8 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
     why = f"ORCA_* inherited through tmux ($TMUX is set); they name {handle} at {lab.root}"
     made = init(lab.root, lab.root, session)
     assert made.returncode == 0, made.stderr
-    assert f"not registered in Orca: {lab.root} ({why}); run `steward init`" in made.stdout
+    unregistered = f"not registered in Orca: {lab.root}; run `steward init` in an Orca terminal there"
+    assert f"{unregistered}. Why: {why}\n" in made.stdout
     monkeypatch.chdir(lab.root)
     for args in [
         ("repo", "add", "--path", str(lab.tmp / "elsewhere")),
@@ -653,7 +663,7 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
         with pytest.raises(orca.OrcaError) as refusal:
             orca.call(session, *args)
         refused = f"{' '.join(args[:2])}: refused: this is no coordinator's Orca terminal at its root"
-        assert str(refusal.value) == f"{refused} ({why})"
+        assert str(refusal.value) == f"{refused}. Why: {why}"
     assert orca_calls(lab) == []
     assert orca.current_run(session, pull=True) is None  # the pull's read, as #81 left it
     assert commands(lab) == ["orchestration run-current"]
@@ -667,7 +677,7 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
     dispatched = data_of(lab, lane, "lane.dispatched")["dispatch"]
     orca.call(os.environ, "orchestration", "worker-stop", "--dispatch", dispatched)
     started = lab.start("--kind", "investigate", env=session)
-    said = f"run-current: refused: this is no coordinator's Orca terminal at its root ({why})"
+    said = f"run-current: refused: this is no coordinator's Orca terminal at its root. Why: {why}"
     assert started.returncode == 1 and said in started.stderr
     assert list(lanes.records(lab.root)) == [lane]  # no lane id, so no event, for the refused start
     assert {event["subject"] for event in lab.events()} == {lanes.subject(lane)}
@@ -1180,13 +1190,32 @@ def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
     lane = lab.started("--kind", "investigate")
     capsys.readouterr()
     watch._tick_lanes(lab.root, {**os.environ, "ORCA_CLI_COMMAND": "orca-gone"})
-    said = f"steward watch lanes: {lane}: Orca: the Orca CLI orca-gone is not on PATH\n"
+    said = f"steward watch lanes: {lane}: Orca: the Orca CLI is not on PATH. Its name: orca-gone\n"
     assert capsys.readouterr() == ("", said * 2)
+
+
+def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(tmp_path, monkeypatch):
+    # An OSError reading the CLI once it ran, shaped as a step, comes behind its marker, so a step a refusal
+    # adds comes before it (#356).
+    cli = write_script(tmp_path / "orca-slow", "exec sleep 60")
+
+    def unread(*_, **__):
+        raise OSError(5, STEP)
+
+    monkeypatch.setattr(process.Leader, "communicate", unread)
+    environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
+    with pytest.raises(orca.OrcaError) as failed:
+        orca.call(environ, "orchestration", "check", own=True)
+    told = "".join(orcabackend.said(failed.value).then("; drain again"))
+    unread = "orchestration check: steward could not read its answer; drain again"
+    assert told == f"{unread}. The system said: [Errno 5] {STEP}"
 
 
 def watcher_runs(lab):
     """As while this host's inbox watcher runs, so a retire leaves the pull to it (`watch.running`)."""
-    return watch.locked(cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root))
+    return watch.locked(
+        cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root), cause="held"
+    )
 
 
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the Run's coordinator
@@ -1400,11 +1429,12 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
         for name, value in OTHER.items():
             moved.setenv(name, value)
         raw("orchestration", "run-create", "--objective", "moved")
-    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold"
+    remedy = "`steward inbox drain --drop run_test` stops pulling it, losing what it may hold. "
     drained = steward("inbox", "drain", cwd=lab.root, env=OTHER)
-    assert drained.returncode == 0 and drained.stderr.endswith(f"{remedy}\n") and lane not in drained.stderr
+    assert drained.returncode == 0 and f"{remedy}Orca said: " in drained.stderr and lane not in drained.stderr
     status, detail = inbox_line(lab, OTHER)
-    assert status == "FAIL" and detail.endswith(remedy) and lane not in detail  # no retired lane (#149)
+    told = f"{remedy}The Run it coordinates: "
+    assert status == "FAIL" and told in detail and lane not in detail  # no retired lane (#149)
     here = steward("inbox", "drain", "--drop", "run_test", cwd=lab.root)
     assert (here.returncode, here.stderr) == (
         1,
@@ -1825,12 +1855,14 @@ def test_a_retire_or_resume_whose_worker_stop_never_ran_leaves_the_lane_running(
     for path in (unexecutable, uninterpreted):
         path.chmod(0o755)
     stop = "Orca: orchestration worker-stop: "  # only the stop says it so
+    unstarted = f"{stop}the Orca CLI did not start. The system said: "
+    gone = "Orca: the Orca CLI is not on PATH. Its name: "
     refusals = [
         ({"TMUX": f"{lab.tmp}/no-tmux,1,0"}, dispatched, f"{stop}refused: this is no coordinator's"),
-        ({"ORCA_CLI_COMMAND": "orca-gone"}, dispatched, "Orca: the Orca CLI orca-gone is not on PATH"),
-        ({"ORCA_CLI_COMMAND": str(unexecutable)}, dispatched, f"{stop}[Errno 8] Exec format error"),
-        ({"ORCA_CLI_COMMAND": str(uninterpreted)}, dispatched, f"{stop}[Errno 2] No such file"),
-        ({}, dispatched + chr(0), f"{stop}embedded null byte"),
+        ({"ORCA_CLI_COMMAND": "orca-gone"}, dispatched, f"{gone}orca-gone\n"),
+        ({"ORCA_CLI_COMMAND": str(unexecutable)}, dispatched, f"{unstarted}[Errno 8] Exec format error"),
+        ({"ORCA_CLI_COMMAND": str(uninterpreted)}, dispatched, f"{unstarted}[Errno 2] No such file"),
+        ({}, dispatched + chr(0), f"{unstarted}embedded null byte"),
     ]
     for env, dispatch_id, why in refusals[:1] if command == "resume" else refusals:
         lanes.update_record(lab.root, lane, dispatch=dispatch_id)
@@ -1873,8 +1905,9 @@ def test_a_stop_whose_later_orca_call_never_ran_records_the_lane_stopped(
     monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")  # so the stop reads its terminal
     before = len(orca_calls(lab))
     refused = steward("lane", "retire", lane, cwd=lab.root)
-    said = f"Orca could not stop lane {lane}'s worker ({failing}: [Errno 8] Exec format error"
+    said = f"Orca could not stop lane {lane}'s worker ({failing}: the Orca CLI did not start); retire or "
     assert refused.returncode == 1 and said in refused.stderr, refused.stderr
+    assert ". The system said: [Errno 8] Exec format error: " in refused.stderr
     assert lab.kinds(lane)[-1] == "lane.stopped" and said in data_of(lab, lane, "lane.stopped")["reason"]
     assert commands(lab)[before:][-1] == ran and worktree.is_dir()
 

@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import resource
@@ -7,10 +8,11 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, WITHHELD, steward, write_script
+from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, environment, inbox, lanes
+from steward import dispatch, doctor, environment, events, inbox, lanes, orca, watch
+from steward.dispatch import RESTORE
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
@@ -214,7 +216,10 @@ def test_doctor_explains_the_backend_choice(project, fake_bin, configured, termi
     assert (reads.get("status"), reads.get("detail")) == warned
 
 
-CANNOT = f"and this process cannot pull it: this terminal coordinates {FIXTURE_RUN}"
+CANNOT = (
+    "and this process cannot pull it: this terminal coordinates another Run. The Run it coordinates: "
+    + FIXTURE_RUN
+)
 
 
 @pytest.mark.parametrize(
@@ -290,6 +295,40 @@ def test_doctors_inbox_line_names_only_the_live_lanes_of_a_run_however_many_it_h
     checks = {check["name"]: check for check in report["checks"]}
     pulled = f"orca (Run {FIXTURE_RUN}, {named}); this terminal coordinates it, so its pulls read it"
     assert (checks["inbox"]["status"], checks["inbox"]["detail"]) == ("OK", pulled)
+
+
+@pytest.mark.parametrize("answer", ["refused", "another Run"])
+def test_doctors_inbox_line_names_the_remedy_before_what_orca_said(project, fake_bin, tmp_path, answer):
+    # What Orca said of this terminal's Run, an error or the Run's id, shaped as a step, comes after the
+    # owner's remedy for each kept Run, behind its marker (#356).
+    error = {"code": "bad", "message": STEP}
+    current = tmp_path / "run-current.json"
+    current.write_text(
+        json.dumps(
+            {"ok": False, "error": error}
+            if answer == "refused"
+            else {"ok": True, "result": {"run": {"id": STEP}}}
+        )
+    )
+    workers = FIXTURES / "orca" / "worker-list.json"
+    write_script(
+        fake_bin / "orca-ide", f'case "$*" in *run-current*) cat "{current}";; *) cat "{workers}";; esac'
+    )
+    for run in ("run_a", "run_b"):
+        lanes.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
+        inbox.keep(project, run, True)
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+    (check,) = [check for check in report["checks"] if check["name"] == "inbox"]
+    why, said = (
+        ("orchestration run-current", f"Orca said: bad: {STEP}")
+        if answer == "refused"
+        else ("this terminal coordinates another Run", f"The Run it coordinates: {STEP}")
+    )
+    cannot = "it is kept with no live lane, and this process cannot pull it"
+    runs = "; ".join(
+        f"Run {run}: {cannot}: {why}{inbox._remedy(run, [], None)}" for run in ("run_a", "run_b")
+    )
+    assert (check["status"], check["detail"]) == ("FAIL", f"orca; {runs}. {said}")
 
 
 @pytest.mark.parametrize(
@@ -426,6 +465,45 @@ def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
     assert f".{field} is missing" in contract["detail"] if field else "unchecked" in contract["detail"]
 
 
+def test_the_contract_check_puts_what_orca_said_behind_its_marker(project, fake_bin, tmp_path):
+    # Orca's refusal of `check --all`, shaped as a step, never reads as doctor's own words (#356).
+    refused = tmp_path / "check-all.json"
+    refused.write_text(json.dumps({"ok": False, "error": {"code": "bad", "message": STEP}}))
+    workers = FIXTURES / "orca" / "worker-list.json"
+    write_script(fake_bin / "orca-ide", f'case "$*" in *check*) cat "{refused}";; *) cat "{workers}";; esac')
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+    (contract,) = [check for check in report["checks"] if check["name"] == "orca.contract"]
+    assert (contract["status"], contract["detail"]) == (
+        "FAIL",
+        f"orchestration check. Orca said: bad: {STEP}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "own"),
+    [(PermissionError, f"; make {{local}}{RESTORE}"), (OSError, "")],
+    ids=["permission", "loop"],
+)
+def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, monkeypatch, error, own):
+    # The system's words, shaped as a step, come behind their marker, after steward's cause and, for a
+    # permission bit, the owner's bits back on `local/` (#356).
+    code, beneath = errno.EACCES if error is PermissionError else errno.ELOOP, events.beneath
+
+    def refused(top, directory, **kwargs):  # the watchers' locks' directory, as the system refuses it
+        if directory == events.local_dir(project) / "monitors":
+            raise error(code, STEP)
+        return beneath(top, directory, **kwargs)
+
+    events.local_dir(project).mkdir(exist_ok=True)  # as it is when the system refuses what lies below it
+    monkeypatch.setattr(events, "beneath", refused)
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
+    first = watch.names()[0]
+    cause = f"steward cannot read the lock of `steward watch {first}`, so it cannot tell whether it runs"
+    told = f"{cause}{own.format(local=project / 'local')}. The system said: [Errno {code}] {STEP}"
+    assert (check["status"], check["detail"]) == ("WARN", told)
+
+
 def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_path, monkeypatch):
     def root_repo():
         report = doctor.diagnose(str(project), dict(os.environ), project)
@@ -433,10 +511,13 @@ def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_
         return check["status"], check["detail"]
 
     assert root_repo()[0] == "OK"
-    git("remote", "add", "origin\u00a0", "git@github.com:o/r", cwd=project)
+    git("remote", "add", STEP, "git@github.com:o/r", cwd=project)
     status, detail = root_repo()
-    assert status == "WARN" and f"remote origin\u00a0, but it stays local; {remedy(project)}" in detail
-    git("remote", "remove", "origin\u00a0", cwd=project)
+    assert (status, detail) == (
+        "WARN",
+        f"a remote, but it stays local; {remedy(project)}. The remote: {STEP}",
+    )
+    git("remote", "remove", STEP, cwd=project)
     (tmp_path / ".stfolder").mkdir()  # a Syncthing folder above the root that does not exclude its .git
     status, detail = root_repo()
     assert status == "WARN" and f"may sync {project / '.git'}" in detail
@@ -506,10 +587,12 @@ def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_word
     result = steward("doctor", cwd=project)
     (line,) = [line for line in result.stdout.splitlines() if line.startswith("WARN  root.repo")]
     if shown is None:
-        assert line.endswith(f"{WITHHELD}remote withheld, but it stays local; {remedy(project)}")
+        assert line.endswith(
+            f"{WITHHELD}a remote, but it stays local; {remedy(project)}. The remote: withheld"
+        )
         assert GITHUB_TOKEN not in result.stdout
     else:
-        assert line.endswith(f"remote {shown}, but it stays local; {remedy(project)}"), line
+        assert line.endswith(f"a remote, but it stays local; {remedy(project)}. The remote: {shown}"), line
         assert not {"\x1b", "\u202e"} & set(result.stdout), result.stdout
 
 
@@ -580,9 +663,9 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
 ):
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
 
-    def orca_project(state):
+    def orca_project(state, **variables):
         monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / state))
-        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project), **variables}, project)
         (check,) = [check for check in report["checks"] if check["name"] == "orca.project"]
         return check["status"], check["detail"]
 
@@ -591,12 +674,48 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
     # A lock doctor cannot take is a check line too, never a traceback (#47 F7).
     local = project / "local"
     (local / "orca.lock").unlink()
-    local.chmod(0o500)
-    try:
-        status, detail = orca_project("orca")
-    finally:
-        local.chmod(0o700)
-    assert status == "WARN" and detail == f"[Errno 13] Permission denied: '{local / 'orca.lock'}'"
+    if os.geteuid() != 0:  # root creates a file in a mode-500 directory
+        local.chmod(0o500)
+        try:
+            status, detail = orca_project("orca")
+        finally:
+            local.chmod(0o700)
+        cause = (
+            f"steward cannot take its Orca lock, so it cannot check {project} in Orca; make {local}{RESTORE}"
+        )
+        said = f"[Errno 13] Permission denied: '{local / 'orca.lock'}'"
+        assert (status, detail) == ("WARN", f"{cause}. The system said: {said}")
+    # A link planted there is steward's own refusal, which names its own remedy (`events.planted`).
+    (local / "orca.lock").symlink_to(STEP)
+    status, detail = orca_project("orca")
+    (local / "orca.lock").unlink()
+    assert (status, detail) == (
+        "WARN",
+        f"{local / 'orca.lock'} is a link, so steward does not use it: {events.REMEDY}. It leads to: {STEP}",
+    )
+    # What Orca said, shaped as a step, comes after doctor's fix, behind its marker (#356).
+    monkeypatch.setenv("FAKE_ORCA_FAILS", f"repo list: {STEP}")
+    init = f"run `steward init '{project}'`"
+    assert orca_project("orca") == ("WARN", f"repo list; {init}. Orca said: fake_failure: {STEP}")
+    monkeypatch.delenv("FAKE_ORCA_FAILS")
+    # So do what ORCA_* say: from a tmux in the coordinator's terminal, which only a pull may call from (#81).
+    status, detail = orca_project("orca", TMUX="x", ORCA_TERMINAL_HANDLE=STEP)
+    refused = f"repo list: refused: this is no coordinator's Orca terminal at its root; {init}"
+    assert (status, detail) == (
+        "WARN",
+        f"{refused}. Why: ORCA_* inherited through tmux ($TMUX is set); they name {STEP} at {project}",
+    )
+    # And the system's words, for a CLI that does not start: its name, which the error names, a step.
+    unstartable = fake_bin / STEP
+    unstartable.write_text("echo never\n")
+    unstartable.chmod(0o755)
+    probe = orca.probe
+    monkeypatch.setattr(orca, "probe", lambda environ: {})  # so doctor calls it at all
+    status, detail = orca_project("orca", ORCA_CLI_COMMAND=str(unstartable))
+    unstarted = f"repo list: the Orca CLI did not start; {init}"
+    said = f"[Errno 8] Exec format error: {str(unstartable)!r}"  # as OSError names a file
+    assert (status, detail) == ("WARN", f"{unstarted}. The system said: {said}")
+    monkeypatch.setattr(orca, "probe", probe)
     shutil.rmtree(project / ".git")  # Orca hosts only a git repository
     status, detail = orca_project("fresh-orca")
     assert status == "WARN" and f"`steward init '{project}'`" in detail
@@ -679,6 +798,12 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
         assert {name for name, _ in checked} & {"lane.worktree", "orca.project", "orca.repo"} == set()
 
 
+UNREAD = (
+    f"this Orca answers in a shape steward does not read (it reads {orca.READS}'s), so `lane start` refuses "
+    "too; run that orca-ide, or a steward that reads this one"
+)
+
+
 @pytest.mark.parametrize(
     ("run", "status", "detail"),
     [
@@ -686,14 +811,30 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
         ({"run": None}, "OK", "`lane start` creates and binds one"),
         # Never read as unbound, which would create a Run every start; nor fixed by binding one.
         ({}, "FAIL", "result.run is missing: this Orca answers in a shape steward does not read"),
-        ("[]", "FAIL", "not a JSON object: []: this Orca answers in a shape steward does not read"),
-        (None, "FAIL", "stable_pane_required: The caller has no stable pane.; `lane start` refuses too: run"),
+        # What Orca said, shaped as a step, comes after doctor's fix, behind its marker (#356).
+        (
+            json.dumps(STEP, ensure_ascii=False),
+            "FAIL",
+            f'orchestration run-current: the output is not a JSON object: {UNREAD}. Orca said: "{STEP}"',
+        ),
+        (
+            STEP,
+            "FAIL",
+            "orchestration run-current exited 0; until Orca answers, `lane start` refuses too. Orca said: "
+            + STEP,
+        ),
+        (
+            None,
+            "FAIL",
+            "orchestration run-current; `lane start` refuses too: run steward from the coordinator's Orca "
+            f"terminal. Orca said: stable_pane_required: {STEP}",
+        ),
     ],
-    ids=["bound", "unbound", "malformed", "no object", "refused"],
+    ids=["bound", "unbound", "malformed", "no object", "unanswered", "refused"],
 )
 def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, run, status, detail):
     answer, workers = tmp_path / "run-current.json", FIXTURES / "orca" / "worker-list.json"
-    error = {"code": "stable_pane_required", "message": "The caller has no stable pane."}
+    error = {"code": "stable_pane_required", "message": STEP}
     answer.write_text(
         run
         if isinstance(run, str)  # Orca's whole answer

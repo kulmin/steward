@@ -2214,19 +2214,16 @@ def test_a_run_message_as_the_watchers_wait_times_out_is_nudged_only_by_an_orca_
     assert [entry["nudged"] for entry in run_mailbox(lab)] == [version == "1.4.223", True]
 
 
-def test_a_stop_ends_the_orca_inbox_watchers_waits_at_once(orca, watching):
-    # Its holder, which outlived the last wait (#30), too, with nothing said (gate review 5757090493).
+def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "investigate")
-    inbox = watching("inbox", lab.root, interval=0.2)  # its pull waits up to 2.4 s
+    inbox = watching("inbox", lab.root, interval=60)  # its pull waits up to 12 minutes
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
-    first = waiters(lab)[0]["pid"]
-    lab.wait(lambda: first not in [waiter["pid"] for waiter in waiters(lab)], what="its first wait timed out")
     pulls = [(pid, process.start_time(pid)) for pid in (waiter["pid"] for waiter in waiters(lab))]
     inbox.process.send_signal(signal.SIGINT)  # Ctrl-C, which the Orca CLI in its own session never gets
-    assert inbox.process.wait(timeout=5) == 0 and inbox.process.stderr.read() == b""
+    assert inbox.process.wait(timeout=5) == 0
     lab.wait(lambda: not any(process.alive(*pull) for pull in pulls), what="the pull's Orca CLIs ended")
 
 

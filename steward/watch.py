@@ -133,10 +133,15 @@ def refused(cause: str, top: Path, error: OSError) -> tuple[str, ...]:
     it, the owner's bits back as its step (`Denied`), and only then the system's words behind their marker.
     The step names `top`, or, when the system lets steward reach no `top` (one it could not make, or one in a
     directory it cannot search), the nearest directory above it that it can reach, whose bits refused, so
-    the step recovers. Each caller passes a refusal of steward's own, which names no errno, as it is."""
+    the step recovers. It names that directory only when the owner owns it: one they do not (`/` for a
+    config home below a missing `HOME`) no bits of theirs restore, so the step only asks them to check the
+    path's permissions. Each caller passes a refusal of steward's own, which names no errno, as it is."""
     if not isinstance(error, PermissionError):
         return Marked((cause,)).marked("The system said", Written(str(error)))
     reached = next(directory for directory in (top, *top.parents) if os.path.exists(directory))
+    if os.stat(reached).st_uid != os.geteuid():
+        step = "; check the permissions on the path the system names and on each directory above it"
+        return Marked((cause, step)).marked("The system said", Written(str(error)))
     return Denied((cause,), str(reached)).marked("The system said", Written(str(error)))
 
 

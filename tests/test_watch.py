@@ -333,6 +333,31 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     assert told == (1, f"steward {' '.join(COMMANDS[taker])}: {line}" if taker in COMMANDS else line)
 
 
+@pytest.mark.parametrize(
+    "name, value, refused",
+    [
+        ("HOME", "/nonexistent", "/nonexistent"),  # a service account's home
+        ("XDG_CONFIG_HOME", "/mnt/gone/cfg", "/mnt/gone"),  # a drive that is not mounted
+    ],
+    ids=["no home", "unmounted"],
+)
+def test_a_first_init_below_a_directory_the_owner_does_not_own_names_no_directory(
+    project, monkeypatch, name, value, refused
+):
+    # The config home lies below a directory that is not there, in one the owner does not own, such as `/`:
+    # no bits of the owner's bring that one back, so the step names none and the system's words name the
+    # path (#356).
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(Refusal) as raised:
+        init.init(project, dict(os.environ))
+    assert str(raised.value) == (
+        "steward cannot take its init lock, so it initialises no project; check the permissions on the path"
+        " the system names and on each directory above it. The system said:"
+        f" [Errno 13] Permission denied: '{refused}'"
+    )
+
+
 def test_one_drain_acknowledges_more_deliveries_than_one_event_holds(project):
     acked = [f"d_{events.ulid(number)}" for number in range(3 * lanes.BATCH)]  # about 4.6 KB of ids
     for ident in acked:

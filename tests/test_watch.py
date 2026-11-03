@@ -1728,11 +1728,11 @@ def waiting(lab):
 def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coordinator(
     orca, watching, backend
 ):
-    # Orca wakes the coordinator's terminal for a Run message while neither a waiter nor a batch with an
-    # unread message holds the mailbox (#25), and marks a dispatch's heartbeats read on its worker_done. So
-    # the watcher acknowledges a batch of heartbeats as its pull waits again, within the interval, and the
-    # worker_done that ends a lane finds it waiting: also once dispatch.backend says plain, as an Orca lane
-    # started before reports to the Run all the same.
+    # Orca wakes the coordinator's terminal for a Run message while no waiter holds the mailbox and the
+    # message is in no unacknowledged batch (#25; orca-ide 1.4.245), and marks a dispatch's heartbeats read
+    # on its worker_done. So the watcher acknowledges a batch of heartbeats as its pull waits again, within
+    # the interval, and the worker_done that ends a lane finds it waiting: also once dispatch.backend says
+    # plain, as an Orca lane started before reports to the Run all the same.
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")

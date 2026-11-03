@@ -10,11 +10,12 @@ discovered yet (it rescans every 30 s).
 
 A mailbox replays its unacknowledged batch until `check --ack`, and `check --wait` waits for one. A batch
 holds the oldest 50 unread messages at most, as Orca's, and counts only while one of them is unread, and a
-`worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when
-neither a live waiter nor such a batch holds the Run's mailbox, as Orca then wakes the coordinator's terminal
-for it (orca-ide 1.4.223). Several waits may wait on one mailbox, and a batch wakes each with the same
-delivery, as orca-ide 1.4.245's do. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the
-CLI's start-up, before it acknowledges, reads or waits.
+`worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when no
+live waiter holds the Run's mailbox, as Orca then wakes the coordinator's terminal for it; orca-ide 1.4.245
+holds back only the messages of an unacknowledged batch, but the fake also holds a new message back while
+such a batch is outstanding, which is stricter than Orca and changes no row. Several waits may wait on one
+mailbox, and a batch wakes each with the same delivery, as orca-ide 1.4.245's do. FAKE_ORCA_CHECK_DELAY is
+the seconds a `check` takes to start, as the CLI's start-up, before it acknowledges, reads or waits.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 

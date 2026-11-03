@@ -267,6 +267,7 @@ COMMANDS = {
 }
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root passes the bits a lane took off")
 @pytest.mark.parametrize("taker", LOCKS)
 def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     project, capsys, tmp_path, monkeypatch, taker
@@ -333,6 +334,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     assert told == (1, f"steward {' '.join(COMMANDS[taker])}: {line}" if taker in COMMANDS else line)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root makes the missing directories")
 @pytest.mark.parametrize(
     "name, value, refused",
     [

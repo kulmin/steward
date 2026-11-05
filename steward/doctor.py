@@ -18,7 +18,7 @@ from steward import dispatch, environment, events, lanecmd, lanes, log, orca, sy
 from steward.config import ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
-from steward.init import claude_memory, clones, made_by_steward, root_git
+from steward.init import claude_memory, clones, made_by_steward, memory_overrides, root_git
 from steward.orcabackend import said
 from steward.project import ProjectError, resolve
 
@@ -260,12 +260,16 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 
 
 def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
-    """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), and each
-    Syncthing conflict copy in that `memory/` (DESIGN §6.3)."""
+    """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), each of
+    Claude's overrides that moves its memory away from that path, so it is not shared, and each Syncthing
+    conflict copy in that `memory/` (DESIGN §6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
-    if events.same(link, shared):
+    overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
+    if events.same(link, shared) and shared.is_dir():
         found = "OK", f"{link} leads to {shared}"
+    elif events.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
+        found = "WARN", f"{path} leads to {shared}, which is no directory; {init}, which makes it"
     elif not os.path.lexists(link):
         found = "WARN", f"{path} is missing; {init}, which links it to {shared}"
     elif link.is_dir() and not link.is_symlink():
@@ -273,7 +277,8 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
     else:
         found = "WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {init}"
     return [
-        found,
+        *([] if overrides and found[0] == "OK" else [found]),  # an override leaves the link unused
+        *overrides,
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
             for copy in sorted(shared.glob("*.sync-conflict-*"))

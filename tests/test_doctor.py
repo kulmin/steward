@@ -634,12 +634,16 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     ]
 
 
-@pytest.mark.parametrize("state", ["linked", "missing", "a directory", "a link elsewhere", "a conflict copy"])
+@pytest.mark.parametrize(
+    "state", ["linked", "missing", "a directory", "a link elsewhere", "a dangling link", "a conflict copy"]
+)
 def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(project, tmp_path, state):
     link, shared = init.claude_memory(project, os.environ), project / "memory"
     run, path = f"run `steward init '{project}'`", f"Claude's memory path {link}"
-    if state != "linked" and state != "a conflict copy":
+    if state in ("missing", "a directory", "a link elsewhere"):
         link.unlink()
+    if state == "a dangling link":
+        shared.rmdir()
     if state == "a directory":
         link.mkdir()
     elif state == "a link elsewhere":
@@ -659,6 +663,9 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
         "a link elsewhere": [
             ("WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {run}")
         ],
+        "a dangling link": [
+            ("WARN", f"{path} leads to {shared}, which is no directory; {run}, which makes it")
+        ],
         "a conflict copy": [
             ("OK", f"{link} leads to {shared}"),
             (
@@ -667,6 +674,63 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
             ),
         ],
     }[state]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "user settings",
+        "project settings",
+        "local settings",
+        "managed settings",
+        "a managed drop-in",
+        "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_PROJECT_DIR_NAME alone",
+        "CLAUDE_CODE_REMOTE_MEMORY_DIR",
+        "CLAUDE_COWORK_MEMORY_PATH_OVERRIDE",
+    ],
+)
+def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
+    project, tmp_path, monkeypatch, override
+):
+    # Claude Code 2.1.316 then keeps its memory elsewhere, so the link is unused: doctor names the override.
+    monkeypatch.setattr(init, "MANAGED", tmp_path / "managed")
+    settings = {
+        "user settings": Path.home() / ".claude" / "settings.json",
+        "project settings": project / ".claude" / "settings.json",
+        "local settings": project / ".claude" / "settings.local.json",
+        "managed settings": tmp_path / "managed" / "managed-settings.json",
+        "a managed drop-in": tmp_path / "managed" / "managed-settings.d" / "10-memory.json",
+    }.get(override)
+    if settings:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"autoMemoryDirectory": "/elsewhere"}))
+    environ = dict(os.environ) | {
+        "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR": {
+            "CLAUDE_CODE_PROJECT_DIR_NAME": "elsewhere",
+            "CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"),  # the config home it is in already
+        },
+        # Without CLAUDE_CONFIG_DIR, Claude ignores it.
+        "CLAUDE_CODE_PROJECT_DIR_NAME alone": {"CLAUDE_CODE_PROJECT_DIR_NAME": "elsewhere"},
+        "CLAUDE_CODE_REMOTE_MEMORY_DIR": {"CLAUDE_CODE_REMOTE_MEMORY_DIR": "/elsewhere"},
+        "CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": {"CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": "/elsewhere"},
+    }.get(override, {})
+    link, shared = init.claude_memory(project, environ), project / "memory"
+    named = f"autoMemoryDirectory in {settings}" if settings else override
+    report = doctor.diagnose(str(project), environ, project)
+    assert [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
+    ] == (
+        [("OK", f"{link} leads to {shared}")]
+        if override == "CLAUDE_CODE_PROJECT_DIR_NAME alone"
+        else [
+            (
+                "WARN",
+                f"{named} moves Claude's memory away from {link}, so it is not shared through {shared};"
+                " unset it to share it",
+            )
+        ]
+    )
 
 
 @pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])

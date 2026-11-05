@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import json
 import os
 import shutil
 import stat
@@ -25,6 +26,8 @@ GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
 # The machine's attributes and ignore files, which git reads at their default paths even with no config file.
 UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
+# Where Claude Code reads its managed settings, which hold settings of the machine's administrator.
+MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -82,6 +85,8 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     else:
         print(log.inert(f"ok: {root} is registered"))
     link_memory(root, environ)
+    for warning in memory_overrides(root, environ):
+        print(log.inert(f"WARN: {warning}"))
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)
@@ -201,6 +206,42 @@ def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
         environ.get("HOME") or os.path.expanduser("~"), ".claude"
     )
     return Path(unicodedata.normalize("NFC", os.path.join(config_dir, "projects", slug, "memory")))
+
+
+def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
+    """A warning for each of Claude Code's own overrides (2.1.316) in effect: each moves its memory for the
+    root away from `claude_memory`'s path, so the link there shares nothing. Named, never followed, they are
+    `autoMemoryDirectory` in any settings file it reads, and three variables a host may set."""
+    link = claude_memory(root, environ)
+    named = [
+        name
+        for name, value in [
+            ("CLAUDE_COWORK_MEMORY_PATH_OVERRIDE", environ.get("CLAUDE_COWORK_MEMORY_PATH_OVERRIDE")),
+            ("CLAUDE_CODE_REMOTE_MEMORY_DIR", environ.get("CLAUDE_CODE_REMOTE_MEMORY_DIR")),
+            (
+                "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR",
+                environ.get("CLAUDE_CONFIG_DIR") and environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"),
+            ),
+        ]
+        if value
+    ]
+    for settings in [
+        MANAGED / "managed-settings.json",
+        *sorted((MANAGED / "managed-settings.d").glob("*.json")),
+        root / ".claude" / "settings.local.json",
+        root / ".claude" / "settings.json",
+        link.parents[2] / "settings.json",  # the user's, in the config home
+    ]:
+        try:
+            if json.loads(settings.read_bytes()).get("autoMemoryDirectory") is not None:
+                named.append(f"autoMemoryDirectory in {settings}")
+        except (OSError, ValueError, AttributeError):  # missing, unreadable, no JSON object: Claude skips it
+            pass
+    return [
+        f"{name} moves Claude's memory away from {link}, so it is not shared through {root / 'memory'};"
+        " unset it to share it"
+        for name in named
+    ]
 
 
 def link_memory(root: Path, environ: Mapping[str, str]) -> None:

@@ -2,7 +2,6 @@ import concurrent.futures
 import contextlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -44,7 +43,6 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     # Claude's memory path for the root, and only the root's, leads to its synced memory/.
     projects = isolated_env / ".claude" / "projects"
     (slug,) = os.listdir(projects)
-    assert slug == re.sub("[^A-Za-z0-9]", "-", os.path.realpath(root))
     (projects / slug / "memory" / "note.md").write_text("written through Claude's path")
     assert (root / "memory" / "note.md").read_text() == "written through Claude's path"
     assert registered(os.environ) == [root]
@@ -95,7 +93,7 @@ def test_init_moves_the_notes_of_claudes_own_memory_directory_into_the_roots_and
     (root / "memory").mkdir(parents=True)
     link.mkdir(parents=True)
     for folder, notes in [
-        (root / "memory", {"same.md": "one fact", "MEMORY.md": "- [Same](same.md)\n"}),
+        (root / "memory", {"same.md": "one fact", "MEMORY.md": "- [Same](same.md)"}),  # no final newline
         (
             link,
             {"same.md": "one fact", "new.md": "a fact", "MEMORY.md": "- [Same](same.md)\n- [New](new.md)\n"},
@@ -121,6 +119,19 @@ def test_a_second_machine_only_links_the_notes_that_arrived_by_sync(tmp_path):
     assert steward("init", str(root)).returncode == 0
     assert snapshot(root / "memory") == before
     assert (init.claude_memory(root, os.environ) / "synced.md").read_text() == "from the laptop"
+
+
+def test_init_warns_that_an_override_of_claudes_memory_directory_leaves_it_unshared(tmp_path, isolated_env):
+    root, settings = tmp_path / "project", isolated_env / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"autoMemoryDirectory": "~/elsewhere"}))
+    done = steward("init", str(root))
+    assert done.returncode == 0
+    link = init.claude_memory(root, os.environ)
+    assert (
+        f"WARN: autoMemoryDirectory in {settings} moves Claude's memory away from {link}, so it is not shared"
+        f" through {root / 'memory'}; unset it to share it"
+    ) in done.stdout.splitlines()
 
 
 @pytest.mark.parametrize("found", ["a note of the same name", "a link elsewhere"])

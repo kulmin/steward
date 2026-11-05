@@ -67,7 +67,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | [B12](#b12-parking-and-lane-redispatch) | `handoff --park` and `steward lane redispatch` | B7, B10, B11 | new |
 | [B13](#b13-the-generic-check-runner) | `steward watch checks <group>` | — | new |
 
-B1, B2, B3, B7, B8 and B13 can start at once. The secret issues run beside them in the order #372 (done),
+B1, B2, B3, B6, B7, B8 and B13 can start at once. The secret issues run beside them in the order #372 (done),
 #373 (next), #377, #374. Phase 1b is done when every slice has merged and every spike has an answer, with CI
 green on `main` (DESIGN §9).
 
@@ -133,8 +133,9 @@ write theirs here.
 
 ### B8. The host id under the root
 
-The host id, steward's last file outside the root that is not a named exception, moves to
-`<root>/local/host-id`, and every host keeps its log directory.
+The host id moves to `<root>/local/host-id`, and every host keeps its log directory. It is steward's last
+file outside the root that is not one of decision 24's named exceptions: the registry with the `init.lock`
+that guards it, and the files other tools read where they look for them, steward's tmux socket among them.
 - Depends on: nothing.
 - DESIGN: §3, the host id; decision 24.
 

@@ -1948,9 +1948,11 @@ first failed check and prints the reason:
 3. **Lease.** Take it by CAS. A held lease refuses unless `--steal` is used with the owner's OK.
 4. **Code.** Register every project found under `~/Projects` and regenerate `.stignore` (§6.3) first, then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`.
-5. **Memory and secrets.** Create the memory symlink, and check that the owner-started broker (#373)
-   answers for the agent prefix, or warn and name `steward secret unlock`; resume never prompts for the
-   vault password. Fail fast if the key file is missing.
+5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
+   (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
+   owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`. For
+   `secret-service`, check that a lookup through the owner's desktop keyring answers, with `secret-tool`
+   found where the `secret` line of `doctor` finds it, or warn; that backend uses no key file and no broker.
 6. **Cache.** Rebuild it from the logs and advance the hybrid logical clock past the highest value seen.
 7. **Run.** Start a new coordinator run (under Orca, create and bind a new Orca run). The old run lived on the
    other machine; it is recorded as ended, never rebound.
@@ -2325,9 +2327,11 @@ owner's ruling of 2026-10-19.
     the coordinator's fails on a lane this host launched and has not retired whose worktree is missing.
     Nothing of steward lives outside the root: the agent key file is at `<root>/local/keys/` (§6.5), and the
     host id moves to `<root>/local/host-id` (PHASE-1B, B8). The named exceptions are the registry
-    (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) and the files
-    other tools read where they look for them (`~/.local/bin/steward`, the skill links, Claude's memory link,
-    `~/Projects/.stignore`, a user service unit). Where heavy slots and dev-stack locks live is open (§2).
+    (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
+    `init.lock` beside it that guards it, and the files other tools read where they look for them
+    (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
+    unit, steward's tmux socket `steward-<hash>` in tmux's directory, §2). Where heavy slots and dev-stack
+    locks live is open (§2).
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that

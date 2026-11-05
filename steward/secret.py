@@ -503,8 +503,8 @@ class KeePassXC:
     def answer(self, request: dict, live: Callable[[], bool]) -> dict:
         """A caller's request: the values of entries' fields, or a group's names and modified times, each
         logged by name before the read, with the lane the caller names. No read starts once `live()` fails,
-        as the agent's session or idle hour ended, the export neither: the answer then holds fewer values or no
-        names, and `_serve` sends none."""
+        as the agent's session or idle hour ended, the export neither: the answer then holds fewer values or
+        no names, and `_serve` sends none."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")

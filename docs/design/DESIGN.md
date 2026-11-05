@@ -1818,7 +1818,15 @@ its CLI is installed on this host today. The current Secret Service provider is 
   by policy:
   - `<root>/vault/agents.kdbx` holds only what agents may use, in a group per project
     (`agents/freightclaims/...`). It is synced: KDBX is encrypted at rest. Like everything of steward's,
-    it lives under the project root (the owner, 2026-10-19).
+    it lives under the project root (the owner, 2026-10-19). Its password is its own, never the personal
+    vault's or one reused elsewhere: a same-uid process can obtain it (below).
+  - **No group or entry name in the agent vault holds a `/`.** `keepassxc-cli` resolves a path as one
+    string, the group names and the title joined by `/`, first match winning, so `show agents/app/api` reads
+    an entry titled `app/api` in the group `agents` as readily as `api` in `agents/app`; and its CSV export
+    joins group names with `/` too, so it cannot tell a slash inside a name from a nested group. So a path
+    is the entry's only where no name holds one. `secret list` leaves out an entry whose title holds a `/`;
+    a group name that holds one, which the export cannot show, this rule alone covers, as it does every path
+    `secret run` is given.
   - The owner's personal vault is never exposed through Secret Service on an agent machine and never
     opened by steward.
 - **Unlock per machine** with the master password plus a **key file or YubiKey**. The key file lives at
@@ -1845,15 +1853,15 @@ its CLI is installed on this host today. The current Secret Service provider is 
     terminal, when it leads its own session (as `ssh -t host steward secret unlock` runs it, whose session
     ends with it and would end the agent at once; run it from a shell instead), when `secrets.backend` is not
     `keepassxc`, when no `keepassxc-cli` is found where the caller has no say, and when another holds the
-    vault's lock. That lock is an exclusive `flock` on `<root>/local/secret/agent.lock`, which `unlock`
-    takes before its prompt and the agent holds for its life: so one agent per root, and a second `unlock`,
+    vault's lock. That lock is an exclusive `flock` on `<root>/local/secret/agent.lock`, taken as every lock
+    of steward's is (`watch.locked`), so a link or any other file planted at its name refuses. `unlock` takes
+    it before its prompt and the agent holds it for its life: so one agent per root, and a second `unlock`,
     while one prompts or an agent runs, refuses without a prompt. It asks once, without echo, checks the
-    password with `keepassxc-cli ls`, binds and listens on the socket, and only then forks the agent and
-    says `unlocked`. The agent holds the password in memory only, with what
-    `unlock` read of `project.toml`: `agent_prefix`, the tool's path and the vault's. So a later edit of
-    `project.toml` neither widens the prefix nor swaps the tool. Neither process dumps core. On Linux both
-    are not dumpable (`PR_SET_DUMPABLE` 0), so no other process of the owner's uid can ptrace them or read
-    their `/proc/<pid>/mem` or `environ`.
+    password with `keepassxc-cli ls`, binds and listens on the socket, and only then forks the agent and says
+    `unlocked`. The agent holds the password in memory only, with what `unlock` read of `project.toml`:
+    `agent_prefix`, the tool's path and the vault's. So a later edit of `project.toml` neither widens the
+    prefix nor swaps the tool. Neither process dumps core. On Linux both are not dumpable (`PR_SET_DUMPABLE`
+    0), so no other process of the owner's uid can ptrace them or read their `/proc/<pid>/mem` or `environ`.
   - **The agent is the broker.** It listens on `<root>/local/secret/agent.sock`, a unix socket created with
     mode 600 in a folder of mode 700. It answers only a peer whose uid the kernel gives as the owner's
     (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS); it drops any other. It serves one request at a time
@@ -1867,15 +1875,17 @@ its CLI is installed on this host today. The current Secret Service provider is 
     caller). It returns the values of allowed entries alone, never the password or the key file.
   - **It ends** on `steward secret lock`, after an hour without an answered request, and when the session it
     was unlocked in ends. It watches that session's leader, the terminal's shell, so closing the terminal or
-    logging out ends it. It checks both at least every 2 seconds, while a connection is open too, and again
-    before it reads for a request and before it answers: after the session's end, or the hour, no request is
-    answered. Only an answered request renews the hour; a connection that sends nothing, or a request a byte
-    at a time, does not. The hour counts suspended time: `CLOCK_BOOTTIME` on Linux, the wall clock on macOS.
-    Every end, a SIGINT, SIGTERM or SIGHUP's too, goes through one exit, which removes the socket the agent
-    bound (never one put in its place, by its device and inode) and ends the process that holds the password.
-    `lock` asks the agent to end, then waits for the vault's lock to be free, and refuses if it is not: it
-    succeeds only once no agent holds the lock. A killed agent leaves its socket behind, which then refuses
-    every connection: the vault is locked then too, and the next `unlock` removes it under the lock.
+    logging out ends it. It checks both at least every 2 seconds while it waits, a connection open too, and
+    again before it reads for a request, before each `keepassxc-cli` call for it, and before it answers: after
+    the session's end, or the hour, no further call starts and no request is answered. A call already running
+    is not cut short: it ends within its 60-second bound, so the agent may outlive the session or the hour by
+    that one call. Only an answered request renews the hour; a connection that sends nothing, or a request a
+    byte at a time, does not. The hour counts suspended time: `CLOCK_BOOTTIME` on Linux, the wall clock on
+    macOS. Every end, a SIGINT, SIGTERM or SIGHUP's too, goes through one exit, which removes the socket the
+    agent bound (never one put in its place, by its device and inode) and ends the process that holds the
+    password. `lock` asks the agent to end, then waits for the vault's lock to be free, and refuses if it is
+    not: it succeeds only once no agent holds the lock. A killed agent leaves its socket behind, which then
+    refuses every connection: the vault is locked then too, and the next `unlock` removes it under the lock.
   - `secret run` and `secret list` on `keepassxc` ask the agent and nothing else. With no agent they refuse
     in fixed words, before any event and any prompt: ``refused: the vault is locked; the owner unlocks it
     with `steward secret unlock` at their own terminal``.
@@ -1884,16 +1894,24 @@ its CLI is installed on this host today. The current Secret Service provider is 
       use, and it can lock the agent.
     - It can start `unlock` itself, with the markers cleared and a terminal of its own, and show that prompt.
       This is why the owner types the password only into an `unlock` they started.
-    - It cannot get the password from the agent: no request returns it.
-    - Two limits stay. First, `keepassxc-cli` is an ordinary process of the owner's uid while it runs. Where
-      the kernel lets one process of a uid ptrace another (Yama `ptrace_scope` 0), a lane could read the
-      password from it during a read. Second, a lane can put a socket of its own in the agent's place. That
-      socket can withhold or forge values, but it never learns the password. With a lock file of its own in
-      place of `agent.lock` as well, it can also make the owner's `lock` report success while the real agent
-      lives on, reachable through the name the lane moved its socket to. Steward's clients do not verify the
-      agent: every check a client could make (the folder's mode, the socket's owner or inode) a lane of the
-      same uid can satisfy with a folder and socket of its own, and a forged value gives that lane nothing it
-      lacks. Ending the session the agent was unlocked in, or killing the agent, is the owner's sure stop.
+    - No request returns the password. But a process of the owner's uid **can obtain the vault's password and
+      its key file while the agent reads**. The password goes to each `keepassxc-cli` call on a pipe, and the
+      call's values come back on one. `keepassxc-cli` is an ordinary, dumpable process of the owner's uid, so
+      another such process can reopen those pipes through `/proc/<pid>/fd` (Yama restricts ptrace attach
+      alone, not that), and at `ptrace_scope` 0 attach to it or read its memory. The key file under
+      `<root>/local/keys/` is readable by that uid at any time. Same-uid lanes are steward's known limit (§2
+      Known limits), and no stdlib design closes this. The design contains it instead: the agent vault is per
+      project, holds only entries agents may use, and has a password of its own, never reused for the personal
+      vault, which steward never opens. So `agent_prefix` narrows what the agent hands out, but it is not a
+      boundary against a same-uid process: one that takes the password and key file reads the whole agent
+      vault, outside the prefix too.
+    - A lane can put a socket of its own in the agent's place. That socket can withhold or forge values, but
+      it never learns the password. With a lock file of its own in place of `agent.lock` as well, it can also
+      make the owner's `lock` report success while the real agent lives on, reachable through the name the
+      lane moved its socket to. Steward's clients do not verify the agent: every check a client could make
+      (the folder's mode, the socket's owner or inode) a lane of the same uid can satisfy with a folder and
+      socket of its own, and a forged value gives that lane nothing it lacks. Ending the session the agent was
+      unlocked in, or killing the agent, is the owner's sure stop.
   - **Unverified on macOS**, since CI runs Linux only: `LOCAL_PEERCRED`, the session's leader read through
     `ps` (a failing `ps` ends the agent), the wall-clock idle time, `flock` on the lock file, and the core
     limit there. macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the

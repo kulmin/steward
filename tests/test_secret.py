@@ -41,6 +41,7 @@ ENTRIES = [
     ("agents/app", TOKEN, "2026-10-03T10:00:00Z", ""),
     ("agents/apple", "x", "2026-10-04T10:00:00Z", ""),
     ("agents/other", "key", "2026-10-05T10:00:00Z", ""),
+    ("agents", "app/deploy-key", "2026-10-06T10:00:00Z", ""),
 ]
 EXPORT = (
     '"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"\n'
@@ -57,9 +58,10 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     `keepassxc-cli` in `trusted/`, where project.toml names them, that log their argv: the first knowing
     `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
     keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin and knowing
-    `agents/app/api`, `agents/other/key` and the export; impostors of both first on PATH, which keep what
-    they are given in `impostor` and must never run; and a password prompt that fails the row if steward asks
-    in-process. A session bus is set, which says nothing of the backend. No agent outlives the row."""
+    `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
+    export; impostors of both first on PATH, which keep what they are given in `impostor` and must never run;
+    and a password prompt that fails the row if steward asks in-process. A session bus is set, which says
+    nothing of the backend. No agent outlives the row."""
     configure(project, "secret-service")
     trusted, argv = tmp_path / "trusted", tmp_path / "argv"
     trusted.mkdir()
@@ -77,6 +79,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'[ "$(printf %s "$typed" | od -An -tx1 | tr -d " \\n")" = "{PASSWORD.encode().hex()}" ] || exit 1\n'
         'for last; do :; done; case "$1 $last" in\n'
         f'"show agents/app/api"|"show agents/other/key") echo "{VALUE}";;\n'
+        f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; echo "{VALUE}";;\n'
         f'show*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
     )
 
@@ -405,10 +408,12 @@ def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
 
-@pytest.mark.parametrize("ending", ["lock", "logout", "idle"])
-def test_a_lock_a_logout_and_an_idle_agent_each_clear_the_vault(vault, project, tmp_path, ending):
+@pytest.mark.parametrize("ending", ["lock", "logout", "idle", "killed"])
+def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, project, tmp_path, ending):
     # `steward secret lock`, the end of the session the owner unlocked in (its leader ended), and IDLE
     # seconds without a request each end the agent and remove its socket: a read refuses again, as locked.
+    # A killed agent leaves its socket, which refuses every connection, so the vault is locked then too, and
+    # the next unlock removes it and starts.
     configure(project, "keepassxc")
     with unlocked(project, tmp_path, **({"idle": 1} if ending == "idle" else {})) as (session, running):
         if ending == "lock":
@@ -416,23 +421,32 @@ def test_a_lock_a_logout_and_an_idle_agent_each_clear_the_vault(vault, project, 
         if ending == "logout":
             session.leader.kill()
             session.leader.wait()
+        if ending == "killed":
+            os.kill(running[0], signal.SIGKILL)
         assert soon(lambda: not process.alive(*running)), "the agent still runs"
-        assert not (project / "local" / "secret" / "agent.sock").exists()
+        assert (project / "local" / "secret" / "agent.sock").exists() == (ending == "killed")
         done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
         assert (done.returncode, done.stderr) == (1, f"steward secret run: {LOCKED}\n")
         locked = steward("secret", "lock", cwd=project)  # with none to end
         assert (locked.returncode, locked.stdout, locked.stderr) == (0, "", "")
+    if ending == "killed":
+        with unlocked(project, tmp_path):
+            assert secret._asked(project, READ) == {"values": [VALUE]}
 
 
-@pytest.mark.parametrize("connections", ["empty", "trickled", "open at the logout"])
+@pytest.mark.parametrize(
+    "connections",
+    ["empty", "trickled", "open at the logout", "a logout in a read", "a logout in the first read"],
+)
 def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after_its_end(
     vault, project, tmp_path, connections
 ):
     # A connection that sends nothing, or a request a byte at a time, never renews the idle time, and the
     # trickle is dropped (WATCH seconds for a whole request), so the agent still ends; an answered read does
-    # renew it. A request that comes whole after the session's end gets no answer and no read.
+    # renew it. A request that comes whole after the session's end gets no answer and no read; one whose
+    # session ends during a read gets no answer, and no read after that one.
     configure(project, "keepassxc")
-    idle = {"open at the logout": {}, "empty": {"idle": 4}, "trickled": {"idle": 2}}[connections]
+    idle = {"empty": {"idle": 4}, "trickled": {"idle": 2}}.get(connections, {})
     with unlocked(project, tmp_path, **idle) as (session, running):
         if connections == "empty":
             assert pestered(project, running, 2)
@@ -450,6 +464,21 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             assert answered(client) == b""
             assert soon(lambda: not process.alive(*running)), "the agent outlived its session"
             assert vault.read_text() == keepassxc(project, "ls", "")
+        if connections.startswith("a logout in"):
+            os.mkfifo(tmp_path / "held")
+            held = keepassxc(project, "show", "-s", "-a", "password", "agents/app/held")
+            entries = ["agents/app/held", *(["agents/app/api"] if connections.endswith("first read") else [])]
+            client = connected(project)
+            reads = [{"entry": entry, "field": "password"} for entry in entries]
+            client.sendall(json.dumps({**READ, "reads": reads}).encode())
+            client.shutdown(socket.SHUT_WR)
+            assert soon(lambda: vault.read_text().endswith(held)), "the read did not start"
+            session.leader.kill()
+            session.leader.wait()
+            (tmp_path / "held").write_text("")  # which lets the read end
+            assert answered(client) == b""
+            assert soon(lambda: not process.alive(*running)), "the agent outlived its session"
+            assert vault.read_text() == keepassxc(project, "ls", "") + held
 
 
 def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
@@ -513,7 +542,7 @@ def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, 
     # refuses, and nothing is read, the export neither.
     configure(project, "keepassxc")
     with pytest.raises(SecretError):
-        secret.KeePassXC(config.load(project)).answer(request_)
+        secret.KeePassXC(config.load(project)).answer(request_, lambda: True)
     assert not vault.exists()
 
 
@@ -565,7 +594,8 @@ def test_unlock_that_leads_its_own_session_refuses_before_the_prompt(vault, proj
 
 def test_secret_list_prints_names_and_times_only(vault, project, tmp_path):
     # The agent reads the export, values too, and hands back the names under the group with their modified
-    # times alone; each line is the vault's words, so a secret-shaped name is withheld (`recordable`).
+    # times alone; each line is the vault's words, so a secret-shaped name is withheld (`recordable`). An
+    # entry whose title holds a `/` (`app/deploy-key` in `agents`) is left out, though its path would match.
     configure(project, "keepassxc")
     with unlocked(project, tmp_path):
         done = steward("secret", "list", "agents/app/", cwd=project)

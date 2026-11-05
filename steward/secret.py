@@ -19,7 +19,6 @@ import contextlib
 import csv
 import ctypes
 import errno
-import fcntl
 import getpass
 import io
 import json
@@ -34,6 +33,7 @@ import subprocess
 import sys
 import time
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
@@ -178,17 +178,17 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it."""
+    from steward import watch  # which imports every backend
+
     with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
         _asked(root, {"lock": True})
-    folder, deadline = _folder(root), time.monotonic() + WAIT
-    while (held := _claimed(folder)) is None:
-        if time.monotonic() > deadline:
+    cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
+    with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
+        if not free:
             raise Refusal(
                 "refused: the agent did not end, or an unlock is still at its prompt; ending the session "
                 "it was unlocked in ends it"
             )
-        time.sleep(0.05)
-    os.close(held)
     return 0
 
 
@@ -320,7 +320,10 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     lane can start this too and show its prompt; an unlock that leads its own session, whose end would end
     the agent at once; a backend other than keepassxc; no keepassxc-cli where the caller has no say; an agent
     or another unlock holding the lock. The agent then holds `KeePassXC`, made here: so the prefix, the tool
-    and the vault it uses are those of now, whatever project.toml says later."""
+    and the vault it uses are those of now, whatever project.toml says later; and the lock, as the child
+    never leaves the block it was forked in."""
+    from steward import watch  # which imports every backend
+
     markers = sorted(name for name in environ if name in SCRUBBED_NAMES or name.startswith(SCRUBBED_PREFIXES))
     owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
     if markers:
@@ -335,27 +338,32 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     project = config.load(root)
     if project.secret_backend != "keepassxc":
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
-    vault = KeePassXC(project)
-    folder = _folder(root)
-    if _claimed(folder) is None:  # kept open, and so held, by this process and then the agent
-        raise Refusal(
-            "refused: an agent holds the vault already, or another unlock is at its prompt; "
-            "`steward secret lock` ends the agent"
-        )
-    _hardened()
-    vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
-    vault.call(["ls"], [], "vault", str(vault.vault))  # so a wrong password refuses here
-    with socket.socket(socket.AF_UNIX) as listener, _within(folder):
-        with contextlib.suppress(FileNotFoundError):  # an ended agent's: a live one holds the lock
-            os.unlink(SOCKET)
-        mask = os.umask(0o177)  # so the socket is mode 600 from the start
-        try:
-            listener.bind(SOCKET)
-        finally:
-            os.umask(mask)
-        listener.listen()
-        if not os.fork():
-            _serve(listener, vault, os.stat(SOCKET))
+    vault, folder = KeePassXC(project), _folder(root)
+    cause = "steward cannot take the vault's lock, so it starts no agent"
+    with (
+        watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=0) as held,
+        socket.socket(socket.AF_UNIX) as listener,
+    ):
+        if not held:
+            raise Refusal(
+                "refused: an agent holds the vault already, or another unlock is at its prompt; "
+                "`steward secret lock` ends the agent"
+            )
+        _hardened()
+        vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
+        vault.call(["ls"], [], "vault", str(vault.vault))  # so a wrong password refuses here
+        with _within(folder):
+            with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
+                os.unlink(SOCKET)
+            mask = os.umask(0o177)  # so the socket is mode 600 from the start
+            try:
+                listener.bind(SOCKET)
+            finally:
+                os.umask(mask)
+            listener.listen()
+            bound = os.stat(SOCKET)
+            if not os.fork():
+                _serve(listener, vault, bound)
     print(
         "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
         "end of this terminal's session"
@@ -369,17 +377,6 @@ def _folder(root: Path) -> Path:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     return folder
-
-
-def _claimed(folder: Path) -> int | None:
-    """A descriptor of `folder`'s lock file holding its exclusive flock, or None while another holds it."""
-    held = os.open(folder / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(held)
-        return None
-    return held
 
 
 def _hardened() -> None:
@@ -406,9 +403,9 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
     """The agent, in its socket's folder: one request at a time until a lock, IDLE seconds without an answered
     request, or the end of the session it was unlocked in, whose leader it watches (a closed terminal or a
     logout ends it). Each request has WATCH seconds to arrive whole, and those bounds are looked at again
-    before it is read and answered. One request's failure drops it; any other end, a signal's included, goes
-    through one exit, which removes the socket it bound, never one put in its place, and takes the password
-    with the process."""
+    before it is read, before each keepassxc-cli read for it, and before it is answered. One request's
+    failure drops it; any other end, a signal's included, goes through one exit, which removes the socket it
+    bound, never one put in its place, and takes the password with the process."""
     try:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, signal.default_int_handler)
@@ -434,8 +431,8 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     if not live():  # its session or idle time ended while the request came
                         break
                     locking = request == {"lock": True}
-                    answer = {} if locking else _answer(vault, request)
-                    if not live():  # or while it was read
+                    answer = {} if locking else _answer(vault, request, live)
+                    if not live():  # or during a read, after which none more ran
                         break
                     with contextlib.suppress(OSError):  # a peer that left
                         connection.settimeout(WATCH)
@@ -453,10 +450,10 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
         os._exit(0)
 
 
-def _answer(vault: KeePassXC, request: object) -> dict:
+def _answer(vault: KeePassXC, request: object, live: Callable[[], bool]) -> dict:
     """The vault's answer to `request`, or its refusal; any other error drops the request (`_serve`)."""
     try:
-        return vault.answer(request)
+        return vault.answer(request, live)
     except (
         Refused,
         EventError,
@@ -499,9 +496,10 @@ class KeePassXC:
         )
         self.password = b""
 
-    def answer(self, request: dict) -> dict:
+    def answer(self, request: dict, live: Callable[[], bool]) -> dict:
         """A caller's request: the values of entries' fields, or a group's names and modified times, each
-        logged by name before the read, with the lane the caller names."""
+        logged by name before the read, with the lane the caller names. No read starts once `live()` fails,
+        as the agent's session or idle hour ended: the values are then fewer, and `_serve` answers none."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")
@@ -516,16 +514,19 @@ class KeePassXC:
         for read in reads:
             _allowed(self.prefix, read["entry"], "entry")
         events.append(self.root, "secret.read", actor=_actor(lane), data={"reads": reads}, environ=os.environ)
-        shown = [
-            self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"])
-            for read in reads
-        ]
-        return {"values": [os.fsdecode(said.removesuffix(b"\n")) for said in shown]}  # its line break
+        values = []
+        for read in reads:
+            if not live():
+                break
+            said = self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"])
+            values.append(os.fsdecode(said.removesuffix(b"\n")))  # its line break
+        return {"values": values}
 
     def _names(self, group: str) -> list[tuple[str, str]]:
         """Each entry under `group` with its modified time. `show` and `ls` print no time, so this reads the
-        vault's CSV export, values too, into the agent, and keeps only names and times from it. An export
-        that does not parse refuses in words of steward's alone, quoting none of it."""
+        vault's CSV export, values too, into the agent, and keeps only names and times from it. An entry
+        whose title holds a `/` is left out: its path would read as one in a group below (DESIGN §6.5). An
+        export that does not parse refuses in words of steward's alone, quoting none of it."""
         said = self.call(["export", "-f", "csv"], [], "group", group)
         csv.field_size_limit(max(len(said), csv.field_size_limit()))  # a Notes field may hold a PEM bundle
         try:
@@ -540,7 +541,11 @@ class KeePassXC:
                 f"refused: the CSV {self.name} exported does not hold {', '.join(COLUMNS)} in every row"
             ) from None
         # Each path without the root group's name, which the export writes first
-        paths = ((modified, "/".join([*parent.split("/")[1:], title])) for parent, title, modified in listed)
+        paths = (
+            (modified, "/".join([*parent.split("/")[1:], title]))
+            for parent, title, modified in listed
+            if "/" not in title
+        )
         return [(modified, path) for modified, path in paths if path.startswith(f"{group}/")]
 
     def call(self, command: list[str], after: list[str], what: str, name: str) -> bytes:

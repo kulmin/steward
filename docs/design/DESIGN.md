@@ -1855,9 +1855,11 @@ names. Values pass only through pipes into steward's own process. `run` and `lis
 **`--file`'s files** live in `<root>/local/secrets/<sentinel PID>/` (decision 24): `local/secrets/` and
 each run's directory are mode 700, and each file is created there with O_EXCL and mode 600. Before its first
 read, `secret run` forks a sentinel: it leaves steward's session, ignores SIGINT, SIGTERM and SIGHUP, and
-closes every descriptor but that of `local/secrets/`, so it knows no value and holds no caller's pipe. Once
-steward's PID has exited (steward, and then the command it execs), which the sentinel sees as its parent PID
-changing on adoption by init or a subreaper, it removes the run's directory, within about 50 ms. That
+closes every descriptor but that of `local/secrets/`, so it knows no value and holds no caller's pipe; steward
+reads and writes nothing until the sentinel says it has left the session, so no signal to steward's group, a
+SIGKILL included, ends both. Once steward's PID has exited (steward, and then the command it execs), which the
+sentinel sees as its parent PID changing on adoption by init or a subreaper, it removes the run's directory,
+within about 50 ms. That
 covers every way steward or the command can end: a normal exit, a refusal, SIGINT, SIGTERM, SIGHUP and
 SIGKILL, during a read or during the command. Nothing cleans up when the sentinel itself is SIGKILLed (the
 OOM killer, `kill -9` of it) or on a power loss or kernel crash. Such a directory stays under `local/`,

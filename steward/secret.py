@@ -106,18 +106,24 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
 def _directory(root: Path) -> tuple[Path, int]:
     """This run's own directory, mode 700, under `secrets_dir`, and a descriptor of it. It is named by the PID
     of the sentinel forked first (`_sentinel`), which removes it once steward, and then the command steward
-    execs, has exited, however it ends, so no file in it outlives the command."""
+    execs, has exited, however it ends, so no file in it outlives the command. Nothing is made before the
+    sentinel has left steward's session, so no signal to steward's group, a SIGKILL included, ends both."""
     secrets, top = secrets_dir(root)
     caught = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, caught)  # until the sentinel ignores them
     try:
-        parent, sentinel = os.getpid(), os.fork()
-        if not sentinel:
-            _sentinel(parent, top, caught)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    directory = secrets / str(sentinel)
-    try:
+        ready, detached = os.pipe()
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, caught)  # until the sentinel ignores them
+        try:
+            parent, sentinel = os.getpid(), os.fork()
+            if not sentinel:
+                _sentinel(parent, top, caught, detached)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            os.close(detached)
+        with os.fdopen(ready, "rb") as pipe:
+            if not pipe.read(1):  # its end closed unwritten: the sentinel ended before it left the session
+                raise Refusal("refused: the sentinel that removes `secret run --file`'s files did not start")
+        directory = secrets / str(sentinel)
         with events.named(directory):
             os.mkdir(str(sentinel), 0o700, dir_fd=top)
             return directory, os.open(str(sentinel), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
@@ -135,12 +141,13 @@ def secrets_dir(root: Path) -> tuple[Path, int]:
     return secrets, descriptor
 
 
-def _sentinel(parent: int, top: int, caught: tuple[int, ...]) -> NoReturn:
+def _sentinel(parent: int, top: int, caught: tuple[int, ...], detached: int) -> NoReturn:
     """In the process `_directory` forks: wait until `parent` has exited, steward and then the command it
     execs, as the PID this process reports as its parent changes once it is adopted (by init or a subreaper),
     then remove the run's directory, `top`'s entry named by this PID. It knows no value and holds no file but
-    `top`: it ignores the signals a terminal or a group sends, leaves steward's session, and closes every
-    other descriptor, so it outlives whatever ends steward and holds no caller's pipe open."""
+    `top`: it ignores the signals a terminal or a group sends, leaves steward's session, says so on
+    `detached`, and closes every other descriptor, so it outlives whatever ends steward and holds no caller's
+    pipe open."""
     try:
         for number in caught:
             signal.signal(number, signal.SIG_IGN)
@@ -149,6 +156,7 @@ def _sentinel(parent: int, top: int, caught: tuple[int, ...]) -> NoReturn:
         null = os.open(os.devnull, os.O_RDWR)
         for descriptor in (0, 1, 2):
             os.dup2(null, descriptor)
+        os.write(detached, b"\0")
         os.closerange(3, top)
         os.closerange(top + 1, os.sysconf("SC_OPEN_MAX"))
         while os.getppid() == parent:

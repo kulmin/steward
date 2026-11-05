@@ -42,7 +42,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = utf8(Path(args.project))  # as `cli` resolved it
         return init(root, dict(os.environ))
-    except (ConfigError, ProjectError, OSError, dispatch.Refused, orca.OrcaError) as error:
+    except (ConfigError, ProjectError, OSError, events.EventError, dispatch.Refused, orca.OrcaError) as error:
         print(log.inert(f"steward init: {lanecmd.recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 1
 
@@ -88,6 +88,7 @@ def _init(root: Path, environ: dict[str, str]) -> int:
         print(log.inert(f"registered: {root}"))
     else:
         print(log.inert(f"ok: {root} is registered"))
+    events.host_id(root, environ, create=True)  # made here, with the old one beside the registry if any
     link_memory(root, environ)
     for warning in memory_overrides(root, environ):
         print(log.inert(f"WARN: {warning}"))
@@ -295,7 +296,7 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
             if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
                 raise
             aside = shared / UNMERGED.format(
-                host=events.host_id(environ), day=time.strftime("%Y-%m-%d", time.gmtime())
+                host=events.host_id(root, environ, create=True), day=time.strftime("%Y-%m-%d", time.gmtime())
             )
             os.rename(link, aside)
             warning = f"{shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"

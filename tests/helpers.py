@@ -70,6 +70,18 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
 
 
 @contextlib.contextmanager
+def on_host(root, name):
+    """Within it, `root` is the one of another machine, `name`: its `local/host-id`, which never syncs."""
+    path = root / "local" / "host-id"
+    own = path.read_text()
+    path.write_text(f"{name}\n")
+    try:
+        yield
+    finally:
+        path.write_text(own)
+
+
+@contextlib.contextmanager
 def fed_after(fifo, seconds):
     """Once `seconds` pass, open `fifo` for writing again and again, so whatever still blocks reading it goes
     on: a test of a bound fails on its clock then, rather than hang."""

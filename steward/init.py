@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
@@ -10,7 +11,6 @@ import shutil
 import stat
 import string
 import sys
-import tempfile
 import time
 import unicodedata
 from collections.abc import Mapping
@@ -254,11 +254,11 @@ def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
 
 def link_memory(root: Path, environ: Mapping[str, str]) -> None:
     """Make Claude's memory path for the root a link to the root's `memory/`, which syncs, so every machine
-    with the root recalls the same notes (DESIGN §6.4). A link there already must lead to it. A directory of
-    its own there moves whole, never note by note, as Syncthing may write into `memory/` at any moment: into
-    an empty `memory/` by one rename, else intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by
-    hand. On another device it is copied to a staging directory in `local/`, which does not sync, and renamed
-    from there. Only the root's path is linked: a lane's session keys its memory by its clone
+    with the root recalls the same notes (DESIGN §6.4). A link there already must lead to it. An empty
+    directory there, which Claude makes at each session start, is only removed. One with notes moves whole,
+    never note by note, as Syncthing may write into `memory/` at any moment: into an empty `memory/` by one
+    rename, else intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by hand; across filesystems
+    nothing moves. Only the root's path is linked: a lane's session keys its memory by its clone
     (`claude_memory`)."""
     shared, link = root / "memory", claude_memory(root, environ)
     shared.mkdir(exist_ok=True)
@@ -266,44 +266,34 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
     if events.same(link, shared):
         print(log.inert(f"ok: {link} leads to {shared}"))
         return
-    if link.is_symlink():
-        raise ProjectError(
-            f"{link} is a link that does not lead to {shared}: move its notes there, then remove it and init"
-            " again"
-        )
-    if link.is_dir():
-        aside = shared / f"unmerged-{events.host_id(environ)}-{time.strftime('%Y-%m-%d', time.gmtime())}"
-
-        def place(directory: Path) -> Path:
-            try:
-                os.rename(directory, shared)  # replaces only an empty directory
-                return shared
-            except OSError as error:
-                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                    raise
-            os.rename(directory, aside)
-            return aside
-
-        try:
-            placed = place(link)
-        except OSError as error:
-            if error.errno != errno.EXDEV:
-                raise
-            local = events.local_dir(root)
-            local.mkdir(exist_ok=True)
-            staging = Path(tempfile.mkdtemp(prefix="memory-", dir=local))
-            shutil.copytree(link, staging / "memory", symlinks=True)
-            placed = place(staging / "memory")
-            staging.rmdir()
-            shutil.rmtree(link)
-        print(
-            log.inert(
-                f"moved: {link} to {shared}"
-                if placed == shared
-                else f"WARN: {shared} holds notes, so {link} moved to {placed}: merge its notes, then"
-                " delete it"
-            )
-        )
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(shared, target_is_directory=True)
+    while True:  # until the link is made, as a running Claude session may make its directory again meanwhile
+        try:
+            link.symlink_to(shared, target_is_directory=True)
+            break
+        except FileExistsError:
+            if link.is_symlink():
+                raise ProjectError(
+                    f"{link} is a link that does not lead to {shared}: move its notes there, then remove it"
+                    " and init again"
+                ) from None
+        with contextlib.suppress(OSError):  # it removes only an empty directory, which holds no notes
+            link.rmdir()
+            continue
+        try:
+            os.rename(link, shared)  # replaces only an empty directory
+            print(log.inert(f"moved: {link} to {shared}"))
+        except OSError as error:
+            if error.errno == errno.EXDEV:  # a copy would lose a note Claude writes during it
+                raise ProjectError(
+                    f"{link} is on another filesystem than {shared}, so init moves no note: with no Claude"
+                    f" session at {root}, copy its notes into {shared}, merging any there, delete it, then"
+                    " init again"
+                ) from None
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            aside = shared / f"unmerged-{events.host_id(environ)}-{time.strftime('%Y-%m-%d', time.gmtime())}"
+            os.rename(link, aside)
+            warning = f"{shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"
+            print(log.inert(f"WARN: {warning}"))
     print(log.inert(f"linked: {link} to {shared}"))

@@ -1656,10 +1656,10 @@ change is ON HOLD):
      - the legacy repos → `…/freightclaims/src/legacy/`;
      - `knowledgebase` and the ops repo → `…/freightclaims/src/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
-  3. Run `steward init` in `freightclaims/` (its local repository and its Orca project), re-register each
-     `src/` checkout as its own Orca repo, and re-point the Codex project trust entries. Then **move the
-     Claude memory directory** to the new path-derived slug in `~/.claude/projects/`, and run `steward init`
-     again: it moves the notes into `freightclaims/memory/` and links that path to it (§6.4). Verify recall.
+  3. Before any Claude session runs in `freightclaims/`, **rename the Claude memory directory** to the new
+     path-derived slug in `~/.claude/projects/`. Then `steward init` there (its local repository and its Orca
+     project) moves it into `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/`
+     checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
   4. Change Syncthing: create the `~/Projects` folder with its `.stignore`, and keep `/Projects` excluded
      from the existing home folder so the two never overlap.
   5. Turn `~/freightclaims` into `archive/`: import its text, keep binaries as files, delete nothing.
@@ -1790,8 +1790,9 @@ limit (the 2 GB cap already set on this host).
     arrived by sync only links. A real directory at Claude's path moves into an empty `memory/` by one rename,
     which fails once sync has put anything there. When both hold notes, nothing merges: the directory moves
     intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by hand, and the link is made, so sharing
-    starts at once. On another device the directory is copied to a staging directory in `local/`, which does
-    not sync, and renamed from there. A link that leads elsewhere refuses and names both paths.
+    starts at once. An empty directory, which Claude makes at each session start, is only removed. Across
+    filesystems nothing moves, as a copy would lose a note Claude writes meanwhile: init refuses, names both
+    paths and says how to move the notes by hand, as it does for a link that leads elsewhere.
   - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
     and warns on each `unmerged-*` folder and each Syncthing conflict copy there (§6.3).
   - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings

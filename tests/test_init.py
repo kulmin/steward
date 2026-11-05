@@ -86,35 +86,27 @@ def test_claudes_memory_path_for_a_root_is_where_claude_code_keeps_it(root, envi
     assert init.claude_memory(Path(root), environ) == Path(memory)
 
 
-@pytest.mark.parametrize("device", ["one device", "another device"])
+@pytest.mark.parametrize("again", [False, True], ids=["once", "made again before the link"])
 def test_init_moves_claudes_own_memory_directory_whole_into_an_empty_memory_and_links_it(
-    tmp_path, monkeypatch, device
+    tmp_path, monkeypatch, again
 ):
-    # One rename, which sync cannot interleave with: on another device, from a staging copy in local/.
+    # One rename, which sync cannot interleave with; the empty one a running Claude makes again is removed.
     root = tmp_path / "project"
     shared, link = root / "memory", init.claude_memory(root, os.environ)
     (link / "topic").mkdir(parents=True)
     notes = {"MEMORY.md": "- [Fact](fact.md)\n", "fact.md": "a fact", "topic/note.md": "a note"}
     for name, text in notes.items():
         (link / name).write_text(text)
-    moved, rename, renames = link.stat().st_ino, os.rename, []
-
-    def cross_device(source, target):
-        if Path(source).is_relative_to(link):
-            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
-        renames.append((Path(source).parent.parent, Path(target)))
-        rename(source, target)
-
-    if device == "another device":
-        monkeypatch.setattr(init.os, "rename", cross_device)
+    moved, rename = link.stat().st_ino, os.rename
+    if again:
+        monkeypatch.setattr(init.os, "rename", lambda *paths: (rename(*paths), link.mkdir()))
     root.mkdir()
     init.link_memory(root, os.environ)
     assert link.is_symlink() and events.same(link, shared)
-    assert {path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")} == notes
-    if device == "one device":
-        assert shared.stat().st_ino == moved
-    else:
-        assert renames == [(root / "local", shared)] and list((root / "local").iterdir()) == []
+    found = {
+        path.relative_to(shared).as_posix(): path.is_dir() or path.read_text() for path in shared.rglob("*")
+    }
+    assert found == {**notes, "topic": True} and shared.stat().st_ino == moved
 
 
 def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_notes_and_links_it(tmp_path):
@@ -144,7 +136,9 @@ def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_
 
 
 def test_a_second_machine_only_links_the_notes_that_arrived_by_sync(tmp_path):
+    # Its Claude made an empty memory directory at its first session start, which holds no notes to move.
     root = tmp_path / "project"
+    init.claude_memory(root, os.environ).mkdir(parents=True)
     (root / "memory").mkdir(parents=True)
     (root / "memory" / "MEMORY.md").write_text("- [Synced](synced.md)\n")
     (root / "memory" / "synced.md").write_text("from the laptop")
@@ -167,19 +161,32 @@ def test_init_warns_that_an_override_of_claudes_memory_directory_leaves_it_unsha
     ) in done.stdout.splitlines()
 
 
-def test_init_refuses_to_link_over_a_link_elsewhere_and_names_both_paths(tmp_path):
+@pytest.mark.parametrize("held", ["a link elsewhere", "notes on another filesystem"])
+def test_init_refuses_a_link_elsewhere_or_another_filesystem_moves_nothing_and_names_both_paths(
+    tmp_path, monkeypatch, held
+):
+    # Across filesystems a copy would lose a note Claude writes during it, so the owner moves the notes.
     root, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
-    link = init.claude_memory(root, os.environ)
-    (root / "memory").mkdir(parents=True)
-    (root / "memory" / "fact.md").write_text("the root's fact")
+    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    shared.mkdir(parents=True)
+    (shared / "fact.md").write_text("the root's fact")
     elsewhere.mkdir()
     (elsewhere / "other.md").write_text("not moved")
     link.parent.mkdir(parents=True)
-    link.symlink_to(elsewhere)
-    before = snapshot(root / "memory", elsewhere)
-    refused = steward("init", str(root))
-    assert refused.returncode == 1 and str(link) in refused.stderr and str(root / "memory") in refused.stderr
-    assert snapshot(root / "memory", elsewhere) == before and link.is_symlink()
+    if held == "a link elsewhere":
+        link.symlink_to(elsewhere)
+    else:
+        shutil.copytree(elsewhere, link)
+
+        def cross_device(source, target):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), source, None, target)
+
+        monkeypatch.setattr(init.os, "rename", cross_device)
+    before = snapshot(shared, elsewhere, link.parent)
+    with pytest.raises(project.ProjectError) as refused:
+        init.link_memory(root, os.environ)
+    assert str(link) in str(refused.value) and str(shared) in str(refused.value)
+    assert snapshot(shared, elsewhere, link.parent) == before
 
 
 def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):

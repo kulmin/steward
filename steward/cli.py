@@ -129,8 +129,11 @@ COMMANDS: list[Command] = [
         configure="configure_gate",
         run="run_gate",
     ),
-    Command(  # LANE: each read is logged
-        "secret", "run a command with vault entries in its environment", "secret", {"run": LANE}
+    Command(  # LANE: each read is logged; WRITE: the owner unlocks at the root; READ: a lock writes nothing
+        "secret",
+        "run a command with vault entries in its environment, list them, or unlock or lock the vault",
+        "secret",
+        {"run": LANE, "list": LANE, "unlock": WRITE, "lock": READ},
     ),
     Command("view", "serve the Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only", "view", READ),
 ]

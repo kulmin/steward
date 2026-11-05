@@ -22,6 +22,7 @@ from steward import config, doctor
         ("[plain]\nclaude_args = [1]", "plain.claude_args"),
         # Relative, it would name a tool in the caller's directory, which a lane chooses
         ('[secrets]\nsecret_tool = "bin/secret-tool"', "secrets.secret_tool"),
+        ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),
     ],
     ids=[
         "not-toml",
@@ -36,6 +37,7 @@ from steward import config, doctor
         "due",
         "args-type",
         "secret-tool-relative",
+        "keepassxc-cli-relative",
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):

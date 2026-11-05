@@ -115,7 +115,7 @@ def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
 
 def _first_line(path: Path, *, top: Path | None = None) -> str:
     with _opened(path, whose="steward", top=top) as file:  # every append reads it, so not `contents`
-        return file.read(MAX_LINE).decode().strip()
+        return file.read(MAX_LINE).decode(errors="replace").strip()  # not UTF-8: no host id
 
 
 def _created(local: Path, text: str) -> bool:

@@ -516,9 +516,12 @@ def unlimited(monkeypatch):
     monkeypatch.setattr(pr, "_SAID", set(), raising=False)
 
 
-def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request"):
-    """A check run of Actions workflow `workflow`, run on `event` in check suite `suite`, on the head as the
-    watcher's GraphQL reads it, started at `at` and completed then unless it waits."""
+def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):
+    """A check run of app `app` in check suite `suite`, a run of Actions workflow `workflow` on `event` unless
+    `workflow` is None, on the head as the watcher's GraphQL reads it, started at `at` and completed then
+    unless it waits; with no app, the commit status of context `name` created at `at`."""
+    if app is None:
+        return {"__typename": "StatusContext", "context": name, "state": state.upper(), "createdAt": at}
     done = state not in RUNNING
     return {
         "__typename": "CheckRun",
@@ -529,8 +532,8 @@ def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_reques
         "completedAt": at if done else None,
         "checkSuite": {
             "databaseId": suite,
-            "app": {"databaseId": 15368},
-            "workflowRun": {"event": event, "workflow": {"databaseId": workflow}},
+            "app": {"databaseId": app},
+            "workflowRun": workflow and {"event": event, "workflow": {"databaseId": workflow}},
         },
     }
 
@@ -784,12 +787,14 @@ def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_upd
     assert [tuple(row) for row in mirrored] == [(7, SECOND)]
 
 
-def rest(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request"):
-    """The check run `check` makes, as GitHub's REST API reports it, which names no workflow: the workflow
-    run of its check suite does."""
+def rest(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):
+    """What `check` makes, as GitHub's REST API reports it: a check run names no workflow, the workflow run
+    of its check suite does, and a status is listed apart."""
+    if app is None:
+        return {"context": name, "state": state, "created_at": at}
     done = state not in RUNNING
     run = {"name": name, "status": "completed" if done else state, "conclusion": state if done else None}
-    run |= {"app": {"id": 15368}, "check_suite": {"id": suite}}
+    run |= {"app": {"id": app}, "check_suite": {"id": suite}}
     return run | {"started_at": at, "completed_at": at if done else None}
 
 
@@ -820,6 +825,16 @@ AGREED = {
         FAILED.format("build"),
         4,
     ),
+    "a failed run of one app, then a namesake of another, neither an Actions run": (
+        [("lint", "failure", OLD, None, 1, "", 1), ("lint", "success", LATER, None, 2, "", 2)],
+        FAILED.format("lint"),
+        4,
+    ),
+    "a passing status, listed before an older failed status of another context": (
+        [("preview", "success", LATER, None, 1, "", None), ("deploy", "failure", OLD, None, 1, "", None)],
+        FAILED.format("deploy"),
+        4,
+    ),
     "a re-run, listed before the attempt it supersedes": (
         [("build", "success", LATER), ("build", "failure", OLD)],
         "READY",
@@ -839,16 +854,17 @@ def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, cas
     toml = lab.root / "project.toml"
     toml.write_text(toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n'))
     env = {"STEWARD_CLOCK": T0}
-    checks = [check(*spec) for spec in specs]
+    checks, listed = [check(*spec) for spec in specs], [rest(*spec) for spec in specs]
     workflows = [
-        {"check_suite_id": suite["databaseId"], "event": suite["workflowRun"]["event"]}
-        | {"workflow_id": suite["workflowRun"]["workflow"]["databaseId"]}
-        for suite in (each["checkSuite"] for each in checks)
+        {"check_suite_id": each["checkSuite"]["databaseId"], "event": run["event"]}
+        | {"workflow_id": run["workflow"]["databaseId"]}
+        for each in checks
+        if "checkSuite" in each and (run := each["checkSuite"]["workflowRun"])
     ]
     lab.served |= {
         "runs": [{"workflow_runs": workflows}],
-        "check-runs": [{"check_runs": [rest(*spec) for spec in specs]}],
-        "statuses": [[]],
+        "check-runs": [{"check_runs": [each for each in listed if "name" in each]}],
+        "statuses": [[each for each in listed if "context" in each]],
         "pulls": [pull(lab.head, *checks)],
     }
     direct = ready(lab, env)

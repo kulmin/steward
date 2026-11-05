@@ -573,7 +573,8 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         gitdir = lanes.owned(lab.root, lane)["gitdir"]
         shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
         local = lab.root / "local"
-        assert writable == {str(lab.root / "state"), str(local / "cache"), str(local / "secrets"), *shared, gitdir}
+        roots = [lab.root / "state", local / "cache", local / "secrets"]
+        assert writable == {*map(str, roots), *shared, gitdir}
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
 

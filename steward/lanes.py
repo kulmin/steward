@@ -51,12 +51,11 @@ def actor(lane: str) -> str:
 
 
 def append(
-    root: Path, lane: str, kind: str, data: dict, environ: Mapping[str, str], *, by: str, inline: tuple = ()
+    root: Path, lane: str, kind: str, data: dict, environ: Mapping[str, str], *, by: str, **options
 ) -> dict:
-    """Write one event of `lane`. `by` is the actor: `root`, or `lane:<id>` (the lane and its supervisor)."""
-    return events.append(
-        root, kind, actor=by, subject=subject(lane), data=data, environ=environ, inline=inline
-    )
+    """Write one event of `lane`. `by` is the actor: `root`, or `lane:<id>` (the lane and its supervisor);
+    `options` are `events.append`'s `inline` and `contents`."""
+    return events.append(root, kind, actor=by, subject=subject(lane), data=data, environ=environ, **options)
 
 
 @dataclass

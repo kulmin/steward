@@ -752,7 +752,7 @@ def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_
     noted = steward("note", "the brief " * 1000, "--project", str(project))
     assert noted.returncode == 1 and len(noted.stderr.splitlines()) == 1, noted.stderr
     assert str(events.planted(project / "state" / "blobs")) in noted.stderr
-    assert events.log_files(project) == []
+    assert not any(day.read_bytes() for day in events.log_files(project))  # at most an empty day file
 
 
 def test_a_lane_notes_as_itself(project):
@@ -1035,6 +1035,23 @@ def test_a_refused_oversized_event_leaves_the_blob_store_as_it_was(project):
     data = {"text": shared, "other": "another brief " * 500, "long": "x" * events.MAX_LINE}
     with pytest.raises(events.EventError, match="even with its fields in blobs"):
         events.append(project, "note", actor="root", data=data, environ=os.environ, inline=("long",))
+    assert {path: path.read_bytes() for path in store.rglob("*") if path.is_file()} == before
+
+
+def test_an_event_refused_after_its_size_is_decided_leaves_the_blob_store_as_it_was(project, tmp_path):
+    # Its own contents and moved fields are stored only once every clock and file check has passed (#379):
+    # 8ac3efb stored them before `own_file` refused today's day file, a link, so nothing named them.
+    day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
+    day.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "outside").touch()
+    day.symlink_to(tmp_path / "outside")
+    store = project / "state" / "blobs"
+    before = {path: path.read_bytes() for path in store.rglob("*") if path.is_file()}
+    environ = {**os.environ, "STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    content = b"the spec"
+    data = {"spec": blobs.ref(content), "text": "the brief " * 500}
+    with pytest.raises(OSError, match="is a link"):
+        events.append(project, "note", actor="root", data=data, environ=environ, contents=(content,))
     assert {path: path.read_bytes() for path in store.rglob("*") if path.is_file()} == before
 
 

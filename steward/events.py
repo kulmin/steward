@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -132,13 +131,15 @@ def append(
     data: dict | None = None,
     environ: Mapping[str, str],
     inline: tuple[str, ...] = (),
+    contents: tuple[bytes, ...] = (),
 ) -> dict:
     """Append one event to this host's log and return it as written.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
     blobs, largest first, as `blob:<sha>` of a text's text or any other value's JSON, except the `inline`
-    ones, which readers use as they are: so no field's size, from any source, stalls a write.
+    ones, which readers use as they are: so no field's size, from any source, stalls a write. `contents` are
+    the blobs the caller's own fields name (`blobs.ref`), stored as moved fields are, just before the line.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")
@@ -157,7 +158,7 @@ def append(
         "data": dict(data or {}),
     }
     scrub.check("\n".join(strings(event)))
-    _fit(root, event, inline)
+    moved = _fit(event, inline)
 
     directory = log_dir(root) / host
     lock = beneath(root, directory, make=True)
@@ -198,6 +199,14 @@ def append(
             writes += [
                 (descriptors[file], _encode(entry)) for file, entry in zip(files, pending, strict=True)
             ]
+            # After every clock and file check, so no refusal leaves a blob that nothing names (#379)
+            for content in contents:
+                blobs.put(root, content)
+            for key, text in moved.items():
+                try:
+                    blobs.put(root, text)
+                except blobs.BlobError as error:  # a lane can write state/: refused like any field
+                    raise EventError(f"the {kind} event's {key} cannot move to a blob: {error}") from None
             # Appends alone, none undone: a write that fails, by any exception, leaves at most a line
             # without its newline, a fragment the next append ends in place in turn. So no file shrinks
             # below what a reader has passed, and no fragment goes to a blob no line may come to name (#213).
@@ -562,7 +571,9 @@ def _encode(event: dict) -> bytes:
     return text.encode() + b"\n"
 
 
-def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
+def _fit(event: dict, inline: tuple[str, ...]) -> dict[str, bytes]:
+    """Moves `event`'s largest fields to blob references until its line fits, and returns each moved field's
+    blob, which `append` stores."""
     data = event["data"]
     size = len(_encode(event))  # first: NaN or an infinity refuses before any blob is written
     texts = {
@@ -570,22 +581,18 @@ def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
         for key, value in data.items()
         if key not in inline
     }
-    moved = []
+    moved = {}
     for key in sorted(texts, key=lambda k: -len(texts[k])):
         if size <= MAX_LINE:
             break
-        data[key] = blobs.PREFIX + hashlib.sha256(texts[key].encode()).hexdigest()  # `put`'s, not yet written
-        moved.append(key)
+        moved[key] = texts[key].encode()
+        data[key] = blobs.ref(moved[key])  # not yet written
         size = len(_encode(event))
     if size > MAX_LINE:  # before any blob is written, so a refused event leaves none behind (#378)
         raise EventError(
             f"the {event['kind']} event is {size} bytes, over {MAX_LINE} even with its fields in blobs"
         )
-    for key in moved:
-        try:
-            blobs.put(root, texts[key].encode())
-        except blobs.BlobError as error:  # a lane can write state/: refused as append refuses any field
-            raise EventError(f"the {event['kind']} event's {key} cannot move to a blob: {error}") from None
+    return moved
 
 
 def _write(descriptor: int, data: bytes) -> None:

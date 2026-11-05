@@ -11,7 +11,7 @@ import pytest
 from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, environment, events, inbox, lanes, orca, watch
+from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, watch
 from steward.dispatch import RESTORE
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
@@ -632,6 +632,41 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     assert checks("local")[1] == [
         ("WARN", f"a Syncthing folder may sync {project / 'local'}; exclude it in that folder's .stignore")
     ]
+
+
+@pytest.mark.parametrize("state", ["linked", "missing", "a directory", "a link elsewhere", "a conflict copy"])
+def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(project, tmp_path, state):
+    link, shared = init.claude_memory(project, os.environ), project / "memory"
+    run, path = f"run `steward init '{project}'`", f"Claude's memory path {link}"
+    if state != "linked" and state != "a conflict copy":
+        link.unlink()
+    if state == "a directory":
+        link.mkdir()
+    elif state == "a link elsewhere":
+        link.symlink_to(tmp_path)
+    copy = shared / "fact.sync-conflict-20261105-120000-ABCDEFG.md"
+    if state == "a conflict copy":
+        copy.write_text("the other machine's fact")
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    assert [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
+    ] == {
+        "linked": [("OK", f"{link} leads to {shared}")],
+        "missing": [("WARN", f"{path} is missing; {run}, which links it to {shared}")],
+        "a directory": [
+            ("WARN", f"{path} is a directory of its own; {run}, which moves its notes into {shared}")
+        ],
+        "a link elsewhere": [
+            ("WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {run}")
+        ],
+        "a conflict copy": [
+            ("OK", f"{link} leads to {shared}"),
+            (
+                "WARN",
+                f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it",
+            ),
+        ],
+    }[state]
 
 
 @pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])

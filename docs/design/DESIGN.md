@@ -1622,7 +1622,7 @@ change is ON HOLD):
       rules/                                 # rule snippets for briefs  (synced, §1)
       state/log/<host-id>/*.jsonl            # event logs                (synced)
       state/blobs/                           # content-addressed blobs   (synced)
-      memory/                                # Claude project memory     (synced; symlinked, §6.4)
+      memory/                                # Claude project memory     (synced; each machine's Claude path links here, §6.4)
       .git/, .gitignore                      # the local repository Orca hosts the coordinator in (.git NOT synced)
       src/                                   # every code and reference repo
         freightclaims-platform/              # primary checkout; auth is its submodule deps/freightclaims-auth  (git; NOT synced)
@@ -1658,8 +1658,8 @@ change is ON HOLD):
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
   3. Run `steward init` in `freightclaims/` (its local repository and its Orca project), re-register each
      `src/` checkout as its own Orca repo, and re-point the Codex project trust entries. Then **move the
-     Claude memory directory** into `freightclaims/memory/` and symlink it from the new path-derived
-     slug in `~/.claude/projects/` (§6.4). Verify recall.
+     Claude memory directory** to the new path-derived slug in `~/.claude/projects/`, and run `steward init`
+     again: it moves the notes into `freightclaims/memory/` and links that path to it (§6.4). Verify recall.
   4. Change Syncthing: create the `~/Projects` folder with its `.stignore`, and keep `/Projects` excluded
      from the existing home folder so the two never overlap.
   5. Turn `~/freightclaims` into `archive/`: import its text, keep binaries as files, delete nothing.
@@ -1775,11 +1775,26 @@ limit (the 2 GB cap already set on this host).
 
 ### 6.4 Memory and agent state
 
-- **Claude project memory moves into the project tree** (`<project>/memory/`), so it syncs.
-  `~/.claude/projects/<path-slug>/memory` becomes a symlink that `install` and `resume` create. Phase 1b
-  must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind mount).
-  Only the lease holder's root writes memory. Lanes on other machines never run, because handoff requires
-  them to be finished.
+- **Claude project memory moves into the project tree** (`<project>/memory/`), so it syncs (owner,
+  2026-11-05: *"the idea is that project memories are shared between machines as well"*). Every machine's
+  `steward init` (and `resume`, once it exists) makes that machine's Claude memory path for the root a symlink
+  to it, so a note written on one machine is recalled on another once Syncthing has synced it (#371).
+  - **The path is Claude Code's own** (2.1.316): `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then
+    `projects/<slug>/memory`. The slug is the physical path of the session's git root with each UTF-16 unit
+    that is not an ASCII letter or digit made `-`; past 200 units it is cut there and ends in `-` and the
+    path's 32-bit string hash in base 36.
+  - **Only the root is linked.** A lane's session is keyed by its clone's main checkout (`src/<repo>`), the
+    git root of its worktree, so it never reaches the root's memory; only the coordinator writes memory.
+  - **Linking never loses a note.** A second machine whose `memory/` arrived by sync only links. A real
+    directory at Claude's path moves its notes in first: a note `memory/` lacks moves, an identical one is
+    dropped, and the index lines `memory/MEMORY.md` lacks are appended to it. A note of the same name with
+    other content, or a link that leads elsewhere, refuses before anything moves and names both paths.
+  - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
+    and warns on each Syncthing conflict copy there (§6.3).
+
+  Phase 1b must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind
+  mount). Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
+  requires them to be finished.
 - Session transcripts and Codex's own memories stay machine-local. Anything worth keeping becomes a note,
   a decision or a memory fact.
 

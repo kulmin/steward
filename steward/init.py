@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import filecmp
 import os
 import shutil
 import stat
+import string
 import sys
+import unicodedata
+from collections.abc import Mapping
 from pathlib import Path
 
 from steward import config, dispatch, events, lanecmd, log, orca, syncthing, watch
@@ -73,6 +77,7 @@ def _init(root: Path, environ: dict[str, str]) -> int:
         pass
     project = config.load(root)
     _repository(root)
+    link_memory(root, environ)
     if register(root, environ):
         print(log.inert(f"registered: {root}"))
     else:
@@ -172,3 +177,82 @@ def _repository(root: Path) -> None:
     root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
     partial.rename(root / ".git")
     print(log.inert(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}"))
+
+
+def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
+    """Where Claude Code keeps the memory of sessions at the root, as Claude Code 2.1.316 computes it: in
+    `$CLAUDE_CONFIG_DIR`, else `~/.claude`, at `projects/<slug>/memory`, NFC. The slug is the physical path of
+    the session's git root, which for the root is the root itself, with each UTF-16 unit that is not an ASCII
+    letter or digit made `-`; past 200 units it is cut there and ends in `-` and the path's 32-bit Java string
+    hash, its absolute value in base 36. A lane's session is keyed by its clone's main checkout instead."""
+    units = os.fsencode(events.real(root)).decode().encode("utf-16-le")
+    codes = [int.from_bytes(units[at : at + 2], "little") for at in range(0, len(units), 2)]
+    slug = "".join(chr(code) if chr(code) in string.ascii_letters + string.digits else "-" for code in codes)
+    if len(slug) > 200:
+        hashed = 0
+        for code in codes:
+            hashed = (hashed * 31 + code) & 0xFFFFFFFF
+        hashed, digits = abs(hashed - (hashed >> 31 << 32)), ""
+        while hashed or not digits:
+            hashed, digit = divmod(hashed, 36)
+            digits = (string.digits + string.ascii_lowercase)[digit] + digits
+        slug = f"{slug[:200]}-{digits}"
+    config_dir = environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
+        environ.get("HOME") or os.path.expanduser("~"), ".claude"
+    )
+    return Path(unicodedata.normalize("NFC", os.path.join(config_dir, "projects", slug, "memory")))
+
+
+def link_memory(root: Path, environ: Mapping[str, str]) -> None:
+    """Make Claude's memory path for the root a link to the root's `memory/`, which syncs, so every machine
+    with the root recalls the same notes (DESIGN §6.4). A link there already must lead to it. A directory of
+    its own there moves its notes in first: a note `memory/` lacks moves, an identical one is dropped, the
+    index lines `memory/MEMORY.md` lacks are appended to it, and a note of the same name with other content
+    refuses before anything moves. An init that stops part way leaves notes a rerun moves the same way.
+    Only the root's path is linked: a lane's session keys its memory by its clone (`claude_memory`)."""
+    shared, link = root / "memory", claude_memory(root, environ)
+    shared.mkdir(exist_ok=True)
+    # By identity, so a path that leads there through a link above it never moves a note onto itself.
+    if events.same(link, shared):
+        print(log.inert(f"ok: {link} leads to {shared}"))
+        return
+    if link.is_symlink():
+        raise ProjectError(
+            f"{link} is a link that does not lead to {shared}: move its notes there, then remove it and init"
+            " again"
+        )
+    if link.is_dir():
+        pairs = [(note, shared / note.name) for note in sorted(link.iterdir())]
+        clashes = [
+            f"{note} and {there}"
+            for note, there in pairs
+            if note.name != "MEMORY.md"
+            and os.path.lexists(there)
+            and not (note.is_file() and there.is_file() and filecmp.cmp(note, there, shallow=False))
+        ]
+        if clashes:
+            raise ProjectError(
+                f"notes of one name with different content: {'; '.join(clashes)}; make each pair one note in"
+                f" {shared}, then init again"
+            )
+        for note, there in pairs:
+            if note.name == "MEMORY.md" and os.path.lexists(there):  # one it cannot read refuses
+                index = there.read_bytes()
+                kept = set(index.splitlines())
+                lacked = [
+                    line for line in note.read_bytes().splitlines() if line.strip() and line not in kept
+                ]
+                if lacked:
+                    with there.open("ab") as file:
+                        gap = b"\n" if index and not index.endswith(b"\n") else b""
+                        file.write(gap + b"\n".join(lacked) + b"\n")
+                note.unlink()
+            elif os.path.lexists(there):  # an identical note, as the clashes leave no other
+                note.unlink()
+            else:
+                shutil.move(note, there)
+        link.rmdir()
+        print(log.inert(f"moved: the notes of {link} into {shared}"))
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(shared, target_is_directory=True)
+    print(log.inert(f"linked: {link} to {shared}"))

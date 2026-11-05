@@ -2,16 +2,18 @@ import concurrent.futures
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from helpers import ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, init, plain, project, syncthing
+from steward import dispatch, doctor, events, init, plain, project, syncthing
 from steward.project import registered
 
 
@@ -31,6 +33,7 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert sorted(str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts) == [
         ".gitignore",
         "drop",
+        "memory",
         "project.toml",
         "rules",
         "state",
@@ -38,6 +41,12 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
         "state/log",
     ]
     assert (root / "drop").stat().st_mode & 0o777 == 0o700  # for the owner alone
+    # Claude's memory path for the root, and only the root's, leads to its synced memory/.
+    projects = isolated_env / ".claude" / "projects"
+    (slug,) = os.listdir(projects)
+    assert slug == re.sub("[^A-Za-z0-9]", "-", os.path.realpath(root))
+    (projects / slug / "memory" / "note.md").write_text("written through Claude's path")
+    assert (root / "memory" / "note.md").read_text() == "written through Claude's path"
     assert registered(os.environ) == [root]
     # The local repository Orca hosts the coordinator in: one commit, no remote, only the config tracked.
     assert git("rev-list", "--count", "HEAD", cwd=root) == "1"
@@ -47,11 +56,93 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert git("check-ignore", *rest, cwd=root).split() == rest  # an allow-list: all but the config
 
     (root / "drop" / "notes.txt").write_text("from the laptop")  # kept as it is by the second init
-    before = snapshot(root, isolated_env / ".config")
+    before = snapshot(root, isolated_env / ".config", projects)
     assert steward("init", cwd=root).returncode == 0
-    assert snapshot(root, isolated_env / ".config") == before
+    assert snapshot(root, isolated_env / ".config", projects) == before
     moved = root.rename(tmp_path / "moved")  # the repository moves with its root
     assert git("rev-parse", "--show-toplevel", cwd=moved) == str(moved)
+
+
+@pytest.mark.parametrize(
+    ("root", "environ", "memory"),
+    [
+        ("/no-where/a_b.c/Steward", {"HOME": "/h"}, "/h/.claude/projects/-no-where-a-b-c-Steward/memory"),
+        ("/no-where/x", {"HOME": "/h", "CLAUDE_CONFIG_DIR": "/c"}, "/c/projects/-no-where-x/memory"),
+        # Past 200 units: cut, and Claude's own hash of the path appended, as its JS gave them under node.
+        (
+            "/no-where/" + "a_b/" * 59 + "a_b",
+            {"HOME": "/h"},
+            "/h/.claude/projects/-no-where" + "-a-b" * 47 + "-a--86aowa/memory",
+        ),
+        (
+            "/no-where/\U0001f600/" + "\xfc" * 210,
+            {"HOME": "/h"},
+            "/h/.claude/projects/-no-where" + "-" * 191 + "-e2tbon/memory",  # one - per UTF-16 unit
+        ),
+    ],
+    ids=["home", "config-dir", "long", "long-astral"],
+)
+def test_claudes_memory_path_for_a_root_is_where_claude_code_keeps_it(root, environ, memory):
+    # The rule is Claude Code 2.1.316's own (its `b0` slug); a lane's session is keyed by its clone instead.
+    assert init.claude_memory(Path(root), environ) == Path(memory)
+
+
+def test_init_moves_the_notes_of_claudes_own_memory_directory_into_the_roots_and_links_it(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    root, link = tmp_path / "project", init.claude_memory(tmp_path / "project", os.environ)
+    (root / "memory").mkdir(parents=True)
+    link.mkdir(parents=True)
+    for folder, notes in [
+        (root / "memory", {"same.md": "one fact", "MEMORY.md": "- [Same](same.md)\n"}),
+        (
+            link,
+            {"same.md": "one fact", "new.md": "a fact", "MEMORY.md": "- [Same](same.md)\n- [New](new.md)\n"},
+        ),
+    ]:
+        for name, text in notes.items():
+            (folder / name).write_text(text)
+    assert steward("init", str(root)).returncode == 0
+    assert link.is_symlink() and events.same(link, root / "memory")
+    assert {note.name: note.read_text() for note in (root / "memory").iterdir()} == {
+        "same.md": "one fact",
+        "new.md": "a fact",
+        "MEMORY.md": "- [Same](same.md)\n- [New](new.md)\n",
+    }
+
+
+def test_a_second_machine_only_links_the_notes_that_arrived_by_sync(tmp_path):
+    root = tmp_path / "project"
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "MEMORY.md").write_text("- [Synced](synced.md)\n")
+    (root / "memory" / "synced.md").write_text("from the laptop")
+    before = snapshot(root / "memory")
+    assert steward("init", str(root)).returncode == 0
+    assert snapshot(root / "memory") == before
+    assert (init.claude_memory(root, os.environ) / "synced.md").read_text() == "from the laptop"
+
+
+@pytest.mark.parametrize("found", ["a note of the same name", "a link elsewhere"])
+def test_init_refuses_to_link_over_notes_it_would_lose_and_names_both_paths(tmp_path, found):
+    root, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+    link = init.claude_memory(root, os.environ)
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "fact.md").write_text("the root's fact")
+    if found == "a link elsewhere":
+        elsewhere.mkdir()
+        link.parent.mkdir(parents=True)
+        link.symlink_to(elsewhere)
+        named = (str(link), str(root / "memory"))
+    else:
+        link.mkdir(parents=True)
+        (link / "fact.md").write_text("this machine's fact")
+        named = (str(link / "fact.md"), str(root / "memory" / "fact.md"))
+    (link / "other.md").write_text("not moved either")  # a note the root lacks, which would move
+    before = snapshot(root / "memory", link)
+    refused = steward("init", str(root))
+    assert refused.returncode == 1 and all(path in refused.stderr for path in named), refused.stderr
+    assert snapshot(root / "memory", link) == before and link.is_symlink() == (found == "a link elsewhere")
 
 
 def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):
@@ -71,6 +162,7 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
         ".git",
         ".gitignore",
         "drop",
+        "memory",
         "project.toml",
         "rules",
         "state",
@@ -226,12 +318,18 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert list(root.iterdir()) == []
     assert registered(os.environ) == []
 
-    # The other machine's project.toml arrives by sync; init registers it and adds only the local repository
-    # and drop/.
+    # The other machine's project.toml arrives by sync; init registers it and adds only the local repository,
+    # drop/ and memory/, which the notes that sync later fill.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
-    assert sorted(path.name for path in root.iterdir()) == [".git", ".gitignore", "drop", "project.toml"]
+    assert sorted(path.name for path in root.iterdir()) == [
+        ".git",
+        ".gitignore",
+        "drop",
+        "memory",
+        "project.toml",
+    ]
 
 
 def test_two_inits_at_once_register_both_roots(tmp_path, monkeypatch):

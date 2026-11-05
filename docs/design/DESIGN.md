@@ -1433,21 +1433,28 @@ and never repeats an unchanged state:
   host: its lock, monitor file and `START` line are named `checks <group>`, which is also how doctor, `now`
   and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every
   second by default) looks at each run in flight without waiting on it, so a slow or hung check never
-  delays another, and starts each check whose interval has passed since its last start. A run starts in
-  the project root, its stdin closed and its stderr joined to its stdout, as the leader of a process group
-  of its own (`process.group`); past its timeout the whole group is killed (`os.killpg`), as is what a run
-  that exited left holding its output. The runner's stop kills every run in flight.
-- Exit 0 is ok. Any other exit, a timeout or a command that cannot start is failing, and the summary is the
-  first line of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else
-  steward's words (`exited with status <n>`, `cannot run: <why>`). Steward keeps only the first 4 KB of a
-  run's output, for that line, and reads the rest a pipe's capacity a tick and drops it, so a check that
-  floods its output holds no more memory than that. The summary is recorded as every outside text is
-  (`plain.fitted`): withheld when it holds a secret-shaped string, and cut to fit one event, with no blob.
+  delays another, starts each check whose interval has passed since its last start, and then reads the
+  output of every run in flight for the rest of the tick, however the tick ended, so no check waits on its
+  output. A run starts in the project root, its stdin closed and its stderr joined to its stdout, as the
+  leader of a process group of its own (`process.group`); past its timeout the whole group is killed
+  (`os.killpg`), as is what a run that exited left holding its output. The runner's stop kills every run in
+  flight, and a run it killed is never judged, so a stop writes no transition.
+- A run that exits before its timeout is judged by its exit status alone, whatever it prints: exit 0 is
+  ok. Any other exit, a timeout or a command that cannot start is failing, and the summary is the first line
+  of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else steward's
+  words (`exited with status <n>`, `cannot run: <why>`). Steward keeps only the first 4 KB of a run's
+  output, for that line, and drops the rest as it reads it, so a check that floods its output holds no more
+  memory than that. No bound cuts a secret: what steward kept is scrubbed whole before the line is taken
+  from it, and withheld whole when it holds a secret-shaped string anywhere; a line the 4 KB bound cut is
+  not read, so a first line longer than that leaves steward's words. The summary is recorded as every
+  outside text is (`plain.fitted`): withheld when it holds a secret-shaped string, and cut to fit one event,
+  with no blob.
 - It prints `ALERT <check> <summary>` when a check goes from ok, or never run, to failing, and
   `CLEAR <check>` when it recovers; a failure that repeats prints nothing. Each is an event of
   `monitor:checks` (`check.alert`, `check.clear`, subject `check:<name>`, its `group` in its data, which
   the runner of that group alone prints). What a check last was is read from those events, folded in the
-  log's order, so a restart writes no transition twice.
+  log's order, so a restart writes no transition twice. An outcome the runner cannot write yet (a busy
+  cache) waits for the next tick, and its check starts again only once it is written.
 - `steward now` lists, under `Failing checks`, each declared check that is failing now, with its summary
   and since when, from the events alone, so with no runner running. Doctor's `watchers` line names each
   declared group whose runner does not run, beside the other watchers.

@@ -1,11 +1,12 @@
 """`steward watch checks <group>`: the project's own health checks, which project.toml declares (DESIGN §2).
 
 Each check of the group starts once its interval has passed since its last start, and every tick looks at
-each run without waiting on any, so a slow or hung check never delays another. A run is bounded by its
-timeout, after which its whole process group is killed. It fails on any exit but 0, or the timeout, and the
-first line of its output is its summary: `ALERT <check> <summary>` when it goes from ok, or never run, to
-failing, `CLEAR <check>` when it recovers, each a `monitor:checks` event. What a check last was is read from
-those events, so a restart writes no transition twice.
+each run without waiting on any, so a slow or hung check never delays another, then reads every run's output
+for the rest of the tick. A run is bounded by its timeout, after which its whole process group is killed.
+It fails on any exit but 0, or the timeout, and the first line of its output is its summary:
+`ALERT <check> <summary>` when it goes from ok, or never run, to failing, `CLEAR <check>` when it recovers,
+each a `monitor:checks` event. What a check last was is read from those events, so a restart writes no
+transition twice.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from steward import cache, config, events, lanecmd, log, plain, process, watch
 from steward.dispatch import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output steward keeps, for its first line; it reads the rest and drops it
-KINDS = ("check.alert", "check.clear")
+TAGS = {"check.alert": "ALERT", "check.clear": "CLEAR"}  # the kind of each event the runner writes → its tag
 
 
 @dataclass
@@ -36,77 +37,114 @@ class _Run:
     child: process.Leader
     began: float  # monotonic
     kept: bytearray = field(default_factory=bytearray)
+    size: int = 0  # bytes of its output read in all, of which it keeps the first SUMMARY_BYTES
 
-    def read(self) -> None:
-        """Take what the run's output holds now, keeping no more than SUMMARY_BYTES of it in all."""
-        said = process.held(self.child.stdout.fileno())
+    def keep(self, said: bytes) -> bytes:
+        """Keep what of `said`, the output read next, fits SUMMARY_BYTES in all, and return all of it."""
         self.kept += said[: SUMMARY_BYTES - len(self.kept)]
+        self.size += len(said)
+        return said
+
+    def summary(self) -> str:
+        """The first line of the run's output that is not blank, or "". No bound cuts a secret: what steward
+        kept is scrubbed before the line is taken from it, and when steward dropped the rest, the line that
+        bound cut is not read at all. When what is read holds a secret anywhere, the summary is all of it,
+        which `plain.fitted` then withholds whole."""
+        text = self.kept.decode(errors="replace")
+        if self.size > len(self.kept):
+            text = text[: text.rfind("\n") + 1]
+        line = next(filter(None, map(str.strip, text.splitlines())), "")
+        return text if log.unrecordable(text) else line
 
 
 class Runs:
-    """What the runner of a group keeps from one tick to the next: each check's run in flight and when each
-    is due to start again. Closed as the watcher ends, which kills every run in flight."""
+    """What the runner of a group keeps from one tick to the next: each check's run in flight, the outcome
+    of each run that ended until its transition is written, and when each check is due to start again.
+    Closed as the watcher ends, which kills every run in flight."""
 
     def __init__(self, root: Path, group: str):
         if not any(check.group == group for check in config.load(root).checks):
             raise Refusal("project.toml declares no check in the group ", Written(group))
         self.group = group
         self.started: dict[str, _Run] = {}
+        self.ended: dict[str, tuple[config.Check, tuple | None]] = {}  # each one's check and what it `said`
         self.due: dict[str, float] = {}  # monotonic
+
+    def drain(self, end: float) -> None:
+        """Read what each run in flight says until `end` (monotonic), or until no output is open any more,
+        keeping each run's first SUMMARY_BYTES and dropping the rest, so no check waits on a full pipe and
+        none holds more memory than that. A stop (`process.cancel`) ends it at once, with Cancelled."""
+        reading = {run.child.stdout.fileno(): run for run in self.started.values()}
+        while reading and (left := end - time.monotonic()) > 0:
+            readable, _, _ = select.select(list(reading), [], [], min(0.1, left))
+            if process.cancelled:
+                raise process.Cancelled
+            for fd in readable:
+                if not reading[fd].keep(os.read(fd, 65536)):  # at its end
+                    del reading[fd]
 
     def close(self) -> None:
         for run in self.started.values():
-            run.stack.close()
+            with contextlib.suppress(process.Cancelled):  # a stop's: the watcher ends anyway
+                run.stack.close()
         self.started.clear()
 
 
 def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> None:
-    """Judge each run that ended or passed its timeout, then start each check of the group that is due. The
-    runs in flight are judged before project.toml is read, so one the owner leaves invalid stops none."""
-    for name, run in list(runs.started.items()):
-        run.read()
-        code = run.child.poll()
-        if code is None and time.monotonic() - run.began < run.check.timeout:
-            continue
-        if code is not None:  # every byte the leader wrote is in the pipe now
-            run.read()
-            if not _ended(run.child.stdout.fileno()):  # a process it left behind holds the output
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(run.child.pid, signal.SIGKILL)
-        run.stack.close()  # a run past its timeout: its whole group killed, its leader reaped
-        del runs.started[name]
-        line = next(filter(None, map(str.strip, run.kept.decode(errors="replace").splitlines())), "")
-        if code is None:
-            said = (f"timed out after {run.check.timeout} s", *((": ", Written(line)) if line else ()))
-        elif code:
-            said = (Written(line),) if line else (f"exited with status {code}",)
-        else:
-            said = None
-        _judge(root, environ, runs.group, run.check, said)
-    for check in config.load(root).checks:
-        if check.group != runs.group or check.name in runs.started:
-            continue
-        if time.monotonic() < runs.due.get(check.name, 0):
-            continue
-        runs.due[check.name] = time.monotonic() + check.interval
-        stack = contextlib.ExitStack()
-        try:
-            stack.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
-            child = stack.enter_context(
-                process.group(  # its own group, which closing the stack kills whole
-                    list(check.command),
-                    cwd=root,
-                    env=environ,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
+    """Take the outcome of each run that ended or passed its timeout and write each outcome's transition,
+    then start each check of the group that is due, then read the output of the runs in flight until the
+    interval ends. The outcomes are written before project.toml is read, so one the owner leaves invalid
+    stops none, and one a busy cache stops waits in `runs` for the next tick. The output is read however the
+    tick ended, so no check waits on it. A run a stop (`process.cancel`) killed is never judged: closing its
+    group raises Cancelled, which ends the tick."""
+    end = time.monotonic() + interval
+    try:
+        for name, run in list(runs.started.items()):
+            code = run.child.poll()
+            if code is None and time.monotonic() - run.began < run.check.timeout:
+                continue
+            if code is not None:  # every byte the leader wrote is in the pipe now
+                run.keep(process.held(run.child.stdout.fileno()))
+                if not _ended(run.child.stdout.fileno()):  # a process it left behind holds the output
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(run.child.pid, signal.SIGKILL)
+            del runs.started[name]
+            run.stack.close()  # a run past its timeout: its whole group killed, its leader reaped
+            line = run.summary()
+            if code is None:
+                said = (f"timed out after {run.check.timeout} s", *((": ", Written(line)) if line else ()))
+            elif code:
+                said = (Written(line),) if line else (f"exited with status {code}",)
+            else:
+                said = None
+            runs.ended[name] = (run.check, said)
+        for name, (check, said) in list(runs.ended.items()):
+            _judge(root, environ, runs.group, check, said)
+            del runs.ended[name]
+        for check in config.load(root).checks:
+            if check.group != runs.group or check.name in runs.started or check.name in runs.ended:
+                continue
+            if time.monotonic() < runs.due.get(check.name, 0):
+                continue
+            runs.due[check.name] = time.monotonic() + check.interval
+            stack = contextlib.ExitStack()
+            try:
+                child = stack.enter_context(
+                    process.group(  # its own group, which closing the stack kills whole
+                        list(check.command),
+                        cwd=root,
+                        env=environ,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                    )
                 )
-            )
-        except (OSError, ValueError) as error:  # no such program, or a NUL byte in its argv
-            stack.close()
-            _judge(root, environ, runs.group, check, ("cannot run: ", Written(str(error))))
-            continue
-        runs.started[check.name] = _Run(check, stack, child, time.monotonic())
+            except (OSError, ValueError) as error:  # no such program, or a NUL byte in its argv
+                runs.ended[check.name] = (check, ("cannot run: ", Written(str(error))))
+                continue
+            runs.started[check.name] = _Run(check, stack, child, time.monotonic())
+    finally:
+        runs.drain(end)
 
 
 def _ended(fd: int) -> bool:
@@ -142,8 +180,8 @@ def failing(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     order."""
     rows = connection.execute(
         f"SELECT subject, kind, ts, text FROM events WHERE actor = 'monitor:checks'"
-        f" AND kind IN ({','.join('?' * len(KINDS))}) ORDER BY hlc, host, id",
-        KINDS,
+        f" AND kind IN ({','.join('?' * len(TAGS))}) ORDER BY hlc, host, id",
+        list(TAGS),
     )
     found: dict[str, sqlite3.Row] = {}
     for row in rows:
@@ -169,7 +207,7 @@ def view(root: Path, connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) ->
 watch.WATCHERS["checks"] = watch.Watcher(
     "ALERT once when a check of the group project.toml declares starts failing, CLEAR once when it recovers; "
     "each check runs on its own interval",
-    {"check.alert": "ALERT", "check.clear": "CLEAR"},
+    TAGS,
     _tick,
     lambda root, group: closing(Runs(root, group)),
     interval=1.0,

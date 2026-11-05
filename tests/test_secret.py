@@ -164,12 +164,22 @@ def test_the_command_runs_in_steward_s_place(vault, tmp_path):
     assert not [number for number in (signal.SIGPIPE, signal.SIGXFSZ) if ignored >> (number - 1) & 1]
 
 
-def test_an_exec_failure_is_refused_in_steward_s_words(vault, project):
-    # The OSError names the PATH entry it tried, here the value itself; the refusal names the command alone.
-    done = steward("secret", "run", "--env", "PATH=agents/app/api", "--", "sh", "-c", "true", cwd=project)
+@pytest.mark.parametrize(
+    "lookup, name, why",
+    [(None, "PATH", "ENOENT"), ("printf 'a\\0b'", "T", "a value holds a NUL byte")],
+    ids=["PATH", "NUL"],
+)
+def test_an_exec_failure_is_refused_in_steward_s_words(vault, project, tmp_path, lookup, name, why):
+    # The OSError names the PATH entry it tried, here the value itself, and a NUL byte in a value fails as a
+    # ValueError in Python's words; the refusal names the command alone.
+    if lookup:
+        write_script(tmp_path / "trusted" / "secret-tool", lookup)
+    script = f'touch "{tmp_path / "ran"}"'
+    done = steward("secret", "run", "--env", f"{name}=agents/app/api", "--", "sh", "-c", script, cwd=project)
     assert (done.returncode, done.stdout) == (1, "")
-    refusal = "refused: the command could not be exec'd (ENOENT). The command: sh"
+    refusal = f"refused: the command could not be exec'd ({why}). The command: sh"
     assert done.stderr == f"steward secret run: {refusal}\n"
+    assert not (tmp_path / "ran").exists()
 
 
 def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):

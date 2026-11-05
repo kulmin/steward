@@ -85,8 +85,9 @@ def run(args: argparse.Namespace) -> int:
 
 def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoReturn:
     """Nothing is read until every refusal that needs no read and no exec has passed, the log's own checks
-    included: so the run's one event, naming every entry, is written before the first read. A later entry's
-    lookup, and an exec that PATH or the file fails, can still refuse after a read."""
+    included: so the run's one event, naming every entry, is written before the first read. A failure of a
+    read itself or of the exec itself can still refuse after a read, whatever its cause: a missing entry,
+    PATH, the file, a NUL byte in a value or E2BIG, for example."""
     project = config.load(root)
     for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry)
@@ -108,8 +109,11 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
         signal.signal(number, signal.SIG_DFL)
     try:
         os.execvpe(args.argv[0], args.argv, env)
-    except OSError as error:  # its text names the PATH entry it tried, which a binding may have set
-        failed = f"refused: the command could not be exec'd ({errno.errorcode.get(error.errno, error.errno)})"
+    except (OSError, ValueError) as error:  # its text names the PATH entry it tried, which a binding may set
+        why = "a value holds a NUL byte"  # a ValueError's cause: no environment can hold one
+        if isinstance(error, OSError):
+            why = errno.errorcode.get(error.errno, error.errno)
+        failed = f"refused: the command could not be exec'd ({why})"
         raise Refusal(*Marked((failed,)).marked("The command", Written(args.argv[0]))) from None
 
 

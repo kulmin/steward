@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -132,13 +131,15 @@ def append(
     data: dict | None = None,
     environ: Mapping[str, str],
     inline: tuple[str, ...] = (),
+    contents: tuple[bytes, ...] = (),
 ) -> dict:
     """Append one event to this host's log and return it as written.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
     blobs, largest first, as `blob:<sha>` of a text's text or any other value's JSON, except the `inline`
-    ones, which readers use as they are: so no field's size, from any source, stalls a write.
+    ones, which readers use as they are: so no field's size, from any source, stalls a write. `contents` are
+    the blobs the caller's own fields name (`blobs.ref`), stored as moved fields are, once the event fits.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")
@@ -157,7 +158,7 @@ def append(
         "data": dict(data or {}),
     }
     scrub.check("\n".join(strings(event)))
-    _fit(root, event, inline)
+    _fit(root, event, inline, contents)
 
     directory = log_dir(root) / host
     lock = beneath(root, directory, make=True)
@@ -562,7 +563,7 @@ def _encode(event: dict) -> bytes:
     return text.encode() + b"\n"
 
 
-def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
+def _fit(root: Path, event: dict, inline: tuple[str, ...], contents: tuple[bytes, ...]) -> None:
     data = event["data"]
     size = len(_encode(event))  # first: NaN or an infinity refuses before any blob is written
     texts = {
@@ -574,13 +575,15 @@ def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
     for key in sorted(texts, key=lambda k: -len(texts[k])):
         if size <= MAX_LINE:
             break
-        data[key] = blobs.PREFIX + hashlib.sha256(texts[key].encode()).hexdigest()  # `put`'s, not yet written
+        data[key] = blobs.ref(texts[key].encode())  # not yet written
         moved.append(key)
         size = len(_encode(event))
     if size > MAX_LINE:  # before any blob is written, so a refused event leaves none behind (#378)
         raise EventError(
             f"the {event['kind']} event is {size} bytes, over {MAX_LINE} even with its fields in blobs"
         )
+    for content in contents:
+        blobs.put(root, content)
     for key in moved:
         try:
             blobs.put(root, texts[key].encode())

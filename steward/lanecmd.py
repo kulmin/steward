@@ -492,6 +492,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 brief=brief,
             )
             due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
+            # Named by their hash and stored by the append once the event fits, so a refused one leaves none
+            # of them behind (#379).
+            contents = (*([json.dumps(argv).encode()] if argv else []), spec.encode())
+            contents += tuple(text.encode() for _, text in rules)
             lanes.append(
                 root,
                 lane,
@@ -509,15 +513,16 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     "model": args.model,
                     "effort": args.effort,
                     "session": session,
-                    **({"argv": blobs.put(root, json.dumps(argv).encode())} if argv else {}),
-                    "spec": blobs.put(root, spec.encode()),
+                    **({"argv": blobs.ref(contents[0])} if argv else {}),
+                    "spec": blobs.ref(spec.encode()),
                     "brief": brief,
-                    "rules": [{"name": name, "blob": blobs.put(root, text.encode())} for name, text in rules],
+                    "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
                     "due_at": due_at,
                 },
                 environ,
                 by="root",
                 inline=STARTED_INLINE,  # too long even with fields in blobs: refused, nothing runs without it
+                contents=contents,
             )
             backend.start(lane)
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree

@@ -40,6 +40,11 @@ def path(root: Path, sha: str) -> Path:
     return root / "state" / "blobs" / sha[:2] / sha
 
 
+def ref(content: bytes) -> str:
+    """The `blob:<sha256>` reference `put` returns for `content`, without storing it."""
+    return PREFIX + hashlib.sha256(content).hexdigest()
+
+
 def put(root: Path, content: bytes) -> str:
     """Store `content` and return its `blob:<sha256>` reference. Equal content always lands in one file.
 

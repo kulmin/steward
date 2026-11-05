@@ -38,7 +38,7 @@ from helpers import (
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
-from steward.events import CACHE_REMEDY, REMEDY, fits
+from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
 from steward.project import ProjectError, remote_slug
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
@@ -144,7 +144,10 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     positions = [stdin.index(part) for part in parts]
     assert positions == sorted(positions) and stdin.endswith(parts[-1])
     assert [rule["name"] for rule in started["rules"]] == ["touch-it-move-it", "second"]
-    assert blobs.get(lab.root, started["rules"][0]["blob"]).decode() == RULE
+    # Every blob it names holds what it should: `lane start` names them, and the append stores them (#379).
+    assert [blobs.get(lab.root, rule["blob"]).decode() for rule in started["rules"]] == parts[2:]
+    assert blobs.get(lab.root, started["spec"]).decode() == spec
+    assert json.loads(blobs.get(lab.root, started["argv"])) == lanes.owned(lab.root, lane)["argv"]
     assert blobs.get(lab.root, started["brief"]).decode() == stdin
 
 
@@ -1599,6 +1602,20 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+
+
+def test_a_refused_lane_started_stores_no_blob_that_nothing_names(lab, monkeypatch, capsys):
+    # A lane.started too long even with its fields in blobs stores none of the spec, argv and rules blobs it
+    # names (#379); the brief stays, as the lane's record names it.
+    lab.configure(backend="plain")
+    monkeypatch.setattr("steward.events.MAX_LINE", 800)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert "lane.started event is" in capsys.readouterr().err
+    named = "".join(path.read_text() for path in log_files(lab.root)) + json.dumps(lanes.records(lab.root))
+    stored = {path.name for path in (lab.root / "state" / "blobs").rglob("*") if path.is_file()}
+    assert stored and {sha for sha in stored if blobs.PREFIX + sha not in named} == set()
 
 
 def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(

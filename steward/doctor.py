@@ -317,6 +317,9 @@ def _secret(config: Config) -> tuple[str, ...]:
         return "OK", named, "secret-tool at ", Written(found)
     if not config.agent_prefix:
         return "OK", f"{named}secret-tool not found, unused while secrets.agent_prefix is empty"
+    if config.secret_tool:
+        wrong = "secrets.secret_tool names no executable secret-tool, so `steward secret run` refuses; "
+        return "FAIL", named, wrong, "correct that path: ", Written(config.secret_tool)
     missing = (
         "secret-tool not found, so `steward secret run` refuses; secrets.secret_tool takes its absolute path"
     )

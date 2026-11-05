@@ -6,7 +6,8 @@ tool is one found where the caller's PATH has no say (`located`). No steward pro
 the vault's password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could fake the
 prompt. The `keepassxc` backend therefore refuses until #373's owner-started broker reads for it. Steward
 execs the command, so it runs as it would on its own: the same process, terminal and process group, every
-signal reaching it once, and its exit status steward's.
+signal reaching it once, and its exit status steward's; but a script without a `#!` line, which `execvpe` does
+not hand to `/bin/sh` as a shell would, refuses (DESIGN §6.5).
 """
 
 from __future__ import annotations
@@ -44,7 +45,17 @@ def configure(parser: argparse.ArgumentParser) -> None:
         description="Exec <cmd> with each entry's field (password unless named) in its environment.",
     )
     run.add_argument("--env", action="append", default=[], type=_binding, metavar="NAME=<entry>[:field]")
-    run.add_argument("argv", nargs="+", metavar="-- <cmd>")
+    run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
+
+
+class _Command(argparse.Action):
+    """The command after the `--` that ends steward's options, as given: argparse drops the first `--` of a
+    plain positional's values, so without the leading one `git log -- p` would run as `git log p`."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if values[:1] != ["--"] or len(values) < 2:
+            parser.error("the command must follow --, which ends steward's options")
+        setattr(namespace, self.dest, values[1:])
 
 
 def _binding(text: str) -> tuple[str, str, str]:
@@ -68,16 +79,21 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoReturn:
+    """Every refusal the bindings can earn, before any event and any read; then each is logged and read."""
     project = config.load(root)
     for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry)
     if project.secret_backend == "keepassxc":
         raise Refusal(LOCKED)
     backend = SecretService(project)
+    for _, _, field in args.env:
+        if field.lower() != "password":  # all that `secret-tool lookup` reads
+            refused = Marked((f"refused: {backend.name} reads an entry's password only",))
+            raise Refusal(*refused.marked("The field", Written(field)))
     env = dict(environ)
     for name, entry, field in args.env:
         _record(root, entry, field, environ)
-        env[name] = os.fsdecode(backend.read(entry, field))
+        env[name] = os.fsdecode(backend.read(entry))
     for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
         signal.signal(number, signal.SIG_DFL)
     try:
@@ -125,19 +141,16 @@ class SecretService:
 
     def __init__(self, project: Config):
         found = located(project)
+        if not found and project.secret_tool:
+            wrong = f"refused: secrets.secret_tool names no executable {self.name}; correct that path"
+            raise Refusal(*Marked((wrong,)).marked("secrets.secret_tool", Written(project.secret_tool)))
         if not found:
             raise Refusal(f"refused: {self.name} is not found; set secrets.secret_tool to its absolute path")
         self.path = found
 
-    def read(self, entry: str, field: str) -> bytes:
-        """What `secret-tool lookup` printed, from its pipe; a failure names the tool and the entry, never
-        what it said."""
-        if field.lower() != "password":
-            raise Refusal(
-                *Marked((f"refused: {self.name} reads an entry's password only",)).marked(
-                    "The field", Written(field)
-                )
-            )
+    def read(self, entry: str) -> bytes:
+        """The entry's password, as `secret-tool lookup` printed it, from its pipe; a failure names the tool
+        and the entry, never what it said."""
         path = "/" + entry.removeprefix(config.SECRET_GROUP)
         with process.group(
             [self.path, "lookup", "Path", path],

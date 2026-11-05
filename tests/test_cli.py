@@ -151,7 +151,7 @@ ONE_PER_COMMAND = [
     ["pin", "x"],
     ["unpin", "x"],
     ["pr", "ready", "7"],
-    ["secret", "run", "x"],
+    ["secret", "run", "--", "x"],
     ["view"],
 ]
 
@@ -161,7 +161,10 @@ def test_every_command_shows_the_project_path_it_names_inert(tmp_path, argv):
     # A path names no project (init makes it one), so the refusal, or each line init prints, names it: never
     # a forged line or an escape a terminal acts on, and never another path (its trailing space kept).
     assert {argv[0] for argv in ONE_PER_COMMAND} == {command.name for command in cli.COMMANDS}
-    result = steward(*argv, "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e\u2028\u2029 "))
+    at = argv.index("--") if "--" in argv else len(argv)  # past it, `--project` is the command's own
+    result = steward(
+        *argv[:at], "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e\u2028\u2029 "), *argv[at:]
+    )
     out = result.stdout + result.stderr
     assert not {"\x1b", "\u202e", "\u2028", "\u2029"} & set(out) and "\nFORGED" not in out, out
     shown = f"{tmp_path}/no\\n\\x1b[31mFORGED\\u202e\\u2028\\u2029 "

@@ -229,15 +229,33 @@ def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
 
 def test_secret_service_refuses_a_field_but_the_password(vault, project, tmp_path):
     # `secret-tool lookup` returns the password alone, which must never reach a name the caller asked to
-    # hold another field.
+    # hold another field. The refusal comes before any event and any read, an earlier binding's too.
     script = f'touch "{tmp_path / "ran"}"'
-    argv = ["secret", "run", "--env", "U=agents/app/api:username", "--", "sh", "-c", script]
-    done = steward(*argv, cwd=project)
+    bindings = ["--env", "A=agents/app/api", "--env", "U=agents/app/api:username"]
+    done = steward("secret", "run", *bindings, "--", "sh", "-c", script, cwd=project)
     assert (done.returncode, done.stdout) == (1, "")
     assert done.stderr == (
         "steward secret run: refused: secret-tool reads an entry's password only. The field: username\n"
     )
     assert not vault.exists() and not (tmp_path / "ran").exists()
+    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
+
+
+def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
+    # argparse drops the first `--` of a plain positional's values, which would run `git log -- p` as
+    # `git log p`: so a command must follow the `--` that ends steward's options, and gets every argument.
+    write_script(tmp_path / "show", f'printf "%s\\n" "$@" > "{tmp_path / "got"}"')
+    command = [str(tmp_path / "show"), "log", "--", "p"]
+    done = steward("secret", "run", "--env", "T=agents/app/api", *command, cwd=project)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr.endswith(
+        "steward secret run: error: the command must follow --, which ends steward's options\n"
+    )
+    assert not vault.exists() and not (tmp_path / "got").exists()
+    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
+    done = steward("secret", "run", "--env", "T=agents/app/api", "--", *command, cwd=project)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert (tmp_path / "got").read_text() == "log\n--\np\n"
 
 
 def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
@@ -252,23 +270,30 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
     assert read["data"] == {"entry": "agents/app/gone", "field": "password"}
 
 
-@pytest.mark.parametrize("where", ["project.toml", "the system path", "nowhere"])
+@pytest.mark.parametrize("where", ["project.toml", "the system path", "nowhere", "a wrong project.toml"])
 def test_the_tool_is_found_where_the_caller_has_no_say(vault, project, tmp_path, monkeypatch, capfd, where):
     # A lane sets steward's PATH, so a tool PATH finds first could be its own: steward runs the one at the
     # path project.toml gives, else the one on the system's default path, and never the impostor first on
-    # PATH (the vault fixture). A tool found nowhere refuses before any event.
+    # PATH (the vault fixture). A tool found nowhere refuses before any event, naming the path project.toml
+    # gives when it gives one.
     trusted, empty = tmp_path / "trusted", tmp_path / "empty"
     empty.mkdir()
-    if where != "project.toml":
+    refusals = {
+        "nowhere": "refused: secret-tool is not found; set secrets.secret_tool to its absolute path",
+        "a wrong project.toml": "refused: secrets.secret_tool names no executable secret-tool; correct that "
+        f"path. secrets.secret_tool: {trusted / 'secret-tool'}",
+    }
+    if where in ("the system path", "nowhere"):
         located(project, None)
+    if where == "a wrong project.toml":
+        (trusted / "secret-tool").unlink()
     confstr = os.confstr
     system = str(trusted if where == "the system path" else empty)
     monkeypatch.setattr(os, "confstr", lambda name: system if name == "CS_PATH" else confstr(name))
     # A command that cannot be exec'd, so no mutant can replace pytest
     assert cli.main(["secret", "run", "--env", "TOKEN=agents/app/api", "--", str(empty / "cmd")]) == 1
-    if where == "nowhere":
-        refusal = "refused: secret-tool is not found; set secrets.secret_tool to its absolute path"
-        assert capfd.readouterr() == ("", f"steward secret run: {refusal}\n")
+    if where in refusals:
+        assert capfd.readouterr() == ("", f"steward secret run: {refusals[where]}\n")
         assert not vault.exists()
         assert not [event for event in kinds(project) if event["kind"].startswith("secret.")]
     else:
@@ -277,15 +302,22 @@ def test_the_tool_is_found_where_the_caller_has_no_say(vault, project, tmp_path,
         assert vault.read_text() == "secret-tool lookup Path /app/api\n"
 
 
-def test_doctor_names_the_backend_and_where_it_finds_secret_tool(vault, project, tmp_path):
-    # secret-tool where `secret run` finds it, not the impostor first on PATH; and keepassxc locked
+def test_doctor_names_the_backend_and_where_it_finds_secret_tool(vault, project, tmp_path, monkeypatch):
+    # secret-tool where `secret run` finds it, not the impostor first on PATH; a missing one, naming the path
+    # project.toml gives when it gives one; and keepassxc locked
     def checks():
         report = doctor.diagnose(None, dict(os.environ), project)
         return [(check["name"], check["status"], check["detail"]) for check in report["checks"]]
 
-    named = "secret-service (secrets.backend): "
-    assert ("secret", "OK", f"{named}secret-tool at {tmp_path / 'trusted' / 'secret-tool'}") in checks()
-    (tmp_path / "trusted" / "secret-tool").unlink()
+    named, tool = "secret-service (secrets.backend): ", tmp_path / "trusted" / "secret-tool"
+    assert ("secret", "OK", f"{named}secret-tool at {tool}") in checks()
+    tool.unlink()
+    wrong = "secrets.secret_tool names no executable secret-tool, so `steward secret run` refuses; correct"
+    wrong += f" that path: {tool}"
+    assert ("secret", "FAIL", named + wrong) in checks()
+    located(project, None)
+    confstr, empty = os.confstr, str(tool.parent)
+    monkeypatch.setattr(os, "confstr", lambda name: empty if name == "CS_PATH" else confstr(name))
     missing = (
         "secret-tool not found, so `steward secret run` refuses; secrets.secret_tool takes its absolute path"
     )

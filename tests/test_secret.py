@@ -161,14 +161,16 @@ def test_an_exec_failure_is_refused_in_steward_s_words(vault, project):
 
 
 def test_a_closed_stdout_reaches_the_command_as_it_is(vault, project, tmp_path):
-    # Started with fd 1 closed, steward runs the command with it closed too, as it would run on its own.
-    got, closed = tmp_path / "got", tmp_path / "closed"
-    script = f'printf %s "$T" > "{got}"; {{ echo; }} 2>/dev/null || touch "{closed}"'
+    # Started with fd 1 closed, steward runs the command with it closed too, as it would run on its own; what
+    # holds an open one is named.
+    got, held = tmp_path / "got", tmp_path / "held"
+    script = f'printf %s "$T" > "{got}"; if [ -e /dev/fd/1 ]; then readlink /proc/$$/fd/1 > "{held}" 2>&1; fi'
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
     command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--", "sh", "-c", script]
     done = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)
     assert (done.returncode, done.stderr) == (0, "")
-    assert got.read_text() == VALUE and closed.exists()
+    assert got.read_text() == VALUE
+    assert not held.exists(), held.read_text()
 
 
 @pytest.mark.parametrize(

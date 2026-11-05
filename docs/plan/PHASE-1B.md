@@ -32,8 +32,8 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | Item | Issue | State |
 | --- | --- | --- |
 | Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). The coordinator's live check is still pending: a note written through Claude's path lands in `<root>/memory/`, and a new session recalls it. Recall on a second machine waits for phase 4b. |
-| `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | PR #375 open. It also corrects DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
-| `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Open. Follows #372. |
+| `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | Done (#375). It also corrected DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
+| `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Open, and next: #372 is done. |
 | `secret run --file` | #377 | Open. Follows #372. |
 | `secret set`, `get --to-file`, `show --reveal`, `doctor`'s secret scan | #374 | Open. Follows #373, since writes need the vault password and only the broker holds it. Lands before the lease, so B9 adds the lease check to its writes. |
 | Refused oversized events leave no blob | #378, #379 | Done (#380, #381). |
@@ -67,9 +67,9 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | [B12](#b12-parking-and-lane-redispatch) | `handoff --park` and `steward lane redispatch` | B7, B10, B11 | new |
 | [B13](#b13-the-generic-check-runner) | `steward watch checks <group>` | — | new |
 
-B1, B2, B3, B7, B8 and B13 can start at once. The secret issues run beside them in the order #372, #373,
-#377, #374. Phase 1b is done when every slice has merged and every spike has an answer, with CI green on
-`main` (DESIGN §9).
+B1, B2, B3, B7, B8 and B13 can start at once. The secret issues run beside them in the order #372 (done),
+#373 (next), #377, #374. Phase 1b is done when every slice has merged and every spike has an answer, with CI
+green on `main` (DESIGN §9).
 
 ### B1. Gate records
 

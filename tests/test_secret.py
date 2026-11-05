@@ -308,11 +308,12 @@ def test_list_withholds_a_secret_shaped_name(vault, tmp_path, capfd):
     assert (out, err) == (f"2026-10-01T10:00:00Z  agents/app/api\n{WITHHELD}withheld  withheld\n", "")
 
 
-@pytest.mark.parametrize("where", ["project.toml", "the system path", "KeePassXC.app"])
+@pytest.mark.parametrize("where", ["project.toml", "the system path", "KeePassXC.app", "nowhere"])
 def test_the_tool_is_found_where_the_caller_has_no_say(vault, project, tmp_path, monkeypatch, capfd, where):
     # A lane sets steward's PATH, so a tool PATH finds first could be its own, and would get the vault's
     # password and key file: steward runs the one at the path project.toml gives, else the one on the system's
-    # default path or in KeePassXC.app (macOS), and never the impostor first on PATH (the vault fixture).
+    # default path or in KeePassXC.app (macOS), and never the impostor first on PATH (the vault fixture). A
+    # tool found nowhere refuses before any prompt or event.
     trusted, empty = tmp_path / "trusted", tmp_path / "empty"
     empty.mkdir()
     if where != "project.toml":
@@ -321,8 +322,25 @@ def test_the_tool_is_found_where_the_caller_has_no_say(vault, project, tmp_path,
     system = str(trusted if where == "the system path" else empty)
     monkeypatch.setattr(os, "confstr", lambda name: system if name == "CS_PATH" else confstr(name))
     monkeypatch.setattr(secret, "KEEPASSXC_APP", str(trusted if where == "KeePassXC.app" else empty))
-    assert cli.main(["secret", "list", "agents/app"]) == 0
-    assert capfd.readouterr() == ("2026-10-01T10:00:00Z  agents/app/api\n", "")
+    if where == "nowhere":
+
+        def prompted(prompt):
+            raise AssertionError("prompted for the vault's password")
+
+        monkeypatch.setattr(getpass, "getpass", prompted)
+        # A command that cannot be exec'd, so no mutant can replace pytest
+        assert cli.main(["secret", "run", "--env", "TOKEN=agents/app/api", "--", str(empty / "cmd")]) == 1
+        assert cli.main(["secret", "list", "agents/app"]) == 1
+        assert capfd.readouterr() == (
+            "",
+            "steward secret run: refused: secret-tool is not found; set secrets.secret_tool to its absolute "
+            "path\nsteward secret list: refused: keepassxc-cli is not found; set secrets.keepassxc_cli to "
+            "its absolute path\n",
+        )
+        assert not [event for event in kinds(project) if event["kind"].startswith("secret.")]
+    else:
+        assert cli.main(["secret", "list", "agents/app"]) == 0
+        assert capfd.readouterr() == ("2026-10-01T10:00:00Z  agents/app/api\n", "")
     assert not (tmp_path / "impostor").exists()
 
 

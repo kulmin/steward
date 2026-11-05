@@ -5,6 +5,8 @@ import pytest
 
 from steward import config, doctor
 
+CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
+
 
 @pytest.mark.parametrize(
     ("text", "names"),
@@ -23,6 +25,12 @@ from steward import config, doctor
         # Relative, it would name a tool in the caller's directory, which a lane chooses
         ('[secrets]\nsecret_tool = "bin/secret-tool"', "secrets.secret_tool"),
         ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),
+        (CHECK + CHECK, "checks[1].name"),
+        (CHECK.replace('group = "g"', 'group = "../g"'), "checks[0].group"),
+        (CHECK.replace('["./api.sh"]', '"./api.sh"'), "checks[0].command"),
+        (CHECK.replace('["./api.sh"]', "[]"), "checks[0].command"),
+        (CHECK + "interval = 0\n", "checks[0].interval"),
+        (CHECK + 'timeout = "5s"\n', "checks[0].timeout"),
     ],
     ids=[
         "not-toml",
@@ -38,6 +46,12 @@ from steward import config, doctor
         "args-type",
         "secret-tool-relative",
         "keepassxc-cli-relative",
+        "check-name-twice",
+        "check-group-path",
+        "check-command-string",
+        "check-command-empty",
+        "check-interval-zero",
+        "check-timeout-type",
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):
@@ -56,6 +70,13 @@ def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):
         "project.toml: unknown key ci_jobs",
         "project.toml: unknown key dispatch.lease",
     ]
+
+
+def test_a_check_takes_its_stated_defaults_and_an_unknown_key_of_it_warns(tmp_path):
+    (tmp_path / "project.toml").write_text(CHECK + "retries = 3\n")
+    loaded = config.load(tmp_path)
+    assert loaded.checks == (config.Check("api", "g", ("./api.sh",), interval=60, timeout=30),)
+    assert loaded.unknown_keys == ("checks[0].retries",)
 
 
 @pytest.mark.parametrize(("text", "seconds"), [("90m", 5400), ("1h30m", 5400), ("1d", 86400), ("45s", 45)])

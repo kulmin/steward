@@ -121,7 +121,9 @@ def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
     if page not in WATCHER_PAGES:
         return str(offsets)
     rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
-    watchers = json.dumps([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
+    watchers = json.dumps(
+        [(name, rows.get(name), watch.running(root, name)) for name in watch.instances(root)]
+    )
     return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
 
 
@@ -311,7 +313,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     row.get("last_event") or "-",
                 )
                 # Every one, as doctor names them: one that never ran here has no file (#174).
-                for name in watch.names()
+                for name in watch.instances(self.server.root)
                 for row in [known.get(name, {})]
             ),
         )

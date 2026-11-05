@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import blobs, cache, clock, dispatch, events, lanecmd, lanes, log, plain, process
+from steward import blobs, cache, clock, config, dispatch, events, lanecmd, lanes, log, plain, process
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written
 from steward.lanes import Lane
 from steward.project import resolve
@@ -49,20 +49,36 @@ class Watcher:
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
     # Write the events of what changed, given the interval, which a tick that waits for a change scales, and
-    # what `owns` made: what one tick leaves to the next, which the watcher closes as it ends however it ends.
+    # what `owns` made of the root and the group: what one tick leaves to the next, which the watcher closes
+    # as it ends however it ends.
     tick: Callable[..., None]
-    owns: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext
+    owns: Callable[[Path, str | None], contextlib.AbstractContextManager] = lambda *_: (
+        contextlib.nullcontext()
+    )
     interval: float = INTERVAL  # the default seconds between its ticks
+    grouped: bool = False  # one runs per group project.toml declares: `steward watch <name> <group>`
 
 
-WATCHERS: dict[str, Watcher] = {}  # `inbox`, `expectations` and `github` register theirs; `lanes` is below
+WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
 
 
 def names() -> list[str]:
-    """Every watcher's name, sorted: the ones `steward watch`, doctor, `now` and the viewer all name."""
-    from steward import expect, inbox, pr  # noqa: F401 - which register their watchers, and import this module
+    """Every watcher's name, sorted: the ones `steward watch` takes."""
+    from steward import checks, expect, inbox, pr  # noqa: F401 - which register their watchers, and import this
 
     return sorted(WATCHERS)
+
+
+def instances(root: Path) -> list[str]:
+    """Every watcher that wakes the coordinator, as `steward watch` takes it: each one's name, a grouped one's
+    with each group project.toml declares (`checks <group>`), in place of its name: the ones doctor, `now`
+    and the viewer name."""
+    groups = sorted({check.group for check in config.load(root).checks})
+    return [
+        each
+        for name in names()
+        for each in ([f"{name} {g}" for g in groups] if WATCHERS[name].grouped else [name])
+    ]
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -71,10 +87,14 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "watcher", choices=every, help="; ".join(f"{name}: {WATCHERS[name].help}" for name in every)
     )
     parser.add_argument(
+        "group", nargs="?", help="the group of checks `checks` runs, as project.toml names it"
+    )
+    parser.add_argument(
         "--interval",
         type=_interval,
         metavar="<s>",
-        help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; the others: {INTERVAL:g})",
+        help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; checks: "
+        f"{WATCHERS['checks'].interval:g}; the others: {INTERVAL:g})",
     )
 
 
@@ -89,10 +109,14 @@ def _interval(text: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
-    environ = dict(os.environ)
+    environ, watcher = dict(os.environ), WATCHERS[args.watcher]
+    if watcher.grouped != bool(args.group):
+        takes = "takes the group of checks it runs" if watcher.grouped else "takes no group"
+        print(f"steward watch: usage error: `steward watch {args.watcher}` {takes}", file=sys.stderr)
+        return 2
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        return _watch(root, args.watcher, args.interval or WATCHERS[args.watcher].interval, environ)
+        return _watch(root, args.watcher, args.group, args.interval or watcher.interval, environ)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
             log.inert(f"steward watch {args.watcher}: {lanecmd.recordable(*dispatch.parts(error))}"),
@@ -184,8 +208,8 @@ def held(path: Path, *, top: Path, cause: str) -> bool:
 
 
 def running(root: Path, name: str) -> bool:
-    """Whether this host's `steward watch <name>` runs, by the lock it holds while it runs: the one test of a
-    live watcher, as no event can record an end a kill -9 makes (#174)."""
+    """Whether this host's `steward watch <name>` runs (`instances`), by the lock it holds while it runs: the
+    one test of a live watcher, as no event can record an end a kill -9 makes (#174)."""
     cause = f"steward cannot read the lock of `steward watch {name}`, so it cannot tell whether it runs"
     return held(_lock(root, name), top=events.local_dir(root), cause=cause)
 
@@ -194,14 +218,18 @@ def _lock(root: Path, name: str) -> Path:
     return cache.monitors_dir(root) / f"{name}.lock"
 
 
-def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> int:
-    watcher, directory = WATCHERS[name], cache.monitors_dir(root)
+def _watch(root: Path, kind: str, group: str | None, interval: float, environ: dict[str, str]) -> int:
+    """Run `steward watch <kind> [<group>]`, the watcher `name` (`instances`), whose events are its kind's
+    (`monitor:<kind>`) and, for a grouped one, of its group alone."""
+    watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
+    name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
+    owns = watcher.owns(root, group)  # first, so a group it refuses leaves no lock file behind
     lock = locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED, cause=runs)
-    with lock as alone, watcher.owns() as owned:
+    with lock as alone, owns as owned:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
-        file, actor = directory / f"{name}.json", f"monitor:{name}"
+        file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = events.host_id(root, environ, create=True)
         # none yet, or one written by hand
         earlier = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
@@ -213,7 +241,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
         _attempt(
             name,
             lambda: events.append(
-                root, "monitor.started", actor=actor, subject=actor, data=data, environ=environ
+                root, "monitor.started", actor=actor, subject=f"monitor:{name}", data=data, environ=environ
             ),
         )
         # A stop sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
@@ -234,7 +262,7 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
                 _attempt(
                     name,
                     lambda: watcher.tick(root, environ, interval, owned),
-                    lambda: _emit(root, watcher, actor, monitor, file),
+                    lambda: _emit(root, watcher, actor, group, monitor, file),
                 )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
@@ -248,7 +276,12 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
             _attempt(
                 name,
                 lambda: events.append(
-                    root, "monitor.stopped", actor=actor, subject=actor, data=data, environ=environ
+                    root,
+                    "monitor.stopped",
+                    actor=actor,
+                    subject=f"monitor:{name}",
+                    data=data,
+                    environ=environ,
                 ),
             )
         return 0
@@ -283,15 +316,23 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
         print(log.shown(f"steward watch {name}: {failure}"), file=sys.stderr, flush=True)
 
 
-def _emit(root: Path, watcher: Watcher, actor: str, monitor: dict, file: Path) -> None:
-    """Print the watcher's events after its cursor, moving the cursor past each once it is printed."""
+def _emit(root: Path, watcher: Watcher, actor: str, group: str | None, monitor: dict, file: Path) -> None:
+    """Print the watcher's events after its cursor, a grouped one's of its group alone, moving the cursor past
+    each once it is printed."""
     kinds = list(watcher.tags)
+    grouped = " AND json_extract(data, '$.group') = ?" if group else ""
     connection = cache.refresh(root)
     try:
         rows = connection.execute(
             f"SELECT * FROM events WHERE actor = ? AND host = ? AND kind IN ({','.join('?' * len(kinds))})"
-            " AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
-            (actor, monitor["host"], *kinds, *(monitor["cursor"] or ("", "", ""))),
+            f"{grouped} AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
+            (
+                actor,
+                monitor["host"],
+                *kinds,
+                *([group] if group else []),
+                *(monitor["cursor"] or ("", "", "")),
+            ),
         ).fetchall()
     finally:
         connection.close()

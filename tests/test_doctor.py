@@ -499,7 +499,7 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
     monkeypatch.setattr(events, "beneath", refused)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
-    first = watch.names()[0]
+    first = watch.instances(project)[0]
     cause = f"steward cannot read the lock of `steward watch {first}`, so it cannot tell whether it runs"
     told = f"{cause}{own.format(local=project / 'local')}. The system said: [Errno {code}] {STEP}"
     assert (check["status"], check["detail"]) == ("WARN", told)

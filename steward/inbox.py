@@ -402,5 +402,5 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     "or `steward inbox drain --drop <run>`); read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
-    lambda: contextlib.closing(orca.Spare()),
+    lambda *_: contextlib.closing(orca.Spare()),
 )

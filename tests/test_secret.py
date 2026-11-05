@@ -187,19 +187,19 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
         (
             ["run", "--env", "A=agents/app/api", "--env", "B=personal/bank"],
             "agents/app/",
-            "the entry is outside secrets.agent_prefix. The entry: personal/bank. "
+            "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
             "secrets.agent_prefix: agents/app/",
         ),
         (
             ["run", "--env", "A=agents/app/api"],
             "",
-            "the entry is outside secrets.agent_prefix, which project.toml leaves empty. "
+            "refused: the entry is outside secrets.agent_prefix, which project.toml leaves empty. "
             "The entry: agents/app/api",
         ),
         (
             ["list", "agents/apple"],
             "agents/app/",
-            "the group is outside secrets.agent_prefix. The group: agents/apple/. "
+            "refused: the group is outside secrets.agent_prefix. The group: agents/apple/. "
             "secrets.agent_prefix: agents/app/",
         ),
         (  # Secret Service would read the vault's `agents/app/api` for it, and the log name `app/api`
@@ -207,18 +207,39 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
             "app/",
             "{toml}: secrets.agent_prefix must be a group path under agents/ ending in /, not 'app/'",
         ),
+        # Under the prefix, but the access's event cannot be written: so no read happens either
+        (
+            ["run", "--env", f"A=agents/app/{'x' * 5000}"],
+            "agents/app/",
+            "the secret.read event is 5373 bytes, over 4096 even with its fields in blobs",
+        ),
+        (
+            ["list", f"agents/app/{'x' * 5000}"],
+            "agents/app/",
+            "the secret.list event is 5293 bytes, over 4096 even with its fields in blobs",
+        ),
     ],
-    ids=["run", "run with none set", "list", "a prefix outside agents/"],
+    ids=[
+        "run",
+        "run with none set",
+        "list",
+        "a prefix outside agents/",
+        "run whose event is too long",
+        "list whose event is too long",
+    ],
 )
 def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
-    vault, project, tmp_path, argv, prefix, refusal
+    vault, project, tmp_path, capfd, argv, prefix, refusal
 ):
     configure(project, "secret-service", prefix)
-    command = [*argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"'] if argv[0] == "run" else argv
-    done = steward("secret", *command, cwd=project)
-    refusal = refusal.format(toml=project / "project.toml") if prefix == "app/" else f"refused: {refusal}"
-    said = f"steward secret {argv[0]}: {refusal}\n"
-    assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
+    said = f"steward secret {argv[0]}: {refusal.format(toml=project / 'project.toml')}\n"
+    if argv[0] == "run":  # which execs, so only ever in a child
+        command = [*argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"']
+        done = steward("secret", *command, cwd=project)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
+    else:  # in-process, where the vault fixture types the password, so a read would run
+        assert cli.main(["secret", *argv]) == 1
+        assert capfd.readouterr() == ("", said)
     assert not vault.exists() and not (tmp_path / "ran").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
@@ -244,7 +265,7 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
         "steward secret run: refused: secret-tool could not read it (exit 1). The entry: agents/app/gone\n"
     )
     assert not (tmp_path / "ran").exists()
-    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]  # logged before the read
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
     assert read["data"] == {"entry": "agents/app/gone", "field": "password"}
 
 
@@ -281,7 +302,7 @@ def test_ctrl_d_at_the_password_prompt_is_refused(vault, project, capfd, monkeyp
     refusal = f"refused: no password was typed for {project / 'vault' / 'agents.kdbx'}"
     assert capfd.readouterr() == ("", f"steward secret list: {refusal}\n")
     assert not vault.exists()
-    [listed] = [event for event in kinds(project) if event["kind"] == "secret.list"]  # logged before the read
+    [listed] = [event for event in kinds(project) if event["kind"] == "secret.list"]
     assert listed["data"] == {"group": "agents/app"}
 
 

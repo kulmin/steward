@@ -219,6 +219,7 @@ def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_w
     assert not fresh.exists()
     assert {path.name: path.read_bytes() for path in registry.iterdir()} == kept
 
+    local = sorted(path.relative_to(lab.root) for path in (lab.root / "local").rglob("*"))  # init's host id
     moved = lab.root.rename(tmp_path / "project\n\x1b[31m\udcff")  # a project moved under such a path
     result = steward("lane", "start", "--kind", "author", "--spec", "-", cwd=moved, stdin="Do the thing.")
     assert (result.returncode, result.stdout) == (1, "")
@@ -226,7 +227,7 @@ def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_w
         f"steward lane start: {tmp_path}/project\\n\\x1b[31m\\xff is not UTF-8, as a project root must be\n"
     )
     assert list((moved / "state" / "log").iterdir()) == []
-    assert not (moved / "local").exists()
+    assert sorted(path.relative_to(moved) for path in (moved / "local").rglob("*")) == local
     assert lab.call(1) is None
     moved.rename(lab.root)
 

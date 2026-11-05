@@ -77,11 +77,11 @@ def _init(root: Path, environ: dict[str, str]) -> int:
         pass
     project = config.load(root)
     _repository(root)
-    link_memory(root, environ)
     if register(root, environ):
         print(log.inert(f"registered: {root}"))
     else:
         print(log.inert(f"ok: {root} is registered"))
+    link_memory(root, environ)
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)

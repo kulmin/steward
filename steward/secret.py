@@ -109,11 +109,11 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
         signal.signal(number, signal.SIG_DFL)
     try:
         os.execvpe(args.argv[0], args.argv, env)
-    except (OSError, ValueError) as error:  # its text names the PATH entry it tried, which a binding may set
-        why = "a value holds a NUL byte"  # a ValueError's cause: no environment can hold one
+    except (OSError, ValueError) as error:  # never its text: an OSError's names the PATH entry it tried
+        failed = "refused: the command's arguments or environment could not be passed to it"  # a NUL, say
         if isinstance(error, OSError):
             why = errno.errorcode.get(error.errno, error.errno)
-        failed = f"refused: the command could not be exec'd ({why})"
+            failed = f"refused: the command could not be exec'd ({why})"
         raise Refusal(*Marked((failed,)).marked("The command", Written(args.argv[0]))) from None
 
 

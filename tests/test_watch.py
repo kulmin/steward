@@ -19,7 +19,7 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, STEP, steward, write_script
+from helpers import CHECKOUT, STEP, on_host, steward, write_script
 from lanefixtures import WAIT, git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
@@ -391,30 +391,33 @@ def test_a_delivery_whose_blob_has_not_synced_is_held_back_until_it_has(project)
 
 
 def test_a_delivery_whose_entries_have_not_all_synced_is_held_back_until_they_have(project, tmp_path):
-    def host(name):
-        return {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / name)}
-
-    lane, theirs = host("lane-host"), host("drain-host")
-    lanes.append(project, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, lane, by="root")
-    ask = {"question": "Which way?", "options": ["left"]}
-    lanes.append(project, "lane_1", "lane.ask", ask, lane, by="lane:lane_1")
-    drained = steward("inbox", "drain", cwd=project, env=theirs)
+    with on_host(project, "lane-host"):
+        started = {"lane": "lane_1", "backend": "plain"}
+        lanes.append(project, "lane_1", "lane.started", started, os.environ, by="root")
+        ask = {"question": "Which way?", "options": ["left"]}
+        lanes.append(project, "lane_1", "lane.ask", ask, os.environ, by="lane:lane_1")
+    with on_host(project, "drain-host"):
+        drained = steward("inbox", "drain", cwd=project)
     expected = r"DELIVERY d_\w+ 1 question\n  lane_1 question \S+: Which way\? \[left\]\n"
     assert re.fullmatch(expected, drained.stdout)
 
     # Here the delivery synced, the lane host's log, with its ask, not yet.
-    log = project / "state" / "log" / events.host_id(lane)
+    log = project / "state" / "log" / "lane-host"
     log.rename(tmp_path / "unsynced")
-    held = steward("inbox", "drain", cwd=project, env=host("here"))
+    with on_host(project, "here"):
+        held = steward("inbox", "drain", cwd=project)
     assert held.returncode == 0 and held.stdout == ""
     assert "held back until all its entries sync" in held.stderr
     (tmp_path / "unsynced").rename(log)
-    assert steward("inbox", "drain", cwd=project, env=host("here")).stdout == drained.stdout
+    with on_host(project, "here"):
+        assert steward("inbox", "drain", cwd=project).stdout == drained.stdout
 
     # A synced ask's `options` may be anything: one that is no list is no crash.
     odd = {"question": "And now?", "options": 5}
-    lanes.append(project, "lane_1", "lane.ask", odd, lane, by="lane:lane_1")
-    last = steward("inbox", "drain", cwd=project, env=theirs)
+    with on_host(project, "lane-host"):
+        lanes.append(project, "lane_1", "lane.ask", odd, os.environ, by="lane:lane_1")
+    with on_host(project, "drain-host"):
+        last = steward("inbox", "drain", cwd=project)
     assert last.returncode == 0 and last.stdout.endswith(": And now?\n"), last.stderr
 
 
@@ -441,7 +444,7 @@ def test_one_inbox_watcher_per_project(project, watching):
     "number", [signal.SIGHUP, signal.SIGTERM, signal.SIGKILL], ids=["HUP", "TERM", "KILL"]
 )
 def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say_which_runs(
-    project, watching, tmp_path, number
+    project, watching, number
 ):
     # A SIGHUP's default action and a kill -9 end a watcher before it records its stop; the kernel releases
     # its lock all the same, which is all the next watcher, `steward now` and doctor read (#174). The first
@@ -451,10 +454,11 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
         return line, re.findall(r"^  (\w+)  (\w+)  last beat", steward("now", cwd=project).stdout, re.M)
 
-    first = watching("inbox", project, {"XDG_CONFIG_HOME": str(tmp_path / "otherhost")})
-    assert first.line() == "START inbox -"
-    first.process.send_signal(number)
-    assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
+    with on_host(project, "otherhost"):
+        first = watching("inbox", project)
+        assert first.line() == "START inbox -"
+        first.process.send_signal(number)
+        assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
         "not running: expectations, inbox, lanes; arm each as a Monitor (`steward watch <name>`)",
         [("expectations", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],  # two never ran here
@@ -469,7 +473,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     )
     then.stop()
     ended = ["monitor.started", "monitor.stopped"] if number == signal.SIGTERM else ["monitor.started"]
-    here = events.host_id(os.environ)
+    here = events.host_id(project, os.environ, create=False)
     kinds = [(event["host"] == here, event["kind"]) for event in logged(project, "monitor")]
     assert kinds == [*((False, kind) for kind in ended), (True, "monitor.started"), (True, "monitor.stopped")]
 
@@ -638,7 +642,7 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
                 raise BrokenPipeError
             return super().write(text)
 
-    monitor = {"host": events.host_id(environ), "cursor": None}
+    monitor = {"host": events.host_id(project, environ, create=False), "cursor": None}
     file = cache.monitors_dir(project) / "expectations.json"
     with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
         watch._emit(project, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)

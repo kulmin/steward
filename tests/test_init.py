@@ -33,6 +33,8 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     assert sorted(str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts) == [
         ".gitignore",
         "drop",
+        "local",
+        "local/host-id",
         "memory",
         "project.toml",
         "rules",
@@ -125,7 +127,7 @@ def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_
     days.add(time.strftime("%Y-%m-%d", time.gmtime()))
     assert done.returncode == 0, done.stderr
     (aside,) = shared.glob("unmerged-*")
-    assert aside.name in {f"unmerged-{events.host_id(os.environ)}-{day}" for day in days}
+    assert aside.name in {f"unmerged-{events.host_id(root, os.environ, create=False)}-{day}" for day in days}
     assert {
         path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")
     } == synced | {f"{aside.name}/{name}": text for name, text in mine.items()}
@@ -206,6 +208,7 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
         ".git",
         ".gitignore",
         "drop",
+        "local",
         "memory",
         "project.toml",
         "rules",
@@ -363,7 +366,7 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert registered(os.environ) == []
 
     # The other machine's project.toml arrives by sync; init registers it and adds only the local repository,
-    # drop/ and memory/, which the notes that sync later fill.
+    # drop/, local/ with this host's id and memory/, which the notes that sync later fill.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
@@ -371,6 +374,7 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
         ".git",
         ".gitignore",
         "drop",
+        "local",
         "memory",
         "project.toml",
     ]

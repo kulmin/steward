@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, on_host, steward
 
 from steward import cache, clock, dispatch, events, lanecmd, lanes
 from steward.clock import Hlc
@@ -261,14 +261,15 @@ def test_a_refresh_reads_only_the_bytes_added_since_the_last(project):
     assert ids(project) == ["01Z", "01B"]
 
 
-def test_deleting_the_cache_rebuilds_to_identical_results(project, isolated_env):
-    other = {"XDG_CONFIG_HOME": str(isolated_env / "other-config")}
+def test_deleting_the_cache_rebuilds_to_identical_results(project):
     note(project, "one", STEWARD_CLOCK="2026-10-15T23:59:59Z")
     cached(project)
-    note(project, "two", STEWARD_CLOCK="2026-10-16T00:00:01Z", **other)
+    with on_host(project, "other-0000"):
+        note(project, "two", STEWARD_CLOCK="2026-10-16T00:00:01Z")
     note(project, "three", STEWARD_CLOCK="2026-10-16T00:00:02Z")
     cached(project)
-    note(project, "four", STEWARD_CLOCK="2026-10-16T00:00:03Z", **other)
+    with on_host(project, "other-0000"):
+        note(project, "four", STEWARD_CLOCK="2026-10-16T00:00:03Z")
     before = cached(project)
     connection = cache.refresh(project)
     search = connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall()

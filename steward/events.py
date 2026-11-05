@@ -78,42 +78,61 @@ def local_dir(root: Path) -> Path:
     return root / "local"
 
 
-def host_id(environ: Mapping[str, str]) -> str:
-    """This machine's id, generated once into `~/.config/steward/host-id`: the name of its log directory. A
-    first run links it there from a name it removes at once (`_create_host_id`), so a second name there
-    refuses (`Linked`) only once it has outlasted that, a second. Each try decides by its own refusal alone,
-    never by a second look at the name, which that removal or the name's own may have changed since."""
-    path = registry_path(environ).with_name("host-id")
+def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
+    """This host's id, the name of its log directory, in `<root>/local/host-id` (DESIGN §3). Where that is
+    missing, an owner-side command (`create`) makes it, with the id the host had beside the registry, which
+    it leaves there for the other roots, else a new `<hostname>-<8 hex>`; a lane makes nothing, reads that
+    old id, and refuses without one. The file is made with O_EXCL, so of two first runs racing, the loser
+    reads the winner's id, waiting up to a second for it to be written."""
+    local = local_dir(root)
+    path, old = local / "host-id", registry_path(environ).with_name("host-id")
     deadline = time.monotonic() + 1
     while True:
         try:
-            file = _opened(path, whose="steward")
-            break
+            text = _first_line(path, top=local)
         except FileNotFoundError:
-            _create_host_id(path)
-        except Linked:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.01)
-    with file:  # every append reads it, so not `contents`, which makes room for MAX_FILE
-        text = file.read(MAX_LINE).decode().strip()
+            try:
+                text, path = _first_line(old), old
+            except FileNotFoundError:
+                if not create:
+                    raise EventError(
+                        f"{path} is missing, and a lane never makes it: the coordinator's `steward doctor`"
+                        " at the project root does"
+                    ) from None
+                name = socket.gethostname().partition(".")[0].lower()
+                text = f"{re.sub(r'[^a-z0-9]+', '-', name).strip('-') or 'host'}-{secrets.token_hex(4)}"
+            if create and HOST_ID.fullmatch(text) and not _created(local, text):
+                path = local / "host-id"
+                continue  # another command made it first
+            break
+        if text or time.monotonic() > deadline:  # empty while its maker writes it
+            break
+        time.sleep(0.01)
     if not HOST_ID.fullmatch(text):
         raise EventError(f"{path}: not a host id: {text!r}")
     return text
 
 
-def _create_host_id(path: Path) -> None:
-    name = re.sub(r"[^a-z0-9]+", "-", socket.gethostname().partition(".")[0].lower()).strip("-") or "host"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staging = path.with_name(f".host-id.{secrets.token_hex(8)}")
-    staging.write_text(f"{name}-{secrets.token_hex(4)}\n", encoding="utf-8")
+def _first_line(path: Path, *, top: Path | None = None) -> str:
+    with _opened(path, whose="steward", top=top) as file:  # every append reads it, so not `contents`
+        return file.read(MAX_LINE).decode().strip()
+
+
+def _created(local: Path, text: str) -> bool:
+    """Whether `local/host-id` was made here, holding `text`: false when it already exists."""
+    directory = beneath(local, local, make=True)
     try:
-        # A link never replaces an existing file, so of two first runs racing, one id wins for both.
-        os.link(staging, path)
+        with named(local / "host-id"):
+            descriptor = os.open(
+                "host-id", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=directory
+            )
     except FileExistsError:
-        pass
+        return False
     finally:
-        staging.unlink()
+        os.close(directory)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write(f"{text}\n")
+    return True
 
 
 def ulid(moment_ms: int) -> str:
@@ -140,10 +159,11 @@ def append(
     blobs, largest first, as `blob:<sha>` of a text's text or any other value's JSON, except the `inline`
     ones, which readers use as they are: so no field's size, from any source, stalls a write. `contents` are
     the blobs the caller's own fields name (`blobs.ref`), stored as moved fields are, just before the line.
+    An actor of an owner-side command makes the host id where it is missing; a lane's never does.
     """
     if not KIND.fullmatch(kind):
         raise EventError(f"not an event kind: {kind!r}")
-    host = host_id(environ)
+    host = host_id(root, environ, create=not actor.startswith("lane:"))
     wall = clock.now(environ)
     event = {
         "v": VERSION,

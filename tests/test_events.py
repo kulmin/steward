@@ -5,7 +5,9 @@ import itertools
 import json
 import multiprocessing
 import os
+import re
 import shutil
+import socket
 import sqlite3
 import threading
 import time
@@ -13,13 +15,14 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import GITHUB_TOKEN, TIMEOUT, chained, steward
+from helpers import GITHUB_TOKEN, TIMEOUT, chained, on_host, steward
 
 from steward import (
     blobs,
     cache,
     config,
     dispatch,
+    doctor,
     environment,
     events,
     expect,
@@ -33,11 +36,6 @@ from steward import (
 from steward.lanecmd import recordable
 from steward.orcabackend import OrcaBackend
 from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve
-
-
-def host_env(home, name, **extra):
-    """The environment of another machine: its own config directory, so its own host id."""
-    return {**os.environ, "XDG_CONFIG_HOME": str(home / f"{name}-config"), **extra}
 
 
 def log_lines(root):
@@ -73,7 +71,7 @@ def test_concurrent_appenders_never_interleave_and_their_clock_only_rises(projec
 def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(project):
     # A lane can make one in a log directory: main opened it blocking for the latest clock, so every append
     # hung (#206). It is no day file: the note is written and read.
-    for host in (events.host_id(os.environ), "other-0000"):
+    for host in (events.host_id(project, os.environ, create=False), "other-0000"):
         (events.log_dir(project) / host).mkdir(parents=True, exist_ok=True)
         os.mkfifo(events.log_dir(project) / host / "2099-01-01.jsonl")
     noted = steward("note", "after", "--project", str(project), timeout=30)
@@ -88,7 +86,7 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     # refuse at once, not wait for a reader (#206). A link's first hop may read as steward's own day file
     # moved elsewhere while its chain ends at a file of the owner's, which 4f1035d's remedy then had the owner
     # copy into the synced log: steward follows no link, so its remedy is to remove it.
-    day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
+    day = events.log_dir(project) / events.host_id(project, os.environ, create=False) / "2099-01-01.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     target, reader, clock = tmp_path / "outside", None, {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
     target.touch()
@@ -164,7 +162,7 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     assert steward("note", "kept", cwd=project, env={"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}).returncode == 0
     if kind == "data":
         name, command = (
-            events.log_dir(project) / events.host_id(os.environ) / f"{day}.jsonl",
+            events.log_dir(project) / events.host_id(project, os.environ, create=False) / f"{day}.jsonl",
             ["note", "after"],
         )
     elif kind == "lock":
@@ -297,6 +295,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     for lane in ("lane_a", "lane_b"):
         lanes.write_record(root, lane, record)
     (root / "project.toml").write_text("")
+    (root / "local" / "host-id").write_text("host-0123abcd\n")  # as `init` makes it
 
     def popen(*args, **kwargs):  # main's spawn reached it: start nothing
         raise OSError("not started")
@@ -415,7 +414,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     # the open or swapped in after the lock (#227). Each directory below the root or its local/ is opened in
     # the one above it, never through a link: a write refuses with steward's cause and remedy first and where
     # the link leads behind its marker, and a read takes nothing from there.
-    host, outside, root = events.host_id(os.environ), tmp_path / "outside", project
+    host, outside, root = events.host_id(project, os.environ, create=False), tmp_path / "outside", project
     directory = root / linked.replace("<host>", host)
     lanes.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
     events.append(root, "test.first", actor="root", environ=os.environ)  # this host's log directory
@@ -571,8 +570,8 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     path, read, whose = {
         "registry": (registry_path(os.environ), lambda: registered(os.environ), "steward"),
         "host id": (
-            registry_path(os.environ).with_name("host-id"),
-            lambda: events.host_id(os.environ),
+            root / "local" / "host-id",
+            lambda: events.host_id(root, os.environ, create=True),
             "steward",
         ),
         "watcher lock": (cache.monitors_dir(root) / "inbox.lock", lambda: watch.running(root, "inbox"), None),
@@ -643,57 +642,120 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     assert [recordable(*dispatch.parts(error)) for error in raised] == [line]
 
 
-@pytest.mark.parametrize("goes", ["after a while", "the other name, as it refuses", "host-id, as it refuses"])
-def test_a_host_id_a_first_run_still_links_in_from_its_other_name_is_read_once_that_name_goes(
-    monkeypatch, goes
+def old_host_id():
+    """The host id where steward kept it before #392, beside the registry."""
+    old = registry_path(os.environ).with_name("host-id")
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("host-0123abcd\n")
+    return old
+
+
+@pytest.mark.parametrize("config", ["XDG_CONFIG_HOME", "~/.config"])
+def test_the_first_owner_append_adopts_the_old_host_id_so_the_host_keeps_its_log_directory(
+    project, monkeypatch, config
 ):
-    # `_create_host_id` links the id in from a name it then removes, so a run that reads it in between finds
-    # it with a second name: a lane's hard link refuses there (#225), but this one is waited out. b2e2a15
-    # decided by a second look at the name: removed just after the read refused, the other name raised the
-    # stale refusal for a valid id, and host-id's own escaped as FileNotFoundError; once it goes, a new id
-    # is made, as on a first run.
-    path = registry_path(os.environ).with_name("host-id")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("host-0123abcd\n")
-    staging = path.with_name(".host-id.0123456789abcdef")
-    os.link(path, staging)
-    if goes == "after a while":
-        removal = threading.Timer(0.2, staging.unlink)
-        removal.start()
-        assert events.host_id(os.environ) == "host-0123abcd"
-        removal.join()
-        return
-    linked, gone = events.linked, staging if goes.startswith("the other") else path
+    # The host id moved from beside the registry into the root (#392). Its first owner-side command there
+    # adopts the old value, so this host's log directory stays the same, and leaves the old file for the
+    # other roots registered here.
+    path = events.local_dir(project) / "host-id"
+    path.unlink(missing_ok=True)
+    if config == "~/.config":
+        monkeypatch.delenv("XDG_CONFIG_HOME")
+    old = old_host_id()
+    event = events.append(project, "note", actor="root", environ=os.environ)
+    assert (event["host"], path.read_text(), old.read_text()) == ("host-0123abcd", *["host-0123abcd\n"] * 2)
+    assert [file.parent.name for file in events.log_files(project)] == ["host-0123abcd"]
 
-    def refused_then_gone(name, kind):
-        gone.unlink(missing_ok=True)
-        return linked(name, kind)
 
-    monkeypatch.setattr(events, "linked", refused_then_gone)
-    read = events.host_id(os.environ)
-    if gone == staging:
-        assert read == "host-0123abcd"
+@pytest.mark.parametrize("command", ["init", "an append", "doctor"])
+def test_a_fresh_host_generates_its_id_into_the_root(project, monkeypatch, command):
+    # With no old id, the first owner-side command generates `<hostname>-<8 hex>`, of the hostname's first
+    # label (macOS's `.local` dropped), into `local/host-id`, and nothing beside the registry.
+    path = events.local_dir(project) / "host-id"
+    path.unlink(missing_ok=True)
+    if command == "init":
+        assert steward("init", str(project)).returncode == 0
+        made = path.read_text()
     else:
-        assert events.HOST_ID.fullmatch(read) and read != "host-0123abcd"
+        monkeypatch.setattr(socket, "gethostname", lambda: "Owner's-Mac.local")
+        if command == "an append":
+            events.append(project, "note", actor="root", environ=os.environ)
+        else:
+            doctor.diagnose(str(project), dict(os.environ), project)
+        made = path.read_text()
+        assert made.startswith("owner-s-mac-")
+    assert events.HOST_ID.fullmatch(made.strip()) and re.fullmatch(r".*-[0-9a-f]{8}\n", made)
+    assert not registry_path(os.environ).with_name("host-id").exists()
 
 
-def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project, isolated_env):
-    ahead = host_env(isolated_env, "a", STEWARD_CLOCK="2026-10-16T00:30:00Z")
-    behind = host_env(isolated_env, "b", STEWARD_CLOCK="2026-10-15T23:30:00Z")
-    stepped_back = {**ahead, "STEWARD_CLOCK": "2026-10-15T23:00:00Z"}
+@pytest.mark.parametrize("winner", ["has written its id", "is still writing it"])
+def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypatch, winner):
+    # The file is made with O_EXCL: the loser of two first commands reads the winner's id, once it is written.
+    path = events.local_dir(project) / "host-id"
+    path.unlink()
+    if winner == "has written its id":
+        won, names = [], iter(["loser", "winner"])
+
+        def gethostname():  # the other command makes the file between this one's read and its create
+            name = next(names)
+            if name == "loser":
+                won.append(events.host_id(project, os.environ, create=True))
+            return name
+
+        monkeypatch.setattr(socket, "gethostname", gethostname)
+        assert events.host_id(project, os.environ, create=True) == won[0] == path.read_text().strip()
+        assert won[0].startswith("winner-")
+        return
+    path.write_text("")  # made, its id not yet written
+    writer = threading.Timer(0.2, path.write_text, ["winner-0123abcd\n"])
+    writer.start()
+    try:
+        assert events.host_id(project, os.environ, create=True) == "winner-0123abcd"
+    finally:
+        writer.join()
+
+
+def test_a_lane_without_the_roots_host_id_reads_the_old_one_and_makes_none(project):
+    # A lane never makes the file: it reads the old id, so its events land where the owner's next ones do.
+    path = events.local_dir(project) / "host-id"
+    path.unlink()
+    old_host_id()
+    lane = events.append(project, "note", actor="lane:lane_1", environ=os.environ)
+    assert (lane["host"], path.exists()) == ("host-0123abcd", False)
+    root = events.append(project, "note", actor="root", environ=os.environ)
+    assert (root["host"], path.read_text()) == ("host-0123abcd", "host-0123abcd\n")
+
+
+def test_a_lane_with_no_host_id_refuses_and_makes_none(project):
+    path = events.local_dir(project) / "host-id"
+    path.unlink()
+    with pytest.raises(events.EventError) as refused:
+        events.append(project, "note", actor="lane:lane_1", environ=os.environ)
+    assert str(refused.value) == (
+        f"{path} is missing, and a lane never makes it: the coordinator's `steward doctor` at the project"
+        " root does"
+    )
+    assert not path.exists() and not registry_path(os.environ).with_name("host-id").exists()
+    assert events.log_files(project) == []
+
+
+def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(project):
+    ahead, behind, stepped_back = "2026-10-16T00:30:00Z", "2026-10-15T23:30:00Z", "2026-10-15T23:00:00Z"
     order = [
-        (ahead, "a1"),
-        (ahead, "a2"),
-        (behind, "b1"),
-        (behind, "b2"),
-        (stepped_back, "a3"),
-        (stepped_back, "a4"),
+        ("a-0000", ahead, "a1"),
+        ("a-0000", ahead, "a2"),
+        ("b-0000", behind, "b1"),
+        ("b-0000", behind, "b2"),
+        ("a-0000", stepped_back, "a3"),
+        ("a-0000", stepped_back, "a4"),
     ]
-    for env, text in order:
-        assert steward("note", text, "--project", str(project), env=env).returncode == 0
+    for host, clock, text in order:
+        with on_host(project, host):
+            note = steward("note", text, "--project", str(project), env={"STEWARD_CLOCK": clock})
+        assert note.returncode == 0
 
     logged = log_lines(project)
-    assert [event["data"]["text"] for event in logged] == [text for _, text in order]
+    assert [event["data"]["text"] for event in logged] == [text for _, _, text in order]
     assert len({event["hlc"] for event in logged}) == len(order)
     hosts = [event["host"] for event in logged]
     assert hosts[0] == hosts[1] == hosts[4] == hosts[5] != hosts[2] == hosts[3]
@@ -780,8 +842,8 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
     # Only a lane is under local/, so a note there in no live lane's worktree is refused, never root's; the
     # lookup compares real paths, so a symlinked local/ does not lose the lane, nor an Orca lane that cds to
     # the root, whose ORCA_WORKTREE_ID names its worktree by the real path git records.
-    if linked:
-        (tmp_path / "elsewhere").mkdir()
+    if linked:  # the owner moved it elsewhere
+        (project / "local").rename(tmp_path / "elsewhere")
         (project / "local").symlink_to(tmp_path / "elsewhere")
     worktree = project / "local" / "worktrees" / "lane_01W"  # as `lane start` records it, through local/
     (worktree / "src").mkdir(parents=True)
@@ -804,8 +866,12 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
 @pytest.mark.parametrize("looping", ["local", "worktree", "local chain", "worktree chain"])
 def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_path, looping):
     # Python 3.11's Path.resolve() raises on a loop, and its `realpath` on a chain of links past the recursion
-    # limit (#222), which killed doctor and refused every coordinator write.
-    (tmp_path / "elsewhere").mkdir()
+    # limit (#222), which killed doctor and refused every coordinator write. A write past a local/ no path
+    # reaches refuses in one line, as the host id is there.
+    if looping.startswith("local"):  # the owner's local/ moved elsewhere
+        (project / "local").rename(tmp_path / "elsewhere")
+    else:
+        (tmp_path / "elsewhere").mkdir()
     if looping == "local":
         (project / "local").symlink_to("local")
     elif looping == "local chain":
@@ -820,7 +886,11 @@ def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_pa
     doctor = steward("doctor", "--json", cwd=project)
     assert json.loads(doctor.stdout)["role"] == "coordinator", doctor.stderr
     pinned = steward("pin", "x", cwd=project)
-    assert pinned.returncode == 0, pinned.stderr
+    if looping.startswith("local"):  # which holds the host id (#392): no event is written without it
+        loop = f"[Errno {errno.ELOOP}] {os.strerror(errno.ELOOP)}: '{project / 'local'}'"
+        assert (pinned.returncode, pinned.stderr) == (1, f"steward pin: {loop}\n")
+    else:
+        assert pinned.returncode == 0, pinned.stderr
 
 
 @pytest.mark.parametrize(
@@ -957,7 +1027,7 @@ def test_an_append_interrupted_at_its_first_write_hides_no_fragment(project, mon
 def test_an_append_after_a_long_line_reads_a_bounded_tail_of_each_log(project, whose):
     # The latest clock is read from each log's last 2 MiB, and a dead writer's fragment from its last byte, so
     # no line's length slows an append (#211).
-    host = "other-0000" if whose == "another host's" else events.host_id(os.environ)
+    host = "other-0000" if whose == "another host's" else events.host_id(project, os.environ, create=False)
     directory = events.log_dir(project) / host
     directory.mkdir(parents=True)
     line = b'{"hlc":"1792097240990-0000"}\n' + b"x" * 16 * 2**20
@@ -1041,7 +1111,7 @@ def test_a_refused_oversized_event_leaves_the_blob_store_as_it_was(project):
 def test_an_event_refused_after_its_size_is_decided_leaves_the_blob_store_as_it_was(project, tmp_path):
     # Its own contents and moved fields are stored only once every clock and file check has passed (#379):
     # 8ac3efb stored them before `own_file` refused today's day file, a link, so nothing named them.
-    day = events.log_dir(project) / events.host_id(os.environ) / "2099-01-01.jsonl"
+    day = events.log_dir(project) / events.host_id(project, os.environ, create=False) / "2099-01-01.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / "outside").touch()
     day.symlink_to(tmp_path / "outside")

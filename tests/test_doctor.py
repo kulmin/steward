@@ -13,6 +13,7 @@ from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, watch
 from steward.dispatch import RESTORE
+from steward.project import register, registry_path
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
@@ -988,3 +989,24 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
     assert checked["status"] == status and detail in checked["detail"]
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
+
+
+@pytest.mark.parametrize("other", ["has its own host id", "has none yet"])
+def test_doctor_warns_about_the_old_host_id_once_every_registered_root_has_its_own(project, tmp_path, other):
+    # The old file beside the registry is never deleted, as a root without its own host id still adopts it
+    # (#392): doctor says the owner may remove it only once none does.
+    old = registry_path(os.environ).with_name("host-id")
+    old.write_text("host-0123abcd\n")
+    (tmp_path / "other" / "local").mkdir(parents=True)
+    if other == "has its own host id":
+        (tmp_path / "other" / "local" / "host-id").write_text("host-0123abcd\n")
+    register(tmp_path / "other", os.environ)
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    checks = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "host-id"]
+    own = ("OK", (project / "local" / "host-id").read_text().strip())
+    warn = (
+        "WARN",
+        f"{old} is read no more: every registered root has its own local/host-id, so the owner may remove it",
+    )
+    assert checks == [own, *([warn] if other == "has its own host id" else [])]
+    assert old.read_text() == "host-0123abcd\n"

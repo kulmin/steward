@@ -201,7 +201,8 @@ def _watch(root: Path, name: str, interval: float, environ: dict[str, str]) -> i
     with lock as alone, watcher.owns() as owned:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
-        file, actor, host = directory / f"{name}.json", f"monitor:{name}", events.host_id(environ)
+        file, actor = directory / f"{name}.json", f"monitor:{name}"
+        host = events.host_id(root, environ, create=True)
         # none yet, or one written by hand
         earlier = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
         beat = clock.iso(clock.now(environ))

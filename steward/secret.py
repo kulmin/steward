@@ -19,6 +19,7 @@ import contextlib
 import csv
 import ctypes
 import errno
+import fcntl
 import getpass
 import io
 import json
@@ -47,13 +48,16 @@ from steward.scrub import SecretError
 LOCKED = (
     "refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal"
 )
-IDLE = 3600  # seconds without a request after which the agent ends
-WATCH = 2.0  # seconds at most between the agent's looks at the session it was unlocked in
+IDLE = 3600  # seconds without an answered request after which the agent ends, suspended time included
+WATCH = 2.0  # seconds at most between the agent's looks at its session and its idle time, and for a request
 WAIT = 60  # seconds a caller waits for the agent, and the agent for a caller's request or keepassxc-cli
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
 SOCKET = "agent.sock"  # in <root>/local/secret/
+LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
 COLUMNS = ("Group", "Title", "Last Modified")  # what `secret list` reads of an export
+# The idle clock, which counts suspended time: macOS's monotonic clocks stop in sleep, so the wall clock there
+_now = (lambda: time.clock_gettime(time.CLOCK_BOOTTIME)) if sys.platform.startswith("linux") else time.time
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -173,8 +177,18 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    with contextlib.suppress(NoAgent):  # locked already
+    """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it."""
+    with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
         _asked(root, {"lock": True})
+    folder, deadline = _folder(root), time.monotonic() + WAIT
+    while (held := _claimed(folder)) is None:
+        if time.monotonic() > deadline:
+            raise Refusal(
+                "refused: the agent did not end, or an unlock is still at its prompt; ending the session "
+                "it was unlocked in ends it"
+            )
+        time.sleep(0.05)
+    os.close(held)
     return 0
 
 
@@ -262,7 +276,7 @@ def _asked(root: Path, request: dict) -> dict:
         try:
             client.sendall(json.dumps(request).encode())
             client.shutdown(socket.SHUT_WR)
-            said = _received(client)
+            said = _received(client, time.monotonic() + WAIT)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
             said = b""
     if not said:
@@ -273,14 +287,18 @@ def _asked(root: Path, request: dict) -> dict:
     return answer
 
 
-def _received(connection: socket.socket) -> bytes:
-    """What the peer sent until it shut its end, up to LIMIT bytes."""
+def _received(connection: socket.socket, deadline: float) -> bytes:
+    """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's)."""
     said = b""
-    while chunk := connection.recv(65536):
+    while True:
+        if (left := deadline - time.monotonic()) <= 0:
+            raise TimeoutError("no whole message came on the agent's socket in time")
+        connection.settimeout(left)
+        if not (chunk := connection.recv(65536)):
+            return said
         said += chunk
         if len(said) > LIMIT:
             raise ValueError(f"over {LIMIT} bytes came on the agent's socket")
-    return said
 
 
 @contextlib.contextmanager
@@ -299,51 +317,69 @@ def _within(folder: Path):
 def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Ask once for the vault's password, at the owner's own terminal, and fork the agent that holds it. Every
     refusal comes before the prompt: an agent's environment (its markers) or no terminal on stdin, since a
-    lane can start this too and show its prompt; a backend other than keepassxc; no keepassxc-cli where the
-    caller has no say; an agent that answers already. The agent then holds `KeePassXC`, made here: so the
-    prefix, the tool and the vault it uses are those of now, whatever project.toml says later."""
+    lane can start this too and show its prompt; an unlock that leads its own session, whose end would end
+    the agent at once; a backend other than keepassxc; no keepassxc-cli where the caller has no say; an agent
+    or another unlock holding the lock. The agent then holds `KeePassXC`, made here: so the prefix, the tool
+    and the vault it uses are those of now, whatever project.toml says later."""
     markers = sorted(name for name in environ if name in SCRUBBED_NAMES or name.startswith(SCRUBBED_PREFIXES))
     owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
     if markers:
         raise Refusal(*Marked((owners,)).marked("Agent markers", Written(", ".join(markers))))
     if not os.isatty(0):
         raise Refusal(f"{owners}, and stdin is no terminal")
+    if os.getsid(0) == os.getpid():  # as `ssh -t host steward secret unlock` runs it
+        raise Refusal(
+            "refused: unlock leads its own session, which ends when it exits, and the agent with it; run it "
+            "from a shell at that terminal (`ssh -t host`, then `steward secret unlock`)"
+        )
     project = config.load(root)
     if project.secret_backend != "keepassxc":
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
     vault = KeePassXC(project)
-    folder = root / "local" / "secret"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(folder, 0o700)  # one made before, by anyone of the owner's uid
+    folder = _folder(root)
+    if _claimed(folder) is None:  # kept open, and so held, by this process and then the agent
+        raise Refusal(
+            "refused: an agent holds the vault already, or another unlock is at its prompt; "
+            "`steward secret lock` ends the agent"
+        )
+    _hardened()
+    vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
+    vault.call(["ls"], [], "vault", str(vault.vault))  # so a wrong password refuses here
     with socket.socket(socket.AF_UNIX) as listener, _within(folder):
-        with (
-            contextlib.suppress(FileNotFoundError, ConnectionRefusedError),
-            socket.socket(socket.AF_UNIX) as probe,
-        ):
-            probe.connect(SOCKET)
-            raise Refusal("refused: an agent holds the vault already; `steward secret lock` ends it")
-        with contextlib.suppress(FileNotFoundError):  # an ended agent's
+        with contextlib.suppress(FileNotFoundError):  # an ended agent's: a live one holds the lock
             os.unlink(SOCKET)
         mask = os.umask(0o177)  # so the socket is mode 600 from the start
         try:
             listener.bind(SOCKET)
         finally:
             os.umask(mask)
-        try:
-            _hardened()
-            vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
-            vault.call(["ls"], [], "vault", str(vault.vault))  # so a wrong password refuses here
-            listener.listen()
-            if not os.fork():
-                _serve(listener, vault, folder)
-        except BaseException:
-            os.unlink(SOCKET)
-            raise
+        listener.listen()
+        if not os.fork():
+            _serve(listener, vault, os.stat(SOCKET))
     print(
         "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
         "end of this terminal's session"
     )
     return 0
+
+
+def _folder(root: Path) -> Path:
+    """`<root>/local/secret/`, mode 700, one made before by anyone of the owner's uid as well."""
+    folder = root / "local" / "secret"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    return folder
+
+
+def _claimed(folder: Path) -> int | None:
+    """A descriptor of `folder`'s lock file holding its exclusive flock, or None while another holds it."""
+    held = os.open(folder / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(held)
+        return None
+    return held
 
 
 def _hardened() -> None:
@@ -366,40 +402,61 @@ def _typed(vault: Path) -> str:
             raise Refusal(f"refused: no password was typed for {vault}") from None
 
 
-def _serve(listener: socket.socket, vault: KeePassXC, folder: Path) -> NoReturn:
-    """The agent: one request at a time until a lock, IDLE seconds without a request, or the end of the
-    session it was unlocked in, whose leader it watches (a closed terminal or a logout ends it); then it
-    removes its socket and exits, and the password with it."""
-    leader = os.getsid(0)
-    started = process.start_time(leader)
-    os.setsid()
-    null = os.open(os.devnull, os.O_RDWR)
-    for fd in (0, 1, 2):
-        os.dup2(null, fd)
-    os.chdir(folder)
-    deadline = time.monotonic() + IDLE
-    while (left := deadline - time.monotonic()) > 0 and process.alive(leader, started):
-        if select.select([listener], [], [], min(left, WATCH))[0]:
-            connection, _ = listener.accept()
-            with connection:
-                if _answered(connection, vault):
-                    break
-            deadline = time.monotonic() + IDLE
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(SOCKET)
-    os._exit(0)
-
-
-def _answered(connection: socket.socket, vault: KeePassXC) -> bool:
-    """Answer one request, from a peer of the owner's uid only; True for a lock."""
-    if _peer_uid(connection) not in (None, os.getuid()):
-        return False
-    connection.settimeout(WAIT)
-    locking = False
+def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> NoReturn:
+    """The agent, in its socket's folder: one request at a time until a lock, IDLE seconds without an answered
+    request, or the end of the session it was unlocked in, whose leader it watches (a closed terminal or a
+    logout ends it). Each request has WATCH seconds to arrive whole, and those bounds are looked at again
+    before it is read and answered. One request's failure drops it; any other end, a signal's included, goes
+    through one exit, which removes the socket it bound, never one put in its place, and takes the password
+    with the process."""
     try:
-        request = json.loads(_received(connection))
-        locking = request == {"lock": True}
-        answer = {} if locking else vault.answer(request)
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.default_int_handler)
+        leader = os.getsid(0)
+        started = process.start_time(leader)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        idle = _now() + IDLE
+
+        def live() -> bool:
+            return _now() < idle and process.alive(leader, started)
+
+        while live():
+            if not select.select([listener], [], [], WATCH)[0]:
+                continue
+            try:
+                with listener.accept()[0] as connection:
+                    if _peer_uid(connection) != os.getuid():
+                        continue
+                    request = json.loads(_received(connection, time.monotonic() + WATCH))
+                    if not live():  # its session or idle time ended while the request came
+                        break
+                    locking = request == {"lock": True}
+                    answer = {} if locking else _answer(vault, request)
+                    if not live():  # or while it was read
+                        break
+                    with contextlib.suppress(OSError):  # a peer that left
+                        connection.settimeout(WATCH)
+                        connection.sendall(json.dumps(answer).encode())
+                    if locking:
+                        break
+                    if "refused" not in answer:
+                        idle = _now() + IDLE
+            except Exception:  # dropped: accept's failure, a request not whole in time, too long or malformed
+                continue
+    finally:
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.stat(SOCKET), bound):
+                os.unlink(SOCKET)
+        os._exit(0)
+
+
+def _answer(vault: KeePassXC, request: object) -> dict:
+    """The vault's answer to `request`, or its refusal; any other error drops the request (`_serve`)."""
+    try:
+        return vault.answer(request)
     except (
         Refused,
         EventError,
@@ -409,19 +466,15 @@ def _answered(connection: socket.socket, vault: KeePassXC) -> bool:
         TypeError,
         subprocess.SubprocessError,
     ) as error:
-        answer = {"refused": [(isinstance(part, Written), part) for part in parts(error)]}
-    with contextlib.suppress(OSError):  # a peer that left
-        connection.sendall(json.dumps(answer).encode())
-    return locking
+        return {"refused": [(isinstance(part, Written), part) for part in parts(error)]}
 
 
-def _peer_uid(connection: socket.socket) -> int | None:
-    """The uid of the process at the socket's other end, as the kernel tells it, or None where it cannot."""
+def _peer_uid(connection: socket.socket) -> int:
+    """The uid of the process at the socket's other end, as the kernel tells it."""
     if hasattr(socket, "SO_PEERCRED"):  # Linux: struct ucred {pid, uid, gid}
         return struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
-    if sys.platform == "darwin":  # SOL_LOCAL, LOCAL_PEERCRED: struct xucred {version, uid, ...}
-        return struct.unpack_from("2I", connection.getsockopt(0, 1, 76))[1]
-    return None
+    # macOS: SOL_LOCAL, LOCAL_PEERCRED: struct xucred {version, uid, ...}
+    return struct.unpack_from("2I", connection.getsockopt(0, 1, 76))[1]
 
 
 def _text(value: object) -> str:

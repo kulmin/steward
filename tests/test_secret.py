@@ -5,6 +5,7 @@ import os
 import re
 import select
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -15,7 +16,8 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward, write_script
 
-from steward import cli, doctor, events, process
+from steward import cli, config, doctor, events, process, secret
+from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
 VALUE = "correct-horse-" + "battery-staple"
@@ -27,12 +29,16 @@ UNLOCKED = (
     "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
     "end of this terminal's session\n"
 )
+# A token-shaped name, which no event may hold
+TOKEN = "ghp_" + "A1b2" * 9
+# The agent's request for the entry the fake vault knows, as `secret run --env T=agents/app/api` sends it
+READ = {"reads": [{"entry": "agents/app/api", "field": "password"}], "lane": None}
 # The fake vault's entries (group, title, modified, notes), each holding VALUE as its password; and its export
 # as `keepassxc-cli export -f csv` prints it, its root group's name first in each group path
 ENTRIES = [
     ("agents/app", "api", "2026-10-01T10:00:00Z", ""),
     ("agents/app/db", "main", "2026-10-02T10:00:00Z", "a\nnote"),
-    ("agents/app", "ghp_" + "A1b2" * 9, "2026-10-03T10:00:00Z", ""),
+    ("agents/app", TOKEN, "2026-10-03T10:00:00Z", ""),
     ("agents/apple", "x", "2026-10-04T10:00:00Z", ""),
     ("agents/other", "key", "2026-10-05T10:00:00Z", ""),
 ]
@@ -189,8 +195,8 @@ with open(f"{folder}/exit", "w") as file:
 signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, another uid for the agent's
-# own, or a prompt that fails the row. Its argv holds the row's tmp_path, by which the vault fixture finds an
-# agent.
+# own, a prompt that fails the row, or steward leading a session of its own (no terminal's then). Its argv
+# holds the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -203,6 +209,8 @@ if not settings.get("prompt", True):
     def prompted(prompt):
         raise AssertionError("prompted for the vault's password")
     getpass.getpass = prompted
+if settings.get("lead"):
+    os.setsid()
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -222,8 +230,8 @@ class Terminal:
         os.close(slave)
         self.shown = b""
 
-    def type(self, text):
-        """Type `text` and Enter once the prompt shows, which getpass prints once echo is off."""
+    def asked(self):
+        """Wait until the password prompt shows, which getpass prints once echo is off."""
         deadline = time.monotonic() + TIMEOUT
         while b"Password for " not in self.shown and time.monotonic() < deadline:
             if select.select([self.master], [], [], 0.05)[0]:
@@ -231,6 +239,10 @@ class Terminal:
             elif (self.folder / "exit").exists():
                 break
         assert b"Password for " in self.shown, self.done()
+
+    def type(self, text):
+        """Type `text` and Enter once the prompt shows."""
+        self.asked()
         os.write(self.master, text.encode() + b"\n")
 
     def done(self):
@@ -266,7 +278,7 @@ def agents(tmp_path):
 @contextlib.contextmanager
 def unlocked(project, tmp_path, **settings):
     """The vault unlocked by the owner at their terminal (`terminal`), the agent's PID and start time; ended
-    afterwards, by a lock or else a kill."""
+    afterwards, by a SIGTERM or else a SIGKILL: a lock waits for an agent that drops every request."""
     with terminal(project, tmp_path, "secret", "unlock", **settings) as session:
         session.type(PASSWORD)
         assert session.done() == (0, UNLOCKED, "")
@@ -275,7 +287,8 @@ def unlocked(project, tmp_path, **settings):
         try:
             yield session, running
         finally:
-            steward("secret", "lock", cwd=project)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(running[0], signal.SIGTERM)
             if not soon(lambda: not process.alive(*running)):
                 os.kill(running[0], signal.SIGKILL)
     assert PASSWORD.encode() not in session.shown, "the password was echoed"
@@ -287,6 +300,51 @@ def nowhere(tmp_path, *said):
     assert not [text for text in said if PASSWORD in text]
     files = [path for path in tmp_path.rglob("*") if path.is_file() and not path.is_symlink()]
     assert not [path for path in files if PASSWORD.encode() in path.read_bytes()]
+
+
+def connected(project):
+    """A connection to the agent's socket, or None once nothing listens there."""
+    client = socket.socket(socket.AF_UNIX)
+    client.settimeout(TIMEOUT)
+    try:
+        with secret._within(project / "local" / "secret"):
+            client.connect(secret.SOCKET)
+    except OSError:
+        client.close()
+        return None
+    return client
+
+
+def pestered(project, running, seconds, fed=b""):
+    """Whether the agent still runs after `seconds` of a connection every 0.1 s that sends nothing and closes;
+    or, with `fed`, of one connection kept open and fed it a byte at a time, a new one once the agent drops
+    it."""
+    client, deadline = None, time.monotonic() + seconds
+    while time.monotonic() < deadline and process.alive(*running):
+        client = client or connected(project)
+        if client and fed:
+            try:
+                client.send(fed)
+            except OSError:  # dropped
+                client.close()
+                client = None
+        elif client:
+            client.close()
+            client = None
+        time.sleep(0.1)
+    if client:
+        client.close()
+    return process.alive(*running)
+
+
+def answered(client):
+    """What the agent said on `client` until it closed, nothing when it dropped it."""
+    said = b""
+    with contextlib.suppress(ConnectionResetError):
+        while chunk := client.recv(65536):
+            said += chunk
+    client.close()
+    return said
 
 
 def keepassxc(project, *argv):
@@ -366,6 +424,99 @@ def test_a_lock_a_logout_and_an_idle_agent_each_clear_the_vault(vault, project, 
         assert (locked.returncode, locked.stdout, locked.stderr) == (0, "", "")
 
 
+@pytest.mark.parametrize("connections", ["empty", "trickled", "open at the logout"])
+def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after_its_end(
+    vault, project, tmp_path, connections
+):
+    # A connection that sends nothing, or a request a byte at a time, never renews the idle time, and the
+    # trickle is dropped (WATCH seconds for a whole request), so the agent still ends; an answered read does
+    # renew it. A request that comes whole after the session's end gets no answer and no read.
+    configure(project, "keepassxc")
+    idle = {"open at the logout": {}, "empty": {"idle": 4}, "trickled": {"idle": 2}}[connections]
+    with unlocked(project, tmp_path, **idle) as (session, running):
+        if connections == "empty":
+            assert pestered(project, running, 2)
+            assert secret._asked(project, READ) == {"values": [VALUE]}
+            assert pestered(project, running, 3), "an answered read did not renew the idle time"
+            assert not pestered(project, running, TIMEOUT), "empty connections kept the agent"
+        if connections == "trickled":
+            assert not pestered(project, running, TIMEOUT, fed=b" "), "a trickled request kept the agent"
+        if connections == "open at the logout":
+            client = connected(project)
+            client.sendall(json.dumps(READ).encode())
+            session.leader.kill()
+            session.leader.wait()
+            client.shutdown(socket.SHUT_WR)
+            assert answered(client) == b""
+            assert soon(lambda: not process.alive(*running)), "the agent outlived its session"
+            assert vault.read_text() == keepassxc(project, "ls", "")
+
+
+def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
+    vault, project, tmp_path, monkeypatch, capfd
+):
+    # `unlock` takes the vault's lock before its prompt, and the agent holds it for its life: another unlock,
+    # while one prompts or an agent runs, refuses before any prompt (OWNER's raises). `lock` succeeds only
+    # once no agent holds it, so it fails while an unlock prompts.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "WAIT", 1)
+    held = (
+        "steward secret unlock: refused: an agent holds the vault already, or another unlock is at its "
+        "prompt; `steward secret lock` ends the agent\n"
+    )
+    with terminal(project, tmp_path, "secret", "unlock") as first:
+        first.asked()
+        with terminal(project, tmp_path, "secret", "unlock", prompt=False) as second:
+            assert second.done() == (1, "", held)
+        assert cli.main(["secret", "lock"]) == 1
+        assert capfd.readouterr() == (
+            "",
+            "steward secret lock: refused: the agent did not end, or an unlock is still at its prompt; "
+            "ending the session it was unlocked in ends it\n",
+        )
+        first.type(PASSWORD)
+        assert first.done() == (0, UNLOCKED, "")
+        [pid] = agents(tmp_path)
+        running = pid, process.start_time(pid)
+        with terminal(project, tmp_path, "secret", "unlock", prompt=False) as third:
+            assert third.done() == (1, "", held)
+        assert secret._asked(project, READ) == {"values": [VALUE]}
+        assert cli.main(["secret", "lock"]) == 0
+        assert not process.alive(*running), "lock succeeded with the agent alive"
+
+
+def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, project, tmp_path):
+    # One request's failure, such as JSON nested past Python's recursion limit, drops that request alone; a
+    # SIGTERM ends the agent through its one exit, which removes its socket.
+    configure(project, "keepassxc")
+    with unlocked(project, tmp_path) as (_, running):
+        client = connected(project)
+        client.sendall(b"[" * 100000)
+        client.shutdown(socket.SHUT_WR)
+        assert answered(client) == b""
+        assert secret._asked(project, READ) == {"values": [VALUE]}
+        os.kill(running[0], signal.SIGTERM)
+        assert soon(lambda: not process.alive(*running)), "the agent ignored a SIGTERM"
+        assert not (project / "local" / "secret" / "agent.sock").exists()
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        {"reads": [{"entry": f"agents/app/{TOKEN}", "field": "password"}], "lane": None},
+        {"list": f"agents/app/{TOKEN}", "lane": None},
+    ],
+    ids=["run", "list"],
+)
+def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, request_):
+    # The agent writes each request's event before any read: a name under the prefix that no event may hold
+    # refuses, and nothing is read, the export neither.
+    configure(project, "keepassxc")
+    with pytest.raises(SecretError):
+        secret.KeePassXC(config.load(project)).answer(request_)
+    assert not vault.exists()
+
+
 @pytest.mark.parametrize(
     "argv",
     [["run", "--env", "TOKEN=agents/app/api", "--", "cmd"], ["list", "agents/app"]],
@@ -396,6 +547,19 @@ def test_unlock_refuses_under_an_agent_s_markers_or_without_a_terminal(
     refusal = f"{owners}. Agent markers: {marker}" if marker else f"{owners}, and stdin is no terminal"
     with terminal(project, tmp_path, "secret", "unlock", tty=bool(marker), prompt=False) as session:
         assert session.done() == (1, "", f"steward secret unlock: {refusal}\n")
+    assert not vault.exists() and not (project / "local" / "secret").exists()
+
+
+def test_unlock_that_leads_its_own_session_refuses_before_the_prompt(vault, project, tmp_path):
+    # As `ssh -t host steward secret unlock` runs it: the session ends when unlock exits, which would end the
+    # agent at once.
+    configure(project, "keepassxc")
+    leads = (
+        "refused: unlock leads its own session, which ends when it exits, and the agent with it; run it "
+        "from a shell at that terminal (`ssh -t host`, then `steward secret unlock`)"
+    )
+    with terminal(project, tmp_path, "secret", "unlock", prompt=False, lead=True) as session:
+        assert session.done() == (1, "", f"steward secret unlock: {leads}\n")
     assert not vault.exists() and not (project / "local" / "secret").exists()
 
 
@@ -512,7 +676,7 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
         ),
         # Under the prefix, but the run's event cannot be written: so no entry is read, an earlier one neither
         (
-            ["run", "--env", "A=agents/app/api", "--env", "B=agents/app/ghp_" + "A1b2" * 9],
+            ["run", "--env", "A=agents/app/api", "--env", f"B=agents/app/{TOKEN}"],
             "agents/app/",
             "refused: the content holds a secret-shaped string (GitHub token)",
         ),

@@ -158,24 +158,32 @@ def test_init_refuses_to_link_over_notes_it_would_lose_and_names_both_paths(tmp_
 
 
 @pytest.mark.parametrize("device", ["one device", "another device"])
-def test_a_note_sync_brings_in_during_the_migration_is_neither_overwritten_nor_taken_for_this_machines(
-    tmp_path, monkeypatch, device
+@pytest.mark.parametrize("arrival", ["a note", "a folder"])
+def test_what_sync_brings_in_during_the_migration_is_neither_overwritten_nor_taken_for_this_machines(
+    tmp_path, monkeypatch, arrival, device
 ):
-    # Syncthing writes the laptop's fact.md into memory/ after the scan found no clash for it, here while
-    # the scan compares later.md: init then refuses, naming both, and both notes keep their content.
+    # Syncthing writes the laptop's fact.md, or its folder fact/, into memory/ after the scan found no clash
+    # for it, here while the scan compares later.md: init then refuses, naming both, and neither changes.
     root = tmp_path / "project"
     shared, link = root / "memory", init.claude_memory(root, os.environ)
     shared.mkdir(parents=True)
-    link.mkdir(parents=True)
-    (link / "a.md").write_text("a new fact")  # moved before fact.md
-    (link / "fact.md").write_text("this machine's fact")
+    (link / "a-folder").mkdir(parents=True)
+    (link / "a-folder" / "note.md").write_text("a new fact in a folder")  # moved before the arrival
+    (link / "a.md").write_text("a new fact")  # moved before the arrival
     for folder in (shared, link):
         (folder / "later.md").write_text("one fact")
+    name = "fact.md" if arrival == "a note" else "fact"
+    mine, theirs = link / name, shared / name
+    within = "" if arrival == "a note" else "fact.md"  # the note's path in the folder
+    if arrival == "a folder":
+        mine.mkdir()
+    (mine / within).write_text("this machine's fact")
     compare = init.filecmp.cmp
 
     def synced(*args, **kwargs):
-        if not (shared / "fact.md").exists():
-            (shared / "fact.md").write_text("the laptop's fact")
+        if arrival == "a folder":
+            theirs.mkdir(exist_ok=True)
+        (theirs / within).write_text("the laptop's fact")
         return compare(*args, **kwargs)
 
     def cross_device(*args, **kwargs):
@@ -184,12 +192,19 @@ def test_a_note_sync_brings_in_during_the_migration_is_neither_overwritten_nor_t
     monkeypatch.setattr(init.filecmp, "cmp", synced)
     if device == "another device":
         monkeypatch.setattr(init.os, "link", cross_device)
+        monkeypatch.setattr(init.os, "rename", cross_device)
+    before = snapshot(mine)
     with pytest.raises(project.ProjectError) as refused:
         init.link_memory(root, os.environ)
-    assert str(link / "fact.md") in str(refused.value) and str(shared / "fact.md") in str(refused.value)
-    assert (link / "fact.md").read_text() == "this machine's fact"
-    assert (shared / "fact.md").read_text() == "the laptop's fact"
-    assert (shared / "a.md").read_text() == "a new fact" and not (link / "a.md").exists()
+    assert str(mine) in str(refused.value) and str(theirs) in str(refused.value)
+    assert snapshot(mine) == before
+    assert {path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")} == {
+        "a-folder/note.md": "a new fact in a folder",
+        "a.md": "a new fact",
+        "later.md": "one fact",
+        (theirs / within).relative_to(shared).as_posix(): "the laptop's fact",
+    }
+    assert not (link / "a.md").exists() and not (link / "a-folder").exists()
 
 
 def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):

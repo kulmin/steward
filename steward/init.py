@@ -296,11 +296,15 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
                         gap = b"\n" if index and not index.endswith(b"\n") else b""
                         file.write(gap + b"\n".join(lacked) + b"\n")
                 note.unlink()
-            elif note.is_dir():  # one no folder is there for, as the clashes leave no other
-                shutil.move(note, there)
+            # Never into or over what sync brought in since the clashes: a note left in place refuses.
+            elif note.is_dir():
+                try:
+                    os.rename(note, there)  # into no folder there, unlike a move
+                except OSError:
+                    if not os.path.lexists(there):  # another device: a copy, made only if new
+                        shutil.copytree(note, there, symlinks=True)
+                        shutil.rmtree(note)
             else:
-                # Never over a note sync brought in since the clashes, and dropped only while identical to
-                # the one there at that moment.
                 try:
                     os.link(note, there)
                 except FileExistsError:
@@ -310,12 +314,13 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
                         with note.open("rb") as source, there.open("xb") as copy:
                             shutil.copyfileobj(source, copy)
                         shutil.copystat(note, there)
-                if not filecmp.cmp(note, there, shallow=False):
-                    raise ProjectError(
-                        f"notes of one name with different content: {note} and {there}; make them one note"
-                        f" in {shared}, then init again"
-                    )
-                note.unlink()
+                if filecmp.cmp(note, there, shallow=False):  # the one there at this moment
+                    note.unlink()
+            if os.path.lexists(note):
+                raise ProjectError(
+                    f"notes of one name with different content: {note} and {there}; make them one note in"
+                    f" {shared}, then init again"
+                )
         link.rmdir()
         print(log.inert(f"moved: the notes of {link} into {shared}"))
     link.parent.mkdir(parents=True, exist_ok=True)

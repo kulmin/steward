@@ -18,9 +18,10 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
-# one repo it names, each PR it asks for by number too, the first 100 checks on each head, as GitHub answers:
-# a number `pulls` lacks is an error beside the rest, which fails gh, and a string fails it all. The checks
-# on a head are paged too, and a check that is a string fails that read with it. Every call is logged, one
+# one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
+# reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
+# and a string fails it all. The checks on a head and the reviews of a PR are paged too, and a check or a
+# review that is a string fails that read with it. Every call is logged, one
 # line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
 FAKE_GH = f"""#!{sys.executable}
 import json, os, re, sys
@@ -33,7 +34,18 @@ def first(pull):
     rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     nodes = rollup["contexts"]["nodes"]
     rollup["contexts"] = {{"pageInfo": {{"hasNextPage": len(nodes) > 100}}, "nodes": nodes[:100]}}
+    reviews = pull["reviews"]["nodes"]
+    pull["reviews"] = {{"pageInfo": {{"hasPreviousPage": len(reviews) > 100}}, "nodes": reviews[-100:]}}
     return pull
+def paged(nodes, connection):
+    for node in nodes:
+        if isinstance(node, str):
+            sys.exit(node)
+    for at in range(0, len(nodes), 100):
+        info = {{"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}}
+        page = {{"pageInfo": info, "nodes": nodes[at : at + 100]}}
+        print(json.dumps({{"data": {{"node": {{connection: page}}}}}}))
+node = next((arg.removeprefix("id=") for arg in args if arg.startswith("id=")), None)
 if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     if isinstance(served["pulls"], str):
         sys.exit(served["pulls"])
@@ -51,19 +63,10 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])
 elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for arg in args):
-    rollup = next(arg.removeprefix("id=") for arg in args if arg.startswith("id="))
-    nodes = next(
-        pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
-        for pull in served["pulls"]
-        if pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["id"] == rollup
-    )
-    for node in nodes:
-        if isinstance(node, str):
-            sys.exit(node)
-    for at in range(0, len(nodes), 100):
-        info = {{"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}}
-        page = {{"pageInfo": info, "nodes": nodes[at : at + 100]}}
-        print(json.dumps({{"data": {{"node": {{"contexts": page}}}}}}))
+    rollups = [pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"] for pull in served["pulls"]]
+    paged(next(rollup["contexts"]["nodes"] for rollup in rollups if rollup["id"] == node), "contexts")
+elif args[:2] == ["api", "graphql"] and any("on PullRequest" in arg for arg in args):
+    paged(next(pull["reviews"]["nodes"] for pull in served["pulls"] if pull["id"] == node), "reviews")
 elif args[:2] == ["pr", "view"]:
     print(json.dumps(served["view"]))
 elif args == ["api", "user", "--jq", ".login"]:
@@ -543,6 +546,7 @@ def pull(head, *checks, state="OPEN", reviews=(), number=7):
     page, which the fake gh pages as GitHub does."""
     rollup = {"id": f"SCR_{number}_{head}", "contexts": {"nodes": list(checks)}}
     return {
+        "id": f"PR_{number}",
         "number": number,
         "title": "Does the thing",
         "state": state,
@@ -553,10 +557,10 @@ def pull(head, *checks, state="OPEN", reviews=(), number=7):
     }
 
 
-def verdict(said, head):
+def verdict(said, head, review_id="PRR_1"):
     body = review(said, head)["body"]
     return {
-        "id": "PRR_1",
+        "id": review_id,
         "state": "COMMENTED",
         "body": body,
         "author": {"login": LOGIN},
@@ -767,6 +771,33 @@ def test_a_rate_limited_poll_backs_off_twice_as_long_each_time_in_a_row_and_says
     watched.tick([pull(FIRST)])
     watched.tick(primary)  # an answer between ends the run of limited ones
     assert (watched.polls(), capsys.readouterr().err) == (4, said.format(20, primary))
+
+
+def test_a_rate_limited_read_of_checks_past_the_first_100_backs_off_as_a_limited_poll_does(watched, capsys):
+    many = [check(f"test{each}") for each in range(100)]
+    limited = "GraphQL: API rate limit exceeded"
+    pulls = [pull(FIRST), pull(FIRST, *many, limited, number=8), pull(FIRST, *many, number=9)]
+    said = "steward watch github: GitHub limits the rate, so it waits {} s: gh api graphql --paginate "
+    said += f"failed. Gh said: {limited}\n"
+    watched.tick(pulls)  # the poll, and PR #8's checks: PR #9's are not read
+    assert (watched.polls(), capsys.readouterr().err) == (2, said.format(20))
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        assert [number for (number,) in connection.execute("SELECT number FROM prs")] == [7]
+    watched.tick(pulls)  # within the wait: no poll
+    assert watched.polls() == 2
+    pr._LIMITED["until"] = 0.0  # the wait passed: the poll answers, and PR #8's checks are limited in a row
+    watched.tick(pulls)
+    assert (watched.polls(), capsys.readouterr().err) == (4, said.format(40))
+
+
+def test_the_latest_gate_verdict_counts_behind_100_later_reviews_and_now_withholds_a_secret_title(watched):
+    later = [{**verdict("", "c" * 40, f"PRR_{each}"), "body": "Thanks."} for each in range(2, 102)]
+    titled = {**pull(FIRST, check("test"), reviews=[verdict("CLEAN", FIRST), *later]), "title": GITHUB_TOKEN}
+    watched.tick([titled])
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        (taken,) = connection.execute("SELECT updated_at FROM prs").fetchone()
+        shown = pr.view(watched.root, connection, datetime.datetime.fromisoformat(taken))
+    assert shown == [f"{WITHHELD}app#7  {FIRST}  CI passed  gate CLEAN  withheld"]
 
 
 def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_update(watched, capsys):

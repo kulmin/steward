@@ -1375,8 +1375,9 @@ and never repeats an unchanged state:
   request through `gh`, the first 100 open PRs of every repo whose `[[repos]]` entry in `project.toml` says
   `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
   merge or a close. It uses no REST, so it needs no ETag. A rate-limited answer (gh's words `rate limit`,
-  for the primary and the secondary limit) backs it off, twice as long each time in a row from twice the
-  interval, up to an hour, said in one line on stderr; the first answer that is not one ends the run. A part
+  for the primary and the secondary limit), to the poll or to the read of a PR's checks or reviews past the
+  first 100, backs it off, twice as long each time in a row from twice the interval, up to an hour, said in
+  one line on stderr, and the tick reads no more; the first tick with no such answer ends the run. A part
   of an answer GitHub gives an error for instead (a PR, a repo) is skipped and the error said once on
   stderr, while every other PR and repo is written as ever; a PR asked for by number that GitHub does not
   find is written `CLOSED` and asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
@@ -1387,11 +1388,12 @@ and never repeats an unchanged state:
   watcher reads what it already wrote from those events, folded in the log's order, never from the mirror,
   so a restart or a cache rebuild writes no transition twice.
 - Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, every check on the head
-  (paged past the first 100) and the last gate verdict line on the head by the account it polls as, with
+  (paged past the first 100) and the last gate verdict line on the head by the account it polls as, among
+  all the PR's reviews (paged too, when there are more than 100), with
   the snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of
   the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
-  `gate record`'s), and calls no GitHub; a PR whose snapshot is no longer fresh says `stale, read <age>
-  ago` beside them.
+  `gate record`'s), and its title, withheld when it holds a secret-shaped string, and calls no GitHub; a PR
+  whose snapshot is no longer fresh says `stale, read <age> ago` beside them.
 - **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check only the latest
   attempt counts, a check being a status's context, a GitHub Actions check run's name, workflow id and
   event, or any other check run's name and app. That key is at least as fine as the one `gh pr checks`

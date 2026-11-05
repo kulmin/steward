@@ -58,21 +58,25 @@ POLL = 1.0  # seconds between `pr wait`'s reads of the cache
 # is the launcher's under a Python older than 3.11, and a traceback's), 2 is a usage error, 3 `lane ask`'s.
 WAITED = {"passed": 0, "failed": 4, "moved": 5, "merged": 6, "closed": 7, "timeout": 8}
 GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.closed")
-# What the watcher reads of each check on a head, of each PR in one request for every watched repo
-# (`_query`), and of a head's checks past the first 100 (`_transitions`).
+# What the watcher reads of each check on a head and of each review on a PR, of each PR in one request for
+# every watched repo (`_query`), and of every check or review once there are more than 100 (`_transitions`).
 CONTEXT = """__typename
     ... on CheckRun {
       name status conclusion startedAt completedAt
       checkSuite { app { databaseId } workflowRun { event workflow { databaseId } } }
     }
     ... on StatusContext { context state createdAt }"""
-PULL = f"""number title state headRefOid mergeCommit {{ oid }}
+REVIEW = "id state body author { login } commit { oid }"
+PULL = f"""id number title state headRefOid mergeCommit {{ oid }}
   commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ id contexts(first: 100) {{
     pageInfo {{ hasNextPage }} nodes {{ {CONTEXT} }}
   }} }} }} }} }}
-  reviews(last: 100) {{ nodes {{ id state body author {{ login }} commit {{ oid }} }} }}"""
+  reviews(last: 100) {{ pageInfo {{ hasPreviousPage }} nodes {{ {REVIEW} }} }}"""
 CONTEXTS = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on StatusCheckRollup {{
   contexts(first: 100, after: $endCursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {CONTEXT} }} }}
+}} }} }}"""
+REVIEWS = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on PullRequest {{
+  reviews(first: 100, after: $endCursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {REVIEW} }} }}
 }} }} }}"""
 INT = 2**31  # GraphQL's Int is 32 bits: a PR number at or past it cannot be asked for
 VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
@@ -536,10 +540,11 @@ _SAID: set[str] = set()  # the lines the watcher said of a part of a poll it ski
 def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
     """Poll the open PRs of every watched repo, and those the watcher's events leave open, in one GraphQL
     request; write each transition the events do not hold yet, and the mirror, each row fresh for two
-    intervals. A rate-limited answer backs off, twice as long each time in a row up to BACKOFF, said in one
-    line. A part of the answer GitHub gives an error for instead, a PR or a repo, is skipped and the error
-    said once, and a PR asked for by number that GitHub does not find is closed; every other PR is written as
-    ever."""
+    intervals. A rate-limited answer, to the poll or to a read of a PR's checks or reviews past the first
+    100, backs off, twice as long each time in a row up to BACKOFF, said in one line, and the tick reads no
+    more, keeping the PRs it read. A part of the answer GitHub gives an error for instead, a PR or a repo, is
+    skipped and the error said once, and a PR asked for by number that GitHub does not find is closed; every
+    other PR is written as ever."""
     if time.monotonic() < _LIMITED["until"]:
         return
     repos = [repo for repo in config.load(root).repos if repo.watch]
@@ -547,24 +552,30 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         return
     with closing(cache.refresh(root)) as connection:
         history = _history(connection)
-    try:
-        answer = json.loads(_gh("api", "graphql", "-f", f"query={_query(repos, history)}", partial=True))
-    except Refusal as error:
+
+    def limited(error: Refusal) -> bool:
+        """Whether `error` is a rate-limited answer, which it backs off from and says so."""
         if not LIMITED.search(str(error)):
-            raise
+            return False
         wait = min(interval * 2 ** (_LIMITED["times"] + 1), BACKOFF)
         _LIMITED.update(times=_LIMITED["times"] + 1, until=time.monotonic() + wait)
         said = f"steward watch github: GitHub limits the rate, so it waits {wait:g} s: "
         print(log.shown(said + lanecmd.recordable(*parts(error))), file=sys.stderr, flush=True)
-        return
-    _LIMITED["times"] = 0
+        return True
+
+    try:
+        answer = json.loads(_gh("api", "graphql", "-f", f"query={_query(repos, history)}", partial=True))
+    except Refusal as error:
+        if limited(error):
+            return
+        raise
     errors = answer.get("errors") or []
     for error in errors:
         where = ".".join(map(str, error.get("path") or ["the poll"]))
         _say(*Marked((f"skipped {where}",)).marked("GitHub said", Written(str(error.get("message")))))
     named = [tuple(error.get("path") or ()) for error in errors]
     unfound = {path for path, error in zip(named, errors, strict=True) if error.get("type") == "NOT_FOUND"}
-    moment, rows, gone = clock.now(environ), [], []
+    moment, rows, gone, held = clock.now(environ), [], [], False
     stale = clock.iso(moment + datetime.timedelta(seconds=2 * interval))
     for index, repo in enumerate(repos):
         alias, found = f"r{index}", answer["data"][f"r{index}"]
@@ -586,10 +597,16 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
                 row = _transitions(
                     root, environ, repo, pull, prior, answer["data"]["viewer"]["login"], moment
                 )
-            except Refusal as error:  # the read of its checks past the first 100 failed
+            except Refusal as error:  # the read of its checks or reviews past the first 100 failed
+                if held := limited(error):
+                    break
                 _say(f"skipped {repo.name}#{number}: ", *parts(error))
                 continue
             rows.append((*row, stale))
+        if held:
+            break
+    if not held:
+        _LIMITED["times"] = 0
     with closing(cache.refresh(root)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         connection.executemany("INSERT OR REPLACE INTO prs VALUES (?,?,?,?,?,?,?,?,?)", rows)
@@ -695,6 +712,9 @@ def _transitions(
         for check in nodes
     ]
     nodes = pull["reviews"]["nodes"]
+    if pull["reviews"]["pageInfo"]["hasPreviousPage"]:  # more than 100: every page, so the latest gate's too
+        paged = ("api", "graphql", "--paginate", "-f", f"query={REVIEWS}", "-f", f"id={pull['id']}")
+        nodes = [node for page in _pages(_gh(*paged)) for node in page["data"]["node"]["reviews"]["nodes"]]
     reviews = [
         (node["state"], (node["commit"] or {}).get("oid"), (node["author"] or {}).get("login"), node["body"])
         for node in nodes
@@ -776,7 +796,7 @@ def _wait(root: Path, repo: config.Repo, number: int, head: str, timeout: int) -
 def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) -> list[str]:
     """`steward now`'s open PRs of the watched repos, from the cache alone: each one's head, CI on it by `ci`
     at the time of its snapshot and the gate's verdict on it (`_latest`); a snapshot no longer fresh at
-    `moment` (`stale_at`) says so, and how old it is."""
+    `moment` (`stale_at`) says so, and how old it is. Its title shows no secret (`lanecmd.recordable`)."""
     watched = {repo.name: repo for repo in config.load(root).repos if repo.watch}
     lines = []
     for row in connection.execute("SELECT * FROM prs WHERE state = 'OPEN' ORDER BY repo_id, number"):
@@ -790,8 +810,8 @@ def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) 
         )
         age = clock.span(moment.timestamp() - taken)
         old = f"  stale, read {age} ago" if row["stale_at"] <= clock.iso(moment) else ""
-        line = f"{repo.name}#{row['number']}  {row['head']}  CI {judged}  gate {gate}{old}"
-        lines.append(f"{line}  {row['title']}")
+        line = f"{repo.name}#{row['number']}  {row['head']}  CI {judged}  gate {gate}{old}  "
+        lines.append(lanecmd.recordable(line, Written(row["title"])))  # as the PR's author wrote it
     return lines
 
 

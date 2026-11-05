@@ -165,10 +165,19 @@ def test_a_closed_stdout_reaches_the_command_as_it_is(vault, project, tmp_path):
     # holds an open one is named.
     got, held = tmp_path / "got", tmp_path / "held"
     # The shell's fd 1 is read before a redirect replaces it
-    is_open = f'h=$(readlink /proc/$$/fd/1 2>&1); printf %s "$h" > "{held}"'
+    is_open = (
+        'h="fd1=$(readlink /proc/$$/fd/1 2>&1) wrapper=$WRAPPER_FD1 '
+        "$(grep flags /proc/$$/fdinfo/1) fds=$(ls -l /proc/$$/fd | tr '\\n' ' ') "
+        "keys=$(env | cut -d= -f1 | tr '\\n' ,)\"; "
+        f'printf %s "$h" > "{held}"'
+    )
     script = f'printf %s "$T" > "{got}"; if [ -e /dev/fd/1 ]; then {is_open}; fi'
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
-    command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--", "sh", "-c", script]
+    wrapper = (
+        "exec >&-; if [ -e /dev/fd/1 ]; then w=$(readlink /proc/$$/fd/1); else w=closed; fi; "
+        'WRAPPER_FD1=$w exec "$@"'
+    )
+    command = ["sh", "-c", wrapper, "sh", *steward_run, "--", "sh", "-c", script]
     done = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)
     assert (done.returncode, done.stderr) == (0, "")
     assert got.read_text() == VALUE

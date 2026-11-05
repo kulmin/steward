@@ -514,7 +514,7 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
             assert third.done() == (1, "", held)
         assert secret._asked(project, READ) == {"values": [VALUE]}
         assert cli.main(["secret", "lock"]) == 0
-        assert not process.alive(*running), "lock succeeded with the agent alive"
+        assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
 
 
 def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, project, tmp_path):

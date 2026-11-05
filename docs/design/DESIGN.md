@@ -1376,27 +1376,35 @@ and never repeats an unchanged state:
   `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
   merge or a close. It uses no REST, so it needs no ETag. A rate-limited answer (gh's words `rate limit`,
   for the primary and the secondary limit) backs it off, twice as long each time in a row from twice the
-  interval, up to an hour, said in one line on stderr; the first answer that is not one ends the run.
+  interval, up to an hour, said in one line on stderr; the first answer that is not one ends the run. A part
+  of an answer GitHub gives an error for instead (a PR, a repo) is skipped and the error said once on
+  stderr, while every other PR and repo is written as ever; a PR asked for by number that GitHub does not
+  find is written `CLOSED` and asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
 - It prints `HEAD <repo>#<N> <sha>` for a PR seen open the first time, again, or at a new head; `REVIEW`
   for each review submitted on the head, with its state, author and first line; `CI` when CI on the head
   changes from pending to passed or failed, or back; `MERGED` and `CLOSED`. Each is an event of
   `monitor:github` (`github.head`, `.review`, `.ci`, `.merged`, `.closed`, subject `pr:<repo>#<N>`), and the
   watcher reads what it already wrote from those events, folded in the log's order, never from the mirror,
   so a restart or a cache rebuild writes no transition twice.
-- Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, the checks on the head
-  and the last gate verdict line on the head by the account it polls as. `steward now` shows each open PR of
+- Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, every check on the head
+  (paged past the first 100) and the last gate verdict line on the head by the account it polls as, with
+  the snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of
   the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
   `gate record`'s), and calls no GitHub.
-- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: it has failed once any check
-  seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
+- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check, by its name and
+  its check suite, only the latest attempt counts, an attempt dropping only for a later one of the same
+  check, so a re-run replaces the run before it and a namesake in another workflow is judged too. CI has
+  failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
   head must pass, and CI has passed once every named check completed successfully, whatever other checks
   still run. With no list, it has passed once every check seen completed successfully and none appeared or
   completed within the last `checks_settle` seconds (60 by default), by GitHub's own times (a check run's
   completion, a status's creation), so the gh read and the cache agree at the same clock. The limit: a check
   that starts after that window is missed; name the checks to close it. A head with no check is pending.
-  `pr ready` reads the checks from the mirror while the watcher runs and the mirror holds the head, else
-  from GitHub.
-- `steward pr wait <N> --head <sha> [--timeout <d>]` (30m by default) never calls GitHub: it reads the
+  The mirror is judged as of its snapshot, never the reader's clock, and only while the snapshot is fresh:
+  `pr ready` reads CI from the mirror for a watched repo while the watcher runs and a fresh snapshot holds
+  the head, else from GitHub, and `pr wait` waits for a fresh snapshot.
+- `steward pr wait <N> --head <sha> [--timeout <d>]` (30m by default; `<sha>` all 40 hex digits, else a
+  usage error) never calls GitHub: it reads the
   watcher's events and the mirror about once a second, and ends with one line and its own exit code: `0`
   CI passed, `4` CI failed, `5` the head moved (the events named `<sha>` as the head, and a later head
   since), `6` merged, `7` closed, `8` the timeout passed. A head the events never named is the watcher's to
@@ -1501,8 +1509,9 @@ lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, n
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
-prs(repo_id, number, title, state, head, checks JSON /*{name, state, at} each*/, gate /*last verdict line*/,
-    updated_at, PRIMARY KEY(repo_id, number))  -- mirror, written by `watch github` each tick (§2), never logged
+prs(repo_id, number, title, state, head, checks JSON /*{name, suite, state, started, at} each*/,
+    gate /*last verdict line*/, updated_at, stale_at, PRIMARY KEY(repo_id, number))
+    -- mirror, written by `watch github` each tick (§2), never logged
 pr_heads(repo_id, pr, sha, first_seen, ci_final)
 threads(id PK, repo_id, pr, author_kind /*gate|codex|human*/, path, line, head, resolved, outdated,
         classification /*REAL|THEORETICAL|withdrawn*/, reply_url)                -- mirror + classification events

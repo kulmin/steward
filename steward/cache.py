@@ -51,10 +51,11 @@ CREATE TABLE gates(id TEXT PRIMARY KEY, repo_id TEXT, pr INTEGER, head TEXT, sco
     depth INTEGER, lane TEXT, model TEXT, verdict TEXT, body_blob TEXT, comment_url TEXT, report_id TEXT,
     round INTEGER, created_at TEXT);
 -- A mirror `steward watch github` writes on every tick, never projected from the logs (DESIGN §3): a rebuild
--- empties it until the next tick. `checks` holds each check on the head as {name, state, at}, `gate` the last
--- gate verdict line on the head by the account the watcher polls as.
+-- empties it until the next tick. `checks` holds each check on the head as {name, suite, state, started, at},
+-- `gate` the last gate verdict line on the head by the account the watcher polls as. `stale_at`, two of the
+-- watcher's intervals after the snapshot (`updated_at`), is when its readers stop trusting it.
 CREATE TABLE prs(repo_id TEXT, number INTEGER, title TEXT, state TEXT, head TEXT, checks TEXT, gate TEXT,
-    updated_at TEXT, PRIMARY KEY(repo_id, number));
+    updated_at TEXT, stale_at TEXT, PRIMARY KEY(repo_id, number));
 """
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for

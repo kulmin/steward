@@ -198,8 +198,8 @@ with open(f"{folder}/exit", "w") as file:
 signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, another uid for the agent's
-# own, a prompt that fails the row, or steward leading a session of its own (no terminal's then). Its argv
-# holds the row's tmp_path, by which the vault fixture finds an agent.
+# own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or closed
+# descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -214,6 +214,8 @@ if not settings.get("prompt", True):
     getpass.getpass = prompted
 if settings.get("lead"):
     os.setsid()
+for fd in settings.get("closed", []):
+    os.close(fd)
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -484,16 +486,16 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
 def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
     vault, project, tmp_path, monkeypatch, capfd
 ):
-    # `unlock` takes the vault's lock before its prompt, and the agent holds it for its life: another unlock,
-    # while one prompts or an agent runs, refuses before any prompt (OWNER's raises). `lock` succeeds only
-    # once no agent holds it, so it fails while an unlock prompts.
+    # `unlock` takes the vault's lock before its prompt, and the agent holds it for its life, though unlock
+    # ran with stderr closed: another unlock, while one prompts or an agent runs, refuses before any prompt
+    # (OWNER's raises). `lock` succeeds only once no agent holds it, so it fails while an unlock prompts.
     configure(project, "keepassxc")
     monkeypatch.setattr(secret, "WAIT", 1)
     held = (
         "steward secret unlock: refused: an agent holds the vault already, or another unlock is at its "
         "prompt; `steward secret lock` ends the agent\n"
     )
-    with terminal(project, tmp_path, "secret", "unlock") as first:
+    with terminal(project, tmp_path, "secret", "unlock", closed=[2]) as first:
         first.asked()
         with terminal(project, tmp_path, "secret", "unlock", prompt=False) as second:
             assert second.done() == (1, "", held)
@@ -543,6 +545,16 @@ def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, 
     configure(project, "keepassxc")
     with pytest.raises(SecretError):
         secret.KeePassXC(config.load(project)).answer(request_, lambda: True)
+    assert not vault.exists()
+
+
+@pytest.mark.parametrize("request_", [READ, {"list": "agents/app", "lane": None}], ids=["run", "list"])
+def test_the_agent_reads_nothing_once_its_session_or_idle_hour_ended(vault, project, request_):
+    # Once `live()` fails, as after the session's end or the idle hour, no keepassxc-cli call starts for a
+    # request, the list's export neither.
+    configure(project, "keepassxc")
+    answer = secret.KeePassXC(config.load(project)).answer(request_, lambda: False)
+    assert answer == ({"names": []} if "list" in request_ else {"values": []})
     assert not vault.exists()
 
 

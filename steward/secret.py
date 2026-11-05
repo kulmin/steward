@@ -339,6 +339,10 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     if project.secret_backend != "keepassxc":
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
     vault, folder = KeePassXC(project), _folder(root)
+    # /dev/null on each closed fd of 0-2, which the lock or the socket would take and the agent's dup2 close
+    while (null := os.open(os.devnull, os.O_RDWR)) <= 2:
+        pass
+    os.close(null)
     cause = "steward cannot take the vault's lock, so it starts no agent"
     with (
         watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=0) as held,
@@ -499,7 +503,8 @@ class KeePassXC:
     def answer(self, request: dict, live: Callable[[], bool]) -> dict:
         """A caller's request: the values of entries' fields, or a group's names and modified times, each
         logged by name before the read, with the lane the caller names. No read starts once `live()` fails,
-        as the agent's session or idle hour ended: the values are then fewer, and `_serve` answers none."""
+        as the agent's session or idle hour ended, the export neither: the answer then holds fewer values or no
+        names, and `_serve` sends none."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")
@@ -509,7 +514,7 @@ class KeePassXC:
             events.append(
                 self.root, "secret.list", actor=_actor(lane), data={"group": group}, environ=os.environ
             )
-            return {"names": self._names(group)}
+            return {"names": self._names(group) if live() else []}
         reads = [{"entry": _text(read["entry"]), "field": _text(read["field"])} for read in request["reads"]]
         for read in reads:
             _allowed(self.prefix, read["entry"], "entry")

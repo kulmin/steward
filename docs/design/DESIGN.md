@@ -1835,8 +1835,8 @@ its CLI is installed on this host today. The current Secret Service provider is 
     an entry titled `app/api` in the group `agents` as readily as `api` in `agents/app`; and its CSV export
     joins group names with `/` too, so it cannot tell a slash inside a name from a nested group. So a path
     is the entry's only where no name holds one. `secret list` leaves out an entry whose title holds a `/`;
-    a group name that holds one, which the export cannot show, this rule alone covers, as it does every path
-    `secret run` is given.
+    a group name that holds one, which the export cannot tell from a nested group, this rule alone covers, as
+    it does every path `secret run` is given; the owner keeps it, and steward does not check it.
   - The owner's personal vault is never exposed through Secret Service on an agent machine and never
     opened by steward.
 - **Unlock per machine** with the master password plus a **key file or YubiKey**. The key file lives at
@@ -1905,16 +1905,17 @@ its CLI is installed on this host today. The current Secret Service provider is 
     - It can start `unlock` itself, with the markers cleared and a terminal of its own, and show that prompt.
       This is why the owner types the password only into an `unlock` they started.
     - No request returns the password. But a process of the owner's uid **can obtain the vault's password and
-      its key file while the agent reads**. The password goes to each `keepassxc-cli` call on a pipe, and the
-      call's values come back on one. `keepassxc-cli` is an ordinary, dumpable process of the owner's uid, so
-      another such process can reopen those pipes through `/proc/<pid>/fd` (Yama restricts ptrace attach
-      alone, not that), and at `ptrace_scope` 0 attach to it or read its memory. The key file under
-      `<root>/local/keys/` is readable by that uid at any time. Same-uid lanes are steward's known limit (§2
-      Known limits), and no stdlib design closes this. The design contains it instead: the agent vault is per
-      project, holds only entries agents may use, and has a password of its own, never reused for the personal
-      vault, which steward never opens. So `agent_prefix` narrows what the agent hands out, but it is not a
-      boundary against a same-uid process: one that takes the password and key file reads the whole agent
-      vault, outside the prefix too.
+      its key file while the agent reads**, or `unlock` checks it with `ls`. The password goes to each
+      `keepassxc-cli` call on a pipe, and the call's values come back on one. `keepassxc-cli` is an ordinary,
+      dumpable process of the owner's uid, so another such process can reopen those pipes through
+      `/proc/<pid>/fd` (Yama restricts ptrace attach alone, not that), and at `ptrace_scope` 0 attach to it or
+      read its memory. The key file under `<root>/local/keys/` is readable by that uid at any time. Same-uid
+      lanes are steward's known limit (§2 Known limits), and no stdlib design closes this. The design contains
+      it instead: the agent vault is per project, holds only entries agents may use, and has a password of its
+      own, never reused for the personal vault, which steward never opens. So `agent_prefix` narrows what the
+      agent hands out, but it is not a boundary against a same-uid process: one that takes the password and
+      key file reads the whole agent vault, outside the prefix too. A password taken so outlives `lock` and
+      the session's end: the owner's remedy is a new password and key file.
     - A lane can put a socket of its own in the agent's place. That socket can withhold or forge values, but
       it never learns the password. With a lock file of its own in place of `agent.lock` as well, it can also
       make the owner's `lock` report success while the real agent lives on, reachable through the name the

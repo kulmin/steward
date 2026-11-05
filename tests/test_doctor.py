@@ -644,6 +644,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "a dangling link",
         "a conflict copy",
         "a conflict copy in a folder",
+        "an unmerged folder",
     ],
 )
 def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(project, tmp_path, state):
@@ -663,6 +664,10 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
         copy.parent.mkdir()
     if "conflict copy" in state:
         copy.write_text("the other machine's fact")
+    unmerged = shared / "unmerged-laptop-2026-11-05"  # this machine's own notes, which init moved aside
+    if state == "an unmerged folder":
+        unmerged.mkdir()
+        (unmerged / "fact.md").write_text("this machine's fact")
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert [
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
@@ -684,6 +689,10 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
                 "WARN",
                 f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it",
             ),
+        ],
+        "an unmerged folder": [
+            ("OK", f"{link} leads to {shared}"),
+            ("WARN", f"{unmerged} holds notes init moved aside: merge them into {shared}, then delete it"),
         ],
     }[state.removesuffix(" in a folder")]
 

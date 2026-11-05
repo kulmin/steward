@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import filecmp
+import errno
 import json
 import os
 import shutil
 import stat
 import string
 import sys
+import tempfile
+import time
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
@@ -254,11 +255,11 @@ def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
 def link_memory(root: Path, environ: Mapping[str, str]) -> None:
     """Make Claude's memory path for the root a link to the root's `memory/`, which syncs, so every machine
     with the root recalls the same notes (DESIGN §6.4). A link there already must lead to it. A directory of
-    its own there moves its notes in first: a note `memory/` lacks moves, an identical one is dropped, the
-    index lines `memory/MEMORY.md` lacks are appended to it, and a note of the same name with other content
-    refuses before anything moves, or, when sync brings it in meanwhile, before that note moves. An init that
-    stops part way leaves notes a rerun moves the same way. Only the root's path is linked: a lane's session
-    keys its memory by its clone (`claude_memory`)."""
+    its own there moves whole, never note by note, as Syncthing may write into `memory/` at any moment: into
+    an empty `memory/` by one rename, else intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by
+    hand. On another device it is copied to a staging directory in `local/`, which does not sync, and renamed
+    from there. Only the root's path is linked: a lane's session keys its memory by its clone
+    (`claude_memory`)."""
     shared, link = root / "memory", claude_memory(root, environ)
     shared.mkdir(exist_ok=True)
     # By identity, so a path that leads there through a link above it never moves a note onto itself.
@@ -271,58 +272,38 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
             " again"
         )
     if link.is_dir():
-        pairs = [(note, shared / note.name) for note in sorted(link.iterdir())]
-        clashes = [
-            f"{note} and {there}"
-            for note, there in pairs
-            if note.name != "MEMORY.md"
-            and os.path.lexists(there)
-            and not (note.is_file() and there.is_file() and filecmp.cmp(note, there, shallow=False))
-        ]
-        if clashes:
-            raise ProjectError(
-                f"notes of one name with different content: {'; '.join(clashes)}; make each pair one note in"
-                f" {shared}, then init again"
+        aside = shared / f"unmerged-{events.host_id(environ)}-{time.strftime('%Y-%m-%d', time.gmtime())}"
+
+        def place(directory: Path) -> Path:
+            try:
+                os.rename(directory, shared)  # replaces only an empty directory
+                return shared
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+            os.rename(directory, aside)
+            return aside
+
+        try:
+            placed = place(link)
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            local = events.local_dir(root)
+            local.mkdir(exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix="memory-", dir=local))
+            shutil.copytree(link, staging / "memory", symlinks=True)
+            placed = place(staging / "memory")
+            staging.rmdir()
+            shutil.rmtree(link)
+        print(
+            log.inert(
+                f"moved: {link} to {shared}"
+                if placed == shared
+                else f"WARN: {shared} holds notes, so {link} moved to {placed}: merge its notes, then"
+                " delete it"
             )
-        for note, there in pairs:
-            if note.name == "MEMORY.md" and os.path.lexists(there):  # one it cannot read refuses
-                index = there.read_bytes()
-                kept = set(index.splitlines())
-                lacked = [
-                    line for line in note.read_bytes().splitlines() if line.strip() and line not in kept
-                ]
-                if lacked:
-                    with there.open("ab") as file:
-                        gap = b"\n" if index and not index.endswith(b"\n") else b""
-                        file.write(gap + b"\n".join(lacked) + b"\n")
-                note.unlink()
-            # Never into or over what sync brought in since the clashes: a note left in place refuses.
-            elif note.is_dir():
-                try:
-                    os.rename(note, there)  # into no folder there, unlike a move
-                except OSError:
-                    if not os.path.lexists(there):  # another device: a copy, made only if new
-                        shutil.copytree(note, there, symlinks=True)
-                        shutil.rmtree(note)
-            else:
-                try:
-                    os.link(note, there)
-                except FileExistsError:
-                    pass
-                except OSError:  # another device, or one without hard links: a copy, made only if new
-                    with contextlib.suppress(FileExistsError):
-                        with note.open("rb") as source, there.open("xb") as copy:
-                            shutil.copyfileobj(source, copy)
-                        shutil.copystat(note, there)
-                if filecmp.cmp(note, there, shallow=False):  # the one there at this moment
-                    note.unlink()
-            if os.path.lexists(note):
-                raise ProjectError(
-                    f"notes of one name with different content: {note} and {there}; make them one note in"
-                    f" {shared}, then init again"
-                )
-        link.rmdir()
-        print(log.inert(f"moved: the notes of {link} into {shared}"))
+        )
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(shared, target_is_directory=True)
     print(log.inert(f"linked: {link} to {shared}"))

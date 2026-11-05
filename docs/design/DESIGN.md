@@ -1785,12 +1785,15 @@ limit (the 2 GB cap already set on this host).
     path's 32-bit string hash in base 36.
   - **Only the root is linked.** A lane's session is keyed by its clone's main checkout (`src/<repo>`), the
     git root of its worktree, so it never reaches the root's memory; only the coordinator writes memory.
-  - **Linking never loses a note.** A second machine whose `memory/` arrived by sync only links. A real
-    directory at Claude's path moves its notes in first: a note `memory/` lacks moves, an identical one is
-    dropped, and the index lines `memory/MEMORY.md` lacks are appended to it. A note of the same name with
-    other content, or a link that leads elsewhere, refuses before anything moves and names both paths.
+  - **Linking never loses a note, as it moves only whole directories.** Syncthing may write into `memory/` at
+    any moment, so a note-by-note merge there would be check-then-act. A second machine whose `memory/`
+    arrived by sync only links. A real directory at Claude's path moves into an empty `memory/` by one rename,
+    which fails once sync has put anything there. When both hold notes, nothing merges: the directory moves
+    intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by hand, and the link is made, so sharing
+    starts at once. On another device the directory is copied to a staging directory in `local/`, which does
+    not sync, and renamed from there. A link that leads elsewhere refuses and names both paths.
   - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
-    and warns on each Syncthing conflict copy there (§6.3).
+    and warns on each `unmerged-*` folder and each Syncthing conflict copy there (§6.3).
   - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
     file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
     `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the

@@ -86,29 +86,61 @@ def test_claudes_memory_path_for_a_root_is_where_claude_code_keeps_it(root, envi
     assert init.claude_memory(Path(root), environ) == Path(memory)
 
 
-def test_init_moves_the_notes_of_claudes_own_memory_directory_into_the_roots_and_links_it(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("device", ["one device", "another device"])
+def test_init_moves_claudes_own_memory_directory_whole_into_an_empty_memory_and_links_it(
+    tmp_path, monkeypatch, device
 ):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    root, link = tmp_path / "project", init.claude_memory(tmp_path / "project", os.environ)
-    (root / "memory").mkdir(parents=True)
+    # One rename, which sync cannot interleave with: on another device, from a staging copy in local/.
+    root = tmp_path / "project"
+    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    (link / "topic").mkdir(parents=True)
+    notes = {"MEMORY.md": "- [Fact](fact.md)\n", "fact.md": "a fact", "topic/note.md": "a note"}
+    for name, text in notes.items():
+        (link / name).write_text(text)
+    moved, rename, renames = link.stat().st_ino, os.rename, []
+
+    def cross_device(source, target):
+        if Path(source).is_relative_to(link):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        renames.append((Path(source).parent.parent, Path(target)))
+        rename(source, target)
+
+    if device == "another device":
+        monkeypatch.setattr(init.os, "rename", cross_device)
+    root.mkdir()
+    init.link_memory(root, os.environ)
+    assert link.is_symlink() and events.same(link, shared)
+    assert {path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")} == notes
+    if device == "one device":
+        assert shared.stat().st_ino == moved
+    else:
+        assert renames == [(root / "local", shared)] and list((root / "local").iterdir()) == []
+
+
+def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_notes_and_links_it(tmp_path):
+    # Nothing merges into a memory/ that sync writes: this machine's notes wait there, to be merged by hand.
+    root = tmp_path / "project"
+    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    shared.mkdir(parents=True)
     link.mkdir(parents=True)
-    for folder, notes in [
-        (root / "memory", {"same.md": "one fact", "MEMORY.md": "- [Same](same.md)"}),  # no final newline
-        (
-            link,
-            {"same.md": "one fact", "new.md": "a fact", "MEMORY.md": "- [Same](same.md)\n- [New](new.md)\n"},
-        ),
-    ]:
+    synced = {"MEMORY.md": "- [Fact](fact.md)\n", "fact.md": "the laptop's fact"}
+    mine = {"MEMORY.md": "- [Fact](fact.md)\n- [Mine](mine.md)\n", "fact.md": "this fact", "mine.md": "mine"}
+    for folder, notes in [(shared, synced), (link, mine)]:
         for name, text in notes.items():
             (folder / name).write_text(text)
-    assert steward("init", str(root)).returncode == 0
-    assert link.is_symlink() and events.same(link, root / "memory")
-    assert {note.name: note.read_text() for note in (root / "memory").iterdir()} == {
-        "same.md": "one fact",
-        "new.md": "a fact",
-        "MEMORY.md": "- [Same](same.md)\n- [New](new.md)\n",
-    }
+    days = {time.strftime("%Y-%m-%d", time.gmtime())}
+    done = steward("init", str(root))
+    days.add(time.strftime("%Y-%m-%d", time.gmtime()))
+    assert done.returncode == 0, done.stderr
+    (aside,) = shared.glob("unmerged-*")
+    assert aside.name in {f"unmerged-{events.host_id(os.environ)}-{day}" for day in days}
+    assert {
+        path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")
+    } == synced | {f"{aside.name}/{name}": text for name, text in mine.items()}
+    assert link.is_symlink() and events.same(link, shared)
+    assert (
+        f"WARN: {shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"
+    ) in done.stdout.splitlines()
 
 
 def test_a_second_machine_only_links_the_notes_that_arrived_by_sync(tmp_path):
@@ -135,76 +167,19 @@ def test_init_warns_that_an_override_of_claudes_memory_directory_leaves_it_unsha
     ) in done.stdout.splitlines()
 
 
-@pytest.mark.parametrize("found", ["a note of the same name", "a link elsewhere"])
-def test_init_refuses_to_link_over_notes_it_would_lose_and_names_both_paths(tmp_path, found):
+def test_init_refuses_to_link_over_a_link_elsewhere_and_names_both_paths(tmp_path):
     root, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
     link = init.claude_memory(root, os.environ)
     (root / "memory").mkdir(parents=True)
     (root / "memory" / "fact.md").write_text("the root's fact")
-    if found == "a link elsewhere":
-        elsewhere.mkdir()
-        link.parent.mkdir(parents=True)
-        link.symlink_to(elsewhere)
-        named = (str(link), str(root / "memory"))
-    else:
-        link.mkdir(parents=True)
-        (link / "fact.md").write_text("this machine's fact")
-        named = (str(link / "fact.md"), str(root / "memory" / "fact.md"))
-    (link / "other.md").write_text("not moved either")  # a note the root lacks, which would move
-    before = snapshot(root / "memory", link)
+    elsewhere.mkdir()
+    (elsewhere / "other.md").write_text("not moved")
+    link.parent.mkdir(parents=True)
+    link.symlink_to(elsewhere)
+    before = snapshot(root / "memory", elsewhere)
     refused = steward("init", str(root))
-    assert refused.returncode == 1 and all(path in refused.stderr for path in named), refused.stderr
-    assert snapshot(root / "memory", link) == before and link.is_symlink() == (found == "a link elsewhere")
-
-
-@pytest.mark.parametrize("device", ["one device", "another device"])
-@pytest.mark.parametrize("arrival", ["a note", "a folder"])
-def test_what_sync_brings_in_during_the_migration_is_neither_overwritten_nor_taken_for_this_machines(
-    tmp_path, monkeypatch, arrival, device
-):
-    # Syncthing writes the laptop's fact.md, or its folder fact/, into memory/ after the scan found no clash
-    # for it, here while the scan compares later.md: init then refuses, naming both, and neither changes.
-    root = tmp_path / "project"
-    shared, link = root / "memory", init.claude_memory(root, os.environ)
-    shared.mkdir(parents=True)
-    (link / "a-folder").mkdir(parents=True)
-    (link / "a-folder" / "note.md").write_text("a new fact in a folder")  # moved before the arrival
-    (link / "a.md").write_text("a new fact")  # moved before the arrival
-    for folder in (shared, link):
-        (folder / "later.md").write_text("one fact")
-    name = "fact.md" if arrival == "a note" else "fact"
-    mine, theirs = link / name, shared / name
-    within = "" if arrival == "a note" else "fact.md"  # the note's path in the folder
-    if arrival == "a folder":
-        mine.mkdir()
-    (mine / within).write_text("this machine's fact")
-    compare = init.filecmp.cmp
-
-    def synced(*args, **kwargs):
-        if arrival == "a folder":
-            theirs.mkdir(exist_ok=True)
-        (theirs / within).write_text("the laptop's fact")
-        return compare(*args, **kwargs)
-
-    def cross_device(*args, **kwargs):
-        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
-
-    monkeypatch.setattr(init.filecmp, "cmp", synced)
-    if device == "another device":
-        monkeypatch.setattr(init.os, "link", cross_device)
-        monkeypatch.setattr(init.os, "rename", cross_device)
-    before = snapshot(mine)
-    with pytest.raises(project.ProjectError) as refused:
-        init.link_memory(root, os.environ)
-    assert str(mine) in str(refused.value) and str(theirs) in str(refused.value)
-    assert snapshot(mine) == before
-    assert {path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")} == {
-        "a-folder/note.md": "a new fact in a folder",
-        "a.md": "a new fact",
-        "later.md": "one fact",
-        (theirs / within).relative_to(shared).as_posix(): "the laptop's fact",
-    }
-    assert not (link / "a.md").exists() and not (link / "a-folder").exists()
+    assert refused.returncode == 1 and str(link) in refused.stderr and str(root / "memory") in refused.stderr
+    assert snapshot(root / "memory", elsewhere) == before and link.is_symlink()
 
 
 def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):

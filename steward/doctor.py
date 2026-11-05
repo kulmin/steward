@@ -261,8 +261,8 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 
 def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
     """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), each of
-    Claude's overrides that moves its memory away from that path, so it is not shared, and each Syncthing
-    conflict copy in that `memory/` (DESIGN §6.3)."""
+    Claude's overrides that moves its memory away from that path, so it is not shared, each folder of a
+    machine's own notes that init moved into `memory/`, and each Syncthing conflict copy there (§6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
@@ -279,6 +279,10 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
     return [
         *([] if overrides and found[0] == "OK" else [found]),  # an override leaves the link unused
         *overrides,
+        *(
+            ("WARN", f"{folder} holds notes init moved aside: merge them into {shared}, then delete it")
+            for folder in sorted(shared.glob("unmerged-*"))
+        ),
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
             for copy in sorted(shared.rglob("*.sync-conflict-*"))

@@ -164,7 +164,9 @@ def test_a_closed_stdout_reaches_the_command_as_it_is(vault, project, tmp_path):
     # Started with fd 1 closed, steward runs the command with it closed too, as it would run on its own; what
     # holds an open one is named.
     got, held = tmp_path / "got", tmp_path / "held"
-    script = f'printf %s "$T" > "{got}"; if [ -e /dev/fd/1 ]; then readlink /proc/$$/fd/1 > "{held}" 2>&1; fi'
+    # The shell's fd 1 is read before a redirect replaces it
+    is_open = f'h=$(readlink /proc/$$/fd/1 2>&1); printf %s "$h" > "{held}"'
+    script = f'printf %s "$T" > "{got}"; if [ -e /dev/fd/1 ]; then {is_open}; fi'
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
     command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--", "sh", "-c", script]
     done = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)

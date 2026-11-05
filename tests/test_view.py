@@ -15,13 +15,13 @@ import subprocess
 import threading
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
 
 from steward import blobs, cache, events, lanes, watch
 from steward.view import Viewer
 
 T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
-PAGES = ("/", "/lanes", "/log", "/monitors")
+PAGES = ("/", "/lanes", "/reports", "/log", "/monitors")
 
 
 @pytest.fixture
@@ -174,6 +174,59 @@ def test_times_are_shown_in_the_projects_time_zone(project, serve):
     body = fetch(viewer, "/log?kind=note&since=2026-10-17T09:00")[2]
     assert "1 events" in body and "late note" in body, body
     assert "early note" not in body and "lane.heartbeat" not in body
+
+
+def written(root, *args, lane=None, stdin=None):
+    """`steward report <args>` by `lane`, a live lane on this host, or by root; what it printed."""
+    result = steward("report", *args, cwd=root, env={"STEWARD_LANE": lane} if lane else {}, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_reports_list_and_show_their_sections_as_text_with_attachments_and_lanes_link_them(
+    project, serve, tmp_path
+):
+    started(project, "lane_x")
+    lanes.write_record(project, "lane_x", {"backend": "plain", "kind": "author"})
+    ident = written(
+        project, "write", "--kind", "gate", "--title", "<b>verdict</b>", "--pr", "9", lane="lane_x"
+    )
+    for section in ("<script>first</script>", "second"):
+        written(project, "append", ident, lane="lane_x", stdin=section)
+    (tmp_path / "run<1>.txt").write_text("the log\n")
+    written(project, "attach", ident, str(tmp_path / "run<1>.txt"), "--caption", "<i>red</i>", lane="lane_x")
+    viewer = serve()
+    href = f'<a href="/reports/{ident}">{ident}</a>'
+    listed = fetch(viewer, "/reports")[2]
+    assert href in listed and "&lt;b&gt;verdict&lt;/b&gt;" in listed and "PR #9" in listed
+    assert href in fetch(viewer, "/lanes")[2]
+    status, _, page = fetch(viewer, f"/reports/{ident}")
+    assert status == 200 and page.count("<script>") == 1 and "<i>" not in page
+    assert "<pre>&lt;script&gt;first&lt;/script&gt;</pre><pre>second</pre>" in page
+    assert "<td>run&lt;1&gt;.txt</td><td>text/plain</td><td>8</td><td>&lt;i&gt;red&lt;/i&gt;</td>" in page
+    assert fetch(viewer, "/reports/nothing")[0] == 404
+
+
+def test_the_reports_page_finds_a_report_by_its_text(project, serve):
+    flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
+    written(project, "append", flaky, stdin="The flaky row is test_wait.")
+    other = written(project, "write", "--kind", "record", "--title", "Unrelated")
+    viewer = serve()
+    for terms, found in (("flaky", [flaky]), ("FLAKY test_wait", [flaky]), ("unrelated", [other])):
+        body = fetch(viewer, f"/reports?q={terms.replace(' ', '+')}")[2]
+        assert re.findall(r'<a href="/reports/(\w+)">', body) == found, terms
+    status, _, body = fetch(viewer, "/reports?q=%22AND+(")  # FTS5 syntax is searched for as words
+    assert status == 200 and "<p class=muted>none</p>" in body
+
+
+def test_without_fts5_the_reports_page_lists_every_report_and_offers_no_search(project, serve, monkeypatch):
+    ident = written(project, "write", "--kind", "record", "--title", "Kept")
+    written(project, "append", ident, stdin="a section")
+    monkeypatch.setattr(cache, "SEARCH", "CREATE VIRTUAL TABLE search USING no_such_module(kind, ref, text)")
+    viewer = serve()  # its refresh rebuilds the cache as a SQLite without FTS5 makes it
+    status, _, body = fetch(viewer, "/reports?q=nothing")
+    assert status == 200 and f'<a href="/reports/{ident}">' in body
+    assert "Search needs SQLite's FTS5" in body and "<form" not in body
 
 
 def version(viewer, page):

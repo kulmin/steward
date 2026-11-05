@@ -138,7 +138,15 @@ COMMANDS: list[Command] = [
         "secret",
         {"run": LANE, "list": LANE, "unlock": WRITE, "lock": READ},
     ),
-    Command("view", "serve the Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only", "view", READ),
+    Command(  # LANE: a lane writes its own reports, root any
+        "report",
+        "open a report and bank its sections and attachments as you go, or show and list reports",
+        "report",
+        {**dict.fromkeys(("write", "append", "attach"), LANE), **dict.fromkeys(("show", "list"), READ)},
+    ),
+    Command(
+        "view", "serve the Now, Lanes, Reports, Log and Monitors pages on 127.0.0.1, read-only", "view", READ
+    ),
 ]
 # The hint of every refusal of a lane: a scratch project runs apart from the lane's own.
 SCRATCH = (

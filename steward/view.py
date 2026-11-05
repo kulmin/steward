@@ -24,14 +24,14 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, now, watch
+from steward import cache, clock, config, events, lanecmd, lanes, log, now, report, watch
 from steward.dispatch import parts
 from steward.project import resolve
 
 HOST = "127.0.0.1"
 PORT = 8765
 LOG_ROWS = 1000  # the Log page shows at most this many of the matching events, the latest
-NAV = (("/", "Now"), ("/lanes", "Lanes"), ("/log", "Log"), ("/monitors", "Monitors"))
+NAV = (("/", "Now"), ("/lanes", "Lanes"), ("/reports", "Reports"), ("/log", "Log"), ("/monitors", "Monitors"))
 LANE_GROUPS = {
     "Live": now.LIVE,
     "Exited": ("exited",),
@@ -103,6 +103,10 @@ def _link(href: str, text: object) -> Html:
 
 def _lane_link(lane: str) -> Html:
     return _link("/lanes/" + urllib.parse.quote(lane, safe=""), lane)
+
+
+def _report_link(ident: str) -> Html:
+    return _link("/reports/" + urllib.parse.quote(ident, safe=""), ident)
 
 
 def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
@@ -193,6 +197,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/lanes/"):
             lane = urllib.parse.unquote(path.removeprefix("/lanes/"))
             return lane, self._lane(connection, lane)
+        if path == "/reports":
+            return "Reports", self._reports(connection, query.get("q", "").strip())
+        if path.startswith("/reports/"):
+            ident = urllib.parse.unquote(path.removeprefix("/reports/"))
+            return ident, self._report(connection, ident)
         if path == "/log":
             return "Log", self._log(connection, query)
         if path == "/monitors":
@@ -213,10 +222,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _lanes(self, connection: sqlite3.Connection) -> Html:
         rows = connection.execute("SELECT * FROM lanes ORDER BY started_at DESC, id").fetchall()
+        reports: dict[str, list[Html]] = {}
+        for found in reversed(report.listed(connection)):
+            reports.setdefault(found["lane"], []).append(_report_link(found["id"]))
         parts = []
         for title, statuses in LANE_GROUPS.items():
             table = _table(
-                ("Lane", "Kind", "Status", "Where", "Started", "Done"),
+                ("Lane", "Kind", "Status", "Where", "Started", "Done", "Reports"),
                 (
                     (
                         _lane_link(row["id"]),
@@ -225,6 +237,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         now.where(row),
                         self.server.local(row["started_at"]),
                         self.server.local(row["done_at"]),
+                        Html(" ".join(reports.get(row["id"], ()))) or "-",
                     )
                     for row in rows
                     if row["status"] in statuses
@@ -267,6 +280,67 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parts.append("<p class=muted>none</p>")
         parts.append("<h2>Events</h2>")
         parts.append(self._events(cache.query(connection, subject=lanes.subject(lane))))
+        return Html("".join(parts))
+
+    def _reports(self, connection: sqlite3.Connection, terms: str) -> Html:
+        rows = report.listed(connection)
+        if not cache.has_search(connection):
+            form = Html("<p class=muted>Search needs SQLite's FTS5, which this SQLite lacks.</p>")
+        else:
+            form = Html(
+                f'<form method="get" action="/reports"><label>search<input name="q" value="{_html(terms)}">'
+                "</label><button>Search</button></form>"
+            )
+            if terms:  # each word a phrase of its own, so no word is FTS5 syntax
+                match = " ".join('"' + word.replace('"', '""') + '"' for word in terms.split())
+                found = {
+                    ref
+                    for (ref,) in connection.execute(
+                        "SELECT ref FROM search WHERE search MATCH ? AND kind = 'report'", (match,)
+                    )
+                }
+                rows = [row for row in rows if row["id"] in found]
+        table = _table(
+            ("Report", "Kind", "Title", "Lane", "On", "Updated"),
+            (
+                (
+                    _report_link(row["id"]),
+                    row["kind"] or "-",
+                    row["title"] or "-",
+                    _lane_link(row["lane"]) if row["lane"] else "root",
+                    report.where(row),
+                    self.server.local(row["updated_at"]),
+                )
+                for row in rows
+            ),
+        )
+        return Html(f"{form}{table}")
+
+    def _report(self, connection: sqlite3.Connection, ident: str) -> Html:
+        row = connection.execute("SELECT * FROM reports WHERE id = ?", (ident,)).fetchone()
+        if row is None:
+            raise NotFound
+        facts = _table(
+            ("", ""),
+            (
+                ("Kind", row["kind"] or "-"),
+                ("Title", row["title"] or "-"),
+                ("Lane", _lane_link(row["lane"]) if row["lane"] else "root"),
+                ("On", report.where(row)),
+                ("Opened", self.server.local(row["created_at"])),
+                ("Updated", self.server.local(row["updated_at"])),
+            ),
+        )
+        parts = [facts, "<h2>Sections</h2>"]
+        for section in report.sections(row):
+            parts.append(f"<pre>{_html(now.text(self.server.root, section))}</pre>")
+        if not report.sections(row):
+            parts.append("<p class=muted>none</p>")
+        attached = (
+            (item["name"], item["mime"], item["bytes"], item["caption"] or "-")
+            for item in report.attachments(connection, ident)
+        )
+        parts.append(f"<h2>Attachments</h2>{_table(('Name', 'Mime', 'Bytes', 'Caption'), attached)}")
         return Html("".join(parts))
 
     def _log(self, connection: sqlite3.Connection, query: dict[str, str]) -> Html:
@@ -360,9 +434,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.description = (
-        "Serve the project's Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only, and print the URL. "
-        "The pages read the cache as steward's commands and watchers keep it, and reload when it changes. "
-        "Times are shown in the project's time zone. Stop it with Ctrl-C."
+        "Serve the project's Now, Lanes, Reports, Log and Monitors pages on 127.0.0.1, read-only, and print "
+        "the URL. The pages read the cache as steward's commands and watchers keep it, and reload when it "
+        "changes. Times are shown in the project's time zone. Stop it with Ctrl-C."
     )
     parser.add_argument(
         "--port",

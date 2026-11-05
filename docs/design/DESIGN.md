@@ -1259,7 +1259,7 @@ scripts move to the project skill and plugins.
 | `sweep_orphan_processes.sh` | `steward sweep processes` (dry run by default; exact PIDs only) |
 | STATE.md head and log | `steward now`, `note`, `pin`, `decide`, `ask-owner`, `case` |
 | RECEIPTS.md | `steward release open\|receipt\|status\|rc\|tagged` |
-| reports/*.md written by lanes | `steward report write\|append\|attach` (lanes bank sections as they go) |
+| reports/*.md written by lanes | `steward report write\|append\|attach\|show\|list` (lanes bank sections as they go) |
 | SECRETS.md, `secret-tool` calls in scripts, the BWS token on stdin | `steward secret run\|set\|get\|list\|show` (§6.5) |
 | `prod_watch/pwlib.py` runner (ALERT/CLEAR/EVENT with state) | `steward watch checks <group>`: a generic check runner. The FreightClaims checks (health, api, signin, inbound, outbound, jobs, forms, takein, plus a new containers check) become project plugins declared in `project.toml`. |
 | `prod-legacy.sh`, `zitadel-mail.sh`, `prod_ro.sh`, `launch-oneshot-*` | Stay FreightClaims-only, in the project skill. The finished one-offs (`identity_watch`, `smtp_flush_watch`, `watch-runs`, `report_window_check`, `pr_watch`, `lane_watch`) are archived, not ported. |

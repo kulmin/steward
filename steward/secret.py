@@ -7,7 +7,7 @@ the vault's password: a lane chooses that process's PATH, its interpreter and LD
 prompt. The `keepassxc` backend therefore refuses until #373's owner-started broker reads for it. Steward
 execs the command, so it runs as it would on its own: the same process, terminal and process group, every
 signal reaching it once, and its exit status steward's; but a script without a `#!` line refuses: Python's
-`os.execvpe`, unlike libc's `execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
+`os.execvpe`, unlike glibc's `execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="run a command with vault entries in its environment",
         description="Exec <cmd> with each entry's field (password unless named) in its environment.",
     )
-    run.add_argument("--env", action="append", default=[], type=_binding, metavar="NAME=<entry>[:field]")
+    run.add_argument("--env", action="append", required=True, type=_binding, metavar="NAME=<entry>[:field]")
     run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
 
 
@@ -54,6 +54,8 @@ class _Command(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if values[:1] != ["--"] or len(values) < 2:
             parser.error("the command must follow --, which ends steward's options")
+        if not values[1]:  # which no PATH and no file could exec
+            parser.error("the command's name is empty")
         setattr(namespace, self.dest, values[1:])
 
 
@@ -82,8 +84,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoReturn:
-    """Nothing is read until every refusal the run can earn has passed, the log's own checks included: so the
-    run's one event, naming every entry, is written before the first read."""
+    """Nothing is read until every refusal that needs no read and no exec has passed, the log's own checks
+    included: so the run's one event, naming every entry, is written before the first read. A later entry's
+    lookup, and an exec that PATH or the file fails, can still refuse after a read."""
     project = config.load(root)
     for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry)

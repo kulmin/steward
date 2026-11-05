@@ -244,24 +244,28 @@ def test_secret_service_refuses_a_field_but_the_password(vault, project, tmp_pat
 def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
     # argparse drops the first `--` of a plain positional's values, which would run `git log -- p` as
     # `git log p`: so a command must follow the `--` that ends steward's options, and gets every argument.
-    # A usage error, as an entry no event can hold, comes before any event and any read.
+    # A usage error, as an entry no event can hold, an empty command name or no `--env`, comes before any
+    # event and any read.
     write_script(tmp_path / "show", f'printf "%s\\n" "$@" > "{tmp_path / "got"}"')
     command = [str(tmp_path / "show"), "log", "--", "p"]
     follow = "the command must follow --, which ends steward's options"
+    bound = ["--env", "T=agents/app/api"]
     for argv, error in [
-        (command, follow),
-        (["--"], follow),
+        ([*bound, *command], follow),
+        ([*bound, "--"], follow),
         (
-            ["--env", os.fsdecode(b"U=agents/app/\xff"), "--", *command],
+            [*bound, "--env", os.fsdecode(b"U=agents/app/\xff"), "--", *command],
             "argument --env: takes an <entry>[:field] in UTF-8",
         ),
+        ([*bound, "--", ""], "the command's name is empty"),
+        (["--", *command], "the following arguments are required: --env"),
     ]:
-        done = steward("secret", "run", "--env", "T=agents/app/api", *argv, cwd=project)
+        done = steward("secret", "run", *argv, cwd=project)
         assert (done.returncode, done.stdout) == (2, "")
         assert done.stderr.endswith(f"steward secret run: error: {error}\n")
         assert not vault.exists() and not (tmp_path / "got").exists()
         assert not any(event["kind"].startswith("secret.") for event in kinds(project))
-    done = steward("secret", "run", "--env", "T=agents/app/api", "--", *command, cwd=project)
+    done = steward("secret", "run", *bound, "--", *command, cwd=project)
     assert (done.returncode, done.stderr) == (0, "")
     assert (tmp_path / "got").read_text() == "log\n--\np\n"
 

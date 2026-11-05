@@ -5,7 +5,7 @@ with start now"*: every question in §10 took its recommended default (decisions
 the project-root model and the phase split), and the owner's later feedback is folded in (environment
 detection and two dispatch backends in §2, rule snippets in §1, the project-root model in §5).
 The tool and the skill family are named **`steward`**. The phase 1 build order is in
-[`docs/plan/PHASE-1.md`](../plan/PHASE-1.md).
+[`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), and phase 1b's in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md).
 
 *"Let's use this workflow to develop the workflow (steward)"*: steward is built with the workflow it describes.
 Every change starts with an issue, one PR per issue, an independent gate (`/code-review high` on the exact head)
@@ -74,7 +74,7 @@ orchestration and orca-cli are today.
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
 | `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: `$code-review`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub refuses a paced write twice. | Dispatching or running a gate; reading a verdict. |
-| `steward-merge` | Merge readiness, `steward pregate`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
+| `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
 | `steward-monitors` | The monitor set, the line protocol, re-arming, proving a monitor emits, one GitHub poller, Monitors rather than background shells, and the Codex `$monitors` path. | Arming or debugging any watch. |
@@ -119,7 +119,9 @@ minutes, or Codex uses the native no-waiter loop proven on 2026-10-09. The parit
 **Language: Python 3.11 or later, standard library only** (`sqlite3`, `tomllib`, `http.server`, `urllib`,
 `subprocess`, `fcntl`). Every working script today is already Python or bash. The owner's
 `codex-monitors` helper is stdlib Python 3.11. SQLite and an HTTP server ship in the standard library, so
-a fresh Linux or macOS machine has **nothing to install**, and agents read and patch Python easily.
+a Linux or macOS machine with Python 3.11 or later has **nothing else to install**, and agents read and patch
+Python easily. Steward must support macOS (owner, 2026-11-03), whose bundled `python3` (Apple's Command Line
+Tools) may be older than 3.11, so a Mac may need a newer Python first; `install` refuses an older one by name.
 Node was rejected because `node:sqlite` is newer and less settled than Python's and npm dependencies
 creep. Go and Rust were rejected because they need a build per platform and slow iteration; they are
 worth revisiting only if startup time matters. External tools it calls: `git`, `gh` (only for its auth
@@ -215,8 +217,10 @@ the same.
 lane's log and MCP config (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the
 watcher state (`local/monitors/`), the cache (`local/cache/`) and the lock on what steward creates in Orca
 (`local/orca.lock`). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
-for its lanes. Host-wide items (heavy slots, dev-stack locks) live under `~/.local/state/steward/` because RAM
-belongs to a host, not a project. Everything that changes over time is an event (§3).
+for its lanes. Where host-wide items (heavy slots, dev-stack locks) live is open, for the owner when `heavy`
+lands: they bound the host's RAM across projects, which per-root slots would not, and the owner's rule allows
+nothing of steward outside a root (decision 24; PHASE-1B, Open questions). Everything that changes over time is
+an event (§3).
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
@@ -1246,8 +1250,8 @@ scripts move to the project skill and plugins.
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
 | `gh_snapshot.py` (the only poller) | `steward watch github`: the same ETag REST + batched GraphQL, multi-repo, writing to the local cache, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
-| `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (exit codes 0/1/2) |
-| `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pregate <N>`: one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
+| `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
+| `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
 | `pr-check-watch` | `steward pr wait <N> --head <sha>`: reads the snapshot instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |
 | `heavy` | `steward heavy -- <cmd>` |
@@ -1413,8 +1417,10 @@ merged. **So the database is never synced.**
   still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
   the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
   UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
-  wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once into
-  `~/.config/steward/host-id`.
+  wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once beside the registry, into
+  `$XDG_CONFIG_HOME/steward/host-id` when that is set and `~/.config/steward/host-id` otherwise. PHASE-1B's
+  B8 moves it to `<root>/local/host-id` (decision 24), adopting the old value from that same path so a host
+  keeps its log directory; an owner-side command creates the new file, and a lane never does.
 - **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI
   call and watcher tick, in a write transaction that waits on neither the disk (`synchronous=NORMAL`: the
@@ -1520,7 +1526,7 @@ prints a reply's first line as it is; both indent each line after the first.
 | `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
-| expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
+| expectations met or overdue; every watcher ALERT; `pr ready` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
 | `lease`, `handoff` and `resume` steps; every `secret` access (by name) | |
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
@@ -1558,8 +1564,8 @@ phase 1b; phase 1 skips every lease check, §2).
 - **Secrets access:** names, actor, lane and time only, never values.
 - **Monitors and Lease.**
 
-The viewer is started by hand (`steward view` prints the URL) or as an optional per-project systemd
-user unit. Each machine runs its own viewer on its own cache, so the viewer works on any synced machine,
+The viewer is started by hand (`steward view` prints the URL) or as an optional per-project user
+service (a systemd user unit on Linux, a launchd agent on macOS). Each machine runs its own viewer on its own cache, so the viewer works on any synced machine,
 including one that does not hold the lease. `--all` serves a project index from
 `~/.config/steward/projects.toml`. A later, opt-in write mode could let the owner answer questions from
 the page (decision 7: v2); its answers would be events written by the viewer's host.
@@ -1683,9 +1689,10 @@ and *"so we can add write and read secret tooling"*.
 | **Rebuilt** | The SQLite cache (`local/cache/`), `node_modules`, build outputs, dev stacks |
 | **Machine-local, never moved** | The project root's local git repository (each machine's `init` makes its own), unlocked secret sessions and key files, Orca live state (`~/.config/orca`: runs, mailboxes, terminals), Docker and dev stacks, Claude and Codex session transcripts, `gh auth`, heavy slots and locks, `local/` (steward's runtime data: lane worktrees, lane locks and launch records, watcher state; customer dumps), monitor PIDs |
 
-**Same path and username on every machine.** Claude Code's project memory directory and Codex's trust
-entries are derived from the absolute cwd, so every machine uses user `patrick` and the same
-`~/Projects/...` paths. `doctor` checks this.
+**The same `~/Projects/...` paths on every machine.** The home itself differs on macOS (`/Users/<user>`,
+not `/home/<user>`), so nothing steward syncs depends on an absolute path: Claude Code's project memory
+directory is derived from the absolute cwd, and each machine links its own to `<root>/memory/` (§6.4);
+Codex's trust entries, Orca's registrations and lane worktrees are per machine.
 
 ### 6.2 The lease: one coordinating machine at a time
 
@@ -1704,8 +1711,10 @@ entries are derived from the absolute cwd, so every machine uses user `patrick` 
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
   brain. While sync is delayed, two online machines could each believe the lease is free. The lease is
   `refs/steward/lease` in the project's ops repo, a commit whose message records host, epoch and reason.
-  - Taking it is `git push --force-with-lease=refs/steward/lease:<expected sha> …`, which is atomic on
-    GitHub, so exactly one of two racing machines wins.
+  - Taking it pushes a new lease commit whose parent is the current one, without force: the ref update
+    is atomic on GitHub and accepts only a fast-forward, so of two racing machines the second push is
+    rejected and exactly one wins. The first take creates the ref, and a racing create is rejected the same
+    way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
   - Every take and release is also written to the log as an event.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
     before each dispatch, merge or release.
@@ -1802,8 +1811,9 @@ limit (the 2 GB cap already set on this host).
     `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the
     link is unused: `init` and `doctor` warn, naming it, that memory is then not shared.
 
-  Phase 1b must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind
-  mount). Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
+  The link is built (#376). What is left: the coordinator's live check that Claude Code reads and writes
+  through it and that a new session recalls a note, and recall on a second machine in phase 4b. A bind mount is
+  no fallback: it needs root, and macOS has none. Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
   requires them to be finished.
 - Session transcripts and Codex's own memories stay machine-local. Anything worth keeping becomes a note,
   a decision or a memory fact.
@@ -1846,8 +1856,9 @@ its CLI is installed on this host today. The current Secret Service provider is 
     refuses in fixed words, before any event and any prompt: ``refused: the vault is locked; unlock comes
     with `steward secret unlock` (#373)``.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
-  `agents.sync-conflict-*.kdbx`, `handoff`, `resume` and `doctor` stop and run
-  `keepassxc-cli merge -s <vault> <conflict copy>` (with confirmation), then archive the copy.
+  `agents.sync-conflict-*.kdbx`, `handoff`, `resume` and `doctor` stop and name the copy. They never merge
+  it themselves, since only the owner's own process holds the vault password (#373): the owner runs
+  `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
 - **Existing secret sources** are mapped by name in `project.toml`:
   - the e2e keyring items and the Resend admin key move into the agent vault;
   - BWS stays the runtime store for the migration and deploys, with its access token as a vault entry;
@@ -1933,12 +1944,15 @@ first failed check and prints the reason:
 `steward resume [--steal --reason …]` runs on the machine taking over:
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed.
 2. **Sync.** Syncthing reports the folder up to date from the previous holder (or warns when it is offline).
-   There must be no conflict copies; vault copies go through `keepassxc-cli merge`.
+   There must be no conflict copies; a vault copy is named for the owner to merge (§6.5).
 3. **Lease.** Take it by CAS. A held lease refuses unless `--steal` is used with the owner's OK.
 4. **Code.** Register every project found under `~/Projects` and regenerate `.stignore` (§6.3) first, then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`.
-5. **Memory and secrets.** Create the memory symlink, check that the vault is unlocked and the agent
-   prefix is readable, and fail fast if the key file is missing.
+5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
+   (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
+   owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`. For
+   `secret-service`, check that a lookup through the owner's desktop keyring answers, with `secret-tool`
+   found where the `secret` line of `doctor` finds it, or warn; that backend uses no key file and no broker.
 6. **Cache.** Rebuild it from the logs and advance the hybrid logical clock past the highest value seen.
 7. **Run.** Start a new coordinator run (under Orca, create and bind a new Orca run). The old run lived on the
    other machine; it is recorded as ended, never rebound.
@@ -2121,6 +2135,10 @@ by if a specific test is even needed?"
 - Revalidate every finding; never report an outcome more definite than what is known.
 - Add only tests that meet all six test-worth criteria, and delete tests that fail them in code you touch,
   absence guards included.
+- Run only the test files for the code you changed, with at most 2 workers, once per change; never the whole
+  suite, a mutation batch or a repeat loop locally. CI runs the full suite; cite its run on your head. A
+  check that needs more runs goes in the report as a request. "the host is pegged" (owner rule, relayed
+  2026-10-20; today carried as the steward project's `cpu-tests` rule snippet)
 - Every PR links an issue; `Closes` only when fully resolved, otherwise `Refs`. "btw every PR needs to have a linked Issue"
 - No local paths on GitHub; attach files with `gh --attach`. "never mention files on local disk, if the file doesn't exist, attach the file"
 - No AI attribution anywhere, whatever a harness reminder says. "that is a big no no. Never have this! No AI attribution anywhere ever."
@@ -2135,6 +2153,8 @@ by if a specific test is even needed?"
   cheapest layer that meets all six criteria; when no such test exists (for example, only a costly
   end-to-end test would kill it), the survivor gets a one-line note instead. A detail-level or equivalent
   survivor gets a one-line note in the gate summary, never a pinning test and never a REAL finding.
+  Each mutant runs once, on its rows alone, under the lane rule on local test runs; a batch or a loop is a
+  request in the verdict, not a local run.
 - Fix every REAL finding at any severity. A THEORETICAL finding gets a reply and is resolved. Only the owner defers. "every valid finding from now on, we have no time pressure anymore"
 - Reply, then resolve, every thread; recount with pagination before merging. "comment on ALL review threads and always keep them resolved"
 - Read a verdict's evidence and the diff, not its severity. "gate it up to the point where you can merge it theoretically. but don't merge even if ready."
@@ -2196,7 +2216,7 @@ Memory defects found (to fix during the switch, not now):
 | --- | --- | --- |
 | 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
 | 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
-| 1b. Portability and safety | The lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `pregate` and `gate record`, the generic check runner with the FreightClaims plugins. Spikes:<br>• Claude memory through a symlink<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events<br>• `--strict-mcp-config` vs claude.ai connectors<br>• Orca dispatch into a pre-launched agent terminal (§7)<br>FreightClaims logs live at an interim path, `~/.local/share/steward/freightclaims/state/`, because its folder change is on hold. | Tests green; the spikes have answers. |
+| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (linked, #376; the live recall check is left)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors<br>• Orca dispatch into a pre-launched agent terminal (§7) | Tests green; the spikes have answers. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
@@ -2231,8 +2251,9 @@ Memory defects found (to fix during the switch, not now):
 - *Secrets in logs or the transcript* → `secret run` by default, no value arguments, scrubbing on write,
   reveal only for TTY plus flag, and access logged by name.
 - *Customer data leaving the machine* → `local/` is never synced, and dumps are never imported.
-- *Path-derived identities* (Claude memory, Codex trust, Orca repo path) → the same username and paths on
-  every machine, the memory symlink, and the explicit steps in §5.
+- *Path-derived identities* (Claude memory, Codex trust, Orca repo path) → the same `~/Projects/...` paths
+  on every machine (the home differs on macOS, §6.1), the memory symlink each machine makes, and the explicit
+  steps in §5.
 - *Version drift in Orca or Codex* → one wrapper module, plus a `doctor` contract test (`worker-list`,
   `check --peek`).
 - *Rules lost in the rewrite* → the §8 list is generated from the classification and reviewed by the owner
@@ -2251,8 +2272,8 @@ owner's ruling of 2026-10-19.
 1. **Name:** `steward` (`steward lane start`, `steward-gate`).
 2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`
    under its own project root (decision 22).
-3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, taken by CAS with
-   `git push --force-with-lease`. Steward's own project keeps its lease ref in `kulmin/steward`.
+3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, taken by CAS as a
+   fast-forward push, never forced (§6.2). Steward's own project keeps its lease ref in `kulmin/steward`.
 4. **Attachments:** content-addressed blobs, synced, never inside a database.
 5. **Project facts:** Claude's auto-memory stays the store, moved into the project tree and symlinked, with
    an export for Codex. Owner rulings are also `decision` events.
@@ -2263,8 +2284,9 @@ owner's ruling of 2026-10-19.
 9. **Worktree location:** `<root>/local/worktrees/` on both backends (decision 24); an Orca lane's worktree
    is made by steward and shown in Orca, never placed in Orca's global `~/orca/workspaces` (#61).
 10. **Codex monitors:** the installed `codex-monitors` plugin now; the native-monitors fork later.
-11. **FreightClaims production watchers:** `prod_watch` is ported into the generic check runner as project
-    plugins, in phase 1b, so that they are ready before the shadow phase.
+11. **FreightClaims production watchers:** phase 1b builds the generic check runner; porting `prod_watch`
+    into it as FreightClaims plugins is out of this repository's scope (the owner's rule: never touch
+    FreightClaims) and happens in that project when the owner allows it.
 12. **Second project:** ensombl-auth. Steward's own project is the first user, from phase 1.
 13. **Customer data dumps:** machine-local (`local/`, never synced), as the dump's MANIFEST says. Each machine
     that needs one fetches it again under the same rules.
@@ -2302,9 +2324,14 @@ owner's ruling of 2026-10-19.
     in the XDG data, state or cache homes, and steward neither reads `XDG_*` for it nor sets them for its
     lanes (a global override leaks into every tool a lane runs). Data under the old homes is not migrated:
     the cache is rebuilt from the logs and watcher state starts fresh. `steward doctor` reports `local/`, and
-    the coordinator's fails on a lane this host launched and has not retired whose worktree is missing. Only
-    what is host-wide or secret by nature (heavy slots and dev-stack locks, §2; the agent key file, §6.5)
-    stays outside the root.
+    the coordinator's fails on a lane this host launched and has not retired whose worktree is missing.
+    Nothing of steward lives outside the root: the agent key file is at `<root>/local/keys/` (§6.5), and the
+    host id moves to `<root>/local/host-id` (PHASE-1B, B8). The named exceptions are the registry
+    (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
+    `init.lock` beside it that guards it, and the files other tools read where they look for them
+    (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
+    unit, steward's tmux socket `steward-<hash>` in tmux's directory, §2). Where heavy slots and dev-stack
+    locks live is open (§2).
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that

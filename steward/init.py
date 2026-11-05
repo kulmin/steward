@@ -230,7 +230,13 @@ def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
         *sorted((MANAGED / "managed-settings.d").glob("*.json")),
         root / ".claude" / "settings.local.json",
         root / ".claude" / "settings.json",
-        link.parents[2] / "settings.json",  # the user's, in the config home
+        # The user's, in the config home: `cowork_settings.json` instead while this variable is true.
+        link.parents[2]
+        / (
+            "cowork_settings.json"
+            if environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
+            else "settings.json"
+        ),
     ]:
         try:
             if json.loads(settings.read_bytes()).get("autoMemoryDirectory") is not None:

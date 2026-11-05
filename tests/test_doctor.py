@@ -680,6 +680,9 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
     "override",
     [
         "user settings",
+        "cowork user settings",
+        "a malformed user settings.json",
+        "a user settings.json holding an array",
         "project settings",
         "local settings",
         "managed settings",
@@ -697,6 +700,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     monkeypatch.setattr(init, "MANAGED", tmp_path / "managed")
     settings = {
         "user settings": Path.home() / ".claude" / "settings.json",
+        "cowork user settings": Path.home() / ".claude" / "cowork_settings.json",
         "project settings": project / ".claude" / "settings.json",
         "local settings": project / ".claude" / "settings.local.json",
         "managed settings": tmp_path / "managed" / "managed-settings.json",
@@ -705,7 +709,15 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     if settings:
         settings.parent.mkdir(parents=True, exist_ok=True)
         settings.write_text(json.dumps({"autoMemoryDirectory": "/elsewhere"}))
+    # Claude skips a user settings file it cannot take as a JSON object, and memory stays at the link.
+    skipped = {
+        "a malformed user settings.json": '{"autoMemoryDirectory": "/elsewhere",}',
+        "a user settings.json holding an array": '["autoMemoryDirectory"]',
+    }.get(override)
+    if skipped:
+        (Path.home() / ".claude" / "settings.json").write_text(skipped)
     environ = dict(os.environ) | {
+        "cowork user settings": {"CLAUDE_CODE_USE_COWORK_PLUGINS": "1"},
         "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR": {
             "CLAUDE_CODE_PROJECT_DIR_NAME": "elsewhere",
             "CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"),  # the config home it is in already
@@ -722,7 +734,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
     ] == (
         [("OK", f"{link} leads to {shared}")]
-        if override == "CLAUDE_CODE_PROJECT_DIR_NAME alone"
+        if override == "CLAUDE_CODE_PROJECT_DIR_NAME alone" or skipped
         else [
             (
                 "WARN",

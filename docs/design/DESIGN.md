@@ -1390,10 +1390,14 @@ and never repeats an unchanged state:
   (paged past the first 100) and the last gate verdict line on the head by the account it polls as, with
   the snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of
   the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
-  `gate record`'s), and calls no GitHub.
-- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check, by its name and
-  its check suite, only the latest attempt counts, an attempt dropping only for a later one of the same
-  check, so a re-run replaces the run before it and a namesake in another workflow is judged too. CI has
+  `gate record`'s), and calls no GitHub; a PR whose snapshot is no longer fresh says `stale, read <age>
+  ago` beside them.
+- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check only the latest
+  attempt counts, a check being what `gh pr checks` keeps apart: its name and, for a check run, its GitHub
+  Actions workflow and event, or its app when it is no Actions run. An attempt drops only for one of the
+  same check that started later or has not started yet, so a re-run, or a run started again in a new check
+  suite (a PR closed and reopened), replaces the run before it, and a namesake in another workflow is
+  judged too. CI has
   failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
   head must pass, and CI has passed once every named check completed successfully, whatever other checks
   still run. With no list, it has passed once every check seen completed successfully and none appeared or

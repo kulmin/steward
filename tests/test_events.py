@@ -1023,3 +1023,16 @@ def test_a_number_json_cannot_hold_is_refused_before_writing(project, number):
         events.append(project, "note", actor="root", data=data, environ=os.environ)
     assert events.log_files(project) == []
     assert not list((project / "state" / "blobs").rglob("*"))
+
+
+def test_a_refused_oversized_event_leaves_the_blob_store_as_it_was(project):
+    # Its size is decided before any blob is written (#378); the blob of a field an earlier event moved stays,
+    # as blobs are content-addressed and shared.
+    shared = "the brief " * 500
+    events.append(project, "note", actor="root", data={"text": shared}, environ=os.environ)
+    store = project / "state" / "blobs"
+    before = {path: path.read_bytes() for path in store.rglob("*") if path.is_file()}
+    data = {"text": shared, "other": "another brief " * 500, "long": "x" * events.MAX_LINE}
+    with pytest.raises(events.EventError, match="even with its fields in blobs"):
+        events.append(project, "note", actor="root", data=data, environ=os.environ, inline=("long",))
+    assert {path: path.read_bytes() for path in store.rglob("*") if path.is_file()} == before

@@ -1252,11 +1252,11 @@ scripts move to the project skill and plugins.
 | `drain.py`, `show_msgs.py` | `steward inbox drain [--ack <delivery>]` |
 | `lane_stall_monitor.py` (+ the unpushed-commit check from `lane_watch.py`) | `steward watch lanes` |
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
-| `gh_snapshot.py` (the only poller) | `steward watch github`: the same ETag REST + batched GraphQL, multi-repo, writing to the local cache, with transitions written as events |
+| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
 | `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
 | `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
-| `pr-check-watch` | `steward pr wait <N> --head <sha>`: reads the snapshot instead of polling privately every 15 s |
+| `pr-check-watch` | `steward pr wait <N> --head <sha> [--timeout <d>]` (below): reads the github watcher's events and the `prs` mirror, never GitHub, instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |
 | `heavy` | `steward heavy -- <cmd>` |
 | `locks/dev-stack*` mkdir protocol | `steward lock take\|drop dev-stack` (flock + holder event) |
@@ -1372,6 +1372,58 @@ and never repeats an unchanged state:
   is never lost for arriving late. One that never arrives holds the lane until it is retired, which the line
   says.
 
+**The GitHub watcher (phase 1b, #386).**
+- `steward watch github` is the project's one GitHub poller, the coordinator's watcher (`watch` is a
+  coordinator command), never a lane's. Its lock refuses a second one on this host; one per project across
+  machines comes with the lease (B9). Every `--interval` (60 s by default for it) it polls, in one GraphQL
+  request through `gh`, the first 100 open PRs of every repo whose `[[repos]]` entry in `project.toml` says
+  `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
+  merge or a close. It uses no REST, so it needs no ETag. A rate-limited answer (gh's words `rate limit`,
+  for the primary and the secondary limit), to the poll or to the read of a PR's checks or reviews past the
+  first 100, backs it off, twice as long each time in a row from twice the interval, up to an hour, said in
+  one line on stderr, and the tick reads no more; the first tick with no such answer ends the run. A part
+  of an answer GitHub gives an error for instead (a PR, a repo) is skipped and the error said once on
+  stderr, while every other PR and repo is written as ever; a PR asked for by number that GitHub does not
+  find is written `CLOSED` and asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
+- It prints `HEAD <repo>#<N> <sha>` for a PR seen open the first time, again, or at a new head; `REVIEW`
+  for each review submitted on the head, with its state, author and first line; `CI` when CI on the head
+  changes from pending to passed or failed, or back; `MERGED` and `CLOSED`. Each is an event of
+  `monitor:github` (`github.head`, `.review`, `.ci`, `.merged`, `.closed`, subject `pr:<repo>#<N>`), and the
+  watcher reads what it already wrote from those events, folded in the log's order, never from the mirror,
+  so a restart or a cache rebuild writes no transition twice.
+- Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, every check on the head
+  (paged past the first 100) and the last gate verdict line on the head by the account it polls as, among
+  all the PR's reviews (paged too, when there are more than 100), with
+  the snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of
+  the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
+  `gate record`'s), and its title, withheld when it holds a secret-shaped string, and calls no GitHub; a PR
+  whose snapshot is no longer fresh says `stale, read <age> ago` beside them.
+- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check only the latest
+  attempt counts, a check being a status's context, a GitHub Actions check run's name, workflow id and
+  event, or any other check run's name and app. That key is at least as fine as the one `gh pr checks`
+  keeps, which takes a workflow by its name and reads no app, so steward never merges two checks gh keeps
+  apart. An attempt drops only for one of the same check that started later or has not started yet, so a
+  re-run, or a run started again in a new check suite (a PR closed and reopened), replaces the run before
+  it, and a namesake in another workflow, or the same workflow's run on another event, is judged too. CI
+  has failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
+  head must pass, and CI has passed once every named check completed successfully, whatever other checks
+  still run. With no list, it has passed once every check seen completed successfully and none appeared or
+  completed within the last `checks_settle` seconds (60 by default), by GitHub's own times (a check run's
+  completion, a status's creation), so the gh read and the cache agree at the same clock. The limit: a check
+  that starts after that window is missed; name the checks to close it. A head with no check is pending.
+  The mirror is judged as of its snapshot, never the reader's clock, and only while the snapshot is fresh:
+  `pr ready` reads CI from the mirror for a watched repo while the watcher runs and a fresh snapshot holds
+  the head, else from GitHub, and `pr wait` waits for a fresh snapshot.
+- `steward pr wait <N> --head <sha> [--timeout <d>]` (30m by default; `<sha>` all 40 hex digits, else a
+  usage error) never calls GitHub: it reads the
+  watcher's events and the mirror about once a second, and ends with one line and its own exit code: `0`
+  CI passed, `4` CI failed, `5` the head moved (the events named `<sha>` as the head, and a later head
+  since), `6` merged, `7` closed, `8` the timeout passed. A head the events never named is the watcher's to
+  see yet, so it is waited for. It refuses (`1`) for a repo not watched and while no `watch github` runs on
+  this host. None of these reuses another code of steward's: `1` is every refusal, the launcher's under a
+  Python older than 3.11 and a traceback's, `2` a usage error, `3` `lane ask`'s no reply.
+- It runs on macOS as on Linux: it needs `gh`, `flock` and nothing of `/proc`.
+
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 
 The owner's requirement is to keep the work state portable through a Syncthing sync of `~/Projects`.
@@ -1449,7 +1501,8 @@ merged. **So the database is never synced.**
      decisions, questions, cases, pins, lease, secret access.
   2. *External mirrors* are cache-only and re-fetched, never logged in full: GitHub PR, check, thread and
      issue state, and the Orca worker list. Only their **transitions** are logged (new head, CI red,
-     merged), for history. A new machine repopulates the mirror within one watcher cycle.
+     merged), for history. A new machine repopulates the mirror within one watcher cycle, as a rebuild,
+     which empties the `prs` mirror, is refilled by the next tick of `watch github`.
   3. *Derived data* is cache-only: `now`, receipt status and search indexes.
 - **Schema change is free.** The logs are the contract, the cache is disposable, and readers ignore
   unknown event kinds.
@@ -1475,9 +1528,9 @@ lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, n
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
-prs(repo_id, number, title, state, draft, head, head_ref, base, merge_state, ci, failed JSON, checks JSON,
-    codex_review, unresolved, threads_total, milestone, release, owner_lane, issues JSON, merged_sha,
-    merged_at, updated_at, PRIMARY KEY(repo_id, number))                         -- mirror
+prs(repo_id, number, title, state, head, checks JSON /*{name, source, state, started, at} each*/,
+    gate /*last verdict line*/, updated_at, stale_at, PRIMARY KEY(repo_id, number))
+    -- mirror, written by `watch github` each tick (§2), never logged
 pr_heads(repo_id, pr, sha, first_seen, ci_final)
 threads(id PK, repo_id, pr, author_kind /*gate|codex|human*/, path, line, head, resolved, outdated,
         classification /*REAL|THEORETICAL|withdrawn*/, reply_url)                -- mirror + classification events

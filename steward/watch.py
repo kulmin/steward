@@ -1,4 +1,4 @@
-"""`steward watch inbox|expectations|lanes`: monitors that print one flushed line per change (DESIGN §2).
+"""`steward watch <name>`: monitors that print one flushed line per change (DESIGN §2).
 
 A tick writes each change it finds as an event of the watcher (`monitor:<name>`), and then every such event
 after the watcher's cursor is printed as `<TAG> <subject> <text>`, the cursor moving past it. The cursor and
@@ -52,14 +52,15 @@ class Watcher:
     # what `owns` made: what one tick leaves to the next, which the watcher closes as it ends however it ends.
     tick: Callable[..., None]
     owns: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext
+    interval: float = INTERVAL  # the default seconds between its ticks
 
 
-WATCHERS: dict[str, Watcher] = {}  # `inbox` and `expectations` register theirs; `lanes` is below
+WATCHERS: dict[str, Watcher] = {}  # `inbox`, `expectations` and `github` register theirs; `lanes` is below
 
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch`, doctor, `now` and the viewer all name."""
-    from steward import expect, inbox  # noqa: F401 - which register their watchers, and import this module
+    from steward import expect, inbox, pr  # noqa: F401 - which register their watchers, and import this module
 
     return sorted(WATCHERS)
 
@@ -72,9 +73,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--interval",
         type=_interval,
-        default=INTERVAL,
         metavar="<s>",
-        help=f"seconds between ticks ({INTERVAL:g})",
+        help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; the others: {INTERVAL:g})",
     )
 
 
@@ -92,7 +92,7 @@ def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        return _watch(root, args.watcher, args.interval, environ)
+        return _watch(root, args.watcher, args.interval or WATCHERS[args.watcher].interval, environ)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
             log.inert(f"steward watch {args.watcher}: {lanecmd.recordable(*dispatch.parts(error))}"),

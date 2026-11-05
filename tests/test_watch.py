@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, STEP, on_host, steward, write_script
-from lanefixtures import WAIT, git, orca_lab, plain_lab
+from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
 from steward.dispatch import RESTORE, Refusal, Written
@@ -34,79 +34,6 @@ from steward.project import registry_path
 
 T0 = "2026-10-16T10:00:00Z"
 LATER = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour on: past every stall and unpushed threshold
-
-
-class Watching:
-    """A `steward watch` subprocess whose lines are read as it prints them."""
-
-    def __init__(self, name, root, env=None, interval=0.1, launcher=(CHECKOUT / "bin" / "steward",)):
-        self.process = subprocess.Popen(
-            [*launcher, "watch", name, "--interval", str(interval)],
-            cwd=root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env={**os.environ, **(env or {})},
-        )
-        self.buffer = b""
-
-    def line(self, timeout=20):
-        deadline = time.monotonic() + timeout
-        while b"\n" not in self.buffer:
-            left = deadline - time.monotonic()
-            if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
-                raise AssertionError(f"no line within {timeout} s")
-            chunk = os.read(self.process.stdout.fileno(), 4096)
-            if not chunk:
-                raise AssertionError(f"the watcher exited ({self.process.wait(timeout=timeout)})")
-            self.buffer += chunk
-        line, _, self.buffer = self.buffer.partition(b"\n")
-        return line.decode()
-
-    def until(self, path):
-        """Wait WAIT for `path`, which a check this watcher runs writes; else stop the watcher and show its
-        stderr, so a watcher that never runs the check fails by name rather than hang CI's job (#284)."""
-        deadline = time.monotonic() + WAIT
-        while not path.exists():
-            if time.monotonic() >= deadline:
-                self.process.kill()
-                self.process.wait()
-                ready = select.select([self.process.stderr], [], [], 0)[0]
-                said = os.read(self.process.stderr.fileno(), 2**16).decode(errors="replace") if ready else ""
-                raise AssertionError(
-                    f"timed out waiting for {path.name} after {WAIT} s; the watcher wrote:\n{said}"
-                )
-            time.sleep(0.05)
-
-    def quiet(self, seconds=1.0):
-        """Several ticks print nothing."""
-        ready = select.select([self.process.stdout], [], [], seconds)[0]
-        assert not self.buffer and not ready, os.read(self.process.stdout.fileno(), 4096)
-
-    def rest(self):
-        """Every line printed before the process ended, once it has, and its stderr."""
-        self.process.wait(timeout=20)
-        lines = (self.buffer + self.process.stdout.read()).decode().splitlines()
-        self.buffer = b""
-        return lines, self.process.stderr.read().decode()
-
-    def stop(self):
-        self.process.send_signal(signal.SIGTERM)
-        assert self.process.wait(timeout=20) == 0, self.process.stderr.read().decode()
-
-
-@pytest.fixture
-def watching():
-    started = []
-
-    def start(*args, **kwargs):
-        started.append(Watching(*args, **kwargs))
-        return started[-1]
-
-    yield start
-    for watcher in started:
-        if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
-            watcher.process.terminate()
-            watcher.process.wait(timeout=20)
 
 
 def masked(line):
@@ -426,17 +353,18 @@ def logged(root, kind):
     return [json.loads(line) for line in lines]
 
 
-def test_one_inbox_watcher_per_project(project, watching):
+@pytest.mark.parametrize("name", ["inbox", "github"])
+def test_one_watcher_of_each_name_per_project(project, watching, name):
     # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
     with watch.locked(
-        cache.monitors_dir(project) / "inbox.lock", top=events.local_dir(project), cause="held"
+        cache.monitors_dir(project) / f"{name}.lock", top=events.local_dir(project), cause="held"
     ):
-        first = watching("inbox", project)
+        first = watching(name, project)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
-    assert first.line() == "START inbox -"
-    second = watching("inbox", project)
+    assert first.line() == f"START {name} -"
+    second = watching(name, project)
     lines, errors = second.rest()
-    assert (second.process.returncode, lines) == (1, []) and "another `steward watch inbox` runs" in errors
+    assert (second.process.returncode, lines) == (1, []) and f"another `steward watch {name}` runs" in errors
     first.stop()
 
 
@@ -460,16 +388,16 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         first.process.send_signal(number)
         assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
-        "not running: expectations, inbox, lanes; arm each as a Monitor (`steward watch <name>`)",
-        [("expectations", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],  # two never ran here
+        "not running: expectations, github, inbox, lanes; arm each as a Monitor (`steward watch <name>`)",
+        [("expectations", "stopped"), ("github", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
 
     then = watching("inbox", project)
     assert then.line() == "START inbox -"
     assert watchers() == (
-        "not running: expectations, lanes; arm each as a Monitor (`steward watch <name>`)",
-        [("expectations", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
+        "not running: expectations, github, lanes; arm each as a Monitor (`steward watch <name>`)",
+        [("expectations", "stopped"), ("github", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
     )
     then.stop()
     ended = ["monitor.started", "monitor.stopped"] if number == signal.SIGTERM else ["monitor.started"]
@@ -824,6 +752,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_kept  author  steward/x: 2 commits are not pushed\n"
         "Unfinished starts\n"
         "  none\n"
+        "Open PRs\n"
+        "  none\n"
         "Open lane questions\n"
         f"  lane_asks (waiting)  ask {ask_id(project, 'lane_asks')}: Merge now?\n"
         f"  lane_waits (waiting)  ask {ask_id(project, 'lane_waits')}: Ship it?\n"
@@ -831,7 +761,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the owner's zone, UTC+8
         "Watchers\n"
         f"  expectations  stopped  last beat 2026-10-16 20:00:00  pid {watcher.process.pid}\n"
-        "  inbox  stopped  last beat -  pid -\n"  # never ran here
+        "  github  stopped  last beat -  pid -\n"  # never ran here
+        "  inbox  stopped  last beat -  pid -\n"
         "  lanes  stopped  last beat -  pid -\n"
         "Pins\n"
         f"  {pin}  ship S6 first\n"

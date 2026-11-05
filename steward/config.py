@@ -25,6 +25,7 @@ DEFAULT_DUE = {"author": "4h", "gate": "1h", "accept": "2h", "investigate": "2h"
 # Seconds `lane ask` waits for a reply, below each agent's default tool timeout (DESIGN §2).
 DEFAULT_ASK_WAIT = {"claude": 90, "codex": 5}
 DEFAULT_CODEX_EFFORT = "medium"
+DEFAULT_CHECKS_SETTLE = 60
 
 # A repo or rule name becomes a path component (`src/<name>`, `rules/<name>.md`), so it can never climb out.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -43,6 +44,9 @@ class Repo:
     role: str
     default_branch: str
     setup: str
+    watch: bool  # whether `steward watch github` polls its open PRs
+    checks: tuple[str, ...]  # the checks CI on a head must pass; none: every check seen, once settled
+    checks_settle: int  # seconds no check may appear or complete before CI with no `checks` has passed
 
 
 @dataclass(frozen=True)
@@ -173,8 +177,13 @@ def load(root: Path) -> Config:
                 role=table.choice("role", REPO_ROLES, "primary"),
                 default_branch=table.get("default_branch", str, "main"),
                 setup=table.get("setup", str, ""),
+                watch=table.get("watch", bool, False),
+                checks=table.strings("checks"),
+                checks_settle=table.get("checks_settle", int, DEFAULT_CHECKS_SETTLE),
             )
         )
+        if repos[-1].checks_settle < 0:
+            raise table.error("checks_settle", f"must be 0 or more seconds, not {repos[-1].checks_settle}")
 
     dispatch = top.table("dispatch")
     plain = top.table("plain")
@@ -263,6 +272,9 @@ timezone = "{local_timezone()}"
 # default_branch = "main"
 # setup = ""                    # the lane runs it first in its new worktree (a Codex lane in its sandbox,
 #                               # which writes neither HOME nor the repo's shared git config: DESIGN §2)
+# watch = false                 # true: `steward watch github` polls its open PRs
+# checks = []                   # the checks CI on a head must pass; none: every check seen must, once none
+# checks_settle = {DEFAULT_CHECKS_SETTLE}            # has appeared or completed for this many seconds
 
 [dispatch]
 backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain

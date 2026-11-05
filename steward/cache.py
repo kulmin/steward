@@ -24,8 +24,9 @@ from steward.dispatch import Parted, Written
 from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
-# overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected
-SCHEMA_VERSION = 5
+# overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
+# 6: the prs mirror
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -49,6 +50,12 @@ CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
 CREATE TABLE gates(id TEXT PRIMARY KEY, repo_id TEXT, pr INTEGER, head TEXT, scope TEXT, since_head TEXT,
     depth INTEGER, lane TEXT, model TEXT, verdict TEXT, body_blob TEXT, comment_url TEXT, report_id TEXT,
     round INTEGER, created_at TEXT);
+-- A mirror `steward watch github` writes on every tick, never projected from the logs (DESIGN §3): a rebuild
+-- empties it until the next tick. `checks` holds each check on the head as {name, source, state, started,
+-- at}, `gate` the last gate verdict line on the head by the account the watcher polls as. `stale_at`, two of
+-- the watcher's intervals after the snapshot (`updated_at`), is when its readers stop trusting it.
+CREATE TABLE prs(repo_id TEXT, number INTEGER, title TEXT, state TEXT, head TEXT, checks TEXT, gate TEXT,
+    updated_at TEXT, stale_at TEXT, PRIMARY KEY(repo_id, number));
 """
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for

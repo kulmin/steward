@@ -991,21 +991,36 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
 
 
-OTHER_HOST_ID = {"has its own host id": "host-0123abcd\n", "has an empty one": "", "has a non-id": "-\n"}
+GONE = "has its own, and the old file is gone"
+OTHER_HOST_ID = {
+    "has its own host id": "host-0123abcd\n",
+    "has an empty one": "",
+    "has a non-id": "-\n",
+    "has its id past the first 4 KiB": " " * 5000 + "host-0123abcd\n",
+    GONE: "host-0123abcd\n",
+}
 
 
-@pytest.mark.parametrize("other", [*OTHER_HOST_ID, "has none yet", "cannot be read"])
+@pytest.mark.parametrize(
+    "other", [*OTHER_HOST_ID, "has none yet", "has none, before one with its own", "cannot be read"]
+)
 def test_doctor_warns_about_the_old_host_id_once_every_registered_root_has_its_own(project, tmp_path, other):
     # The old file beside the registry is never deleted, as a root without its own host id still adopts it
-    # (#392): doctor says the owner may remove it only once none does. An empty or invalid one is no id of
-    # its own, and a root doctor cannot read (below a directory the owner cannot search, on a stale mount)
-    # is named, not a traceback (Python 3.11 and 3.12's `Path.exists` raises there).
+    # (#392): doctor says the owner may remove it only once none does, every root counted, and no more once
+    # the owner has. An empty or invalid one is no id of its own, nor one `host_id` does not read within its
+    # first line, and a root doctor cannot read (below a directory the owner cannot search, on a stale
+    # mount) is named, not a traceback (Python 3.11 and 3.12's `Path.exists` raises there).
     old = registry_path(os.environ).with_name("host-id")
-    old.write_text("host-0123abcd\n")
+    if other != GONE:
+        old.write_text("host-0123abcd\n")
     (tmp_path / "other" / "local").mkdir(parents=True)
     if other in OTHER_HOST_ID:
         (tmp_path / "other" / "local" / "host-id").write_text(OTHER_HOST_ID[other])
     register(tmp_path / "other", os.environ)
+    if other == "has none, before one with its own":  # the registry keeps its roots sorted
+        (tmp_path / "z" / "local").mkdir(parents=True)
+        (tmp_path / "z" / "local" / "host-id").write_text("host-0123abcd\n")
+        register(tmp_path / "z", os.environ)
     if other == "cannot be read":
         if os.geteuid() == 0:
             pytest.skip("root searches a mode-000 directory")
@@ -1023,4 +1038,4 @@ def test_doctor_warns_about_the_old_host_id_once_every_registered_root_has_its_o
         f" Permission denied: '{tmp_path / 'other' / 'local'}'",
     }
     assert checks == [own, *([("WARN", said[other])] if other in said else [])]
-    assert old.read_text() == "host-0123abcd\n"
+    assert other == GONE or old.read_text() == "host-0123abcd\n"

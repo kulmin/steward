@@ -326,13 +326,13 @@ def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     for each in roots:
         local = events.local_dir(each)
         try:
-            text = events.contents(local / "host-id", whose="steward", top=local).decode(errors="replace")
+            text = events.first_line(local / "host-id", top=local)  # as `host_id` reads it
         except FileNotFoundError:
             text = ""
         except OSError as error:
             found.append(("WARN", f"{each} cannot be read, so {old} is kept for it: {error}"))
             text = ""
-        adopted = adopted and bool(events.HOST_ID.fullmatch(text.strip()))
+        adopted = adopted and bool(events.HOST_ID.fullmatch(text))
     if adopted:
         found.append(
             (

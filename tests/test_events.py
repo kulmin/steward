@@ -707,7 +707,15 @@ def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypa
     assert won[0].startswith("winner-")
 
 
-@pytest.mark.parametrize("goes", ["after a while", "the other name, as it refuses", "host-id, as it refuses"])
+@pytest.mark.parametrize(
+    "goes",
+    [
+        "after a while",
+        "the other name, as it refuses",
+        "host-id, as it refuses",
+        "never, as its maker was killed",
+    ],
+)
 def test_a_host_id_a_first_command_still_links_in_from_its_other_name_is_read_once_that_name_goes(
     project, monkeypatch, goes
 ):
@@ -715,11 +723,19 @@ def test_a_host_id_a_first_command_still_links_in_from_its_other_name_is_read_on
     # with a second name: a lane's hard link refuses there (#225), but this one is waited out. b2e2a15
     # decided by a second look at the name: removed just after the read refused, the other name raised the
     # stale refusal for a valid id, and host-id's own escaped as FileNotFoundError; once it goes, a new id
-    # is made, as on a first run.
+    # is made, as on a first run. A maker killed before it removes that name leaves it for good: 8067125
+    # refused every append then, the owner's and each lane's, until the owner removed it by hand. The next
+    # owner-side one removes it; a lane's, which makes nothing in `local/`, still refuses.
     path = events.local_dir(project) / "host-id"
     path.write_text("host-0123abcd\n")
     staging = path.with_name(".host-id.0123456789abcdef")
     os.link(path, staging)
+    if goes.startswith("never"):
+        with pytest.raises(events.Linked):
+            events.append(project, "note", actor="lane:lane_1", environ=os.environ)
+        assert events.append(project, "note", actor="root", environ=os.environ)["host"] == "host-0123abcd"
+        assert [name for name in os.listdir(path.parent) if name.startswith(".host-id")] == []
+        return
     if goes == "after a while":
         removal = threading.Timer(0.2, staging.unlink)
         removal.start()

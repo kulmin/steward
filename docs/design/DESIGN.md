@@ -1424,8 +1424,10 @@ merged. **So the database is never synced.**
   wall clock steps back. The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
   Where that is missing, the first owner-side command makes it (`init`, an event the coordinator or a watcher
   appends, the coordinator's `doctor`): it writes and syncs the id to a new name, then links it in, as a link
-  never replaces a name, so no command finds the file empty or partial, a create cut off (a full disk, a
-  kill) leaves none, and of two at once the loser reads the winner's file. It adopts the id the host had
+  never replaces a name, so no command finds the file empty or partial, a create cut off before the link (a
+  full disk, a kill) leaves none, and of two at once the loser reads the winner's file. One killed between
+  the link and removing the new name leaves that second name, which the next owner-side command removes
+  once it has outlasted a second; a lane refuses it, as any second name. It adopts the id the host had
   beside the registry, `$XDG_CONFIG_HOME/steward/host-id` when that is set and `~/.config/steward/host-id`
   otherwise, so the host keeps its log directory, and generates one only without it. That old file is never
   deleted, as another root may still adopt it; `doctor` warns once none needs it. A lane never makes the

@@ -84,22 +84,26 @@ def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
     it leaves there for the other roots, else a new `<hostname>-<8 hex>`; a lane makes nothing, reads that
     old id, and refuses without one. The file is linked in whole from a name its maker removes at once
     (`_created`), so of two first runs racing, the loser reads the winner's id, and a second name there
-    refuses (`Linked`) only once it has outlasted that, a second. Each try decides by its own refusal alone,
-    never by a second look at the name, which that removal or the name's own may have changed since."""
+    refuses (`Linked`) only once it has outlasted that, a second. Then an owner-side command removes that
+    name once, where it is a staging name a maker cut off left (`_unstaged`); a lane's still refuses. Each try
+    decides by its own refusal alone, never by a second look at the name, which that removal or the name's
+    own may have changed since."""
     local = local_dir(root)
     path, old = local / "host-id", registry_path(environ).with_name("host-id")
-    deadline = time.monotonic() + 1
+    deadline, healed = time.monotonic() + 1, False
     while True:
         try:
-            text = _first_line(path, top=local)
+            text = first_line(path, top=local)
         except Linked:
             if time.monotonic() > deadline:
-                raise
+                if healed or not create or not _unstaged(local):
+                    raise
+                healed = True
             time.sleep(0.01)
             continue
         except FileNotFoundError:
             try:
-                text, path = _first_line(old), old
+                text, path = first_line(old), old
             except FileNotFoundError:
                 if not create:
                     raise EventError(
@@ -117,7 +121,7 @@ def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
     return text
 
 
-def _first_line(path: Path, *, top: Path | None = None) -> str:
+def first_line(path: Path, *, top: Path | None = None) -> str:
     with _opened(path, whose="steward", top=top) as file:  # every append reads it, so not `contents`
         return file.read(MAX_LINE).decode(errors="replace").strip()  # not UTF-8: no host id
 
@@ -125,7 +129,8 @@ def _first_line(path: Path, *, top: Path | None = None) -> str:
 def _created(local: Path, text: str) -> bool:
     """Whether `local/host-id` was made here, holding `text`: false when it already exists. `text` is written
     and synced to a new name first, then linked in, as a link never replaces a name, so no reader finds the
-    file empty or partial, and a create that fails or is cut off leaves none (#392)."""
+    file empty or partial, and a create that fails or is cut off before the link leaves none (#392); one cut
+    off after it leaves that name too, which the next owner-side command removes (`_unstaged`)."""
     path, staging = local / "host-id", local / f".host-id.{secrets.token_hex(8)}"
     descriptor = regular(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, whose="steward", top=local)
     try:
@@ -139,6 +144,20 @@ def _created(local: Path, text: str) -> bool:
     finally:
         staging.unlink()
     return True
+
+
+def _unstaged(local: Path) -> bool:
+    """Whether a staging name `_created` left linked to `local/host-id`, cut off between its link and its
+    unlink, was removed here: only where that is host-id's one other name, `.host-id.*` beside it, as any
+    other second name may be a lane's link to a file of the owner's."""
+    own = os.lstat(local / "host-id")
+    if own.st_nlink != 2:
+        return False
+    for name in os.listdir(local):
+        if name.startswith(".host-id.") and os.path.samestat(os.lstat(local / name), own):
+            os.unlink(local / name)
+            return True
+    return False
 
 
 def ulid(moment_ms: int) -> str:

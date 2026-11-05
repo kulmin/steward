@@ -101,7 +101,7 @@ def sections(
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
         "Unfinished starts": unfinished,
-        "Open PRs": pr.view(root, connection),
+        "Open PRs": pr.view(root, connection, now),
         "Open lane questions": questions,
         "Overdue expectations": [
             f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"

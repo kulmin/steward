@@ -20,8 +20,8 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
 # one repo it names, each PR it asks for by number too, the first 100 checks on each head, as GitHub answers:
 # a number `pulls` lacks is an error beside the rest, which fails gh, and a string fails it all. The checks
-# on a head are paged too. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as
-# a write, fails.
+# on a head are paged too, and a check that is a string fails that read with it. Every call is logged, one
+# line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
 FAKE_GH = f"""#!{sys.executable}
 import json, os, re, sys
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
@@ -57,6 +57,9 @@ elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for ar
         for pull in served["pulls"]
         if pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["id"] == rollup
     )
+    for node in nodes:
+        if isinstance(node, str):
+            sys.exit(node)
     for at in range(0, len(nodes), 100):
         info = {{"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}}
         page = {{"pageInfo": info, "nodes": nodes[at : at + 100]}}
@@ -105,6 +108,7 @@ def served(head):
         "view": {"state": "OPEN", "headRefOid": head, "baseRefName": "main", "isDraft": False, "body": BODY},
         "login": LOGIN,
         "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
+        "runs": [{"workflow_runs": []}],
         "check-runs": [{"check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]}],
         "statuses": [[{"context": "deploy", "state": "success"}, {"context": "deploy", "state": "failure"}]],
         "commits": [[{"sha": head, "commit": {"verification": {"verified": True}}}]],
@@ -512,9 +516,9 @@ def unlimited(monkeypatch):
     monkeypatch.setattr(pr, "_SAID", set(), raising=False)
 
 
-def check(name, state="success", at=OLD, suite=1):
-    """A check run of check suite `suite` on the head as the watcher's GraphQL reads it, started at `at` and
-    completed then unless it waits."""
+def check(name, state="success", at=OLD, workflow=1, suite=1):
+    """A check run of Actions workflow `workflow`, run on a pull_request event in check suite `suite`, on the
+    head as the watcher's GraphQL reads it, started at `at` and completed then unless it waits."""
     done = state not in RUNNING
     return {
         "__typename": "CheckRun",
@@ -523,7 +527,11 @@ def check(name, state="success", at=OLD, suite=1):
         "conclusion": state.upper() if done else None,
         "startedAt": at,
         "completedAt": at if done else None,
-        "checkSuite": {"databaseId": suite},
+        "checkSuite": {
+            "databaseId": suite,
+            "app": {"databaseId": 15368},
+            "workflowRun": {"event": "pull_request", "workflow": {"databaseId": workflow}},
+        },
     }
 
 
@@ -600,8 +608,15 @@ def test_watch_github_writes_each_transition_once_and_now_shows_the_pr_from_the_
     watcher.quiet()
     watcher.stop()
     calls = watched.calls.read_text()
-    shown = steward("now", cwd=watched.root).stdout
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        (taken,) = connection.execute("SELECT updated_at FROM prs").fetchone()
+    # `now` as the snapshot is taken, and an hour later, long past its stale_at.
+    shown = steward("now", cwd=watched.root, env={"STEWARD_CLOCK": taken}).stdout
     assert f"Open PRs\n  app#7  {FIRST}  CI passed  gate CLEAN  Does the thing\n" in shown, shown
+    later = datetime.datetime.fromisoformat(taken) + datetime.timedelta(hours=1)
+    shown = steward("now", cwd=watched.root, env={"STEWARD_CLOCK": later.isoformat()}).stdout
+    line = f"app#7  {FIRST}  CI passed  gate CLEAN  stale, read 1h00m ago  Does the thing"
+    assert f"Open PRs\n  {line}\n" in shown, shown
     assert watched.calls.read_text() == calls  # `now` called no gh
     # A rebuild empties the mirror; the transitions are read from the events, so none is written again.
     assert steward("cache", "rebuild", cwd=watched.root).returncode == 0
@@ -686,7 +701,7 @@ def at(seconds):
 
 def seen(name, state="success", seconds=600):
     done = None if state in RUNNING else at(seconds)
-    return {"name": name, "suite": 1, "state": state, "started": done, "at": done}
+    return {"name": name, "source": "app 1", "state": state, "started": done, "at": done}
 
 
 # Each row: the checks the repo names, the checks on the head, and how CI on it reads at T0.
@@ -753,9 +768,13 @@ def test_a_rate_limited_poll_backs_off_twice_as_long_each_time_in_a_row_and_says
 
 def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_update(watched, capsys):
     watched.tick([pull(FIRST, check("test", "in_progress")), pull(FIRST, number=9)])
-    watched.tick([pull(SECOND, check("test"))])  # GitHub no longer has PR #9, which it is asked for by number
+    # GitHub no longer has PR #9, which it is asked for by number, and the read of PR #8's checks past the
+    # first 100 fails.
+    paged = pull(FIRST, *(check(f"test{each}") for each in range(100)), "HTTP 502: Bad Gateway", number=8)
+    watched.tick([pull(SECOND, check("test")), paged])
     said = "steward watch github: skipped r0.p9. GitHub said: Could not resolve to a PullRequest with the "
-    assert capsys.readouterr().err == said + "number of 9.\n"
+    skipped = "steward watch github: skipped app#8: gh api graphql --paginate failed. Gh said: HTTP 502: Bad"
+    assert capsys.readouterr().err == f"{said}number of 9.\n{skipped} Gateway\n"
     watched.tick([pull(SECOND, check("test"))])
     assert capsys.readouterr().err == ""
     with contextlib.closing(cache.refresh(watched.root)) as connection:
@@ -765,11 +784,13 @@ def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_upd
     assert [tuple(row) for row in mirrored] == [(7, SECOND)]
 
 
-def rest(name, state="success", at=OLD, suite=1):
-    """The check run `check` makes, as GitHub's REST API reports it."""
+def rest(name, state="success", at=OLD, workflow=1, suite=1):
+    """The check run `check` makes, as GitHub's REST API reports it, which names no workflow: the workflow
+    run of its check suite does."""
     done = state not in RUNNING
     run = {"name": name, "status": "completed" if done else state, "conclusion": state if done else None}
-    return run | {"check_suite": {"id": suite}, "started_at": at, "completed_at": at if done else None}
+    run |= {"app": {"id": 15368}, "check_suite": {"id": suite}}
+    return run | {"started_at": at, "completed_at": at if done else None}
 
 
 LATER = "2026-01-02T00:00:00Z"  # a re-run's start, after OLD and long before the window ends
@@ -785,9 +806,14 @@ AGREED = {
     ),
     "settling": ([("test", "success", at(10))], "checks_settle", 8),
     "a failed namesake in another workflow": (
-        [("build", "failure", OLD, 1), ("build", "success", LATER, 2)],
+        [("build", "failure", OLD, 1, 1), ("build", "success", LATER, 2, 2)],
         FAILED.format("build"),
         4,
+    ),
+    "a failed run, then the same workflow run again in a new suite, as a reopened PR's": (
+        [("build", "failure", OLD, 1, 1), ("build", "success", LATER, 1, 2)],
+        "READY",
+        0,
     ),
     "a re-run, listed before the attempt it supersedes": (
         [("build", "success", LATER), ("build", "failure", OLD)],
@@ -808,10 +834,17 @@ def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, cas
     toml = lab.root / "project.toml"
     toml.write_text(toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n'))
     env = {"STEWARD_CLOCK": T0}
+    checks = [check(*spec) for spec in specs]
+    workflows = [
+        {"check_suite_id": suite["databaseId"], "event": "pull_request"}
+        | {"workflow_id": suite["workflowRun"]["workflow"]["databaseId"]}
+        for suite in (each["checkSuite"] for each in checks)
+    ]
     lab.served |= {
+        "runs": [{"workflow_runs": workflows}],
         "check-runs": [{"check_runs": [rest(*spec) for spec in specs]}],
         "statuses": [[]],
-        "pulls": [pull(lab.head, *(check(*spec) for spec in specs))],
+        "pulls": [pull(lab.head, *checks)],
     }
     direct = ready(lab, env)
     assert said in direct.stdout and direct.stdout.startswith("READY") == (code == 0), (

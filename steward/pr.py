@@ -61,7 +61,10 @@ GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.
 # What the watcher reads of each check on a head, of each PR in one request for every watched repo
 # (`_query`), and of a head's checks past the first 100 (`_transitions`).
 CONTEXT = """__typename
-    ... on CheckRun { name status conclusion startedAt completedAt checkSuite { databaseId } }
+    ... on CheckRun {
+      name status conclusion startedAt completedAt
+      checkSuite { app { databaseId } workflowRun { event workflow { databaseId } } }
+    }
     ... on StatusContext { context state createdAt }"""
 PULL = f"""number title state headRefOid mergeCommit {{ oid }}
   commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ id contexts(first: 100) {{
@@ -301,22 +304,19 @@ def _gate_lines(reviews, head: str, login: str) -> list[str]:
 
 
 def ci(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[str, ...]]:
-    """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, suite, state, started,
-    at}, of which only the latest attempt of each check, by its name and check suite, counts: an attempt
-    drops only for one of the same check that started later. `failed` once a check completed otherwise than
-    PASSED; `passed` once every check `repo` names completed in PASSED, or, when it names none, once every
-    check seen did and none appeared or completed (`at`, GitHub's time) within the last `checks_settle`
-    seconds before `now`; else `pending`. With what keeps it from passing, as `pr ready` says it."""
+    """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, source, state, started,
+    at}, of which only the latest attempt of each check counts, a check being its name and source (`_source`)
+    as `gh pr checks` keeps them: an attempt drops only for one of the same check that started later or has
+    not started yet. `failed` once a check completed otherwise than PASSED; `passed` once every check `repo`
+    names completed in PASSED, or, when it names none, once every check seen did and none appeared or
+    completed (`at`, GitHub's time) within the last `checks_settle` seconds before `now`; else `pending`.
+    With what keeps it from passing, as `pr ready` says it."""
+    # GitHub's times, in the one form that sorts as the time does; "~" sorts after every one of them.
+    started = [((check["name"], check["source"]), check["started"] or "~") for check in checks]
     newest: dict[tuple, str] = {}
-    for check in checks:
-        if check["started"]:  # GitHub's times, in the one form that sorts as the time does
-            key = (check["name"], check["suite"])
-            newest[key] = max(newest.get(key, ""), check["started"])
-    latest = [
-        check
-        for check in checks
-        if not check["started"] or check["started"] == newest[(check["name"], check["suite"])]
-    ]
+    for key, at in started:
+        newest[key] = max(newest.get(key, ""), at)
+    latest = [check for check, (key, at) in zip(checks, started, strict=True) if at == newest[key]]
     failed = [(check["name"], check["state"]) for check in latest if check["state"] not in PASSED | WAITING]
     if repo.checks:
         named = [(check["name"], check["state"]) for check in latest if check["name"] in repo.checks]
@@ -410,15 +410,23 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
 
 
 def _checks(slug: str, head: str) -> list[dict]:
-    """CI on `head` as GitHub's REST API reports it, check runs and commit statuses, each as {name, suite,
-    state, started, at}, as `_transitions` makes them of the watcher's GraphQL. The combined /status reads
-    "pending" when there is no status, so the list itself is read: of each context, the latest status, which
-    GitHub lists first."""
+    """CI on `head` as GitHub's REST API reports it, check runs and commit statuses, each as {name, source,
+    state, started, at}, as `_transitions` makes them of the watcher's GraphQL; a check run's workflow and
+    event are its check suite's workflow run's. The combined /status reads "pending" when there is no
+    status, so the list itself is read: of each context, the latest status, which GitHub lists first."""
+    runs = _pages(_gh("api", "--paginate", f"repos/{slug}/actions/runs?head_sha={head}&per_page=100"))
+    workflows = {
+        run["check_suite_id"]: (run["workflow_id"], run["event"])
+        for page in runs
+        for run in page["workflow_runs"]
+    }
     pages = _pages(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/check-runs?per_page=100"))
     checks = [
         {
             "name": run["name"],
-            "suite": (run.get("check_suite") or {}).get("id"),
+            "source": _source(
+                (run.get("app") or {}).get("id"), workflows.get((run.get("check_suite") or {}).get("id"))
+            ),
             "state": run["conclusion"] or run["status"],
             "started": run.get("started_at"),
             "at": run.get("completed_at"),
@@ -430,9 +438,16 @@ def _checks(slug: str, head: str) -> list[dict]:
     for status in _items(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/statuses?per_page=100")):
         context, at = status["context"], status.get("created_at")
         statuses.setdefault(
-            context, {"name": context, "suite": None, "state": status["state"], "started": at, "at": at}
+            context, {"name": context, "source": None, "state": status["state"], "started": at, "at": at}
         )
     return checks + list(statuses.values())
+
+
+def _source(app: int | None, run: tuple[int, str] | None) -> str:
+    """Where a check run comes from, half of its identity (`ci`): the GitHub Actions workflow and event of
+    its `run`, when it has one, else its app; so a run started again on the head, in a new check suite,
+    supersedes the last, and a namesake in another workflow does not."""
+    return f"workflow {run[0]} on {run[1]}" if run else f"app {app}"
 
 
 def _conflict(
@@ -659,7 +674,10 @@ def _transitions(
     checks = [
         {
             "name": check["name"],
-            "suite": check["checkSuite"]["databaseId"],
+            "source": _source(
+                ((suite := check["checkSuite"])["app"] or {}).get("databaseId"),
+                (run := suite["workflowRun"]) and (run["workflow"]["databaseId"], run["event"]),
+            ),
             "state": (check["conclusion"] or check["status"]).lower(),
             "started": check["startedAt"],
             "at": check["completedAt"],
@@ -667,7 +685,7 @@ def _transitions(
         if check["__typename"] == "CheckRun"
         else {
             "name": check["context"],
-            "suite": None,
+            "source": None,
             "state": check["state"].lower(),
             "started": check["createdAt"],
             "at": check["createdAt"],
@@ -753,9 +771,10 @@ def _wait(root: Path, repo: config.Repo, number: int, head: str, timeout: int) -
         time.sleep(POLL)
 
 
-def view(root: Path, connection: sqlite3.Connection) -> list[str]:
+def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) -> list[str]:
     """`steward now`'s open PRs of the watched repos, from the cache alone: each one's head, CI on it by `ci`
-    at the time of its snapshot and the gate's verdict on it (`_latest`)."""
+    at the time of its snapshot and the gate's verdict on it (`_latest`); a snapshot no longer fresh at
+    `moment` (`stale_at`) says so, and how old it is."""
     watched = {repo.name: repo for repo in config.load(root).repos if repo.watch}
     lines = []
     for row in connection.execute("SELECT * FROM prs WHERE state = 'OPEN' ORDER BY repo_id, number"):
@@ -767,7 +786,10 @@ def view(root: Path, connection: sqlite3.Connection) -> list[str]:
         gate = (
             "CLEAN" if latest and all(clean for _, clean, _ in latest) else "not CLEAN" if latest else "none"
         )
-        lines.append(f"{repo.name}#{row['number']}  {row['head']}  CI {judged}  gate {gate}  {row['title']}")
+        age = clock.span(moment.timestamp() - taken)
+        old = f"  stale, read {age} ago" if row["stale_at"] <= clock.iso(moment) else ""
+        line = f"{repo.name}#{row['number']}  {row['head']}  CI {judged}  gate {gate}{old}"
+        lines.append(f"{line}  {row['title']}")
     return lines
 
 

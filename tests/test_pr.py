@@ -1,6 +1,7 @@
 """`steward pr ready` against a fake gh and a local origin (`lanefixtures`): READY, and a row per blocker."""
 
 import json
+import re
 import shutil
 import sys
 
@@ -8,7 +9,7 @@ import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, steward, write_script
 from lanefixtures import build, git
 
-from steward import pr
+from steward import lanes, pr
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
@@ -34,11 +35,12 @@ LOGIN = "steward-bot"
 BODY = "Does the thing.\n\nNet **+3 / \N{MINUS SIGN}1** lines, no new files.\n\nCloses #12\n"
 
 
-def review(verdict, head, login=LOGIN):
+def review(verdict, head, login=LOGIN, at="2026-01-01T00:00:00Z"):
     return {
         "user": {"login": login},
         "commit_id": head,
         "state": "COMMENTED",
+        "submitted_at": at,
         "body": f"Gate verdict for {head}: {verdict}\n\n## REAL",
     }
 
@@ -107,7 +109,9 @@ def test_a_pr_whose_checks_all_pass_on_its_head_is_ready(lab, case):
     result = ready(lab)
     base = git("rev-parse", "main", cwd=lab.seed)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == f"READY: PR #7 at {lab.head}, its base at {base}. The base: main\n"
+    assert result.stdout == (
+        f"READY: PR #7 at {lab.head}, gated CLEAN by a GitHub review, its base at {base}. The base: main\n"
+    )
 
 
 def test_a_pr_behind_a_base_that_changed_only_other_paths_is_ready(lab):
@@ -150,23 +154,26 @@ def moved(lab):
     lab.served = served("c" * 40)
 
 
+NO_VERDICT = (
+    "no gate verdict is on the head, by the lanes' account on GitHub or recorded. The account: steward-bot"
+)
 BLOCKERS = {
     "a later verdict": (
         lambda lab: lab.served["reviews"][1].append(review("CHANGES REQUESTED", lab.head)),
-        "the last gate verdict on the head is not CLEAN. "
+        "the last gate verdict on the head, by a GitHub review, is not CLEAN. "
         "It reads: Gate verdict for {head}: CHANGES REQUESTED",
     ),
     "another account's verdict": (
         lambda lab: lab.served.update(reviews=[[review("CLEAN", lab.head, login="someone-else")]]),
-        "no gate verdict by the lanes' account is on the head. The account: steward-bot",
+        NO_VERDICT,
     ),
     "a verdict on an earlier head": (
         lambda lab: lab.served.update(reviews=[[review("CLEAN", "c" * 40)]]),
-        "no gate verdict by the lanes' account is on the head. The account: steward-bot",
+        NO_VERDICT,
     ),
     "a pending verdict": (
         lambda lab: lab.served.update(reviews=[[{**review("CLEAN", lab.head), "state": "PENDING"}]]),
-        "no gate verdict by the lanes' account is on the head. The account: steward-bot",
+        NO_VERDICT,
     ),
     "red CI": (
         lambda lab: lab.served["check-runs"].append(
@@ -240,6 +247,124 @@ def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
     head = lab.served["view"]["headRefOid"]
     expected = f"BLOCKED: PR #7 at {head}: {blocker.format(head=lab.head)}\n"
     assert (result.returncode, result.stdout) == (1, expected), result.stdout + result.stderr
+
+
+def gate_lane(lab, kind="gate", pr=7):
+    """A live lane of `kind` on PR #`pr`, as `lane start` records it on this host."""
+    lane = f"lane_{kind}_{pr}"
+    lanes.write_record(lab.root, lane, {"backend": "plain", "kind": kind, "repo": "app", "pr": pr})
+    return lane
+
+
+def record(lab, verdict, head=None, lane=None):
+    """`gate record` on PR #7 at `head` (the PR's head), by `lane`, or by root when it is None."""
+    lab.gh.write_text(json.dumps(lab.served))
+    head = head or lab.head
+    argv = ("gate", "record", "7", "--head", head, "--verdict", verdict, "--body-file", "-")
+    env = {"STEWARD_LANE": lane} if lane else {}
+    return steward(*argv, cwd=lab.root, env=env, stdin=f"Gate verdict for {head}\n\n## REAL\nNone.\n")
+
+
+EARLIER, LATER = "2000-01-01T00:00:00Z", "2999-01-01T00:00:00Z"  # than a verdict recorded now
+# The gate's reviews on the head, the verdict the gate lane records now, and what `pr ready` then prints.
+LATEST = {
+    "a recorded verdict alone": ((), "clean", "READY by `steward gate record`"),
+    "a recorded verdict after GitHub's": (
+        (("CLEAN", EARLIER),),
+        "changes-requested",
+        "the last gate verdict on the head, by `steward gate record`, is not CLEAN. "
+        "It reads: changes-requested",
+    ),
+    "GitHub's verdict after the recorded one": (
+        (("CLEAN", LATER),),
+        "changes-requested",
+        "READY by a GitHub review",
+    ),
+    "a recorded CLEAN after GitHub's": (
+        (("CHANGES REQUESTED", EARLIER),),
+        "clean",
+        "READY by `steward gate record`",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", LATEST)
+def test_the_latest_gate_verdict_on_the_head_counts_on_github_or_recorded(lab, case):
+    reviews, verdict, expected = LATEST[case]
+    lab.served["reviews"] = [[review(said, lab.head, at=at) for said, at in reviews]]
+    recorded = record(lab, verdict, lane=gate_lane(lab))
+    assert recorded.returncode == 0, recorded.stderr
+    result = ready(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    if expected.startswith("READY by "):
+        line = f"READY: PR #7 at {lab.head}, gated CLEAN {expected[6:]}, its base at {base}. The base: main\n"
+    else:
+        line = f"BLOCKED: PR #7 at {lab.head}: {expected}\n"
+    assert result.stdout == line, result.stdout + result.stderr
+
+
+def test_a_verdict_recorded_on_an_earlier_head_does_not_count(lab):
+    assert record(lab, "clean").returncode == 0
+    commit(lab, "feature", "mv", "README", "README.md")
+    lab.served["reviews"] = [[]]
+    result = ready(lab)
+    assert (result.returncode, result.stdout) == (1, f"BLOCKED: PR #7 at {lab.head}: {NO_VERDICT}\n")
+
+
+def test_gate_show_lists_the_recorded_verdicts_per_head_newest_first(lab):
+    earlier = lab.head
+    assert record(lab, "changes-requested").returncode == 0
+    commit(lab, "feature", "mv", "README", "README.md")
+    assert record(lab, "changes-requested", lane=gate_lane(lab)).returncode == 0
+    assert record(lab, "clean").returncode == 0
+    shown = steward("gate", "show", "7", "--body", cwd=lab.root)
+    lines = [
+        re.sub(r"\d\d\d\d-\d\d-\d\d \d\d:\d\d:\d\d", "<time>", line) for line in shown.stdout.splitlines()
+    ]
+    assert lines == [
+        f"{lab.head}:",
+        "  <time>  root  clean",
+        f"    Gate verdict for {lab.head}",
+        "",
+        "    ## REAL",
+        "    None.",
+        "  <time>  lane_gate_7  changes-requested",
+        f"    Gate verdict for {lab.head}",
+        "",
+        "    ## REAL",
+        "    None.",
+        f"{earlier}:",
+        "  <time>  root  changes-requested",
+        f"    Gate verdict for {earlier}",
+        "",
+        "    ## REAL",
+        "    None.",
+    ], shown.stderr
+
+
+REFUSED = {
+    "an author lane on the PR": (
+        {"lane": "author"},
+        "the caller is lane_author_7 (STEWARD_LANE=lane_author_7)",
+    ),
+    "a gate lane on another PR": (
+        {"lane": "gate", "pr": 8},
+        "the caller is lane_gate_8 (STEWARD_LANE=lane_gate_8)",
+    ),
+    "a head that is not the PR's": (
+        {"head": "c" * 40},
+        f"--head is not PR #7's head on GitHub, so nothing is recorded. --head: {'c' * 40}. The PR's head: ",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED)
+def test_gate_record_refuses_a_caller_but_the_prs_gate_and_root_and_a_head_but_its_own(lab, case):
+    caller, refusal = REFUSED[case]
+    lane = gate_lane(lab, caller["lane"], caller.get("pr", 7)) if "lane" in caller else None
+    result = record(lab, "clean", head=caller.get("head"), lane=lane)
+    assert result.returncode == 1 and refusal in result.stderr, result.stderr
+    assert steward("gate", "show", "7", cwd=lab.root).stdout == ""
 
 
 def test_a_gh_read_that_fails_refuses_and_prints_no_ready(lab):

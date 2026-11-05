@@ -121,6 +121,14 @@ COMMANDS: list[Command] = [
     Command(  # WRITE: it fetches the PR's head and base into the repo's checkout
         "pr", "check a PR's merge readiness, reading GitHub only", "pr", {"ready": WRITE}
     ),
+    Command(  # LANE: the gate lane on the PR records, or root
+        "gate",
+        "record a gate's verdict when GitHub refused its review, or show the recorded verdicts",
+        "pr",
+        {"record": LANE, "show": READ},
+        configure="configure_gate",
+        run="run_gate",
+    ),
     Command(  # LANE: each read is logged
         "secret", "run a command with vault entries in its environment", "secret", {"run": LANE}
     ),

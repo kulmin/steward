@@ -408,6 +408,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "agent": agent,
         "kind": args.kind,
         "repo": repo.name,
+        "pr": args.pr,
         "slug": repo.slug,
         "branch": target.branch,
         "checked_out": target.sha,

@@ -80,8 +80,14 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    <each mutant and the test that killed it; one-line survivor notes; simplicity and test-worth results>
    EOF
    ```
+
+   When GitHub refuses that write twice (the pacing rule in the lane contract above), record the verdict
+   instead, with the same body on stdin: `steward gate record <N> --head <sha> --verdict clean` (or
+   `changes-requested`) `--body-file - <<'EOF'`. It refuses a head that is not the PR's head now. Then
+   `steward pr ready` and the coordinator (`steward gate show <N>`) see the verdict: of a recorded verdict
+   and a review on the same head, the later counts.
 9. **Report** with one `steward lane done` whose body gives the verdict, the head SHA and the review's
-   link.
+   link, or that `steward gate record` recorded it, with the event id it printed.
 
 ## Rules
 
@@ -90,12 +96,12 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
   last round passed on unchanged code. "Why is
   pr1847-gate lane retesting the same shit the other idiot passed before"
 - **Read a verdict's evidence and the diff, not its severity.** A coordinator reading a verdict checks that
-  its evidence supports it. "gate it up to the point where you can merge it theoretically. but don't merge
-  even if ready."
+  its evidence supports it, on the PR or, for a recorded one, in `steward gate show <N> --body`. "gate it up
+  to the point where you can merge it theoretically. but don't merge even if ready."
 - **Never change live behaviour by backfill.** A new setting defaults to today's behaviour, and a migration
   never silently changes what existing users see. "nothing about confirmation should change."
-- **GitHub first.** Findings and the verdict live on the PR; only a write GitHub refuses twice goes to
-  `steward note` (the pacing rule in the lane contract). "migrate back to github for code-review ... and
-  restore the old workflow"
+- **GitHub first.** Findings and the verdict live on the PR; only a verdict review GitHub refuses twice goes
+  to `steward gate record` (step 8). "migrate back to github for code-review ... and restore the old
+  workflow"
 
 Codex: the review command is `$code-review` instead of `/code-review high <PR>`.

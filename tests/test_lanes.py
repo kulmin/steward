@@ -1788,6 +1788,7 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
 
     lane = lab.started("--kind", "gate", "--pr", "7", "--head", head)
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == head
+    assert lanes.owned(lab.root, lane)["pr"] == 7  # the PR `gate record` lets it record on
     # The gate gets the gate skill in its brief, and the Skill tool `/code-review` runs through.
     call = lab.wait(lambda: lab.call(1), what="the gate's agent", lane=lane)
     assert skill("steward-lane") in call["stdin"] and skill("steward-gate") in call["stdin"]

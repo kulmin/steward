@@ -18,16 +18,18 @@ the repository with `-R <owner>/<repo>`, and every `git` command runs in its che
 steward pr ready <N>
 ```
 
-It prints `READY: PR #<N> at <sha>, its base at <base-sha>. The base: <base>` and exits 0, or prints one
-`BLOCKED` line per check that fails and exits 1. Run it again after anything changes; never merge on an
-earlier READY. A gh read that fails refuses, and prints no READY. It checks, all on the head GitHub
-names now:
+It prints `READY: PR #<N> at <sha>, gated CLEAN by <source>, its base at <base-sha>. The base: <base>` and
+exits 0, or prints one `BLOCKED` line per check that fails and exits 1. Run it again after anything changes;
+never merge on an earlier READY. A gh read that fails refuses, and prints no READY. It checks, all on the
+head GitHub names now:
 
 1. **The latest gate on the head is CLEAN:** of the submitted reviews on that head by the account every
-   lane runs as (`gh api user`), the last whose first line starts `Gate verdict for <sha>: ` reads exactly
-   `Gate verdict for <sha>: CLEAN` (the form in `steward-gate` step 8). A review by any other account is not
-   a gate, a later CHANGES REQUESTED on the same head overrides an earlier CLEAN, and neither a PENDING
-   review, which no one else sees, nor a verdict on an earlier head counts, however small the delta.
+   lane runs as (`gh api user`) whose first line starts `Gate verdict for <sha>: `, and the verdicts
+   `steward gate record` recorded on it, the latest reads exactly `Gate verdict for <sha>: CLEAN` (the form
+   in `steward-gate` step 8) or `clean`; `<source>` names which it was. A review by any other account is not
+   a gate, a later CHANGES REQUESTED on the same head overrides an earlier CLEAN, from either source, and
+   neither a PENDING review, which no one else sees, nor a verdict on an earlier head counts, however small
+   the delta.
 2. **CI passed on that head:** every latest check run on it succeeded, was skipped or was neutral, the
    latest commit status of each context on it is success, and at least one check run or status is there.
 3. **No conflict:** the head origin holds is the head GitHub named, and the PR is up to date with its base,

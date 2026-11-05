@@ -73,7 +73,7 @@ orchestration and orca-cli are today.
 | `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
-| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: `$code-review`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub refuses a paced write twice. | Dispatching or running a gate; reading a verdict. |
+| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: `$code-review`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; `steward gate record` only when GitHub refuses the paced verdict review twice. | Dispatching or running a gate; reading a verdict. |
 | `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
@@ -1470,7 +1470,7 @@ pr_heads(repo_id, pr, sha, first_seen, ci_final)
 threads(id PK, repo_id, pr, author_kind /*gate|codex|human*/, path, line, head, resolved, outdated,
         classification /*REAL|THEORETICAL|withdrawn*/, reply_url)                -- mirror + classification events
 gates(id PK, repo_id, pr, head, scope /*full|delta*/, since_head, depth, lane, model,
-      verdict /*APPROVE|CHANGES_REQUESTED|NOT_READY*/, comment_url, report_id, round, created_at)
+      verdict /*clean|changes-requested*/, body_blob, comment_url, report_id, round, created_at)  -- gate.recorded
 findings(id PK, gate_id, severity, file, line, claim, scenario,
          status /*open|fixed|theoretical|withdrawn|deferred*/, disposition, fix_commit, thread_id)
 reports(id PK, kind /*gate|acceptance|investigation|design|incident|support|release|record*/, title, repo_id,
@@ -2160,7 +2160,7 @@ by if a specific test is even needed?"
 - Read a verdict's evidence and the diff, not its severity. "gate it up to the point where you can merge it theoretically. but don't merge even if ready."
 - Circuit breaker: after 5 rounds that each returned findings, run a consolidated audit.
 - Never change live behaviour by backfill; new settings default to today's behaviour. "nothing about confirmation should change."
-- Use the local ledger only when GitHub refuses writes. "migrate back to github for code-review ... and restore the old workflow"
+- Record a verdict with `steward gate record` only when GitHub refuses the review twice. "migrate back to github for code-review ... and restore the old workflow"
 
 **steward-merge**
 - Merge readiness means all of these:

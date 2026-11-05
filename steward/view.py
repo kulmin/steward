@@ -3,8 +3,8 @@
 It listens on 127.0.0.1 only, answers GET alone, and reads the cache through a `mode=ro` connection, so no
 page can write. Pages are rendered on the server with one inline stylesheet and show what `steward now` and
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
-reloads itself when its `/api/version` changes: the bytes of log the cache has ingested and, for the pages
-that show them, its watchers' state.
+reloads itself when its `/api/version` changes: the bytes of log the cache has ingested, the blobs stored and
+the report sections still waiting for theirs, and, for the pages that show them, its watchers' state.
 """
 
 from __future__ import annotations
@@ -118,15 +118,23 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
 
 
 def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
-    """What changes whenever what `page` shows does: the bytes of log ingested and, if it shows them, this
-    host's watcher files and whether each watcher runs (every watcher tick saves a new beat, so another page
-    would reload on each; one that ended beats no more)."""
+    """What changes whenever what `page` shows does: the bytes of log ingested; the report sections waiting
+    for their blob, which a refresh indexes without a byte of log (`report.arrived`); the stored blobs, each
+    by name and inode, since a page shows a blob's text once it is here (a blob syncs apart from its event,
+    and one replaced is a new file); and, if it shows them, this host's watcher files and whether each
+    watcher runs (every watcher tick saves a new beat, so another page would reload on each; one that ended
+    beats no more)."""
     offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
-    if page not in WATCHER_PAGES:
-        return str(offsets)
-    rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
-    watchers = json.dumps([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
-    return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
+    try:
+        fans = [fan for fan in os.scandir(root / "state" / "blobs") if fan.is_dir(follow_symlinks=False)]
+    except FileNotFoundError:  # no blob stored yet
+        fans = []
+    stored = sorted((entry.name, entry.inode()) for fan in fans for entry in os.scandir(fan))
+    shown = [connection.execute("SELECT count(*) FROM unindexed").fetchone()[0], stored]
+    if page in WATCHER_PAGES:
+        rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
+        shown.append([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
+    return f"{offsets}-{hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:12]}"
 
 
 class Viewer(http.server.ThreadingHTTPServer):

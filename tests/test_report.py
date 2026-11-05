@@ -1,6 +1,7 @@
 """`steward report write|append|attach|show|list`: a report banked as events and blobs, its rows projected
 into the cache, every write scrubbed, and a lane writing only to its own reports."""
 
+import mimetypes
 import os
 import re
 from contextlib import closing
@@ -70,6 +71,23 @@ def test_a_lane_banks_a_report_that_show_and_list_read_back(project, tmp_path):
     assert listed("--lane", "lane_a") == [[ident, "investigation", "lane_a"]]
     assert listed("--kind", "record") == [[other, "record", "root"]]
     assert sorted(listed()) == sorted([[ident, "investigation", "lane_a"], [other, "record", "root"]])
+
+    # A compressed file is its compression's type, whatever it holds, for every encoding `mimetypes` names.
+    compressed = {
+        "run.tar.gz": "application/gzip",
+        "log.txt.gz": "application/gzip",
+        "log.txt.Z": "application/x-compress",
+        "log.txt.bz2": "application/x-bzip2",
+        "log.txt.xz": "application/x-xz",
+        "log.txt.br": "application/x-brotli",
+    }
+    known = mimetypes.MimeTypes()
+    assert {known.guess_type(name)[1] for name in compressed} == set(known.encodings_map.values())
+    for name in compressed:
+        (tmp_path / name).write_bytes(PNG)
+        assert run(project, "attach", other, str(tmp_path / name)).returncode == 0
+    lines = run(project, "show", other).stdout.splitlines()
+    assert dict(line.split("  ")[:2] for line in lines[lines.index("## Attachments") + 1 :]) == compressed
 
 
 def snapshot(root):

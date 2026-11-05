@@ -24,6 +24,14 @@ from steward.project import resolve
 
 KINDS = ("gate", "acceptance", "investigation", "design", "incident", "support", "release", "record")
 MAX_ATTACHMENT = 16 * 2**20  # bytes: the most an attachment, or a section read from a file, may hold
+# The type of a compressed file's bytes, by the encoding `mimetypes` names; any other encoding: octet-stream.
+COMPRESSED = {
+    "gzip": "application/gzip",
+    "compress": "application/x-compress",
+    "bzip2": "application/x-bzip2",
+    "xz": "application/x-xz",
+    "br": "application/x-brotli",
+}
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -110,10 +118,13 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
         )
     else:
         content, name = _read(Path(args.file)), Path(args.file).name
+        mime, encoding = mimetypes.MimeTypes().guess_type(name)
+        if encoding:  # its bytes are the compression's, whatever type they hold (`run.tar.gz`)
+            mime = COMPRESSED.get(encoding)
         data = {
             "report": args.id,
             "name": name,
-            "mime": mimetypes.MimeTypes().guess_type(name)[0] or "application/octet-stream",
+            "mime": mime or "application/octet-stream",
             "bytes": len(content),
             "blob": blobs.ref(content),
             "caption": args.caption,

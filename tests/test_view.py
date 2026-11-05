@@ -231,11 +231,12 @@ def test_the_reports_page_finds_a_report_by_its_text(project, serve):
 
 def test_the_reports_page_reads_any_query_as_words(project, serve):
     naive, private = "na" + chr(0xEF) + "ve", "a" + chr(0xE000) + "b"  # an NFC word, a private-use one
-    # Words whose two forms unicode61 does not fold into one: a letter with two diacritics, a syllable.
-    viet, korea = (unicodedata.normalize("NFC", word) for word in ("Việt", "한국"))
+    # Words whose two forms unicode61 does not fold into one: a letter with two diacritics, syllables.
+    viet, korea, seoul = (unicodedata.normalize("NFC", word) for word in ("Việt", "한국", "서울"))
     flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
     written(project, "append", flaky, stdin=f"The flaky row is test_wait, a {naive} {private} {viet} plan.")
     nfd = written(project, "write", "--kind", "record", "--title", unicodedata.normalize("NFD", korea))
+    written(project, "append", nfd, stdin=unicodedata.normalize("NFD", seoul))
     viewer = serve()
     # FTS5 syntax and control characters are never read as a query: what is left are FTS5's words.
     for terms, found in (
@@ -248,7 +249,8 @@ def test_the_reports_page_reads_any_query_as_words(project, serve):
         ("flaky+-", [flaky]),  # a piece without a word
         (urllib.parse.quote(unicodedata.normalize("NFD", naive)), [flaky]),  # as pasted from macOS
         (urllib.parse.quote(unicodedata.normalize("NFD", viet)), [flaky]),  # an NFC report, an NFD query
-        (urllib.parse.quote(korea), [nfd]),  # an NFD report, an NFC query
+        (urllib.parse.quote(korea), [nfd]),  # an NFD title, an NFC query
+        (urllib.parse.quote(seoul), [nfd]),  # an NFD section, an NFC query
         (urllib.parse.quote(private), [flaky]),
     ):
         status, _, body = fetch(viewer, f"/reports?q={terms}")
@@ -271,7 +273,7 @@ def version(viewer, page):
     return json.loads(body)["version"]
 
 
-def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(project, serve):
+def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watcher_beats(project, serve):
     viewer = serve()
     # A watcher that never ran here has no file; the page names it stopped all the same, as doctor does.
     stopped = [(name, "stopped") for name in ("expectations", "github", "inbox", "lanes")]
@@ -283,6 +285,22 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
     events.append(project, "note", actor="root", data={"text": "new"}, environ=os.environ)
     cache.refresh(project).close()
     assert all(version(viewer, page) != before[page] for page in pages)
+    # A blob that syncs apart from its event, a lane's brief and a report's section here, changes the pages as
+    # it lands, and the Reports page again once a refresh indexes the section, without a byte of log.
+    late = "Synced late: the timeout."
+    started(project, "lane_late", spec=late)
+    ident = written(project, "write", "--kind", "record", "--title", "Late")
+    written(project, "append", ident, stdin=late)
+    blobs.path(project, blobs.ref(late.encode()).removeprefix(blobs.PREFIX)).unlink()
+    cache.refresh(project).close()
+    shown = ("/lanes/lane_late", f"/reports/{ident}", "/reports")
+    missing = {page: version(viewer, page) for page in shown}
+    blobs.put(project, late.encode())
+    landed = {page: version(viewer, page) for page in shown}
+    assert all(landed[page] != missing[page] for page in shown)
+    assert all(late in fetch(viewer, page)[2] for page in shown[:2])
+    cache.refresh(project).close()
+    assert version(viewer, "/reports") != landed["/reports"]
     # A watcher's beat changes the pages that show watchers without a byte of log, and only those.
     watcher = cache.monitors_dir(project) / "lanes.json"
     watcher.parent.mkdir(parents=True)

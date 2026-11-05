@@ -660,13 +660,13 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
         link.mkdir()
     elif state == "a link elsewhere":
         link.symlink_to(tmp_path)
-    copy = shared / "fact.sync-conflict-20261105-120000-ABCDEFG.md"
+    copy = shared / "fact.sync-conflict-20261105-120000-P6VIFU2.md"
     if state == "a conflict copy in a folder":
         copy = shared / "topics" / copy.name
         copy.parent.mkdir()
     if "conflict copy" in state:
         copy.write_text("the other machine's fact")
-    unmerged = shared / "unmerged-laptop-2026-11-05"  # this machine's own notes, which init moved aside
+    unmerged = shared / "unmerged-laptop-0a1b2c3d-2026-11-05"  # this machine's notes, which init moved aside
     if state == "an unmerged folder":
         unmerged.mkdir()
         (unmerged / "fact.md").write_text("this machine's fact")

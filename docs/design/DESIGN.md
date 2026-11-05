@@ -1794,7 +1794,9 @@ limit (the 2 GB cap already set on this host).
     filesystems nothing moves, as a copy would lose a note Claude writes meanwhile: init refuses, names both
     paths and says how to move the notes by hand, as it does for a link that leads elsewhere.
   - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
-    and warns on each `unmerged-*` folder and each Syncthing conflict copy there (§6.3).
+    and warns on each `unmerged-<host>-<UTC date>` folder init made and on each copy there in Syncthing's
+    conflict form, `<name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>` (§6.3), so a note whose
+    name only shares a part with these, like `unmerged-prs.md`, gets no warning.
   - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
     file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
     `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the

@@ -108,8 +108,9 @@ B1, B2, B3, B7, B8 and B13 can start at once. The secret issues run beside them 
   `watch github` instead of `gh`, and the gate's verdict is on the PR or recorded (B1).
 - A `handoff` and `resume` round trip between two scratch roots on this host keeps every lane, report and
   event (B10 to B12). Each root runs under its own HOME with `XDG_CONFIG_HOME` unset, so neither adopts
-  this host's old id (B8) and the two get distinct host ids, as two machines would. The real two-machine
-  round trip is phase 4b.
+  this host's old id (B8) and the two get distinct host ids, as two machines would. The copy between the
+  roots leaves out `local/`, as `.stignore` does, so no host id is copied. The real two-machine round
+  trip is phase 4b.
 
 ---
 
@@ -164,21 +165,16 @@ place (DESIGN §2, the `gate record|dispose|show` row; the owner's "gate records
     subject.
   - Its token comes from `gh auth token`, read once per start and never logged.
 - `steward pr wait <N> --head <sha> [--timeout <s>]` reads those events and never polls GitHub itself.
-  - CI on the head has *passed* by `pr ready`'s rule: at least one check ran, every check run on the head
-    has concluded, each with a conclusion in `PASSED` (`success`, `neutral`, `skipped`), and every commit
-    status is `success`. It has *failed* once one check run concludes outside `PASSED` or one status
-    is `failure` or `error`. Anything else is still pending, so a first green check never ends the wait.
-  - Each outcome has its own exit code, and none reuses 2, every steward command's usage error:
-
-    | Exit | Outcome |
-    | --- | --- |
-    | 0 | CI on the head passed |
-    | 1 | CI on the head failed |
-    | 2 | usage error |
-    | 3 | `--timeout` passed with CI still pending (as `lane ask`'s 3: no answer yet) |
-    | 4 | the head moved |
-    | 5 | the PR was merged or closed |
-    | 6 | refused (the project, the log or the cache could not be read) |
+  - CI on the head *passes* by `pr ready`'s rule, and never while a check that will run on the head has not
+    started yet: a second workflow, a `workflow_run` chain or a status posted later. The slice decides how
+    steward knows which checks to expect, for example the CI job names `project.toml` lists (DESIGN §1
+    item 1) or a settle window, and states the limit that remains. `pr ready`, which has the same race,
+    uses the same answer.
+  - Each outcome has its own exit code: passed, failed, `--timeout` with CI still pending, the head moved,
+    and the PR merged or closed. No outcome's code is one steward already gives another meaning: 0 is
+    success; 1 is every refusal (`cli.main`'s and each command's own), the launcher under a Python older
+    than 3.11 and a traceback; 2 is a usage error; 3 is `lane ask`'s "no reply yet". So a refusal or a
+    crash is never read as an outcome.
 - The cache gains a `prs` table projected from those events. `steward now` shows each open PR's head, CI,
   verdict and unresolved threads.
 - A second copy of the watcher on the same host refuses. That is the phase 1 exception, until B9 adds the
@@ -192,8 +188,10 @@ place (DESIGN §2, the `gate record|dispose|show` row; the owner's "gate records
   - an unchanged state prints nothing;
   - a 304 answer counts as unchanged.
 - Killing and re-arming the watcher repeats at most the line in flight, with the same subject.
-- `pr wait` exits with each code in the table against recorded events, and never calls the fake API. With
-  one check run green and another pending, it keeps waiting.
+- `pr wait` exits with each outcome's own code against recorded events, and never calls the fake API. A
+  refusal (run from a removed cwd) exits 1 and a usage error 2, and no outcome exits 1, 2 or 3.
+- With one check run green and another pending, `pr wait` keeps waiting. With one run green and an expected
+  check not created yet, it keeps waiting, and `pr ready` does not print READY.
 - A 403 that names the secondary rate limit, or a `retry-after` header, delays the next tick by at least
   that long. The watcher says so in one line and never retries in a loop.
 - No request, line or event holds the token. The fake API checks that the header carries it.
@@ -380,12 +378,13 @@ owner's root rule; decision 24).
 - Who creates `local/host-id`: the first owner-side command that needs the id. That is `init` for a new
   root and, for an existing root after the update, root's first command that appends, or `doctor`, or a
   watcher. It writes the old id's value when that file exists, and otherwise a new id, as today.
-- A lane never creates it, on either agent. A Codex lane cannot, since `local/` is outside every Codex
-  writable root, and a Claude lane does not, so one rule covers both. A lane that finds it missing reads
-  the old file's value and writes nothing. That is the case of a lane live across the update whose
-  `lane heartbeat` or `lane done` comes before root's first command, so its event still lands in the
-  host's existing log directory. With neither file, the lane's command refuses in one line and names
-  `steward doctor`, which root runs. The lane's event is not written, and the refusal says so.
+- A lane never creates it, on either agent. A Codex lane cannot: its writable roots under `local/` are
+  `local/cache` and its own worktree in `local/worktrees/` (DESIGN §2), never `local/` itself. A Claude
+  lane does not, so one rule covers both. A lane that finds it missing reads the old file's value and
+  writes nothing. That is the case of a lane live across the update whose `lane heartbeat` or `lane done`
+  comes before root's first command, so its event still lands in the host's existing log directory. With
+  neither file, the lane's command refuses in one line and names `steward doctor`, which root runs. The
+  lane's event is not written, and the refusal says so.
 - The old file is never written again and never removed: it is the owner's to delete.
 - DESIGN §3 and decision 24 name the new path.
 
@@ -410,29 +409,22 @@ ref (DESIGN §6.2; decision 3).
 **Scope:**
 - The lease is `refs/steward/lease` in the ops repo that `project.toml` names (steward's own in
   `kulmin/steward`). Each take or release is a commit whose message records host, epoch and reason.
-- The compare-and-swap is a fast-forward:
-  - each new lease commit has the current one as its parent, and it is pushed without force;
-  - when two machines race, the second push is not a fast-forward and is rejected;
-  - the first take creates the ref, and a racing create is rejected the same way.
-  So no lease push is ever forced, which keeps the owner's "pushes are never forced" rule.
+- A take is DESIGN §6.2's compare-and-swap, a fast-forward that is never forced: of two racing takes, the
+  ref's first create included, exactly one wins.
 - `steward lease show` reads the ref with `git ls-remote`. `lease take [--steal --reason <why>]` and
   `lease release` push it, paced as GitHub writes. Each writes a `lease.taken` or `lease.released` event.
-- Events carry the holder's epoch. Fencing follows DESIGN §6.2: only events from the old epoch that arrive
-  after a steal are fenced.
-  - `lease take --steal` records, in its `lease.taken` event, the highest clock it has read from each
-    host's log.
-  - An event of an older epoch whose clock is above the value recorded for its host had not reached the
-    stealing host when it stole: it arrived late. It is shown as *fenced* in `now` and the viewer and is
-    never projected as current state.
-  - Every other event of an older epoch is history and projects as before. So the previous holder's lanes,
-    reports and other state survive an ordinary handoff, and a steal too.
-  - The boundary is stored in the log, so a cache rebuilt anywhere fences exactly the same events.
+- Events carry the holder's epoch. Fencing follows DESIGN §6.2: an older-epoch event that had not reached
+  the stealing host when it ran `lease take --steal` is *fenced*, shown so in `now` and the viewer and
+  never projected as current state. Every other older-epoch event is history and projects as before, so
+  the previous holder's lanes, reports and other state survive a handoff and a steal.
+- Which events are fenced follows from the log alone: the same on every host and on every rebuild, whatever
+  order the day files sync in. The slice designs what a steal records and how projection applies it
+  wherever the steal sorts, and proves this property.
 - The lease checks, which end the phase 1 exception (§2):
   - `lane start`, `pr ready`, `watch inbox` and `watch github` refuse without the lease, with
     `LEASE: held by <host> since <time> (epoch N)`;
-  - so does every vault write, `secret set` among them, since §6.2 lets only the holder write the vault
-    and §6.5's `secret set` row says "Lease holder only". #374 lands before B9, while no lease exists
-    (the phase 1 exception), so B9 adds this check to #374's writes;
+  - so does every vault write (§6.2, and §6.5's "Lease holder only"): B9 adds this check to #374's writes,
+    `secret set` among them;
   - the holder re-reads the ref before each dispatch and each merge check;
   - `doctor` flags a missing lease.
   Read-only commands, the viewer and `secret run` (reads) work everywhere.
@@ -445,10 +437,13 @@ ref (DESIGN §6.2; decision 3).
 - With the lease held elsewhere, `lane start`, `pr ready`, `watch inbox`, `watch github` and `secret set`
   refuse before any side effect; the fake vault is unchanged. `now`, `log`, `view` and `secret run` still
   work.
-- After `take --steal`, an event the old holder writes in the old epoch, after the steal read its log,
-  shows as fenced and changes no projection. Its events from before that still project.
+- After `take --steal`, each old-epoch event that had not reached the stealer is fenced, and each that had
+  still projects, with the incremental cache equal to a rebuild on the stealer, the old holder and a third
+  host. Rows cover an event written before the steal but synced after it (it sorts before the steal's
+  `lease.taken`), an event in a day file that syncs after the same host's next one, a host none of whose
+  log had reached the stealer, and two steals, where the steal that ended an event's epoch fences it.
 - After an ordinary release and take, no event of the old epoch is fenced.
-- A rebuilt cache fences the same events.
+- `lease take` on the host that already holds the lease succeeds and writes no event.
 - It works on macOS as on Linux.
 
 **Tests:** a bare remote as the ops repo; two host directories, as in S3; the injected clock.
@@ -470,9 +465,10 @@ owner's "moving between machines" gap).
   7. the lease is released (B9);
   8. steward waits for Syncthing's `/rest/db/completion` to reach 100% toward `--to`, or warns when that
      device is offline.
-- A refusal at steps 1 to 6, or a release that GitHub refuses at step 7, leaves the lease held. A refusal
-  after step 3 also says that the run is recorded as ended, so root starts a new run before it dispatches
-  again.
+- This slice defines the coordinator run record: the events that start and end a run, and how root starts
+  a new one, which `lane start` requires after `run.ended` and a refusal after step 3 names. A run ends
+  once, even when a refused handoff is retried.
+- A refusal at steps 1 to 6, or a release that GitHub refuses at step 7, leaves the lease held.
 - Step 8 comes after the release. When the device is still below 100% at the timeout, handoff exits
   non-zero and says that the lease is already released and the sync is incomplete, naming the device and
   its completion. It never takes the lease back, since another host may already hold it.
@@ -486,6 +482,8 @@ owner's "moving between machines" gap).
 - Each failure at steps 1 to 6, and a refused release at step 7, refuses with its own reason and leaves the
   lease held.
 - A clean scratch project hands off, and the log holds `run.ended`, then `handoff`, then `lease.released`.
+- A handoff refused at step 4 and run again writes no second `run.ended` for the run. While the run is
+  ended, `lane start` refuses until root starts a new one.
 - Syncthing's API is the fake. A device below 100% blocks until the timeout; handoff then exits non-zero
   with the lease released, says so, and writes no new `lease.taken`.
 - The Syncthing API key is read from Syncthing's own config and never printed or logged.
@@ -512,10 +510,12 @@ owner's "moving between machines" gap).
      - the broker check runs: #373's broker answers for `agent_prefix`, or resume warns and names
        `steward secret unlock`, never prompting;
   6. the cache is rebuilt and the hybrid logical clock advanced;
-  7. a new coordinator run is started and recorded; under Orca, a new Orca run is created and bound. The
-     old run lived on the other machine: it is recorded as ended when handoff did not (a steal), and it
-     is never rebound;
+  7. a new coordinator run is started (B10's run record); under Orca, a new Orca run is created and
+     bound. The old run lived on the other machine: it is recorded as ended when handoff did not (a
+     steal), and it is never rebound;
   8. `steward now` is printed.
+- Resume can be run again after any refusal and goes on from where it stopped: a step already done changes
+  nothing the second time, and a lease this host already holds is not a refusal.
 - Regenerating `.stignore` (§6.3 step 4) is phase 4b; until then resume says it skipped it.
 - The scan of `~/Projects` for `project.toml` runs once and stops at `.git`, `node_modules` and `src/`.
   This closes the PHASE-1 "Later" note.
@@ -524,15 +524,14 @@ owner's "moving between machines" gap).
 **Acceptance criteria:**
 - After B10's handoff of a scratch project, resume on a second scratch host takes the lease, clones the
   repo from the bare remote, rebuilds the cache, and prints the same `now` as the first host's last one.
-- A held lease refuses without `--steal`.
+- A lease another host holds refuses without `--steal`.
 - A conflict copy refuses and names it.
 - A missing broker warns, naming `steward secret unlock`, and never prompts: the in-process row fails on
   any `getpass`.
-- A missing key file refuses at step 5, naming its path, before the broker check and before the cache
-  rebuild.
+- A missing key file refuses at step 5, naming its path, before the broker check and the cache rebuild.
+  With the key file installed, resume run again succeeds without `--steal` and writes one `lease.taken`.
 - Against the fake `orca-ide`, resume creates and binds a new Orca run and never binds the old run's id.
-  After a steal, the old run is recorded as ended; after a handoff, B10's `run.ended` stands and is not
-  written twice.
+  After a steal, the old run is recorded as ended; after a handoff, it is not ended again.
 - The first event written after resume orders after every synced event, even with the new host's clock an
   hour behind.
 - Resume run with a HOME under `/Users/` (faked) resolves the same project.

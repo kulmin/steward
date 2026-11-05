@@ -1250,7 +1250,7 @@ scripts move to the project skill and plugins.
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
 | `gh_snapshot.py` (the only poller) | `steward watch github`: the same ETag REST + batched GraphQL, multi-repo, writing to the local cache, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
-| `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (exit codes 0/1/2) |
+| `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has a code that is not a refusal's 1 or a usage error's 2, as for `pr wait`) |
 | `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pregate <N>`: one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
 | `pr-check-watch` | `steward pr wait <N> --head <sha>`: reads the snapshot instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |

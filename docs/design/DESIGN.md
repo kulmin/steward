@@ -74,7 +74,7 @@ orchestration and orca-cli are today.
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
 | `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: `$code-review`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; the local ledger only when GitHub refuses a paced write twice. | Dispatching or running a gate; reading a verdict. |
-| `steward-merge` | Merge readiness, `steward pregate`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
+| `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
 | `steward-monitors` | The monitor set, the line protocol, re-arming, proving a monitor emits, one GitHub poller, Monitors rather than background shells, and the Codex `$monitors` path. | Arming or debugging any watch. |
@@ -1250,8 +1250,8 @@ scripts move to the project skill and plugins.
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
 | `gh_snapshot.py` (the only poller) | `steward watch github`: the same ETag REST + batched GraphQL, multi-repo, writing to the local cache, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
-| `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has a code that is not a refusal's 1 or a usage error's 2, as for `pr wait`) |
-| `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pregate <N>`: one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
+| `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
+| `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
 | `pr-check-watch` | `steward pr wait <N> --head <sha>`: reads the snapshot instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |
 | `heavy` | `steward heavy -- <cmd>` |
@@ -1526,7 +1526,7 @@ prints a reply's first line as it is; both indent each line after the first.
 | `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `ask-owner` / `answered`: open owner questions |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
-| expectations met or overdue; every watcher ALERT; `pregate` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
+| expectations met or overdue; every watcher ALERT; `pr ready` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
 | `lease`, `handoff` and `resume` steps; every `secret` access (by name) | |
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap

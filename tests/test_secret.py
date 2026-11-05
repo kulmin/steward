@@ -211,12 +211,12 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
         (
             ["run", "--env", f"A=agents/app/{'x' * 5000}"],
             "agents/app/",
-            "the secret.read event is 5373 bytes, over 4096 even with its fields in blobs",
+            "the secret.read event is N bytes, over 4096 even with its fields in blobs",
         ),
         (
             ["list", f"agents/app/{'x' * 5000}"],
             "agents/app/",
-            "the secret.list event is 5293 bytes, over 4096 even with its fields in blobs",
+            "the secret.list event is N bytes, over 4096 even with its fields in blobs",
         ),
     ],
     ids=[
@@ -236,10 +236,11 @@ def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
     if argv[0] == "run":  # which execs, so only ever in a child
         command = [*argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"']
         done = steward("secret", *command, cwd=project)
-        assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
+        status, out, err = done.returncode, done.stdout, done.stderr
     else:  # in-process, where the vault fixture types the password, so a read would run
-        assert cli.main(["secret", *argv]) == 1
-        assert capfd.readouterr() == ("", said)
+        status, (out, err) = cli.main(["secret", *argv]), capfd.readouterr()
+    # An event's size counts the host id, which holds the host's name
+    assert (status, out, re.sub(r"event is \d+ bytes", "event is N bytes", err)) == (1, "", said)
     assert not vault.exists() and not (tmp_path / "ran").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 

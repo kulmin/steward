@@ -193,8 +193,9 @@ stdin = int(slave) if tty == "1" else subprocess.DEVNULL
 with open(f"{folder}/out", "wb") as out, open(f"{folder}/err", "wb") as err:
     command = [sys.executable, "-X", "utf8", "-c", owner, settings, *args]
     done = subprocess.run(command, stdin=stdin, stdout=out, stderr=err)
-with open(f"{folder}/exit", "w") as file:
+with open(f"{folder}/exit.tmp", "w") as file:  # renamed whole, so no row reads it empty
     file.write(str(done.returncode))
+os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, another uid for the agent's

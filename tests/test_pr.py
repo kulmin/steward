@@ -1,6 +1,10 @@
-"""`steward pr ready` against a fake gh and a local origin (`lanefixtures`): READY, and a row per blocker."""
+"""`steward pr ready` against a fake gh and a local origin (`lanefixtures`): READY, and a row per blocker;
+`steward watch github`, `pr wait` and the PRs `steward now` shows, against the same fake gh."""
 
+import contextlib
+import datetime
 import json
+import os
 import re
 import shutil
 import sys
@@ -9,15 +13,26 @@ import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, steward, write_script
 from lanefixtures import build, git
 
-from steward import blobs, lanes, pr
+from steward import blobs, cache, config, events, lanes, pr, watch
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
-# as gh fails on a later page. Any other call, such as a write, fails.
+# as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
+# one repo it names, each PR it asks for by number too; a string fails it. Every call is logged, one line
+# each, in $FAKE_GH.calls. Any other call, such as a write, fails.
 FAKE_GH = f"""#!{sys.executable}
-import json, os, sys
+import json, os, re, sys
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
-if args[:2] == ["pr", "view"]:
+with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
+    calls.write(" ".join(args[:2]) + "\\n")
+if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
+    if isinstance(served["pulls"], str):
+        sys.exit(served["pulls"])
+    pulls = {{pull["number"]: pull for pull in served["pulls"]}}
+    repo = {{"pulls": {{"nodes": [pull for pull in pulls.values() if pull["state"] == "OPEN"]}}}}
+    repo |= {{f"p{{n}}": pulls[int(n)] for n in re.findall(r"p(\\d+): pullRequest", args[-1])}}
+    print(json.dumps({{"data": {{"viewer": {{"login": served["login"]}}, "r0": repo}}}}))
+elif args[:2] == ["pr", "view"]:
     print(json.dumps(served["view"]))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
@@ -92,9 +107,9 @@ def commit(lab, branch, *command):
     lab.served = served(lab.head)
 
 
-def ready(lab):
+def ready(lab, env=None):
     lab.gh.write_text(json.dumps(lab.served))
-    return steward("pr", "ready", "7", cwd=lab.root)
+    return steward("pr", "ready", "7", cwd=lab.root, env=env)
 
 
 READY = {
@@ -451,3 +466,287 @@ MINUS = chr(0x2212)
 )
 def test_the_net_lines_check_takes_each_form_the_owners_bodies_use(line, states):
     assert bool(pr.NET.search(f"Does the thing.\n\n{line}\n\nCloses #12")) is states
+
+
+# `steward watch github`, `pr wait` and `steward now`'s PRs, against the fake gh's poll answer (`FAKE_GH`).
+OLD = "2026-01-01T00:00:00Z"  # long before the settle window ends, at any clock a row runs at
+T0 = "2026-11-06T12:00:00Z"
+FIRST, SECOND = "a" * 40, "b" * 40
+RUNNING = {"queued", "in_progress"}  # the states of a check the rows serve that has not concluded
+
+
+@pytest.fixture(autouse=True)
+def unlimited(monkeypatch):
+    """No rate-limited answer an earlier row's watcher met holds this row's back."""
+    monkeypatch.setattr(pr, "_LIMITED", {"times": 0, "until": 0.0}, raising=False)
+
+
+def check(name, state="success", at=OLD):
+    """A check run on the head as the watcher's GraphQL reads it, completed at `at` unless it waits."""
+    done = state not in RUNNING
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": "COMPLETED" if done else state.upper(),
+        "conclusion": state.upper() if done else None,
+        "startedAt": at,
+        "completedAt": at if done else None,
+    }
+
+
+def pull(head, *checks, state="OPEN", reviews=()):
+    """PR #7 of kulmin/app at `head` as the watcher's GraphQL reads it."""
+    rollup = {"contexts": {"nodes": list(checks)}}
+    return {
+        "number": 7,
+        "title": "Does the thing",
+        "state": state,
+        "headRefOid": head,
+        "mergeCommit": {"oid": "m" * 40} if state == "MERGED" else None,
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]},
+        "reviews": {"nodes": list(reviews)},
+    }
+
+
+def verdict(said, head):
+    body = review(said, head)["body"]
+    return {
+        "id": "PRR_1",
+        "state": "COMMENTED",
+        "body": body,
+        "author": {"login": LOGIN},
+        "commit": {"oid": head},
+    }
+
+
+class Watched:
+    """A project whose one repo, kulmin/app, project.toml marks watched, its PRs served by the fake gh."""
+
+    def __init__(self, root, served):
+        self.root, self.served, self.calls = root, served, served.with_name(f"{served.name}.calls")
+
+    def serve(self, pulls):
+        self.served.write_text(json.dumps({"login": LOGIN, "pulls": pulls}))
+
+    def tick(self, pulls):
+        """One tick of the watcher in this process, GitHub answering `pulls`: the PRs, or a failure."""
+        self.serve(pulls)
+        pr._tick(self.root, dict(os.environ), 10.0)
+
+    def polls(self):
+        return self.calls.read_text().count("api graphql") if self.calls.exists() else 0
+
+
+@pytest.fixture
+def watched(project, fake_bin, tmp_path, monkeypatch):
+    toml = project / "project.toml"
+    toml.write_text(toml.read_text() + '\n[[repos]]\nname = "app"\nslug = "kulmin/app"\nwatch = true\n')
+    write_script(fake_bin / "gh", "").write_text(FAKE_GH)
+    monkeypatch.setenv("FAKE_GH", str(tmp_path / "gh.json"))
+    return Watched(project, tmp_path / "gh.json")
+
+
+@contextlib.contextmanager
+def github_runs(root):
+    """As a running `steward watch github` holds its lock, which `pr wait` and `pr ready` read."""
+    with watch.locked(cache.monitors_dir(root) / "github.lock", top=events.local_dir(root), cause="held"):
+        yield
+
+
+def test_watch_github_writes_each_transition_once_and_now_shows_the_pr_from_the_cache(watched, watching):
+    watched.serve([pull(FIRST, check("test", "in_progress"))])
+    watcher = watching("github", watched.root)
+    assert [watcher.line(), watcher.line()] == ["START github -", f"HEAD app#7 {FIRST}"]
+    watcher.quiet()
+    watched.serve([pull(FIRST, check("test"), reviews=[verdict("CLEAN", FIRST)])])
+    assert [watcher.line(), watcher.line()] == [
+        f"REVIEW app#7 COMMENTED by {LOGIN} on {FIRST}: Gate verdict for {FIRST}: CLEAN",
+        f"CI app#7 passed on {FIRST}",
+    ]
+    watcher.quiet()
+    watcher.stop()
+    calls = watched.calls.read_text()
+    shown = steward("now", cwd=watched.root).stdout
+    assert f"Open PRs\n  app#7  {FIRST}  CI passed  gate CLEAN  Does the thing\n" in shown, shown
+    assert watched.calls.read_text() == calls  # `now` called no gh
+    # A rebuild empties the mirror; the transitions are read from the events, so none is written again.
+    assert steward("cache", "rebuild", cwd=watched.root).returncode == 0
+    rearmed = watching("github", watched.root)
+    assert re.fullmatch(r"START github \w{26}", rearmed.line())
+    rearmed.quiet()
+    watched.serve([pull(SECOND, check("test", "failure"))])
+    assert [rearmed.line(), rearmed.line()] == [
+        f"HEAD app#7 {SECOND}",
+        f"CI app#7 failed on {SECOND}. The checks: test (failure)",
+    ]
+    watched.serve([pull(SECOND, check("test", "failure"), state="MERGED")])
+    assert rearmed.line() == f"MERGED app#7 as {'m' * 40}"
+    rearmed.quiet()
+    rearmed.stop()
+    shown = steward("now", cwd=watched.root).stdout
+    assert "Open PRs\n  none\n" in shown, shown
+
+
+WAITS = {
+    "CI passed": ([[pull(FIRST, check("test"))]], FIRST, 0, f"PASSED: PR #7 at {FIRST}"),
+    "CI failed": (
+        [[pull(FIRST, check("test", "failure"))]],
+        FIRST,
+        4,
+        f"FAILED: PR #7 at {FIRST}: CI has not passed on the head. The checks: test (failure)",
+    ),
+    "the head moved": (
+        [[pull(FIRST, check("test", "in_progress"))], [pull(SECOND)]],
+        FIRST,
+        5,
+        f"MOVED: PR #7 at {FIRST}: the head moved. Its head: {SECOND}",
+    ),
+    "merged": ([[pull(FIRST)], [pull(FIRST, state="MERGED")]], FIRST, 6, "MERGED: PR #7"),
+    "closed": ([[pull(FIRST)], [pull(FIRST, state="CLOSED")]], FIRST, 7, "CLOSED: PR #7"),
+    "CI still running": (
+        [[pull(FIRST, check("test", "in_progress"))]],
+        FIRST,
+        8,
+        f"TIMEOUT: PR #7 at {FIRST}: CI has neither passed nor failed in 1s",
+    ),
+    "a head the watcher has not seen yet": (
+        [[pull(FIRST, check("test"))]],
+        SECOND,
+        8,
+        f"TIMEOUT: PR #7 at {SECOND}: CI has neither passed nor failed in 1s",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", WAITS)
+def test_pr_wait_ends_on_each_outcome_with_its_own_exit_code_and_never_calls_github(watched, case):
+    ticks, head, code, line = WAITS[case]
+    for pulls in ticks:
+        watched.tick(pulls)
+    calls = watched.calls.read_text()
+    with github_runs(watched.root):
+        result = steward("pr", "wait", "7", "--head", head, "--timeout", "1s", cwd=watched.root)
+    assert (result.returncode, result.stdout) == (code, f"{line}\n"), result.stderr
+    assert watched.calls.read_text() == calls
+
+
+def test_pr_wait_refuses_while_no_github_watcher_runs(watched):
+    watched.tick([pull(FIRST, check("test"))])
+    result = steward("pr", "wait", "7", "--head", FIRST, cwd=watched.root)
+    refusal = (
+        "steward pr wait: refused: `steward watch github` does not run on this host, so nothing would tell\n"
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", refusal)
+
+
+def at(seconds):
+    """`seconds` before T0, as GitHub writes a time."""
+    moment = datetime.datetime.fromisoformat(T0) - datetime.timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seen(name, state="success", seconds=600):
+    return {"name": name, "state": state, "at": None if state in RUNNING else at(seconds)}
+
+
+# Each row: the checks the repo names, the checks on the head, and how CI on it reads at T0.
+RULES = {
+    "a named check not seen yet": (("test", "build"), [seen("test")], "pending", "build (not seen)"),
+    "every named check passed, another still running": (
+        ("test", "build"),
+        [seen("test"), seen("build"), seen("lint", "in_progress")],
+        "passed",
+        None,
+    ),
+    "a check no list names failed": (
+        ("test",),
+        [seen("test"), seen("lint", "failure")],
+        "failed",
+        "lint (failure)",
+    ),
+    "no list, within the settle window": ((), [seen("test", seconds=30)], "pending", "checks_settle"),
+    "no list, past the settle window": ((), [seen("test", seconds=61)], "passed", None),
+    "no list, a late check appeared": (
+        (),
+        [seen("test", seconds=120), seen("late", "queued")],
+        "pending",
+        "late (queued)",
+    ),
+    "no list, the late check completed within the window": (
+        (),
+        [seen("test", seconds=120), seen("late", seconds=10)],
+        "pending",
+        "checks_settle",
+    ),
+    "no list, no check yet": ((), [], "pending", "no CI check has run on the head"),
+}
+
+
+@pytest.mark.parametrize("case", RULES)
+def test_ci_passes_by_the_named_checks_or_once_every_check_seen_has_settled(case):
+    named, checks, state, why = RULES[case]
+    repo = config.Repo("app", "kulmin/app", "primary", "main", "", watch=True, checks=named, checks_settle=60)
+    judged, said = pr.ci(checks, repo, datetime.datetime.fromisoformat(T0).timestamp())
+    assert judged == state and (why is None) == (said == ()), said
+    assert why is None or why in "".join(said), said
+
+
+def test_a_rate_limited_poll_backs_off_twice_as_long_each_time_in_a_row_and_says_so(watched, capsys):
+    primary, secondary = (
+        "GraphQL: API rate limit exceeded",
+        "HTTP 403: You have exceeded a secondary rate limit",
+    )
+    said = "steward watch github: GitHub limits the rate, so it waits {} s: gh api graphql -f failed. "
+    said += "Gh said: {}\n"
+    watched.tick(primary)
+    assert (watched.polls(), capsys.readouterr().err) == (1, said.format(20, primary))
+    watched.tick(primary)  # within the wait: no poll, and nothing more said
+    assert (watched.polls(), capsys.readouterr().err) == (1, "")
+    pr._LIMITED["until"] = 0.0  # the wait passed
+    watched.tick(secondary)
+    assert (watched.polls(), capsys.readouterr().err) == (2, said.format(40, secondary))
+    pr._LIMITED["until"] = 0.0
+    watched.tick([pull(FIRST)])
+    watched.tick(primary)  # an answer between ends the run of limited ones
+    assert (watched.polls(), capsys.readouterr().err) == (4, said.format(20, primary))
+
+
+def rest(name, state="success", at=OLD):
+    """The check run `check` makes, as GitHub's REST API reports it."""
+    done = state not in RUNNING
+    completed = at if done else None
+    return {"name": name, "status": "completed" if done else state, "conclusion": state if done else None} | {
+        "completed_at": completed
+    }
+
+
+# The one check on the head, and what both commands then say of CI at T0.
+AGREED = {
+    "passed": (("test",), "READY", 0),
+    "failed": (("test", "failure"), "CI has not passed on the head. The checks: test (failure)", 4),
+    "running": (("test", "in_progress"), "CI has not passed on the head. The checks: test (in_progress)", 8),
+    "settling": (("test", "success", at(10)), "checks_settle", 8),
+}
+
+
+@pytest.mark.parametrize("case", AGREED)
+def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, case):
+    spec, said, code = AGREED[case]
+    toml = lab.root / "project.toml"
+    toml.write_text(toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n'))
+    env = {"STEWARD_CLOCK": T0}
+    lab.served |= {
+        "check-runs": [{"check_runs": [rest(*spec)]}],
+        "statuses": [[]],
+        "pulls": [pull(lab.head, check(*spec))],
+    }
+    direct = ready(lab, env)
+    assert said in direct.stdout and direct.stdout.startswith("READY") == (code == 0), (
+        direct.stdout + direct.stderr
+    )
+    pr._tick(lab.root, {**os.environ, **env}, 10.0)
+    lab.served["check-runs"] = ["HTTP 502: Bad Gateway"]  # GitHub's REST read fails: only the cache can tell
+    with github_runs(lab.root):
+        assert ready(lab, env).stdout == direct.stdout
+        waited = steward("pr", "wait", "7", "--head", lab.head, "--timeout", "1s", cwd=lab.root, env=env)
+    assert waited.returncode == code, waited.stdout + waited.stderr

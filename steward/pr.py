@@ -2,6 +2,11 @@
 command that writes nothing to GitHub. It prints READY with the head and the base it checked, or one line per
 blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`.
 
+`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of every
+repo project.toml marks `watch = true`, which writes each PR's transitions as events and fills the cache's
+`prs` mirror; `steward pr wait <N> --head <sha>` and `steward now` read them, never GitHub. CI on a head is
+judged by one rule (`ci`), from the mirror or from gh.
+
 `steward gate record|show`: a gate's verdict kept as a `gate.recorded` event when GitHub refused the gate's
 review twice, or the head already holds one (the steward-gate skill), which `pr ready` reads beside the
 reviews; and the verdicts kept."""
@@ -9,12 +14,14 @@ reviews; and the verdicts kept."""
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+import time
 import zoneinfo
 from contextlib import closing
 from pathlib import Path
@@ -22,6 +29,7 @@ from pathlib import Path
 from steward import (
     blobs,
     cache,
+    clock,
     config,
     dispatch,
     environment,
@@ -30,14 +38,34 @@ from steward import (
     lanes,
     log,
     now,
+    plain,
     process,
     scrub,
+    watch,
 )
 from steward.dispatch import Marked, Refusal, Written, parts
+from steward.expect import _duration
 from steward.project import resolve
 
 GH_WAIT = 60  # seconds a gh read may take
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
+# The states of a check, a check run's or a commit status's, that has not concluded yet.
+WAITING = {"queued", "in_progress", "pending", "waiting", "requested", "expected"}
+LIMITED = re.compile(r"rate limit", re.IGNORECASE)  # gh's words for GitHub's primary and secondary limits
+BACKOFF = 3600.0  # the most seconds the watcher waits after a rate-limited answer
+POLL = 1.0  # seconds between `pr wait`'s reads of the cache
+# `pr wait`'s outcomes and their exit codes, none of which another steward command exits with: 1 refuses (and
+# is the launcher's under a Python older than 3.11, and a traceback's), 2 is a usage error, 3 `lane ask`'s.
+WAITED = {"passed": 0, "failed": 4, "moved": 5, "merged": 6, "closed": 7, "timeout": 8}
+GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.closed")
+# What the watcher reads of each PR, in one request for every watched repo (`_query`).
+PULL = """number title state headRefOid mergeCommit { oid }
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+    __typename
+    ... on CheckRun { name status conclusion startedAt completedAt }
+    ... on StatusContext { context state createdAt }
+  } } } } } }
+  reviews(last: 100) { nodes { id state body author { login } commit { oid } } }"""
 VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
 LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
 # A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
@@ -79,16 +107,37 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "read that fails refuses. Reads GitHub, never writes to it; fetches the base and the PR's head into "
         "the repo's checkout.",
     )
-    ready.add_argument("number", type=int, metavar="<N>", help="the PR's number")
-    ready.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
+    wait = actions.add_parser(
+        "wait",
+        parents=[global_options()],
+        help="wait for CI on a PR's head, reading only what `steward watch github` wrote",
+        description="Wait until CI on the PR's head --head has passed or failed, the head moved, the PR was "
+        "merged or closed, or --timeout passed, reading the github watcher's events and the cache's prs "
+        "mirror, never GitHub; CI is judged as `pr ready` judges it. Prints one line and exits "
+        + ", ".join(f"{code} {outcome}" for outcome, code in WAITED.items())
+        + "; refuses (1) when the repo is not watched or `steward watch github` does not run on this host. "
+        "A head the watcher has not seen yet is waited for.",
+    )
+    for action in (ready, wait):
+        action.add_argument("number", type=int, metavar="<N>", help="the PR's number")
+        action.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
+    wait.add_argument("--head", required=True, metavar="<sha>", help="the head whose CI to wait for")
+    wait.add_argument(
+        "--timeout", type=_duration, default="30m", metavar="<d>", help="how long to wait: 90s, 10m (30m)"
+    )
 
 
 def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
-        lines = ready(root, lanecmd._repo(config.load(root), args.repo), args.number)
+        repo = lanecmd._repo(config.load(root), args.repo)
+        if args.action == "wait":
+            outcome, line = _wait(root, repo, args.number, args.head, args.timeout)
+            print(log.inert(lanecmd.recordable(*line)))
+            return WAITED[outcome]
+        lines = ready(root, repo, args.number)
     except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
-        print(log.inert(f"steward pr ready: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward pr {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, lanecmd.UsageError) else 1
     for line in lines:
         print(log.inert(lanecmd.recordable(*line)))
@@ -183,7 +232,9 @@ def _show(root: Path, repo: config.Repo, number: int, body: bool, zone: zoneinfo
     """The verdicts recorded on PR `number` of `repo`, grouped by head, newest first in the log's order, with
     their bodies when `body` asks."""
     heads: dict[str | None, list[sqlite3.Row]] = {}
-    for row in reversed(_recorded(root, repo, number)):
+    with closing(cache.refresh(root)) as connection:
+        recorded = _recorded(connection, repo, number)
+    for row in reversed(recorded):
         heads.setdefault(row["head"], []).append(row)
     lines = []
     for head, verdicts in heads.items():
@@ -196,15 +247,67 @@ def _show(root: Path, repo: config.Repo, number: int, body: bool, zone: zoneinfo
     return lines
 
 
-def _recorded(root: Path, repo: config.Repo, number: int) -> list[sqlite3.Row]:
+def _recorded(connection: sqlite3.Connection, repo: config.Repo, number: int) -> list[sqlite3.Row]:
     """The verdicts recorded on PR `number` of `repo` in the log's order, (hlc, host, id) as DESIGN §3 orders
     events, which clock skew between hosts cannot change, as it can wall times."""
-    with closing(cache.refresh(root)) as connection:
-        return connection.execute(
-            "SELECT gates.* FROM gates JOIN events USING (id) WHERE repo_id = ? AND pr = ?"
-            " ORDER BY hlc, host, id",
-            (repo.name, number),
-        ).fetchall()
+    return connection.execute(
+        "SELECT gates.* FROM gates JOIN events USING (id) WHERE repo_id = ? AND pr = ?"
+        " ORDER BY hlc, host, id",
+        (repo.name, number),
+    ).fetchall()
+
+
+def _latest(
+    connection: sqlite3.Connection, repo: config.Repo, number: int, head: str, reviews: list[str]
+) -> list[tuple[str, bool, str]]:
+    """The latest gate verdict on `head` from each source that has one, as (source, whether it is CLEAN, what
+    it reads); no clock is compared across sources. Of the gate verdict lines `reviews` (`_gate_lines`), the
+    last; of the verdicts `gate record` recorded, the last in the log's order, which clock skew cannot
+    change."""
+    recorded = [row["verdict"] for row in _recorded(connection, repo, number) if row["head"] == head]
+    latest = []
+    if reviews:
+        latest.append(("a GitHub review", reviews[-1] == f"Gate verdict for {head}: CLEAN", reviews[-1]))
+    if recorded:
+        latest.append(("`steward gate record`", recorded[-1] == "clean", recorded[-1]))
+    return latest
+
+
+def _gate_lines(reviews, head: str, login: str) -> list[str]:
+    """The first lines of the gate verdicts among `reviews`, each as (state, commit, author, body), in their
+    order: those submitted on `head` by `login`, the account every lane, and so every gate, runs as. GitHub
+    lists the account's own PENDING reviews too, which no one else sees."""
+    return [
+        line
+        for state, commit, author, body in reviews
+        if state != "PENDING" and commit == head and author == login
+        if (line := body.split("\n", 1)[0]).startswith("Gate verdict for ")
+    ]
+
+
+def ci(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[str, ...]]:
+    """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, state, at}: `failed`
+    once a check completed otherwise than PASSED; `passed` once every check `repo` names completed in PASSED,
+    or, when it names none, once every check seen did and none appeared or completed (`at`, GitHub's time)
+    within the last `checks_settle` seconds before `now`; else `pending`. With what keeps it from passing, as
+    `pr ready` says it."""
+    found = {check["name"]: check["state"] for check in checks}
+    failed = {name: state for name, state in found.items() if state not in PASSED | WAITING}
+    if repo.checks:
+        waiting = {name: found.get(name, "not seen") for name in repo.checks if found.get(name) not in PASSED}
+    else:
+        waiting = {name: state for name, state in found.items() if state in WAITING}
+    if blocking := failed | waiting:
+        listed = ", ".join(f"{name} ({state})" for name, state in blocking.items())
+        said = Marked(("CI has not passed on the head",)).marked("The checks", Written(listed))
+        return ("failed" if failed else "pending"), said
+    if not found:
+        return "pending", ("no CI check has run on the head",)
+    times = [datetime.datetime.fromisoformat(check["at"]).timestamp() for check in checks if check["at"]]
+    if not repo.checks and times and now - max(times) < repo.checks_settle:
+        settling = f"a check appeared or completed on the head within its last {repo.checks_settle} s"
+        return "pending", (f"CI may still start a check: {settling} (checks_settle)",)
+    return "passed", ()
 
 
 def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
@@ -220,24 +323,21 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     if pr["state"] != "OPEN":
         blockers.append(Marked(("the PR is not open",)).marked("Its state", Written(pr["state"])))
 
-    # The latest gate verdict on the head from each source that has one, as (source, whether it is CLEAN,
-    # what it reads); no clock is compared across sources. Of the submitted reviews by that account, the last
-    # in GitHub's order, by its first line; the list holds the account's own PENDING reviews too, which no
-    # one else sees. Of the verdicts `gate record` recorded, the last in the log's order, which clock skew
-    # cannot change.
     reviews = [
-        line
+        (review["state"], review["commit_id"], (review["user"] or {}).get("login"), review["body"])
         for review in _items(_gh("api", "--paginate", f"{pull}/reviews?per_page=100"))
-        if review["state"] != "PENDING"
-        if review["commit_id"] == head and (review["user"] or {}).get("login") == login
-        if (line := review["body"].split("\n", 1)[0]).startswith("Gate verdict for ")
     ]
-    recorded = [row["verdict"] for row in _recorded(root, repo, number) if row["head"] == head]
-    latest = []
-    if reviews:
-        latest.append(("a GitHub review", reviews[-1] == f"Gate verdict for {head}: CLEAN", reviews[-1]))
-    if recorded:
-        latest.append(("`steward gate record`", recorded[-1] == "clean", recorded[-1]))
+    with closing(cache.refresh(root)) as connection:
+        latest = _latest(connection, repo, number, head, _gate_lines(reviews, head, login))
+        # CI by the rule `pr wait` reads it by: from the watcher's mirror while the watcher runs and the
+        # mirror holds the head, else from GitHub.
+        mirrored = (
+            watch.running(root, "github")
+            and connection.execute(
+                "SELECT checks FROM prs WHERE repo_id = ? AND number = ? AND head = ?",
+                (repo.name, number, head),
+            ).fetchone()
+        )
     if not latest:
         blockers.append(
             Marked(("no gate verdict is on the head, by the lanes' account on GitHub or recorded",)).marked(
@@ -249,23 +349,10 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
             verdict = Marked((f"the last gate verdict on the head, by {source}, is not CLEAN",))
             blockers.append(verdict.marked("It reads", Written(said)))
 
-    # CI reports as check runs and as commit statuses. The combined /status reads "pending" when there is no
-    # status, so the list itself is read: of each context, the latest status, which GitHub lists first.
-    pages = _pages(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/check-runs?per_page=100"))
-    checks = [check for page in pages for check in page["check_runs"]]
-    statuses: dict[str, str] = {}
-    for status in _items(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/statuses?per_page=100")):
-        statuses.setdefault(status["context"], status["state"])
-    failing = [
-        f"{c['name']} ({c['conclusion'] or c['status']})" for c in checks if c["conclusion"] not in PASSED
-    ]
-    failing += [f"{context} ({state})" for context, state in statuses.items() if state != "success"]
-    if not checks and not statuses:
-        blockers.append(("no CI check has run on the head",))
-    elif failing:
-        blockers.append(
-            Marked(("CI has not passed on the head",)).marked("The checks", Written(", ".join(failing)))
-        )
+    checks = json.loads(mirrored["checks"]) if mirrored else _checks(slug, head)
+    state, said = ci(checks, repo, clock.now(os.environ).timestamp())
+    if state != "passed":
+        blockers.append(said)
 
     threads = ("api", "graphql", "--paginate", "-f", f"query={THREADS}", "-f", f"owner={slug.split('/')[0]}")
     pages = _pages(_gh(*threads, "-f", f"name={slug.split('/')[1]}", "-F", f"number={number}"))
@@ -296,6 +383,26 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     sources = " and ".join(source for source, _, _ in latest)
     line = f"READY: PR #{number} at {head}, gated CLEAN by {sources}, its base at {base_sha}"
     return [Marked((line,)).marked("The base", Written(base))]
+
+
+def _checks(slug: str, head: str) -> list[dict]:
+    """CI on `head` as GitHub's REST API reports it, check runs and commit statuses, each as {name, state,
+    at}, as `_transitions` makes them of the watcher's GraphQL. The combined /status reads "pending" when
+    there is no status, so the list itself is read: of each context, the latest status, which GitHub lists
+    first."""
+    pages = _pages(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/check-runs?per_page=100"))
+    checks = [
+        {"name": run["name"], "state": run["conclusion"] or run["status"], "at": run.get("completed_at")}
+        for page in pages
+        for run in page["check_runs"]
+    ]
+    statuses: dict[str, dict] = {}
+    for status in _items(_gh("api", "--paginate", f"repos/{slug}/commits/{head}/statuses?per_page=100")):
+        context = status["context"]
+        statuses.setdefault(
+            context, {"name": context, "state": status["state"], "at": status.get("created_at")}
+        )
+    return checks + list(statuses.values())
 
 
 def _conflict(
@@ -366,6 +473,213 @@ def _pages(text: str) -> list:
 def _items(text: str) -> list:
     """The items of a REST list that `gh api --paginate` printed, every page's."""
     return [item for page in _pages(text) for item in page]
+
+
+# `steward watch github`, its `prs` mirror, and the readers of both: `pr wait` and `steward now`.
+_LIMITED = {"times": 0, "until": 0.0}  # the rate-limited answers in a row, and the monotonic time to wait for
+
+
+def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
+    """Poll the open PRs of every watched repo, and those the watcher's events leave open, in one GraphQL
+    request; write each transition the events do not hold yet, and the mirror. A rate-limited answer backs
+    off, twice as long each time in a row up to BACKOFF, said in one line."""
+    if time.monotonic() < _LIMITED["until"]:
+        return
+    repos = [repo for repo in config.load(root).repos if repo.watch]
+    if not repos:
+        return
+    with closing(cache.refresh(root)) as connection:
+        history = _history(connection)
+    try:
+        answer = json.loads(_gh("api", "graphql", "-f", f"query={_query(repos, history)}"))["data"]
+    except Refusal as error:
+        if not LIMITED.search(str(error)):
+            raise
+        wait = min(interval * 2 ** (_LIMITED["times"] + 1), BACKOFF)
+        _LIMITED.update(times=_LIMITED["times"] + 1, until=time.monotonic() + wait)
+        said = f"steward watch github: GitHub limits the rate, so it waits {wait:g} s: "
+        print(log.shown(said + lanecmd.recordable(*parts(error))), file=sys.stderr, flush=True)
+        return
+    _LIMITED["times"] = 0
+    moment, rows = clock.now(environ), []
+    for index, repo in enumerate(repos):
+        found = answer[f"r{index}"]
+        pulls = {pull["number"]: pull for pull in [*found.pop("pulls")["nodes"], *found.values()]}
+        for number, pull in pulls.items():
+            prior = history.get((repo.name, number))
+            rows.append(_transitions(root, environ, repo, pull, prior, answer["viewer"]["login"], moment))
+    with closing(cache.refresh(root)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.executemany("INSERT OR REPLACE INTO prs VALUES (?,?,?,?,?,?,?,?)", rows)
+        connection.execute("COMMIT")
+
+
+def _query(repos: list[config.Repo], history: dict) -> str:
+    """One request for every repo's open PRs, the first 100, and each PR the events leave open, by number:
+    the one whose state says merged or closed. A slug is only what `config.SLUG` admits, a number an int."""
+    queried = []
+    for index, repo in enumerate(repos):
+        owner, name = repo.slug.split("/")
+        known = "".join(
+            f" p{number}: pullRequest(number: {number}) {{ ...pull }}"
+            for (each, number), prior in history.items()
+            if each == repo.name and not prior["ended"]
+        )
+        pulls = f"pulls: pullRequests(states: OPEN, first: 100) {{ nodes {{ ...pull }} }}{known}"
+        queried.append(f'r{index}: repository(owner: "{owner}", name: "{name}") {{ {pulls} }}')
+    return f"query {{ viewer {{ login }} {' '.join(queried)} }}\nfragment pull on PullRequest {{ {PULL} }}"
+
+
+def _history(connection: sqlite3.Connection) -> dict[tuple[str, int], dict]:
+    """Each PR's state as the watcher's events left it, in the log's order: its head, every head it had, CI
+    on its head, the reviews said, and `merged` or `closed` once it ended. The transitions are read from the
+    events, never the mirror, which a rebuild empties, so none is written twice."""
+    history: dict[tuple[str, int], dict] = {}
+    rows = connection.execute(
+        "SELECT kind, data FROM events WHERE actor = 'monitor:github'"
+        f" AND kind IN ({','.join('?' * len(GITHUB))}) ORDER BY hlc, host, id",
+        GITHUB,
+    )
+    for row in rows:
+        data = lanes.event_data(row)
+        repo, number = lanes.as_text(data.get("repo")), lanes.as_int(data.get("pr"))
+        if repo is None or number is None:  # a synced line's: never a PR to query (`_query`)
+            continue
+        fresh = {"head": None, "heads": set(), "ci": "pending", "reviews": set(), "ended": None}
+        prior = history.setdefault((repo, number), fresh)
+        if row["kind"] == "github.head":
+            prior.update(head=data.get("head"), ci="pending", ended=None)
+            prior["heads"].add(data.get("head"))
+        elif row["kind"] == "github.ci":
+            prior["ci"] = data.get("ci")
+        elif row["kind"] == "github.review":
+            prior["reviews"].add(data.get("review"))
+        else:
+            prior["ended"] = row["kind"].removeprefix("github.")
+    return history
+
+
+def _transitions(
+    root: Path,
+    environ: dict[str, str],
+    repo: config.Repo,
+    pull: dict,
+    prior: dict | None,
+    login: str,
+    moment: datetime.datetime,
+) -> tuple:
+    """Write what changed on `pull` since the events' state of it, `prior`: a new head (a PR seen open the
+    first time, or again), a review on the head, a CI change on it, its merge or close. Its mirror row."""
+    number, head, state = pull["number"], pull["headRefOid"], pull["state"]
+
+    def write(kind: str, text: str, **data) -> None:
+        data = {"repo": repo.name, "pr": number, "text": text, **data}
+        subject = f"pr:{repo.name}#{number}"
+        events.append(root, kind, actor="monitor:github", subject=subject, data=data, environ=environ)
+
+    commits = pull["commits"]["nodes"]
+    rollup = commits and commits[0]["commit"]["statusCheckRollup"]
+    checks = [
+        {
+            "name": check["name"],
+            "state": (check["conclusion"] or check["status"]).lower(),
+            "at": check["completedAt"],
+        }
+        if check["__typename"] == "CheckRun"
+        else {"name": check["context"], "state": check["state"].lower(), "at": check["createdAt"]}
+        for check in (rollup["contexts"]["nodes"] if rollup else [])
+    ]
+    nodes = pull["reviews"]["nodes"]
+    reviews = [
+        (node["state"], (node["commit"] or {}).get("oid"), (node["author"] or {}).get("login"), node["body"])
+        for node in nodes
+    ]
+    if state == "OPEN":
+        if prior is None or prior["ended"] or prior["head"] != head:
+            write("github.head", head, head=head)
+            prior = {"ci": "pending", "reviews": prior["reviews"] if prior else set()}
+        for node, (said, commit, author, body) in zip(nodes, reviews, strict=True):
+            if said != "PENDING" and commit == head and node["id"] not in prior["reviews"]:
+                line = Written(body.split("\n", 1)[0])
+                text = plain.fitted(f"{said} by ", Written(author), f" on {head}: ", line)
+                write("github.review", text, head=head, review=node["id"])
+        judged, said = ci(checks, repo, moment.timestamp())
+        if judged != prior["ci"]:
+            write(
+                "github.ci",
+                plain.fitted(f"{judged} on {head}", *said[1:] if judged == "failed" else ()),
+                head=head,
+                ci=judged,
+            )
+    elif prior and not prior["ended"]:
+        merged = (pull["mergeCommit"] or {}).get("oid")
+        write(f"github.{state.lower()}", f"as {merged}" if state == "MERGED" else f"at {head}")
+    gate = [None, *_gate_lines(reviews, head, login)][-1]
+    return repo.name, number, pull["title"], state, head, json.dumps(checks), gate, clock.iso(moment)
+
+
+def _wait(root: Path, repo: config.Repo, number: int, head: str, timeout: int) -> tuple[str, tuple[str, ...]]:
+    """How PR `number` of `repo` ended the wait for CI on `head`, and the line that says so, read from the
+    github watcher's events and the prs mirror alone. A head the events never named is the watcher's to see
+    yet, not one that moved."""
+    if not repo.watch:
+        raise Refusal(
+            f"refused: project.toml does not mark {repo.name} `watch = true`, so no watcher polls it"
+        )
+    deadline, at = time.monotonic() + timeout, f"PR #{number} at {head}"
+    while True:
+        if not watch.running(root, "github"):
+            raise Refusal("refused: `steward watch github` does not run on this host, so nothing would tell")
+        with closing(cache.refresh(root)) as connection:
+            prior = _history(connection).get((repo.name, number))
+            row = connection.execute(
+                "SELECT checks FROM prs WHERE repo_id = ? AND number = ? AND head = ?",
+                (repo.name, number, head),
+            ).fetchone()
+        if prior and prior["ended"]:
+            return prior["ended"], (f"{prior['ended'].upper()}: PR #{number}",)
+        if prior and head in prior["heads"] and prior["head"] != head:
+            moved = Marked((f"MOVED: {at}: the head moved",)).marked("Its head", Written(str(prior["head"])))
+            return "moved", moved
+        if prior and row:
+            judged, said = ci(json.loads(row["checks"]), repo, clock.now(os.environ).timestamp())
+            if judged != "pending":
+                return judged, (f"{judged.upper()}: {at}", *((": ", *said) if said else ()))
+        if time.monotonic() >= deadline:
+            return "timeout", (f"TIMEOUT: {at}: CI has neither passed nor failed in {clock.span(timeout)}",)
+        time.sleep(POLL)
+
+
+def view(root: Path, connection: sqlite3.Connection, environ) -> list[str]:
+    """`steward now`'s open PRs of the watched repos, from the cache alone: each one's head, CI on it by `ci`
+    and the gate's verdict on it (`_latest`)."""
+    watched = {repo.name: repo for repo in config.load(root).repos if repo.watch}
+    moment, lines = clock.now(environ).timestamp(), []
+    for row in connection.execute("SELECT * FROM prs WHERE state = 'OPEN' ORDER BY repo_id, number"):
+        if (repo := watched.get(row["repo_id"])) is None:
+            continue
+        judged, _ = ci(json.loads(row["checks"]), repo, moment)
+        latest = _latest(connection, repo, row["number"], row["head"], [row["gate"]] if row["gate"] else [])
+        gate = (
+            "CLEAN" if latest and all(clean for _, clean, _ in latest) else "not CLEAN" if latest else "none"
+        )
+        lines.append(f"{repo.name}#{row['number']}  {row['head']}  CI {judged}  gate {gate}  {row['title']}")
+    return lines
+
+
+watch.WATCHERS["github"] = watch.Watcher(
+    "HEAD, REVIEW, CI, MERGED and CLOSED for the PRs of each repo project.toml marks `watch = true`, polled "
+    "in one GraphQL request a tick into the cache's prs mirror, which `steward now` and `pr wait` read",
+    {
+        "github.head": "HEAD",
+        "github.review": "REVIEW",
+        "github.ci": "CI",
+        "github.merged": "MERGED",
+        "github.closed": "CLOSED",
+    },
+    _tick,
+    interval=60.0,
+)
 
 
 # The `gates` table, projected from the events (DESIGN §3).

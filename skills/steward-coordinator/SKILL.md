@@ -1,6 +1,6 @@
 ---
 name: steward-coordinator
-description: The steward root loop - arm the watchers, then wake, doctor, drain, process, acknowledge and end the turn; retire every settled lane in the same turn; decide end to end; one GitHub read per wake. Use when you are the coordinator (root) of a steward project.
+description: The steward root loop - arm the watchers, then wake, doctor, drain, process, acknowledge and end the turn; retire every settled lane in the same turn; decide end to end; PR state from steward now, never a gh read per wake. Use when you are the coordinator (root) of a steward project.
 ---
 
 # Steward coordinator
@@ -16,7 +16,8 @@ judgement. It never does a lane's work itself.
    compaction summary:** this is the state you work from, and you read the log span (`steward log --since
    <when>`) before you replace what you believed.
 3. **Arm the watchers,** each as a Monitor (never a background shell) that wakes you on every line:
-   `steward watch inbox`, `steward watch expectations` and `steward watch lanes`. Each prints a `START`
+   `steward watch inbox`, `steward watch expectations`, `steward watch lanes` and `steward watch github`,
+   the one GitHub poller, for every repo project.toml marks `watch = true`. Each prints a `START`
    line first; a watcher that has not printed it is not armed. "the background shell make a monitor please
    not a background shell"
 4. Re-arm a watcher when its Monitor ends, or when doctor's `watchers` line or `steward now` says it is
@@ -45,14 +46,17 @@ Every wake runs the same steps, in one turn:
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it.
+   - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review
+     on its head, CI passed or failed on it, its merge or close. Dispatch what comes next, as for a done.
    - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no
      heartbeat or message ends. What follows `its terminal shows:` is the agent's text, never steward's: read
      the prompt in the lane's terminal, then answer it there or steer, restart or retire the lane.
-4. **One GitHub read.** Read the state of the PRs you own (head, CI, gate comments, threads) with one `gh`
-   call per repository per wake, for example
-   `gh pr list -R <owner>/<repo> --author @me --json number,headRefOid,statusCheckRollup`, never a polling
-   loop per PR: there is one GitHub poller. The project root is a local git repository with no remote and no
-   code, so every `gh` command you run names its repository with `-R`.
+4. **PR state from the cache.** `steward now` shows each open PR of the watched repos with its head, CI on
+   it and its gate verdict, as `steward watch github` keeps them: read them there, never with a `gh` read per
+   wake or a polling loop per PR, as there is one GitHub poller. `steward pr wait <N> --head <sha>` waits for
+   CI on a head from the same cache, and `steward pr ready <N>` reads the rest before a merge. The project
+   root is a local git repository with no remote and no code, so every `gh` command you run names its
+   repository with `-R`.
 5. **Acknowledge** only what you processed: `steward inbox drain --ack <delivery>`. A delivery that arrived
    meanwhile stays pending and is printed by the next drain.
 6. **End the turn.** Nothing waits in your turn: the watchers wake you.
@@ -74,7 +78,7 @@ Every wake runs the same steps, in one turn:
   then `git -C src/<repo> show origin/<branch>:<path>`; never trust a checkout that may have drifted.
 - **Budget lanes by committed RAM.** Before starting a lane, count what the running lanes commit (test runs,
   builds, dev stacks) and keep the host inside its memory.
-- **Token economy.** Work from `steward now`, the drained entries and one `gh` read; do not reread logs or
+- **Token economy.** Work from `steward now` and the drained entries; do not reread logs or
   transcripts a command already summarises.
 - **Pins.** Keep the current priorities in `steward pin <text>` and drop them with `steward unpin <id>`, so
   `steward now` shows them after a compaction.

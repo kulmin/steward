@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -15,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from helpers import ORCA_FAKES, steward, write_script
+from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
 
 from steward import cache, dispatch, lanes, plain, process
 
@@ -300,3 +301,61 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
     monkeypatch.chdir(project)
     yield lab
     stop(lab)
+
+
+class Watching:
+    """A `steward watch` subprocess whose lines are read as it prints them."""
+
+    def __init__(self, name, root, env=None, interval=0.1, launcher=(CHECKOUT / "bin" / "steward",)):
+        self.process = subprocess.Popen(
+            [*launcher, "watch", name, "--interval", str(interval)],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, **(env or {})},
+        )
+        self.buffer = b""
+
+    def line(self, timeout=20):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buffer:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
+                raise AssertionError(f"no line within {timeout} s")
+            chunk = os.read(self.process.stdout.fileno(), 4096)
+            if not chunk:
+                raise AssertionError(f"the watcher exited ({self.process.wait(timeout=timeout)})")
+            self.buffer += chunk
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return line.decode()
+
+    def until(self, path):
+        """Wait WAIT for `path`, which a check this watcher runs writes; else stop the watcher and show its
+        stderr, so a watcher that never runs the check fails by name rather than hang CI's job (#284)."""
+        deadline = time.monotonic() + WAIT
+        while not path.exists():
+            if time.monotonic() >= deadline:
+                self.process.kill()
+                self.process.wait()
+                ready = select.select([self.process.stderr], [], [], 0)[0]
+                said = os.read(self.process.stderr.fileno(), 2**16).decode(errors="replace") if ready else ""
+                raise AssertionError(
+                    f"timed out waiting for {path.name} after {WAIT} s; the watcher wrote:\n{said}"
+                )
+            time.sleep(0.05)
+
+    def quiet(self, seconds=1.0):
+        """Several ticks print nothing."""
+        ready = select.select([self.process.stdout], [], [], seconds)[0]
+        assert not self.buffer and not ready, os.read(self.process.stdout.fileno(), 4096)
+
+    def rest(self):
+        """Every line printed before the process ended, once it has, and its stderr."""
+        self.process.wait(timeout=20)
+        lines = (self.buffer + self.process.stdout.read()).decode().splitlines()
+        self.buffer = b""
+        return lines, self.process.stderr.read().decode()
+
+    def stop(self):
+        self.process.send_signal(signal.SIGTERM)
+        assert self.process.wait(timeout=20) == 0, self.process.stderr.read().decode()

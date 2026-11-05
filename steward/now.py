@@ -3,7 +3,8 @@
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
 kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
 retired; stopped lanes with the reason their worktree was kept; starts this host left unfinished before
-`lane.started`, with their worktree; open lane questions, marking the lanes that wait for them; overdue
+`lane.started`, with their worktree; the open PRs `steward watch github` mirrors, with their head, CI and
+gate verdict; open lane questions, marking the lanes that wait for them; overdue
 expectations; the watchers, whether each runs, with their last beat; and root's pins.
 """
 
@@ -86,6 +87,8 @@ def sections(
         for lane, record in lanes.records(root).items()
         if lane not in started and not record.get("retired")
     ]
+    from steward import pr  # which imports this module
+
     watchers = []
     for name in watch.names():  # every one, as doctor names them: one that never ran here has no file (#174)
         row = monitors.get(name)
@@ -98,6 +101,7 @@ def sections(
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
         "Unfinished starts": unfinished,
+        "Open PRs": pr.view(root, connection, environ),
         "Open lane questions": questions,
         "Overdue expectations": [
             f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"

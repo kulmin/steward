@@ -3,27 +3,57 @@ import getpass
 import json
 import os
 import re
+import select
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward, write_script
 
-from steward import cli, doctor, events
+from steward import cli, doctor, events, process
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
 VALUE = "correct-horse-" + "battery-staple"
+PASSWORD = "tr0ub4dor-" + "and-three"  # the fake vault's, which the fake keepassxc-cli knows by its hex alone
+LOCKED = (
+    "refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal"
+)
+UNLOCKED = (
+    "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
+    "end of this terminal's session\n"
+)
+# The fake vault's entries (group, title, modified, notes), each holding VALUE as its password; and its export
+# as `keepassxc-cli export -f csv` prints it, its root group's name first in each group path
+ENTRIES = [
+    ("agents/app", "api", "2026-10-01T10:00:00Z", ""),
+    ("agents/app/db", "main", "2026-10-02T10:00:00Z", "a\nnote"),
+    ("agents/app", "ghp_" + "A1b2" * 9, "2026-10-03T10:00:00Z", ""),
+    ("agents/apple", "x", "2026-10-04T10:00:00Z", ""),
+    ("agents/other", "key", "2026-10-05T10:00:00Z", ""),
+]
+EXPORT = (
+    '"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"\n'
+    + "".join(
+        f'"Root/{group}","{title}","u","{VALUE}","","{notes}","","0","{modified}","2026-09-01T10:00:00Z"\n'
+        for group, title, modified, notes in ENTRIES
+    )
+)
 
 
 @pytest.fixture
 def vault(project, fake_bin, tmp_path, monkeypatch):
     """A project whose agents may read `agents/app/` through Secret Service; fakes of `secret-tool` and
-    `keepassxc-cli` in `trusted/`, where project.toml names `secret-tool`, that log their argv, the first
-    knowing `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group); impostors of
-    both first on PATH, which keep what they are given in `impostor` and must never run; and a password
-    prompt that fails the row if steward asks. A session bus is set, which says nothing of the backend."""
+    `keepassxc-cli` in `trusted/`, where project.toml names them, that log their argv: the first knowing
+    `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
+    keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin and knowing
+    `agents/app/api`, `agents/other/key` and the export; impostors of both first on PATH, which keep what
+    they are given in `impostor` and must never run; and a password prompt that fails the row if steward asks
+    in-process. A session bus is set, which says nothing of the backend. No agent outlives the row."""
     configure(project, "secret-service")
     trusted, argv = tmp_path / "trusted", tmp_path / "argv"
     trusted.mkdir()
@@ -34,7 +64,15 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         trusted / "secret-tool",
         f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && printf %s "{VALUE}"',
     )
-    write_script(trusted / "keepassxc-cli", f'echo "keepassxc-cli $*" >> "{argv}"; echo "{VALUE}"')
+    (tmp_path / "export.csv").write_text(EXPORT)
+    write_script(
+        trusted / "keepassxc-cli",
+        f'echo "keepassxc-cli $*" >> "{argv}"; env > "{tmp_path / "keepassxc-env"}"; IFS= read -r typed\n'
+        f'[ "$(printf %s "$typed" | od -An -tx1 | tr -d " \\n")" = "{PASSWORD.encode().hex()}" ] || exit 1\n'
+        'for last; do :; done; case "$1 $last" in\n'
+        f'"show agents/app/api"|"show agents/other/key") echo "{VALUE}";;\n'
+        f'show*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
+    )
 
     def prompted(prompt):
         raise AssertionError("prompted for the vault's password")
@@ -47,6 +85,11 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     for number, handler in handlers.items():  # `cli.main` sets its own
         signal.signal(number, handler)
     assert not (tmp_path / "impostor").exists(), "a tool on PATH ran"
+    # An agent cannot be seen by conftest's leak check, which reads environments that it makes unreadable
+    left = agents(tmp_path)
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert not left, "an agent outlived its row"
 
 
 def configure(project, backend, prefix="agents/app/"):
@@ -57,11 +100,12 @@ def configure(project, backend, prefix="agents/app/"):
 
 
 def located(project, folder):
-    """`[secrets] secret_tool` in project.toml: the one in `folder`, or none set."""
+    """`[secrets] secret_tool` and `keepassxc_cli` in project.toml: the tools in `folder`, or none set."""
     toml = project / "project.toml"
-    text = re.sub(r"(?m)^secret_tool = .*\n", "", toml.read_text())
-    line = f"secret_tool = {json.dumps(str(folder / 'secret-tool'))}\n" if folder else ""
-    toml.write_text(text.replace("[secrets]\n", f"[secrets]\n{line}"))
+    text = re.sub(r"(?m)^(secret_tool|keepassxc_cli) = .*\n", "", toml.read_text())
+    keys = {"secret_tool": "secret-tool", "keepassxc_cli": "keepassxc-cli"} if folder else {}
+    lines = "".join(f"{key} = {json.dumps(str(folder / tool))}\n" for key, tool in keys.items())
+    toml.write_text(text.replace("[secrets]\n", f"[secrets]\n{lines}"))
 
 
 @contextlib.contextmanager
@@ -128,19 +172,268 @@ def test_a_value_reaches_the_command_only(vault, project, monkeypatch, lang):
     assert read["actor"] == "root"
 
 
-def test_a_keepassxc_read_refuses_before_any_prompt(vault, project, tmp_path, monkeypatch, capfd):
-    # A lane chooses the PATH, the python and the LD_PRELOAD of every steward it starts, so a password prompt
-    # there could be its own: until #373's broker reads the vault, a keepassxc read refuses in fixed words,
-    # before any prompt (the vault fixture's raises), any event and any tool, the fakes in `trusted/` too.
+# The leader of a new session on a pseudo-terminal, as the owner's shell at their terminal is: it runs
+# `steward <args>` (OWNER) there, with that terminal or nothing as stdin, keeps its output and exit status in
+# files, then waits to be ended, as at a logout.
+LEADER = """
+import fcntl, os, signal, subprocess, sys, termios
+slave, tty, folder, owner, settings, *args = sys.argv[1:]
+os.setsid()
+fcntl.ioctl(int(slave), termios.TIOCSCTTY, 0)
+stdin = int(slave) if tty == "1" else subprocess.DEVNULL
+with open(f"{folder}/out", "wb") as out, open(f"{folder}/err", "wb") as err:
+    command = [sys.executable, "-X", "utf8", "-c", owner, settings, *args]
+    done = subprocess.run(command, stdin=stdin, stdout=out, stderr=err)
+with open(f"{folder}/exit", "w") as file:
+    file.write(str(done.returncode))
+signal.pause()
+"""
+# `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, another uid for the agent's
+# own, or a prompt that fails the row. Its argv holds the row's tmp_path, by which the vault fixture finds an
+# agent.
+OWNER = """
+import getpass, json, os, sys
+settings = json.loads(sys.argv.pop(1))
+sys.path.insert(0, settings["checkout"])
+from steward import cli, secret
+secret.IDLE = settings.get("idle", secret.IDLE)
+if "uid" in settings:
+    os.getuid = lambda: settings["uid"]
+if not settings.get("prompt", True):
+    def prompted(prompt):
+        raise AssertionError("prompted for the vault's password")
+    getpass.getpass = prompted
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+class Terminal:
+    """`steward *args` run by the owner at a terminal of their own (LEADER), from the project."""
+
+    def __init__(self, project, tmp_path, args, tty, settings):
+        self.folder = Path(tempfile.mkdtemp(dir=tmp_path))
+        self.master, slave = os.openpty()
+        settings = json.dumps({"checkout": str(CHECKOUT), "row": str(tmp_path), **settings})
+        command = [sys.executable, "-c", LEADER, str(slave), str(int(tty)), str(self.folder), OWNER, settings]
+        devnull = subprocess.DEVNULL
+        self.leader = subprocess.Popen(
+            [*command, *args], cwd=project, pass_fds=(slave,), stdin=devnull, stdout=devnull, stderr=devnull
+        )
+        os.close(slave)
+        self.shown = b""
+
+    def type(self, text):
+        """Type `text` and Enter once the prompt shows, which getpass prints once echo is off."""
+        deadline = time.monotonic() + TIMEOUT
+        while b"Password for " not in self.shown and time.monotonic() < deadline:
+            if select.select([self.master], [], [], 0.05)[0]:
+                self.shown += os.read(self.master, 4096)
+            elif (self.folder / "exit").exists():
+                break
+        assert b"Password for " in self.shown, self.done()
+        os.write(self.master, text.encode() + b"\n")
+
+    def done(self):
+        """steward's exit status, stdout and stderr, once it has exited."""
+        assert soon(lambda: (self.folder / "exit").exists()), "steward did not exit"
+        said = (self.folder / name for name in ("exit", "out", "err"))
+        return tuple(int(text) if text.isdigit() else text for text in (path.read_text() for path in said))
+
+    def close(self):
+        self.leader.kill()
+        self.leader.wait()
+        with contextlib.suppress(OSError):
+            self.shown += os.read(self.master, 65536) if select.select([self.master], [], [], 0)[0] else b""
+        os.close(self.master)
+
+
+@contextlib.contextmanager
+def terminal(project, tmp_path, *args, tty=True, **settings):
+    session = Terminal(project, tmp_path, args, tty, settings)
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def agents(tmp_path):
+    """The row's live agents, by the tmp_path in their argv (OWNER's), their leaders aside."""
+    found = (int(entry.name) for entry in Path("/proc").glob("[0-9]*"))
+    shown = {pid: process.command(pid) or "" for pid in found if process.start_time(pid) is not None}
+    return [pid for pid, line in shown.items() if str(tmp_path) in line and "TIOCSCTTY" not in line]
+
+
+@contextlib.contextmanager
+def unlocked(project, tmp_path, **settings):
+    """The vault unlocked by the owner at their terminal (`terminal`), the agent's PID and start time; ended
+    afterwards, by a lock or else a kill."""
+    with terminal(project, tmp_path, "secret", "unlock", **settings) as session:
+        session.type(PASSWORD)
+        assert session.done() == (0, UNLOCKED, "")
+        [pid] = agents(tmp_path)
+        running = pid, process.start_time(pid)
+        try:
+            yield session, running
+        finally:
+            steward("secret", "lock", cwd=project)
+            if not soon(lambda: not process.alive(*running)):
+                os.kill(running[0], signal.SIGKILL)
+    assert PASSWORD.encode() not in session.shown, "the password was echoed"
+
+
+def nowhere(tmp_path, *said):
+    """PASSWORD is in none of `said` and no file of the row: its root, its HOME, the tools' argv and
+    environment, the outputs steward and the fakes kept."""
+    assert not [text for text in said if PASSWORD in text]
+    files = [path for path in tmp_path.rglob("*") if path.is_file() and not path.is_symlink()]
+    assert not [path for path in files if PASSWORD.encode() in path.read_bytes()]
+
+
+def keepassxc(project, *argv):
+    """What the fake keepassxc-cli logs for `argv`: the vault and the key file around it."""
+    kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
+    return f"keepassxc-cli {argv[0]} -q -k {key} {' '.join([*argv[1:-1], str(kdbx), argv[-1]]).strip()}\n"
+
+
+def test_unlock_then_a_keepassxc_read_delivers_the_value_and_never_the_password(vault, project, tmp_path):
+    # The owner types the password once into `unlock` at their terminal, which checks it and forks the agent.
+    # The agent runs the keepassxc-cli it was unlocked with, the password on its stdin, even after
+    # project.toml names the impostors; `secret run` gets the value alone, and the agent logs the read by
+    # name. The password is in no file, argv, environment or output, and was never echoed.
     configure(project, "keepassxc")
-    confstr, trusted = os.confstr, str(tmp_path / "trusted")
-    monkeypatch.setattr(os, "confstr", lambda name: trusted if name == "CS_PATH" else confstr(name))
+    with unlocked(project, tmp_path):
+        located(project, tmp_path / "bin")
+        script = f'printf %s "$T" > "{tmp_path / "got"}"'
+        done = steward("secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script, cwd=project)
+        assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    assert (tmp_path / "got").read_text() == VALUE
+    assert vault.read_text() == keepassxc(project, "ls", "") + keepassxc(
+        project, "show", "-s", "-a", "password", "agents/app/api"
+    )
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
+    assert read["data"] == {"reads": [{"entry": "agents/app/api", "field": "password"}]}
+    assert read["actor"] == "root"
+    nowhere(tmp_path, done.stdout, done.stderr)
+
+
+@pytest.mark.parametrize(
+    "argv, refusal",
+    [
+        (
+            ["run", "--env", "K=agents/other/key", "--", "sh", "-c", "touch ran"],
+            "refused: the entry is outside secrets.agent_prefix. The entry: agents/other/key. "
+            "secrets.agent_prefix: agents/app/",
+        ),
+        (
+            ["list", "agents/other"],
+            "refused: the group is outside secrets.agent_prefix. The group: agents/other/. "
+            "secrets.agent_prefix: agents/app/",
+        ),
+    ],
+    ids=["run", "list"],
+)
+def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
+    vault, project, tmp_path, argv, refusal
+):
+    # A lane may widen agent_prefix in project.toml, which the caller checks: the agent checks the one it was
+    # unlocked with, before any event and any read.
+    configure(project, "keepassxc")
+    with unlocked(project, tmp_path):
+        configure(project, "keepassxc", "agents/")
+        done = steward("secret", *argv, cwd=project)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret {argv[0]}: {refusal}\n")
+    assert vault.read_text() == keepassxc(project, "ls", "")
+    assert not (project / "ran").exists()
+    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
+
+
+@pytest.mark.parametrize("ending", ["lock", "logout", "idle"])
+def test_a_lock_a_logout_and_an_idle_agent_each_clear_the_vault(vault, project, tmp_path, ending):
+    # `steward secret lock`, the end of the session the owner unlocked in (its leader ended), and IDLE
+    # seconds without a request each end the agent and remove its socket: a read refuses again, as locked.
+    configure(project, "keepassxc")
+    with unlocked(project, tmp_path, **({"idle": 1} if ending == "idle" else {})) as (session, running):
+        if ending == "lock":
+            assert steward("secret", "lock", cwd=project).returncode == 0
+        if ending == "logout":
+            session.leader.kill()
+            session.leader.wait()
+        assert soon(lambda: not process.alive(*running)), "the agent still runs"
+        assert not (project / "local" / "secret" / "agent.sock").exists()
+        done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
+        assert (done.returncode, done.stderr) == (1, f"steward secret run: {LOCKED}\n")
+        locked = steward("secret", "lock", cwd=project)  # with none to end
+        assert (locked.returncode, locked.stdout, locked.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    "argv", [["run", "--env", "TOKEN=agents/app/api", "--", "cmd"], ["list", "agents/app"]]
+)
+def test_a_keepassxc_read_with_no_agent_refuses_before_any_prompt(vault, project, tmp_path, capfd, argv):
+    # A lane chooses the PATH, the python and the LD_PRELOAD of every steward it starts, so a password prompt
+    # there could be its own: with no agent, a keepassxc read refuses in fixed words that name unlock, before
+    # any prompt (the vault fixture's raises), any event and any tool.
+    configure(project, "keepassxc")
     # A command that cannot be exec'd, so no mutant can replace pytest
-    assert cli.main(["secret", "run", "--env", "TOKEN=agents/app/api", "--", str(tmp_path / "cmd")]) == 1
-    refusal = "refused: the vault is locked; unlock comes with `steward secret unlock` (#373)"
-    assert capfd.readouterr() == ("", f"steward secret run: {refusal}\n")
+    assert cli.main(["secret", *[str(tmp_path / "cmd") if arg == "cmd" else arg for arg in argv]]) == 1
+    assert capfd.readouterr() == ("", f"steward secret {argv[0]}: {LOCKED}\n")
     assert not vault.exists()
     assert not [event for event in kinds(project) if event["kind"].startswith("secret.")]
+
+
+@pytest.mark.parametrize("marker", ["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY", None])
+def test_unlock_refuses_under_an_agent_s_markers_or_without_a_terminal(
+    vault, project, tmp_path, monkeypatch, marker
+):
+    # A lane can start `unlock` too, and show its prompt: under an agent's or Orca's environment, or with no
+    # terminal on stdin, it refuses before any prompt (OWNER's raises), any tool and any socket.
+    configure(project, "keepassxc")
+    if marker:
+        monkeypatch.setenv(marker, "1")
+    owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
+    refusal = f"{owners}. Agent markers: {marker}" if marker else f"{owners}, and stdin is no terminal"
+    with terminal(project, tmp_path, "secret", "unlock", tty=bool(marker), prompt=False) as session:
+        assert session.done() == (1, "", f"steward secret unlock: {refusal}\n")
+    assert not vault.exists() and not (project / "local" / "secret").exists()
+
+
+def test_secret_list_prints_names_and_times_only(vault, project, tmp_path):
+    # The agent reads the export, values too, and hands back the names under the group with their modified
+    # times alone; each line is the vault's words, so a secret-shaped name is withheld (`recordable`).
+    configure(project, "keepassxc")
+    with unlocked(project, tmp_path):
+        done = steward("secret", "list", "agents/app/", cwd=project)
+    assert (done.returncode, done.stderr) == (0, "")
+    withheld = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token)"
+    assert done.stdout == (
+        "2026-10-01T10:00:00Z  agents/app/api\n"
+        "2026-10-02T10:00:00Z  agents/app/db/main\n"
+        f"{withheld}: withheld  withheld\n"
+    )
+    assert VALUE not in done.stdout + done.stderr and VALUE.encode() not in logged(project)
+    assert vault.read_text() == keepassxc(project, "ls", "") + keepassxc(project, "export", "-f", "csv", "")
+    [listed] = [event for event in kinds(project) if event["kind"] == "secret.list"]
+    assert (listed["data"], listed["actor"]) == ({"group": "agents/app"}, "root")
+
+
+def test_only_the_owner_s_uid_reaches_the_agent(vault, project, tmp_path):
+    # Its socket is mode 600 in a mode-700 folder under local/, one made before as well; no process of the
+    # owner's uid reads its memory or environment (not dumpable); and a peer of another uid than the agent
+    # takes for the owner's gets no answer.
+    configure(project, "keepassxc")
+    folder = project / "local" / "secret"
+    folder.mkdir(mode=0o755, parents=True)
+    with unlocked(project, tmp_path) as (_, (pid, _)):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+        held = (folder / "agent.sock").stat()
+        assert stat.S_ISSOCK(held.st_mode) and stat.S_IMODE(held.st_mode) == 0o600
+        for name in ("environ", "mem"):
+            with pytest.raises(PermissionError):
+                (Path("/proc") / str(pid) / name).read_bytes()
+    with unlocked(project, tmp_path, uid=os.getuid() + 1):
+        done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
+    assert (done.returncode, done.stderr) == (1, "steward secret run: refused: the agent gave no answer\n")
+    assert vault.read_text() == 2 * keepassxc(project, "ls", "")
 
 
 def test_the_command_runs_in_steward_s_place(vault, tmp_path):
@@ -348,5 +641,5 @@ def test_doctor_names_the_backend_and_where_it_finds_secret_tool(vault, project,
     )
     assert ("secret", "FAIL", named + missing) in checks()
     configure(project, "keepassxc")
-    locked = "the vault is locked until `steward secret unlock` (#373), so `steward secret run` refuses"
-    assert ("secret", "WARN", f"keepassxc (secrets.backend): {locked}") in checks()
+    named, tool = "keepassxc (secrets.backend): ", tmp_path / "trusted" / "keepassxc-cli"
+    assert ("secret", "OK", f"{named}keepassxc-cli at {tool}") in checks()

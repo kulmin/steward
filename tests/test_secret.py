@@ -8,7 +8,6 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward, write_script
@@ -32,16 +31,14 @@ CSV = (
 def vault(project, fake_bin, tmp_path, monkeypatch):
     """A project whose agents may read `agents/app/` through Secret Service, fake `secret-tool` and
     `keepassxc-cli` first on PATH that log their argv and know the entry `agents/app/api` (`/app/api` on
-    Secret Service, which serves the `agents` group), and `agents/app/slow`, whose read waits, and a terminal
-    that types the password. A session bus is set, which says nothing of the backend."""
+    Secret Service, which serves the `agents` group), and a terminal that types the password. A session bus is
+    set, which says nothing of the backend."""
     configure(project, "secret-service")
     argv, export = tmp_path / "argv", tmp_path / "export.csv"
     export.write_text(CSV)
-    reading = tmp_path / "reading"
     write_script(
         fake_bin / "secret-tool",
-        f'echo "secret-tool $*" >> "{argv}"\ncase "$*" in "lookup Path /app/api") printf %s "{VALUE}";;\n'
-        f'"lookup Path /app/slow") touch "{reading}"; exec sleep 30;; *) exit 1;; esac',
+        f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && printf %s "{VALUE}"',
     )
     write_script(
         fake_bin / "keepassxc-cli",
@@ -52,8 +49,6 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     )
     monkeypatch.setattr(getpass, "getpass", lambda prompt: PASSWORD)
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
-    (tmp_path / "tmp").mkdir()
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
     monkeypatch.chdir(project)
     handlers = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     yield argv
@@ -100,17 +95,11 @@ def at_terminal(*args, typed=None):
 
 
 def soon(check):
-    """Whether `check()` holds within two seconds: a sentinel removes a run's files about 50 ms after it."""
-    deadline = time.monotonic() + 2
+    """Whether `check()` holds within the suite's timeout."""
+    deadline = time.monotonic() + TIMEOUT
     while not check() and time.monotonic() < deadline:
         time.sleep(0.02)
     return check()
-
-
-def holding_the_value(project, tmp_path):
-    """Every file under the root or TMPDIR that holds the value."""
-    files = (path for top in (project, tmp_path / "tmp") for path in top.rglob("*") if path.is_file())
-    return [path for path in files if VALUE.encode() in path.read_bytes()]
 
 
 def logged(project):
@@ -142,46 +131,13 @@ def test_a_value_reaches_the_command_only(vault, project, tmp_path, backend):
     assert read["data"] == {"entry": "agents/app/api", "field": "password"} and read["actor"] == "root"
 
 
-def test_a_file_holds_the_value_under_the_root_until_the_command_exits(vault, project, tmp_path):
-    got, path, modes = (tmp_path / name for name in ("got", "path", "modes"))
-    script = f'cat "$CERT" > "{got}"; echo "$CERT" > "{path}"; ls -lnd "${{CERT%/*}}" "$CERT" > "{modes}"'
-    with at_terminal("secret", "run", "--file", "CERT=agents/app/api", "--", "sh", "-c", script) as child:
-        _, err = child.communicate(timeout=TIMEOUT)
-    assert child.returncode == 0, err
-    assert got.read_text() == VALUE
-    held = Path(path.read_text().strip())
-    assert held.parent.parent == project / "local" / "secrets"
-    assert [line.split()[0] for line in modes.read_text().splitlines()] == ["drwx------", "-rw-------"]
-    assert soon(lambda: not held.parent.exists())
-
-
-@pytest.mark.parametrize(
-    "moment, number",
-    [("a later read", signal.SIGTERM), ("the command", signal.SIGTERM), ("the command", signal.SIGKILL)],
-    ids=["TERM during a later read", "TERM during the command", "KILL during the command"],
-)
-def test_no_file_outlives_the_command_however_steward_ends(vault, project, tmp_path, moment, number):
-    # A signal to steward's whole group, as a Ctrl-C or a lane's stop (TERM, then KILL) sends, and a TERM to
-    # the sentinel too, as `pkill -f steward` sends it: once the run has ended, no file holds the value,
-    # wherever steward was.
-    late = "agents/app/slow" if moment == "a later read" else "agents/app/api"
-    script = f'touch "{tmp_path / "reading"}"; exec sleep 30'
-    argv = ["secret", "run", "--file", "A=agents/app/api", "--file", f"B={late}", "--", "sh", "-c", script]
-    with at_terminal(*argv) as child:
-        assert soon(lambda: (tmp_path / "reading").exists()), "neither the slow read nor the command started"
-        os.killpg(child.pid, number)
-        for sentinel in (project / "local" / "secrets").glob("*") if number == signal.SIGTERM else ():
-            os.kill(int(sentinel.name), signal.SIGTERM)
-        child.communicate(timeout=TIMEOUT)
-    assert child.returncode == -number
-    assert soon(lambda: not holding_the_value(project, tmp_path)), holding_the_value(project, tmp_path)
-
-
 def test_the_command_runs_in_steward_s_place(vault, tmp_path):
     # Steward execs it: the same PID, so a signal sent to steward reaches it once, and its exit status is
-    # steward's; and steward's controlling terminal, which ssh's and sudo's prompts open.
+    # steward's; steward's controlling terminal, which ssh's and sudo's prompts open; and SIGPIPE and SIGXFSZ
+    # not ignored, as CPython has them, so `producer | head` in it ends quietly.
     script = (
         f'echo $$ > "{tmp_path / "pid"}"; (exec 3< /dev/tty) 2>/dev/null && touch "{tmp_path / "tty"}"; '
+        f'ps -o sigignore= -p $$ > "{tmp_path / "ignored"}"; '
         f'trap \'echo TERM >> "{tmp_path / "got"}"; exit 3\' TERM; touch "{tmp_path / "ready"}"; '
         "while :; do sleep 0.05; done"
     )
@@ -192,6 +148,27 @@ def test_the_command_runs_in_steward_s_place(vault, tmp_path):
     assert child.returncode == 3
     assert (tmp_path / "got").read_text() == "TERM\n" and int((tmp_path / "pid").read_text()) == child.pid
     assert (tmp_path / "tty").exists()
+    ignored = int((tmp_path / "ignored").read_text(), 16)
+    assert not [number for number in (signal.SIGPIPE, signal.SIGXFSZ) if ignored >> (number - 1) & 1]
+
+
+def test_an_exec_failure_is_refused_in_steward_s_words(vault, project):
+    # The OSError names the PATH entry it tried, here the value itself; the refusal names the command alone.
+    done = steward("secret", "run", "--env", "PATH=agents/app/api", "--", "sh", "-c", "true", cwd=project)
+    assert (done.returncode, done.stdout) == (1, "")
+    refusal = "refused: the command could not be exec'd (ENOENT). The command: sh"
+    assert done.stderr == f"steward secret run: {refusal}\n"
+
+
+def test_a_closed_stdout_reaches_the_command_as_it_is(vault, project, tmp_path):
+    # Started with fd 1 closed, steward runs the command with it closed too, as it would run on its own.
+    got, closed = tmp_path / "got", tmp_path / "closed"
+    script = f'printf %s "$T" > "{got}"; {{ echo; }} 2>/dev/null || touch "{closed}"'
+    steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
+    command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--", "sh", "-c", script]
+    done = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert got.read_text() == VALUE and closed.exists()
 
 
 @pytest.mark.parametrize(
@@ -215,8 +192,13 @@ def test_the_command_runs_in_steward_s_place(vault, tmp_path):
             "the group is outside secrets.agent_prefix. The group: agents/apple/. "
             "secrets.agent_prefix: agents/app/",
         ),
+        (  # Secret Service would read the vault's `agents/app/api` for it, and the log name `app/api`
+            ["run", "--env", "A=app/api"],
+            "app/",
+            "{toml}: secrets.agent_prefix must be a group path under agents/ ending in /, not 'app/'",
+        ),
     ],
-    ids=["run", "run with none set", "list"],
+    ids=["run", "run with none set", "list", "a prefix outside agents/"],
 )
 def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
     vault, project, tmp_path, argv, prefix, refusal
@@ -224,7 +206,8 @@ def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
     configure(project, "secret-service", prefix)
     command = [*argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"'] if argv[0] == "run" else argv
     done = steward("secret", *command, cwd=project)
-    said = f"steward secret {argv[0]}: refused: {refusal}\n"
+    refusal = refusal.format(toml=project / "project.toml") if prefix == "app/" else f"refused: {refusal}"
+    said = f"steward secret {argv[0]}: {refusal}\n"
     assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
     assert not vault.exists() and not (tmp_path / "ran").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
@@ -277,24 +260,24 @@ def test_an_export_that_does_not_parse_is_refused_in_steward_s_words(vault, tmp_
     )
 
 
-def test_doctor_names_the_backend_checks_its_tools_and_finds_a_leftover(vault, project, fake_bin):
-    secrets = project / "local" / "secrets"
-    (secrets / "999999999").mkdir(parents=True)  # above every PID limit: no sentinel runs there
-    (secrets / str(os.getpid())).mkdir()  # a live one's
+def test_ctrl_d_at_the_password_prompt_is_refused(vault, project, capfd, monkeypatch):
+    def typed_nothing(prompt):
+        raise EOFError
 
+    monkeypatch.setattr(getpass, "getpass", typed_nothing)
+    assert cli.main(["secret", "list", "agents/app"]) == 1
+    refusal = f"refused: no password was typed for {project / 'vault' / 'agents.kdbx'}"
+    assert capfd.readouterr() == ("", f"steward secret list: {refusal}\n")
+    assert not vault.exists()
+
+
+def test_doctor_names_the_backend_checks_its_tools_and_which_command_refuses(vault, project, fake_bin):
     def checks():
         report = doctor.diagnose(None, {**os.environ, "PATH": str(fake_bin)}, project)  # the fakes alone
         return [(check["name"], check["status"], check["detail"]) for check in report["checks"]]
 
-    line = ("secret", "OK", "secret-service (secrets.backend): keepassxc-cli, secret-tool on PATH")
-    leftover = (
-        "secret.leftover",
-        "WARN",
-        "a `secret run --file` directory whose sentinel is gone, as a SIGKILL or power loss leaves it; "
-        f"delete it. The directory: {secrets / '999999999'}",
-    )
-    found = checks()
-    assert line in found and [check for check in found if check[0] == "secret.leftover"] == [leftover]
-    (fake_bin / "keepassxc-cli").unlink()
-    missing = "secret-service (secrets.backend): keepassxc-cli not on PATH, so `steward secret` refuses"
+    named = "secret-service (secrets.backend): "
+    assert ("secret", "OK", f"{named}keepassxc-cli, secret-tool on PATH") in checks()
+    (fake_bin / "keepassxc-cli").unlink()  # `secret run` still reads through secret-tool
+    missing = f"{named}keepassxc-cli not on PATH, so `steward secret list` refuses"
     assert ("secret", "FAIL", missing) in checks()

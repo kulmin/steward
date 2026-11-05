@@ -1,24 +1,23 @@
 """`steward secret run` and `steward secret list`: the read path agents use for a vault entry (DESIGN §6.5).
 
-A value passes only through a backend's pipe into steward's own process and on into the command's environment,
-or a mode-600 file the command's environment names, under `<root>/local/secrets/`: never argv, steward's
-output, the log or a refusal, which name an entry and never its value. The vault's password reaches
-`keepassxc-cli` on its stdin only. Steward execs the command, so it runs as it would on its own: the same
-process, terminal and process group, every signal reaching it once, and its exit status steward's.
+A value passes only through a backend's pipe into steward's own process and on into the command's
+environment: never argv, steward's output, the log or a refusal, which name an entry and never its value. The
+vault's password reaches `keepassxc-cli` on its stdin only. Steward execs the command, so it runs as it would
+on its own: the same process, terminal and process group, every signal reaching it once, and its exit status
+steward's.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import errno
 import getpass
 import io
 import os
-import shutil
 import signal
 import subprocess
 import sys
-import time
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
@@ -40,11 +39,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "run",
         parents=[global_options()],
         help="run a command with vault entries in its environment",
-        description="Exec <cmd> with each entry's field (password unless named) in its environment: as the "
-        "value (--env) or as the path of a mode-600 file holding it, deleted once <cmd> exits (--file).",
+        description="Exec <cmd> with each entry's field (password unless named) in its environment.",
     )
-    for option in ("--env", "--file"):
-        run.add_argument(option, action="append", default=[], type=_binding, metavar="NAME=<entry>[:field]")
+    run.add_argument("--env", action="append", default=[], type=_binding, metavar="NAME=<entry>[:field]")
     run.add_argument("argv", nargs="+", metavar="-- <cmd>")
     group = actions.add_parser(
         "list",
@@ -78,92 +75,20 @@ def run(args: argparse.Namespace) -> int:
 
 def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoReturn:
     project = config.load(root)
-    bindings = [(*binding, False) for binding in args.env] + [(*binding, True) for binding in args.file]
-    for _, entry, _, _ in bindings:
+    for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry, "entry")
     backend = KeePassXC(root) if project.secret_backend == "keepassxc" else SecretService()
-    if args.file:
-        directory, run = _directory(root)
     env = dict(environ)
-    for index, (name, entry, field, to_file) in enumerate(bindings):
+    for name, entry, field in args.env:
         _record(root, "secret.read", entry, {"entry": entry, "field": field}, environ)
-        value = backend.read(entry, field)
-        if to_file:
-            path = directory / str(index)
-            with events.named(path):
-                descriptor = os.open(
-                    str(index), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=run
-                )
-            with os.fdopen(descriptor, "wb") as file:
-                file.write(value)
-            value = os.fsencode(path)
-        env[name] = os.fsdecode(value)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os.execvpe(args.argv[0], args.argv, env)
-
-
-def _directory(root: Path) -> tuple[Path, int]:
-    """This run's own directory, mode 700, under `secrets_dir`, and a descriptor of it. It is named by the PID
-    of the sentinel forked first (`_sentinel`), which removes it once steward, and then the command steward
-    execs, has exited, however it ends, so no file in it outlives the command. Nothing is made before the
-    sentinel has left steward's session, so no signal to steward's group, a SIGKILL included, ends both."""
-    secrets, top = secrets_dir(root)
-    caught = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        env[name] = os.fsdecode(backend.read(entry, field))
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
+        signal.signal(number, signal.SIG_DFL)
     try:
-        ready, detached = os.pipe()
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, caught)  # until the sentinel ignores them
-        try:
-            parent, sentinel = os.getpid(), os.fork()
-            if not sentinel:
-                _sentinel(parent, top, caught, detached)
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-            os.close(detached)
-        with os.fdopen(ready, "rb") as pipe:
-            if not pipe.read(1):  # its end closed unwritten: the sentinel ended before it left the session
-                raise Refusal("refused: the sentinel that removes `secret run --file`'s files did not start")
-        directory = secrets / str(sentinel)
-        with events.named(directory):
-            os.mkdir(str(sentinel), 0o700, dir_fd=top)
-            return directory, os.open(str(sentinel), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
-    finally:
-        os.close(top)
-
-
-def secrets_dir(root: Path) -> tuple[Path, int]:
-    """`<root>/local/secrets/`, made mode 700, where every `secret run --file` keeps its files (decision 24),
-    and a descriptor of it; a Codex lane's sandbox may write it (`plain.launch_args`)."""
-    local = events.local_dir(root)
-    secrets = local / "secrets"
-    descriptor = events.beneath(local, secrets, make=True)
-    os.fchmod(descriptor, 0o700)
-    return secrets, descriptor
-
-
-def _sentinel(parent: int, top: int, caught: tuple[int, ...], detached: int) -> NoReturn:
-    """In the process `_directory` forks: wait until `parent` has exited, steward and then the command it
-    execs, as the PID this process reports as its parent changes once it is adopted (by init or a subreaper),
-    then remove the run's directory, `top`'s entry named by this PID. It knows no value and holds no file but
-    `top`: it ignores the signals a terminal or a group sends, leaves steward's session, says so on
-    `detached`, and closes every other descriptor, so it outlives whatever ends steward and holds no caller's
-    pipe open."""
-    try:
-        for number in caught:
-            signal.signal(number, signal.SIG_IGN)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, caught)
-        os.setsid()
-        null = os.open(os.devnull, os.O_RDWR)
-        for descriptor in (0, 1, 2):
-            os.dup2(null, descriptor)
-        os.write(detached, b"\0")
-        os.closerange(3, top)
-        os.closerange(top + 1, os.sysconf("SC_OPEN_MAX"))
-        while os.getppid() == parent:
-            time.sleep(0.05)
-        shutil.rmtree(str(os.getpid()), dir_fd=top)
-    finally:
-        os._exit(0)
+        os.execvpe(args.argv[0], args.argv, env)
+    except OSError as error:  # its text names the PATH entry it tried, which a binding may have set
+        failed = f"refused: the command could not be exec'd ({errno.errorcode.get(error.errno, error.errno)})"
+        raise Refusal(*Marked((failed,)).marked("The command", Written(args.argv[0]))) from None
 
 
 def _list(root: Path, group: str, environ: dict[str, str]) -> int:
@@ -235,10 +160,7 @@ class SecretService(SecretBackend):
                     "The field", Written(field)
                 )
             )
-        return self._call(["lookup", "Path", "/" + entry.removeprefix(EXPOSED)], "entry", entry)
-
-
-EXPOSED = "agents/"  # the vault group KeePassXC serves on Secret Service (DESIGN §6.5)
+        return self._call(["lookup", "Path", "/" + entry.removeprefix(config.SECRET_GROUP)], "entry", entry)
 
 
 COLUMNS = ("Group", "Title", "Last Modified")  # what `secret list` reads of an export
@@ -300,3 +222,5 @@ def _typed(vault: Path) -> str:
                 f"refused: {KeePassXC.name} needs the password of {vault}, typed at a terminal, and there is "
                 "none (`steward secret unlock` is #373)"
             ) from None
+        except EOFError:  # Ctrl-D at the prompt
+            raise Refusal(f"refused: no password was typed for {vault}") from None

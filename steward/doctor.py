@@ -14,19 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import (
-    dispatch,
-    environment,
-    events,
-    lanecmd,
-    lanes,
-    log,
-    orca,
-    process,
-    secret,
-    syncthing,
-    watch,
-)
+from steward import dispatch, environment, lanecmd, lanes, log, orca, secret, syncthing, watch
 from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
@@ -119,8 +107,6 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     if config:
         check("secret", *_secret(config, environ))
-        for leftover in _leftover_secrets(config.root):
-            check("secret.leftover", "WARN", *leftover)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
@@ -281,33 +267,21 @@ def _local(root: Path) -> tuple[str, str]:
 
 
 def _secret(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
-    """The backend `secrets.backend` names, and whether the tools it reads through are on PATH:
-    `keepassxc-cli`, which `secret list` always reads through, and `secret-tool` for Secret Service. A missing
-    one fails only while `secrets.agent_prefix` lets an agent read anything."""
-    tools = [secret.KeePassXC.name]
-    tools += [secret.SecretService.name] if config.secret_backend == "secret-service" else []
+    """The backend `secrets.backend` names, and whether the tools the commands read through are on PATH:
+    `secret run` the backend's own, and `secret list` always `keepassxc-cli`. A missing one fails only while
+    `secrets.agent_prefix` lets an agent read anything, and names the commands that refuse without it."""
+    run = secret.SecretService if config.secret_backend == "secret-service" else secret.KeePassXC
+    reads = {"run": run.name, "list": secret.KeePassXC.name}
+    tools = list(dict.fromkeys([secret.KeePassXC.name, reads["run"]]))
     missing = [tool for tool in tools if not shutil.which(tool, path=environ.get("PATH"))]
     named = f"{config.secret_backend} (secrets.backend): "
     if not missing:
         return "OK", f"{named}{', '.join(tools)} on PATH"
     if not config.agent_prefix:
         return "OK", f"{named}{', '.join(missing)} not on PATH, unused while secrets.agent_prefix is empty"
-    return "FAIL", f"{named}{', '.join(missing)} not on PATH, so `steward secret` refuses"
-
-
-def _leftover_secrets(root: Path) -> list[Marked]:
-    """Each run directory under `local/secrets/` whose sentinel no longer runs (`secret._sentinel`): one that
-    a SIGKILL of the sentinel or a power loss left behind, with a value in it. A sentinel's PID that another
-    process took since hides its directory until that process ends."""
-    secrets = events.local_dir(root) / "secrets"
-    names = sorted(os.listdir(secrets)) if secrets.is_dir() else []
-    cause = "a `secret run --file` directory whose sentinel is gone, as a SIGKILL or power loss leaves it; "
-    cause += "delete it"
-    return [
-        Marked((cause,)).marked("The directory", Written(str(secrets / name)))
-        for name in names
-        if not (name.isascii() and name.isdigit() and process.start_time(int(name)))
-    ]
+    refusing = [f"`steward secret {command}`" for command, tool in reads.items() if tool in missing]
+    verb = "refuses" if len(refusing) == 1 else "refuse"
+    return "FAIL", f"{named}{', '.join(missing)} not on PATH, so {' and '.join(refusing)} {verb}"
 
 
 def _missing_worktrees(launches: dict[str, dict]) -> list[str]:

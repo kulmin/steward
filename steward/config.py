@@ -14,6 +14,8 @@ BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
 SECRET_BACKENDS = ("keepassxc", "secret-service")
+# The vault group every agent_prefix lies in, the one KeePassXC serves on Secret Service (DESIGN §6.5).
+SECRET_GROUP = "agents/"
 # A gate runs `/code-review` through the Skill tool, which `dontAsk` denies unless it is listed.
 DEFAULT_ALLOWED_TOOLS = {
     kind: ("Bash", "Read", "Edit", "Write", "Glob", "Grep") + (("Skill",) if kind == "gate" else ())
@@ -175,8 +177,12 @@ def load(root: Path) -> Config:
     secrets = top.table("secrets")
     tables += [dispatch, plain, secrets]
     agent_prefix = secrets.get("agent_prefix", str, "")
-    if agent_prefix and not agent_prefix.endswith("/"):  # else `agents/app` would let `agents/apple/` by
-        raise secrets.error("agent_prefix", f"must be a group path ending in /, not {agent_prefix!r}")
+    # Ending in a slash, else `agents/app` would let `agents/apple/` by; and in SECRET_GROUP, else Secret
+    # Service would read another entry than the one named and logged
+    if agent_prefix and not (agent_prefix.startswith(SECRET_GROUP) and agent_prefix.endswith("/")):
+        raise secrets.error(
+            "agent_prefix", f"must be a group path under {SECRET_GROUP} ending in /, not {agent_prefix!r}"
+        )
     tools = plain.per_lane_kind("allowed_tools")
     waits = plain.table("ask_wait")
     tables.append(waits)

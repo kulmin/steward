@@ -31,7 +31,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import blobs, cache, dispatch, events, lanes, process, secret
+from steward import blobs, cache, dispatch, events, lanes, process
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -115,9 +115,6 @@ def launch_args(
         argv += ["--effort", effort] if effort else []
         return argv + list(config.claude_args)
     model = model or config.codex_model
-    # `secret run --file`'s directory, made now: Codex's sandbox refuses a writable root that does not exist
-    secrets, descriptor = secret.secrets_dir(config.root)
-    os.close(descriptor)
     argv = [executable, "exec", "--json", "--ignore-user-config"]
     argv += ["-m", model] if model else []
     argv += [
@@ -129,8 +126,6 @@ def launch_args(
         str(config.root / "state"),
         "--add-dir",
         str(cache.path(config.root).parent),
-        "--add-dir",
-        str(secrets),
         *(part for directory in git_dirs for part in ("--add-dir", str(directory))),
         "-c",
         "sandbox_workspace_write.network_access=true",

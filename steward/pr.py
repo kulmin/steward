@@ -1,6 +1,10 @@
 """`steward pr ready <N>`: the merge-readiness checks of the steward-merge skill, all on one head, as one
 command that writes nothing to GitHub. It prints READY with the head and the base it checked, or one line per
-blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`."""
+blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`.
+
+`steward gate record|show`: a gate's verdict kept as a `gate.recorded` event when GitHub refused the gate's
+review twice, or the head already holds one (the steward-gate skill), which `pr ready` reads beside the
+reviews; and the verdicts kept."""
 
 from __future__ import annotations
 
@@ -8,16 +12,33 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+import zoneinfo
+from contextlib import closing
 from pathlib import Path
 
-from steward import config, dispatch, lanecmd, log, process
+from steward import (
+    blobs,
+    cache,
+    config,
+    dispatch,
+    environment,
+    events,
+    lanecmd,
+    lanes,
+    log,
+    now,
+    process,
+    scrub,
+)
 from steward.dispatch import Marked, Refusal, Written, parts
 from steward.project import resolve
 
 GH_WAIT = 60  # seconds a gh read may take
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
+VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
 LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
 # A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
 # (U+2212): the word net and a signed count, in either order ("Net +36 / -4", "+22 -3 lines, so 19 lines
@@ -74,6 +95,118 @@ def run(args: argparse.Namespace) -> int:
     return 0 if lines[0][0].startswith("READY") else 1
 
 
+def configure_gate(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+    record = actions.add_parser(
+        "record",
+        parents=[global_options()],
+        help="record a gate's verdict on a PR's head, when GitHub refused the gate's review twice or the "
+        "head already holds a recorded verdict",
+        description="Record the verdict of the gate lane on that PR, or of root, on the PR's current head as "
+        "a gate.recorded event, its body as a blob: `pr ready` reads it beside the gate's reviews on GitHub. "
+        "Reads the head from GitHub, never writes to it.",
+    )
+    record.add_argument("number", type=int, metavar="<N>", help="the PR's number")
+    record.add_argument("--head", required=True, metavar="<sha>", help="the PR's current head, gated")
+    record.add_argument("--verdict", required=True, choices=VERDICTS)
+    record.add_argument(
+        "--body-file", required=True, metavar="<file>", help="the verdict review's body; - reads stdin"
+    )
+    show = actions.add_parser(
+        "show",
+        parents=[global_options()],
+        help="list a PR's recorded gate verdicts per head, newest first",
+        description="List the verdicts `gate record` recorded on the PR, per head, newest first, each with "
+        "the lane that recorded it (or root), its time and the verdict.",
+    )
+    show.add_argument("number", type=int, metavar="<N>", help="the PR's number")
+    show.add_argument("--body", action="store_true", help="print each verdict's body too")
+    for action in (record, show):
+        action.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
+
+
+def run_gate(args: argparse.Namespace) -> int:
+    try:
+        root = resolve(args.project, os.environ, Path.cwd()).root
+        project = config.load(root)
+        repo = lanecmd._repo(project, args.repo)
+        if args.action == "record":
+            lines = [_record(root, repo, args)]
+        else:
+            lines = _show(root, repo, args.number, args.body, zoneinfo.ZoneInfo(project.timezone))
+    except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what gh said
+        print(log.inert(f"steward gate {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+        return 2 if isinstance(error, lanecmd.UsageError) else 1
+    for line in lines:
+        print(log.inert(line))
+    return 0
+
+
+def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
+    """Record the verdict `args` names as a gate.recorded event and return its id. Refused for a caller that
+    is neither root nor the gate lane on the PR that checked out `--head`, as this host's launch record names
+    it, and for a head that is not the PR's head on GitHub now."""
+    number = args.number
+    role, lane, why = environment.role(os.environ, Path.cwd(), root, lanes.records(root))
+    launch = (lane and lanes.record(root, lane)) or {}
+    gate = ("gate", number, repo.name, args.head)
+    if role != "coordinator" and tuple(map(launch.get, ("kind", "pr", "repo", "checked_out"))) != gate:
+        raise Refusal(
+            f"refused: only the gate lane on PR #{number} of {repo.name} at --head, or root, records its "
+            f"verdict, and the caller is {lane or role} (",
+            *why,
+            ")",
+        )
+    body = sys.stdin.buffer.read() if args.body_file == "-" else Path(args.body_file).read_bytes()
+    scrub.check(body.decode())
+    head = json.loads(_gh("pr", "view", str(number), "-R", repo.slug, "--json", "headRefOid"))["headRefOid"]
+    if head != args.head:
+        refused = Marked((f"refused: --head is not PR #{number}'s head on GitHub, so nothing is recorded",))
+        raise Refusal(*refused.marked("--head", Written(args.head)).marked("The PR's head", Written(head)))
+    data = {"repo": repo.name, "pr": number, "head": head, "verdict": args.verdict, "lane": lane}
+    event = events.append(
+        root,
+        "gate.recorded",
+        actor=lanes.actor(lane) if lane else "root",
+        subject=f"pr:{number}",
+        data={**data, "body": blobs.ref(body)},
+        environ=os.environ,
+        inline=tuple(data),
+        contents=(body,),
+    )
+    return event["id"]
+
+
+def _show(root: Path, repo: config.Repo, number: int, body: bool, zone: zoneinfo.ZoneInfo) -> list[str]:
+    """The verdicts recorded on PR `number` of `repo`, grouped by head, newest first in the log's order, with
+    their bodies when `body` asks."""
+    heads: dict[str | None, list[sqlite3.Row]] = {}
+    for row in reversed(_recorded(root, repo, number)):
+        heads.setdefault(row["head"], []).append(row)
+    lines = []
+    for head, verdicts in heads.items():
+        lines.append(f"{head}:")
+        for row in verdicts:
+            lines.append(f"  {log.local(row['created_at'], zone)}  {row['lane'] or 'root'}  {row['verdict']}")
+            if body:
+                text = now.text(root, row["body_blob"])
+                lines += [f"    {line}" if line else "" for line in text.splitlines()]
+    return lines
+
+
+def _recorded(root: Path, repo: config.Repo, number: int) -> list[sqlite3.Row]:
+    """The verdicts recorded on PR `number` of `repo` in the log's order, (hlc, host, id) as DESIGN §3 orders
+    events, which clock skew between hosts cannot change, as it can wall times."""
+    with closing(cache.refresh(root)) as connection:
+        return connection.execute(
+            "SELECT gates.* FROM gates JOIN events USING (id) WHERE repo_id = ? AND pr = ?"
+            " ORDER BY hlc, host, id",
+            (repo.name, number),
+        ).fetchall()
+
+
 def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     """READY as one line's parts, or each blocker's, for PR `number` of `repo`, as the checklist of the
     steward-merge skill finds it on the head GitHub names now."""
@@ -87,22 +220,34 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     if pr["state"] != "OPEN":
         blockers.append(Marked(("the PR is not open",)).marked("Its state", Written(pr["state"])))
 
-    verdicts = [  # the first line of each submitted gate verdict on the head by that account, in order
-        line  # the list holds the account's own PENDING reviews too, which no one else sees
+    # The latest gate verdict on the head from each source that has one, as (source, whether it is CLEAN,
+    # what it reads); no clock is compared across sources. Of the submitted reviews by that account, the last
+    # in GitHub's order, by its first line; the list holds the account's own PENDING reviews too, which no
+    # one else sees. Of the verdicts `gate record` recorded, the last in the log's order, which clock skew
+    # cannot change.
+    reviews = [
+        line
         for review in _items(_gh("api", "--paginate", f"{pull}/reviews?per_page=100"))
         if review["state"] != "PENDING"
         if review["commit_id"] == head and (review["user"] or {}).get("login") == login
         if (line := review["body"].split("\n", 1)[0]).startswith("Gate verdict for ")
     ]
-    if not verdicts:
+    recorded = [row["verdict"] for row in _recorded(root, repo, number) if row["head"] == head]
+    latest = []
+    if reviews:
+        latest.append(("a GitHub review", reviews[-1] == f"Gate verdict for {head}: CLEAN", reviews[-1]))
+    if recorded:
+        latest.append(("`steward gate record`", recorded[-1] == "clean", recorded[-1]))
+    if not latest:
         blockers.append(
-            Marked(("no gate verdict by the lanes' account is on the head",)).marked(
+            Marked(("no gate verdict is on the head, by the lanes' account on GitHub or recorded",)).marked(
                 "The account", Written(login)
             )
         )
-    elif verdicts[-1] != f"Gate verdict for {head}: CLEAN":
-        verdict = Marked(("the last gate verdict on the head is not CLEAN",))
-        blockers.append(verdict.marked("It reads", Written(verdicts[-1])))
+    for source, clean, said in latest:
+        if not clean:
+            verdict = Marked((f"the last gate verdict on the head, by {source}, is not CLEAN",))
+            blockers.append(verdict.marked("It reads", Written(said)))
 
     # CI reports as check runs and as commit statuses. The combined /status reads "pending" when there is no
     # status, so the list itself is read: of each context, the latest status, which GitHub lists first.
@@ -148,9 +293,9 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     blockers += conflict
     if blockers:
         return [(f"BLOCKED: PR #{number} at {head}: ", *blocker) for blocker in blockers]
-    return [
-        Marked((f"READY: PR #{number} at {head}, its base at {base_sha}",)).marked("The base", Written(base))
-    ]
+    sources = " and ".join(source for source, _, _ in latest)
+    line = f"READY: PR #{number} at {head}, gated CLEAN by {sources}, its base at {base_sha}"
+    return [Marked((line,)).marked("The base", Written(base))]
 
 
 def _conflict(
@@ -221,3 +366,22 @@ def _pages(text: str) -> list:
 def _items(text: str) -> list:
     """The items of a REST list that `gh api --paginate` printed, every page's."""
     return [item for page in _pages(text) for item in page]
+
+
+# The `gates` table, projected from the events (DESIGN §3).
+def _project(connection: sqlite3.Connection, event: dict) -> None:
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    connection.execute(
+        "INSERT OR REPLACE INTO gates(id, repo_id, pr, head, lane, verdict, body_blob, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (
+            event["id"],
+            lanes.as_text(data.get("repo")),
+            lanes.as_int(data.get("pr")),
+            *(lanes.as_text(data.get(key)) for key in ("head", "lane", "verdict", "body")),
+            lanes.as_text(event.get("ts")),
+        ),
+    )
+
+
+cache.PROJECTIONS["gate.recorded"] = _project

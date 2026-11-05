@@ -1,0 +1,200 @@
+# Phase 1b: portability and safety
+
+Phase 1 built the core loop (`docs/plan/PHASE-1.md`). Phase 1b adds what a real project needs before steward
+runs it: secrets for agents, a fixed tool set per lane, one GitHub poller, gate records that survive GitHub
+refusing a write, and moving the coordinator between machines. The design is
+[`docs/design/DESIGN.md`](../design/DESIGN.md) (§6, §7 and §9). This file is the index: the order, and for
+each slice its goal, what it depends on and the DESIGN sections it implements. A slice's scope and acceptance
+are written in its own issue when it is dispatched, against DESIGN as it stands then.
+
+**What the order follows.** The owner asked whether steward is ready for a real project. The gaps named were
+secrets, moving between machines, a GitHub watcher, per-lane tool access and gate records. The slices go
+smallest and most useful first. One host can run a real project once the secret issues and B1 to B5 have
+merged; B5 is what gives Orca lanes, the backend in use, their role's tool set. Moving between machines (B8 to
+B12) comes after that, because phase 4b is the first time a second machine joins.
+
+**How every slice is built.** As in phase 1: one issue in the `phase-1b` milestone, one PR that `Closes` it,
+written by an author lane. A fresh gate lane runs `/code-review high <PR>` on the exact head, and the
+coordinator merges once the gate is clean and CI is green. A spike is an investigate lane: its PR records the
+answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes no code.
+
+**The owner's rulings since phase 1** bind every slice, and DESIGN states each where it applies:
+- nothing of steward lives outside the project root, apart from the exceptions decision 24 names;
+- steward supports macOS (owner, 2026-11-03), and each PR names what was not run on a real Mac;
+- no process a lane starts prompts for, or holds, the vault password: secrets reach agents through the
+  owner-started broker (#373) or the owner's own Secret Service session (#372);
+- the CPU rule on local test runs (DESIGN §8);
+- no slice touches FreightClaims;
+- GitHub writes are paced, steward's own included.
+
+## Filed or done
+
+| Item | Issue | State |
+| --- | --- | --- |
+| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). The coordinator's live check is still pending: a note written through Claude's path lands in `<root>/memory/`, and a new session recalls it. Recall on a second machine waits for phase 4b. |
+| `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | Done (#375). It also corrected DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
+| `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Open, and next: #372 is done. |
+| `secret run --file` | #377 | Open. Follows #372. |
+| `secret set`, `get --to-file`, `show --reveal`, `doctor`'s secret scan | #374 | Open. Follows #373, since writes need the vault password and only the broker holds it. Lands before the lease, so B9 adds the lease check to its writes. |
+| Refused oversized events leave no blob | #378, #379 | Done (#380, #381). |
+| `pregate`'s shared gate and CI classifier | #359 | Done as `steward pr ready <N>` (#361). B1 adds recorded verdicts to it. |
+
+## Spikes
+
+| Spike (DESIGN §9) | State | What is left |
+| --- | --- | --- |
+| Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
+| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Open | B6. |
+| Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
+| `--strict-mcp-config` against claude.ai connectors | Open | B3. |
+| Orca dispatch into a pre-launched agent terminal | Open | B3. |
+
+## Slices
+
+| Slice | Delivers | Depends on | Issue |
+| --- | --- | --- | --- |
+| [B1](#b1-gate-records) | `steward gate record\|show`; `pr ready` reads a recorded verdict | — | new |
+| [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | new |
+| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | new |
+| [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | new |
+| [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | new |
+| [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
+| [B7](#b7-steward-report) | `steward report`; the viewer's Reports page | — | new |
+| [B8](#b8-the-host-id-under-the-root) | The host id at `<root>/local/host-id` | — | new |
+| [B9](#b9-the-lease) | `steward lease show\|take\|release` and the lease checks | B8, B2, #374 | new |
+| [B10](#b10-steward-handoff) | `steward handoff` | B9 | new |
+| [B11](#b11-steward-resume) | `steward resume` | B9, B10, #373 | new |
+| [B12](#b12-parking-and-lane-redispatch) | `handoff --park` and `steward lane redispatch` | B7, B10, B11 | new |
+| [B13](#b13-the-generic-check-runner) | `steward watch checks <group>` | — | new |
+
+B1, B2, B3, B6, B7, B8 and B13 can start at once. The secret issues run beside them in the order #372 (done),
+#373 (next), #377, #374. Phase 1b is done when every slice has merged and every spike has an answer, with CI
+green on `main` (DESIGN §9).
+
+### B1. Gate records
+
+A gate's verdict survives GitHub refusing the gate's write, and the coordinator reads it in one place:
+`steward gate record|show`, with `steward pr ready` accepting a recorded verdict on the head.
+- Depends on: nothing.
+- DESIGN: §2, the `gate record|dispose|show` row. `gate dispose` is [Later](#later).
+
+### B2. The GitHub watcher
+
+One GitHub poller per project, so the coordinator stops reading PR state with `gh` on every wake:
+`steward watch github` writes each PR's transitions as events, `steward now` shows them, and `steward pr wait`
+reads them without polling GitHub itself.
+- Depends on: nothing.
+- DESIGN: §2, the `watch github` and `pr wait` rows; §3, the cache.
+- Open, for the issue: how `pr wait` and `pr ready` learn which checks to expect on a head, what limit
+  remains, and what a project that names none gets.
+
+### B3. Spike: MCP isolation and Orca pre-launch
+
+The two §7 spikes are answered before B4 and B5 depend on them: whether `--strict-mcp-config` keeps
+claude.ai connectors out of a session, and whether Orca dispatches a worker into a terminal that already runs
+the agent with steward's flags.
+- Depends on: nothing.
+- DESIGN: §7 item 4 and its "Verified vs assumed" rows.
+- Open, for the owner: the connector check needs a real `claude` with the owner's login and a connected
+  connector, so it runs on the coordinator's host, not in a lane. The Orca check needs a scratch Orca (an
+  isolated `orca-ide serve`), never the owner's.
+
+### B4. MCP catalog and rendering for plain lanes
+
+Each plain lane gets exactly its role's MCP servers, with no token in any config, and the log records which.
+- Depends on: B3, #372.
+- DESIGN: §7 items 1 to 6 (elevation is [Later](#later)); decisions 17 and 18.
+- Open, for the issue: plain Claude lanes run with a fixed `--allowedTools` list that names no MCP tool, so
+  the issue says how a rendered server's tools are allowed.
+
+### B5. `steward launch`, `steward root` and Orca lanes on the rendered set
+
+Orca lanes and the root session get the same per-role set as plain lanes, which ends the phase 1 known limit
+that Orca lanes inherit the user-global MCP set.
+- Depends on: B3, B4, #373.
+- DESIGN: §2 Known limits; §7 items 4 and 5; decision 18.
+- Open, for the owner: the live check that an Orca lane started with `steward lane start` lists only its
+  role's servers needs a scratch Orca and a logged-in `claude`, so the coordinator runs it, not a lane.
+
+### B6. Spike: KeePassXC as the Secret Service provider
+
+Steward knows whether today's `secret-tool lookup` calls by attribute keep working when KeePassXC, not
+gnome-keyring, serves Secret Service, before phase 4b switches the provider on the owner's go. It runs on a
+private session bus with a scratch vault, never the owner's; Linux only.
+- Depends on: #372.
+- DESIGN: §6.5; decision 15.
+
+### B7. `steward report`
+
+Lanes bank their evidence as they go, in a report the coordinator and the viewer read. B12's parked lanes
+write theirs here.
+- Depends on: nothing.
+- DESIGN: §2, the `steward report` row; §3, the `reports` and `attachments` tables; §4, the viewer.
+
+### B8. The host id under the root
+
+The host id moves to `<root>/local/host-id`, and every host keeps its log directory. It is steward's last
+file outside the root that is not one of decision 24's named exceptions: the registry with the `init.lock`
+that guards it, and the files other tools read where they look for them, steward's tmux socket among them.
+- Depends on: nothing.
+- DESIGN: §3, the host id; decision 24.
+
+### B9. The lease
+
+One coordinating machine per project, with split brain prevented by a compare-and-swap on a git ref, and the
+lease checks that end the phase 1 exception (vault writes among them, #374's included).
+- Depends on: B8, B2, #374.
+- DESIGN: §6.2; §2's phase 1 exception; §6.5's "Lease holder only"; decision 3.
+
+### B10. `steward handoff`
+
+The machine giving up the lease leaves nothing behind that the next one needs.
+- Depends on: B9.
+- DESIGN: §6.6, handoff; §6.5, one writer.
+
+### B11. `steward resume`
+
+The machine taking over continues from the synced state. It also closes PHASE-1's "Later" note on the
+unbounded `~/Projects` scans.
+- Depends on: B9, B10, #373.
+- DESIGN: §6.6, resume; §6.1, the home on macOS.
+
+### B12. Parking and `lane redispatch`
+
+A move does not wait for every lane to finish: live lanes are parked with their branch, head and report, and
+the next machine re-dispatches them.
+- Depends on: B7, B10, B11.
+- DESIGN: §6.6 step 1; §2, the `lane redispatch` row.
+
+### B13. The generic check runner
+
+A project's own health checks run as a steward watcher, each throttled to its own interval.
+- Depends on: nothing.
+- DESIGN: §2, the `watch checks` row; decision 11.
+- Out of this repository's scope: the FreightClaims checks. They are that project's plugins, ported there
+  when the owner allows work on FreightClaims; this slice's fixtures are generic.
+
+## Open questions
+
+- **Heavy slots and dev-stack locks (for the owner, when `heavy` lands; not phase 1b).** DESIGN §2 had put
+  them under `~/.local/state/steward/`, because they bound the host's RAM across projects: FreightClaims
+  and steward lanes share this host. The owner's root rule allows nothing of steward outside a root, and
+  per-root slots would not bound the host. The owner decides between the two. The PHASE-1 "Later" note on
+  Codex writable roots for heavy slots waits for the same answer.
+
+## Later
+
+- `steward mcp elevate` (DESIGN §7 item 6, decision 19), with the first ops or incident lane.
+- `gate dispose` per finding, once findings are structured (B1).
+- Issue, milestone and release transitions in `watch github`, with receipts (phase 2 and the release
+  skill).
+- `steward rules`, with `steward decide`, in phase 2. PHASE-1's S7 listed `rules` for phase 1b, but it
+  prints the project's active `decision` events (DESIGN §1, item 2), and none exist until `decide` writes
+  them and phase 2's import brings in the owner's rulings (DESIGN §9). Until then a project's rules reach
+  every author and gate brief as `rules/` snippets (DESIGN §1, item 6), which phase 1 built. The
+  `steward` skill names `steward rules` once it lands.
+- The PHASE-1 "Later" notes that no slice above closes stay there:
+  - `watch lanes`' sign of life;
+  - authenticated `lane.message` delivery;
+  - `watch expectations` still runs every check on every tick, one after another (S6). Throttle each to
+    its own interval, as B13's runner does, so a slow check does not delay the others.

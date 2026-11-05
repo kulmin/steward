@@ -24,8 +24,8 @@ from steward.dispatch import Parted, Written
 from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
-# overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status)
-SCHEMA_VERSION = 4
+# overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -46,6 +46,9 @@ CREATE TABLE expectations(id TEXT PRIMARY KEY, lane TEXT, what TEXT, check_cmd T
 CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at TEXT, last_beat TEXT,
     last_event TEXT, cursor TEXT);
 CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
+CREATE TABLE gates(id TEXT PRIMARY KEY, repo_id TEXT, pr INTEGER, head TEXT, scope TEXT, since_head TEXT,
+    depth INTEGER, lane TEXT, model TEXT, verdict TEXT, body_blob TEXT, comment_url TEXT, report_id TEXT,
+    round INTEGER, created_at TEXT);
 """
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for
@@ -203,7 +206,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     which steward does not chase one by one."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
-    from steward import expect, lanes, now  # noqa: F401
+    from steward import expect, lanes, now, pr  # noqa: F401
     from steward.lanecmd import recordable
     from steward.log import shown  # which imports this module
 

@@ -991,22 +991,36 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
 
 
-@pytest.mark.parametrize("other", ["has its own host id", "has none yet"])
+OTHER_HOST_ID = {"has its own host id": "host-0123abcd\n", "has an empty one": "", "has a non-id": "-\n"}
+
+
+@pytest.mark.parametrize("other", [*OTHER_HOST_ID, "has none yet", "cannot be read"])
 def test_doctor_warns_about_the_old_host_id_once_every_registered_root_has_its_own(project, tmp_path, other):
     # The old file beside the registry is never deleted, as a root without its own host id still adopts it
-    # (#392): doctor says the owner may remove it only once none does.
+    # (#392): doctor says the owner may remove it only once none does. An empty or invalid one is no id of
+    # its own, and a root doctor cannot read (below a directory the owner cannot search, on a stale mount)
+    # is named, not a traceback (Python 3.11 and 3.12's `Path.exists` raises there).
     old = registry_path(os.environ).with_name("host-id")
     old.write_text("host-0123abcd\n")
     (tmp_path / "other" / "local").mkdir(parents=True)
-    if other == "has its own host id":
-        (tmp_path / "other" / "local" / "host-id").write_text("host-0123abcd\n")
+    if other in OTHER_HOST_ID:
+        (tmp_path / "other" / "local" / "host-id").write_text(OTHER_HOST_ID[other])
     register(tmp_path / "other", os.environ)
-    report = doctor.diagnose(str(project), dict(os.environ), project)
+    if other == "cannot be read":
+        if os.geteuid() == 0:
+            pytest.skip("root searches a mode-000 directory")
+        (tmp_path / "other").chmod(0)
+    try:
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+    finally:
+        (tmp_path / "other").chmod(0o755)
     checks = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "host-id"]
     own = ("OK", (project / "local" / "host-id").read_text().strip())
-    warn = (
-        "WARN",
-        f"{old} is read no more: every registered root has its own local/host-id, so the owner may remove it",
-    )
-    assert checks == [own, *([warn] if other == "has its own host id" else [])]
+    said = {
+        "has its own host id": f"{old} is read no more: every registered root has its own local/host-id, so"
+        " the owner may remove it",
+        "cannot be read": f"{tmp_path / 'other'} cannot be read, so {old} is kept for it: [Errno 13]"
+        f" Permission denied: '{tmp_path / 'other' / 'local'}'",
+    }
+    assert checks == [own, *([("WARN", said[other])] if other in said else [])]
     assert old.read_text() == "host-0123abcd\n"

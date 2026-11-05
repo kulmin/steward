@@ -309,17 +309,31 @@ def _local(root: Path) -> tuple[str, str]:
 
 def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """This host's id (`events.host_id`), and the old file beside the registry once every registered root has
-    its own, so none still adopts it."""
+    its own, which reads as a host id, so none still adopts it. A root that cannot be read (a directory the
+    owner cannot search, a stale mount) keeps it, and says so."""
     try:
         found = [("OK", events.host_id(root, environ, create=True))]
     except (events.EventError, OSError) as error:
         found = [("FAIL", *dispatch.parts(error))]
     old = registry_path(environ).with_name("host-id")
+    if not os.path.lexists(old):
+        return found
     try:
-        adopted = all((events.local_dir(each) / "host-id").exists() for each in registered(environ))
+        roots = registered(environ)
     except ProjectError:  # a registry steward cannot read, which `steward init` names
-        adopted = False
-    if adopted and os.path.lexists(old):
+        return found
+    adopted = True
+    for each in roots:
+        local = events.local_dir(each)
+        try:
+            text = events.contents(local / "host-id", whose="steward", top=local).decode(errors="replace")
+        except FileNotFoundError:
+            text = ""
+        except OSError as error:
+            found.append(("WARN", f"{each} cannot be read, so {old} is kept for it: {error}"))
+            text = ""
+        adopted = adopted and bool(events.HOST_ID.fullmatch(text.strip()))
+    if adopted:
         found.append(
             (
                 "WARN",

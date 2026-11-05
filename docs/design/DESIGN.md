@@ -341,8 +341,9 @@ takes descriptors.
   as an Orca repo; a missing one is registered (`orca-ide repo add --path`), as `steward init` and `lane
   start` do, and one Orca refuses warns.
 - **Host id** (`host-id`): the coordinator's `doctor` names this host's id, making `local/host-id` when it is
-  missing (§3), and warns about the old file beside the registry once every registered root has its own,
-  saying the owner may remove it.
+  missing (§3), and warns about the old file beside the registry once every registered root has its own that
+  reads as a host id, saying the owner may remove it; it names a root it cannot read, which keeps the old
+  file.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -1422,11 +1423,13 @@ merged. **So the database is never synced.**
   UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
   wall clock steps back. The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
   Where that is missing, the first owner-side command makes it (`init`, an event the coordinator or a watcher
-  appends, the coordinator's `doctor`), with O_EXCL, so of two at once the loser reads the winner's file. It
-  adopts the id the host had beside the registry, `$XDG_CONFIG_HOME/steward/host-id` when that is set and
-  `~/.config/steward/host-id` otherwise, so the host keeps its log directory, and generates one only without
-  it. That old file is never deleted, as another root may still adopt it; `doctor` warns once none needs it.
-  A lane never makes the file: without it, a lane reads the old id, writing nothing, and with neither, it
+  appends, the coordinator's `doctor`): it writes and syncs the id to a new name, then links it in, as a link
+  never replaces a name, so no command finds the file empty or partial, a create cut off (a full disk, a
+  kill) leaves none, and of two at once the loser reads the winner's file. It adopts the id the host had
+  beside the registry, `$XDG_CONFIG_HOME/steward/host-id` when that is set and `~/.config/steward/host-id`
+  otherwise, so the host keeps its log directory, and generates one only without it. That old file is never
+  deleted, as another root may still adopt it; `doctor` warns once none needs it. A lane never makes the
+  file: without it, a lane reads the old id, writing nothing, and with neither, it
   refuses, naming the coordinator's `steward doctor`.
 - **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI

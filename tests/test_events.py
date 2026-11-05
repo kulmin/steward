@@ -6,16 +6,18 @@ import json
 import multiprocessing
 import os
 import re
+import resource
 import shutil
 import socket
 import sqlite3
+import subprocess
 import threading
 import time
 import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import GITHUB_TOKEN, TIMEOUT, chained, on_host, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, chained, on_host, steward
 
 from steward import (
     blobs,
@@ -688,31 +690,75 @@ def test_a_fresh_host_generates_its_id_into_the_root(project, monkeypatch, comma
     assert not registry_path(os.environ).with_name("host-id").exists()
 
 
-@pytest.mark.parametrize("winner", ["has written its id", "is still writing it"])
-def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypatch, winner):
-    # The file is made with O_EXCL: the loser of two first commands reads the winner's id, once it is written.
+def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypatch):
+    # A link never replaces a name: the loser of two first commands reads the winner's id.
     path = events.local_dir(project) / "host-id"
     path.unlink()
-    if winner == "has written its id":
-        won, names = [], iter(["loser", "winner"])
+    won, names = [], iter(["loser", "winner"])
 
-        def gethostname():  # the other command makes the file between this one's read and its create
-            name = next(names)
-            if name == "loser":
-                won.append(events.host_id(project, os.environ, create=True))
-            return name
+    def gethostname():  # the other command makes the file between this one's read and its create
+        name = next(names)
+        if name == "loser":
+            won.append(events.host_id(project, os.environ, create=True))
+        return name
 
-        monkeypatch.setattr(socket, "gethostname", gethostname)
-        assert events.host_id(project, os.environ, create=True) == won[0] == path.read_text().strip()
-        assert won[0].startswith("winner-")
+    monkeypatch.setattr(socket, "gethostname", gethostname)
+    assert events.host_id(project, os.environ, create=True) == won[0] == path.read_text().strip()
+    assert won[0].startswith("winner-")
+
+
+@pytest.mark.parametrize("goes", ["after a while", "the other name, as it refuses", "host-id, as it refuses"])
+def test_a_host_id_a_first_command_still_links_in_from_its_other_name_is_read_once_that_name_goes(
+    project, monkeypatch, goes
+):
+    # `_created` links the id in from a name it then removes, so a command that reads it in between finds it
+    # with a second name: a lane's hard link refuses there (#225), but this one is waited out. b2e2a15
+    # decided by a second look at the name: removed just after the read refused, the other name raised the
+    # stale refusal for a valid id, and host-id's own escaped as FileNotFoundError; once it goes, a new id
+    # is made, as on a first run.
+    path = events.local_dir(project) / "host-id"
+    path.write_text("host-0123abcd\n")
+    staging = path.with_name(".host-id.0123456789abcdef")
+    os.link(path, staging)
+    if goes == "after a while":
+        removal = threading.Timer(0.2, staging.unlink)
+        removal.start()
+        try:
+            assert events.host_id(project, os.environ, create=True) == "host-0123abcd"
+        finally:
+            removal.join()
         return
-    path.write_text("")  # made, its id not yet written
-    writer = threading.Timer(0.2, path.write_text, ["winner-0123abcd\n"])
-    writer.start()
-    try:
-        assert events.host_id(project, os.environ, create=True) == "winner-0123abcd"
-    finally:
-        writer.join()
+    linked, gone = events.linked, staging if goes.startswith("the other") else path
+
+    def refused_then_gone(name, kind):
+        gone.unlink(missing_ok=True)
+        return linked(name, kind)
+
+    monkeypatch.setattr(events, "linked", refused_then_gone)
+    read = events.host_id(project, os.environ, create=True)
+    if gone == staging:
+        assert read == "host-0123abcd"
+    else:
+        assert events.HOST_ID.fullmatch(read) and read != "host-0123abcd"
+
+
+def test_a_host_id_create_cut_off_by_a_full_disk_leaves_none_and_the_next_owner_command_makes_it(project):
+    # The id is written whole before the file takes its name, so a first owner command that fails while
+    # writing it (the file size limit stands in for a full disk) leaves no empty `local/host-id` behind, which
+    # every later append, the owner's and each lane's, would refuse as no host id.
+    path = events.local_dir(project) / "host-id"
+    path.unlink()
+    full = subprocess.run(
+        [CHECKOUT / "bin" / "steward", "note", "lost", "--project", str(project)],
+        capture_output=True,
+        text=True,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0)),
+        timeout=TIMEOUT,
+    )
+    assert (full.returncode, "File too large" in full.stderr, os.path.lexists(path)) == (1, True, False)
+    assert steward("note", "kept", "--project", str(project), timeout=30).returncode == 0
+    assert events.HOST_ID.fullmatch(path.read_text().strip())
+    assert [name for name in os.listdir(path.parent) if name.startswith(".host-id")] == []
 
 
 def test_a_lane_without_the_roots_host_id_reads_the_old_one_and_makes_none(project):

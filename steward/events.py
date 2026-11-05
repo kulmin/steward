@@ -82,14 +82,21 @@ def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
     """This host's id, the name of its log directory, in `<root>/local/host-id` (DESIGN §3). Where that is
     missing, an owner-side command (`create`) makes it, with the id the host had beside the registry, which
     it leaves there for the other roots, else a new `<hostname>-<8 hex>`; a lane makes nothing, reads that
-    old id, and refuses without one. The file is made with O_EXCL, so of two first runs racing, the loser
-    reads the winner's id, waiting up to a second for it to be written."""
+    old id, and refuses without one. The file is linked in whole from a name its maker removes at once
+    (`_created`), so of two first runs racing, the loser reads the winner's id, and a second name there
+    refuses (`Linked`) only once it has outlasted that, a second. Each try decides by its own refusal alone,
+    never by a second look at the name, which that removal or the name's own may have changed since."""
     local = local_dir(root)
     path, old = local / "host-id", registry_path(environ).with_name("host-id")
     deadline = time.monotonic() + 1
     while True:
         try:
             text = _first_line(path, top=local)
+        except Linked:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+            continue
         except FileNotFoundError:
             try:
                 text, path = _first_line(old), old
@@ -104,10 +111,7 @@ def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
             if create and HOST_ID.fullmatch(text) and not _created(local, text):
                 path = local / "host-id"
                 continue  # another command made it first
-            break
-        if text or time.monotonic() > deadline:  # empty while its maker writes it
-            break
-        time.sleep(0.01)
+        break
     if not HOST_ID.fullmatch(text):
         raise EventError(f"{path}: not a host id: {text!r}")
     return text
@@ -119,19 +123,21 @@ def _first_line(path: Path, *, top: Path | None = None) -> str:
 
 
 def _created(local: Path, text: str) -> bool:
-    """Whether `local/host-id` was made here, holding `text`: false when it already exists."""
-    directory = beneath(local, local, make=True)
+    """Whether `local/host-id` was made here, holding `text`: false when it already exists. `text` is written
+    and synced to a new name first, then linked in, as a link never replaces a name, so no reader finds the
+    file empty or partial, and a create that fails or is cut off leaves none (#392)."""
+    path, staging = local / "host-id", local / f".host-id.{secrets.token_hex(8)}"
+    descriptor = regular(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, whose="steward", top=local)
     try:
-        with named(local / "host-id"):
-            descriptor = os.open(
-                "host-id", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=directory
-            )
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(f"{text}\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(staging, path)
     except FileExistsError:
         return False
     finally:
-        os.close(directory)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(f"{text}\n")
+        staging.unlink()
     return True
 
 

@@ -6,8 +6,8 @@ tool is one found where the caller's PATH has no say (`located`). No steward pro
 the vault's password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could fake the
 prompt. The `keepassxc` backend therefore refuses until #373's owner-started broker reads for it. Steward
 execs the command, so it runs as it would on its own: the same process, terminal and process group, every
-signal reaching it once, and its exit status steward's; but a script without a `#!` line, which `execvpe` does
-not hand to `/bin/sh` as a shell would, refuses (DESIGN §6.5).
+signal reaching it once, and its exit status steward's; but a script without a `#!` line refuses: Python's
+`os.execvpe`, unlike libc's `execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
 from pathlib import Path
 from typing import NoReturn
 
@@ -64,6 +63,10 @@ def _binding(text: str) -> tuple[str, str, str]:
     entry, _, field = spec.rpartition(":") if ":" in spec else (spec, "", "password")
     if not (name and equals and entry and field):
         raise argparse.ArgumentTypeError("takes NAME=<entry>[:field]")
+    try:
+        spec.encode()
+    except UnicodeEncodeError:  # no vault names an entry so, and no event can hold it
+        raise argparse.ArgumentTypeError("takes an <entry>[:field] in UTF-8") from None
     return name, entry, field
 
 
@@ -79,7 +82,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoReturn:
-    """Every refusal the bindings can earn, before any event and any read; then each is logged and read."""
+    """Nothing is read until every refusal the run can earn has passed, the log's own checks included: so the
+    run's one event, naming every entry, is written before the first read."""
     project = config.load(root)
     for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry)
@@ -90,9 +94,12 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
         if field.lower() != "password":  # all that `secret-tool lookup` reads
             refused = Marked((f"refused: {backend.name} reads an entry's password only",))
             raise Refusal(*refused.marked("The field", Written(field)))
+    lane = environment.role(environ, Path.cwd(), root, lanes.records(root))[1]
+    reads = [{"entry": entry, "field": field} for _, entry, field in args.env]
+    actor = lanes.actor(lane) if lane else "root"
+    events.append(root, "secret.read", actor=actor, data={"reads": reads}, environ=environ)
     env = dict(environ)
-    for name, entry, field in args.env:
-        _record(root, entry, field, environ)
+    for name, entry, _ in args.env:
         env[name] = os.fsdecode(backend.read(entry))
     for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
         signal.signal(number, signal.SIG_DFL)
@@ -110,19 +117,6 @@ def _allowed(prefix: str, entry: str) -> None:
         refused = Marked((f"refused: the entry is outside secrets.agent_prefix{unset}",))
         refused = refused.marked("The entry", Written(entry))
         raise Refusal(*refused.marked("secrets.agent_prefix", *((Written(prefix),) if prefix else ())))
-
-
-def _record(root: Path, entry: str, field: str, environ: Mapping[str, str]) -> None:
-    """The read's event, by name only, written before the read, so no read goes unlogged."""
-    lane = environment.role(environ, Path.cwd(), root, lanes.records(root))[1]
-    events.append(
-        root,
-        "secret.read",
-        actor=lanes.actor(lane) if lane else "root",
-        subject=f"secret:{entry}",
-        data={"entry": entry, "field": field},
-        environ=environ,
-    )
 
 
 def located(project: Config) -> str | None:

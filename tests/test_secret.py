@@ -124,7 +124,8 @@ def test_a_value_reaches_the_command_only(vault, project, monkeypatch, lang):
     assert called == "secret-tool lookup Path /app/api\n"
     assert VALUE.encode() not in err + logged(project)
     [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
-    assert read["data"] == {"entry": "agents/app/api", "field": "password"} and read["actor"] == "root"
+    assert read["data"] == {"reads": [{"entry": "agents/app/api", "field": "password"}]}
+    assert read["actor"] == "root"
 
 
 def test_a_keepassxc_read_refuses_before_any_prompt(vault, project, tmp_path, monkeypatch, capfd):
@@ -201,18 +202,18 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
             "app/",
             "{toml}: secrets.agent_prefix must be a group path under agents/ ending in /, not 'app/'",
         ),
-        # Under the prefix, but the access's event cannot be written: so no read happens either
+        # Under the prefix, but the run's event cannot be written: so no entry is read, an earlier one neither
         (
-            ["run", "--env", f"A=agents/app/{'x' * 5000}"],
+            ["run", "--env", "A=agents/app/api", "--env", "B=agents/app/ghp_" + "A1b2" * 9],
             "agents/app/",
-            "the secret.read event is N bytes, over 4096 even with its fields in blobs",
+            "refused: the content holds a secret-shaped string (GitHub token)",
         ),
     ],
     ids=[
         "run",
         "run with none set",
         "a prefix outside agents/",
-        "run whose event is too long",
+        "run whose event the log refuses",
     ],
 )
 def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
@@ -221,8 +222,7 @@ def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
     configure(project, "secret-service", prefix)
     said = f"steward secret run: {refusal.format(toml=project / 'project.toml')}\n"
     done = steward("secret", *argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"', cwd=project)
-    err = re.sub(r"event is \d+ bytes", "event is N bytes", done.stderr)  # its host id holds the host's name
-    assert (done.returncode, done.stdout, err) == (1, "", said)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
     assert not vault.exists() and not (tmp_path / "ran").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
@@ -244,15 +244,23 @@ def test_secret_service_refuses_a_field_but_the_password(vault, project, tmp_pat
 def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
     # argparse drops the first `--` of a plain positional's values, which would run `git log -- p` as
     # `git log p`: so a command must follow the `--` that ends steward's options, and gets every argument.
+    # A usage error, as an entry no event can hold, comes before any event and any read.
     write_script(tmp_path / "show", f'printf "%s\\n" "$@" > "{tmp_path / "got"}"')
     command = [str(tmp_path / "show"), "log", "--", "p"]
-    done = steward("secret", "run", "--env", "T=agents/app/api", *command, cwd=project)
-    assert (done.returncode, done.stdout) == (2, "")
-    assert done.stderr.endswith(
-        "steward secret run: error: the command must follow --, which ends steward's options\n"
-    )
-    assert not vault.exists() and not (tmp_path / "got").exists()
-    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
+    follow = "the command must follow --, which ends steward's options"
+    for argv, error in [
+        (command, follow),
+        (["--"], follow),
+        (
+            ["--env", os.fsdecode(b"U=agents/app/\xff"), "--", *command],
+            "argument --env: takes an <entry>[:field] in UTF-8",
+        ),
+    ]:
+        done = steward("secret", "run", "--env", "T=agents/app/api", *argv, cwd=project)
+        assert (done.returncode, done.stdout) == (2, "")
+        assert done.stderr.endswith(f"steward secret run: error: {error}\n")
+        assert not vault.exists() and not (tmp_path / "got").exists()
+        assert not any(event["kind"].startswith("secret.") for event in kinds(project))
     done = steward("secret", "run", "--env", "T=agents/app/api", "--", *command, cwd=project)
     assert (done.returncode, done.stderr) == (0, "")
     assert (tmp_path / "got").read_text() == "log\n--\np\n"
@@ -267,7 +275,7 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
     )
     assert not (tmp_path / "ran").exists()
     [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
-    assert read["data"] == {"entry": "agents/app/gone", "field": "password"}
+    assert read["data"] == {"reads": [{"entry": "agents/app/gone", "field": "password"}]}
 
 
 @pytest.mark.parametrize("where", ["project.toml", "the system path", "nowhere", "a wrong project.toml"])

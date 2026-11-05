@@ -17,7 +17,6 @@ import html
 import http.server
 import json
 import os
-import re
 import sqlite3
 import sys
 import urllib.parse
@@ -293,14 +292,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "</label><button>Search</button></form>"
             )
             if terms:
-                # A report holds every word, each in its title or any section: one phrase per word of letters
-                # and digits, as FTS5 splits words, so no text a viewer sends is FTS5 syntax.
+                # A report holds every piece, each in its title or any section. Each whitespace piece, NUL
+                # dropped and `"` doubled, is one phrase, so FTS5's tokenizer alone splits it into words, and
+                # no text a viewer sends is FTS5 syntax. A piece FTS5 finds no word in (`-`) asks for nothing:
+                # a temp FTS5 table, tokenized as `search` is, holds the pieces, and one without a word fails
+                # to match its own row.
+                pieces = list(dict.fromkeys(terms.replace("\0", "").split()))
+                connection.execute("CREATE VIRTUAL TABLE temp.query USING fts5(text)")
+                connection.executemany("INSERT INTO temp.query(rowid, text) VALUES (?, ?)", enumerate(pieces))
                 found = None
-                for word in dict.fromkeys(re.findall(r"[^\W_]+", terms)):
+                for rowid, piece in enumerate(pieces):
+                    phrase = '"' + piece.replace('"', '""') + '"'
+                    if not connection.execute(
+                        "SELECT 1 FROM temp.query WHERE query MATCH ? AND rowid = ?", (phrase, rowid)
+                    ).fetchone():
+                        continue
                     refs = {
                         ref
                         for (ref,) in connection.execute(
-                            "SELECT ref FROM search WHERE text MATCH ? AND kind = 'report'", (f'"{word}"',)
+                            "SELECT ref FROM search WHERE text MATCH ? AND kind = 'report'", (phrase,)
                         )
                     }
                     found = refs if found is None else found & refs

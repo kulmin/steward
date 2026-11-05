@@ -13,6 +13,8 @@ import signal
 import sqlite3
 import subprocess
 import threading
+import unicodedata
+import urllib.parse
 
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
@@ -228,10 +230,11 @@ def test_the_reports_page_finds_a_report_by_its_text(project, serve):
 
 
 def test_the_reports_page_reads_any_query_as_words(project, serve):
+    naive, private = "na" + chr(0xEF) + "ve", "a" + chr(0xE000) + "b"  # an NFC word, a private-use one
     flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
-    written(project, "append", flaky, stdin="The flaky row is test_wait.")
+    written(project, "append", flaky, stdin=f"The flaky row is test_wait, a {naive} {private} plan.")
     viewer = serve()
-    # FTS5 syntax and control characters are never read as a query: what is left are the words.
+    # FTS5 syntax and control characters are never read as a query: what is left are FTS5's words.
     for terms, found in (
         ("%22AND+(", []),
         ("NEAR(flaky", []),
@@ -239,6 +242,9 @@ def test_the_reports_page_reads_any_query_as_words(project, serve):
         ("%00", []),
         ("a%00b", []),
         ("flaky+%00", [flaky]),
+        ("flaky+-", [flaky]),  # a piece without a word
+        (urllib.parse.quote(unicodedata.normalize("NFD", naive)), [flaky]),  # as pasted from macOS
+        (urllib.parse.quote(private), [flaky]),
     ):
         status, _, body = fetch(viewer, f"/reports?q={terms}")
         assert status == 200 and re.findall(r'<a href="/reports/(\w+)">', body) == found, terms

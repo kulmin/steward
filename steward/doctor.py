@@ -14,11 +14,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanecmd, lanes, log, orca, syncthing, watch
+from steward import dispatch, environment, events, lanecmd, lanes, log, orca, syncthing, watch
 from steward.config import ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
-from steward.init import clones, made_by_steward, root_git
+from steward.init import UNMERGED, claude_memory, clones, made_by_steward, memory_overrides, root_git
 from steward.orcabackend import said
 from steward.project import ProjectError, resolve
 
@@ -109,6 +109,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *_root_repo(config.root))
+    if config and role != "lane":  # the root's memory, which only the coordinator writes (DESIGN §6.4)
+        for status, detail in _memory(config.root, environ):
+            check("memory", status, detail)
     if config:
         check("local", *_local(config.root))
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
@@ -254,6 +257,41 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     if problems:
         return "WARN", *lanecmd._joined(problems)
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
+
+
+def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
+    """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), each of
+    Claude's overrides that moves its memory away from that path, so it is not shared, each folder of a
+    machine's own notes that init moved into `memory/`, and each Syncthing conflict copy there (§6.3)."""
+    shared, link = root / "memory", claude_memory(root, environ)
+    init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
+    overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
+    unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
+    if events.same(link, shared) and shared.is_dir():
+        found = "OK", f"{link} leads to {shared}"
+    elif events.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
+        found = "WARN", f"{path} leads to {shared}, which is no directory; {init}, which makes it"
+    elif not os.path.lexists(link):
+        found = "WARN", f"{path} is missing; {init}, which links it to {shared}"
+    elif link.is_dir() and not link.is_symlink():
+        found = "WARN", f"{path} is a directory of its own; {init}, which moves its notes into {shared}"
+    else:
+        found = "WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {init}"
+    return [
+        *([] if overrides and found[0] == "OK" else [found]),  # an override leaves the link unused
+        *overrides,
+        *(
+            ("WARN", f"{folder} holds notes init moved aside: merge them into {shared}, then delete it")
+            for folder in sorted(shared.glob("unmerged-*"))
+            if unmerged.fullmatch(folder.name)
+        ),
+        *(
+            ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
+            # Syncthing's form: <name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>
+            for copy in sorted(shared.rglob("*.sync-conflict-*"))
+            if re.fullmatch(r".*\.sync-conflict-\d{8}-\d{6}-[A-Z2-7]{7}(\.[^.]*)?", copy.name)
+        ),
+    ]
 
 
 def _local(root: Path) -> tuple[str, str]:

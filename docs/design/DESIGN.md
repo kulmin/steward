@@ -1622,7 +1622,7 @@ change is ON HOLD):
       rules/                                 # rule snippets for briefs  (synced, §1)
       state/log/<host-id>/*.jsonl            # event logs                (synced)
       state/blobs/                           # content-addressed blobs   (synced)
-      memory/                                # Claude project memory     (synced; symlinked, §6.4)
+      memory/                                # Claude project memory     (synced; each machine's Claude path links here, §6.4)
       .git/, .gitignore                      # the local repository Orca hosts the coordinator in (.git NOT synced)
       src/                                   # every code and reference repo
         freightclaims-platform/              # primary checkout; auth is its submodule deps/freightclaims-auth  (git; NOT synced)
@@ -1656,10 +1656,10 @@ change is ON HOLD):
      - the legacy repos → `…/freightclaims/src/legacy/`;
      - `knowledgebase` and the ops repo → `…/freightclaims/src/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
-  3. Run `steward init` in `freightclaims/` (its local repository and its Orca project), re-register each
-     `src/` checkout as its own Orca repo, and re-point the Codex project trust entries. Then **move the
-     Claude memory directory** into `freightclaims/memory/` and symlink it from the new path-derived
-     slug in `~/.claude/projects/` (§6.4). Verify recall.
+  3. Before any Claude session runs in `freightclaims/`, **rename the Claude memory directory** to the new
+     path-derived slug in `~/.claude/projects/`. Then `steward init` there (its local repository and its Orca
+     project) moves it into `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/`
+     checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
   4. Change Syncthing: create the `~/Projects` folder with its `.stignore`, and keep `/Projects` excluded
      from the existing home folder so the two never overlap.
   5. Turn `~/freightclaims` into `archive/`: import its text, keep binaries as files, delete nothing.
@@ -1775,11 +1775,36 @@ limit (the 2 GB cap already set on this host).
 
 ### 6.4 Memory and agent state
 
-- **Claude project memory moves into the project tree** (`<project>/memory/`), so it syncs.
-  `~/.claude/projects/<path-slug>/memory` becomes a symlink that `install` and `resume` create. Phase 1b
-  must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind mount).
-  Only the lease holder's root writes memory. Lanes on other machines never run, because handoff requires
-  them to be finished.
+- **Claude project memory moves into the project tree** (`<project>/memory/`), so it syncs (owner,
+  2026-11-05: *"the idea is that project memories are shared between machines as well"*). Every machine's
+  `steward init` (and `resume`, once it exists) makes that machine's Claude memory path for the root a symlink
+  to it, so a note written on one machine is recalled on another once Syncthing has synced it (#371).
+  - **The path is Claude Code's own** (2.1.316): `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then
+    `projects/<slug>/memory`. The slug is the physical path of the session's git root with each UTF-16 unit
+    that is not an ASCII letter or digit made `-`; past 200 units it is cut there and ends in `-` and the
+    path's 32-bit string hash in base 36.
+  - **Only the root is linked.** A lane's session is keyed by its clone's main checkout (`src/<repo>`), the
+    git root of its worktree, so it never reaches the root's memory; only the coordinator writes memory.
+  - **Linking never loses a note, as it moves only whole directories.** Syncthing may write into `memory/` at
+    any moment, so a note-by-note merge there would be check-then-act. A second machine whose `memory/`
+    arrived by sync only links. A real directory at Claude's path moves into an empty `memory/` by one rename,
+    which fails once sync has put anything there. When both hold notes, nothing merges: the directory moves
+    intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by hand, and the link is made, so sharing
+    starts at once. An empty directory, which Claude makes at each session start, is only removed. Across
+    filesystems nothing moves, as a copy would lose a note Claude writes meanwhile: init refuses, names both
+    paths and says how to move the notes by hand, as it does for a link that leads elsewhere.
+  - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
+    and warns on each `unmerged-<host>-<UTC date>` folder init made and on each copy there in Syncthing's
+    conflict form, `<name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>` (§6.3), so a note whose
+    name only shares a part with these, like `unmerged-prs.md`, gets no warning.
+  - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
+    file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
+    `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the
+    link is unused: `init` and `doctor` warn, naming it, that memory is then not shared.
+
+  Phase 1b must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind
+  mount). Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
+  requires them to be finished.
 - Session transcripts and Codex's own memories stay machine-local. Anything worth keeping becomes a note,
   a decision or a memory fact.
 

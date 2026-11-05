@@ -11,7 +11,7 @@ import pytest
 from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, environment, events, inbox, lanes, orca, watch
+from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, watch
 from steward.dispatch import RESTORE
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
@@ -632,6 +632,147 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     assert checks("local")[1] == [
         ("WARN", f"a Syncthing folder may sync {project / 'local'}; exclude it in that folder's .stignore")
     ]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "linked",
+        "missing",
+        "a directory",
+        "a link elsewhere",
+        "a dangling link",
+        "a conflict copy",
+        "a conflict copy in a folder",
+        "an unmerged folder",
+        "a note named like an unmerged folder",
+        "a note named like a sync conflict",
+    ],
+)
+def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(project, tmp_path, state):
+    link, shared = init.claude_memory(project, os.environ), project / "memory"
+    run, path = f"run `steward init '{project}'`", f"Claude's memory path {link}"
+    if state in ("missing", "a directory", "a link elsewhere"):
+        link.unlink()
+    if state == "a dangling link":
+        shared.rmdir()
+    if state == "a directory":
+        link.mkdir()
+    elif state == "a link elsewhere":
+        link.symlink_to(tmp_path)
+    copy = shared / "fact.sync-conflict-20261105-120000-P6VIFU2.md"
+    if state == "a conflict copy in a folder":
+        copy = shared / "topics" / copy.name
+        copy.parent.mkdir()
+    if "conflict copy" in state:
+        copy.write_text("the other machine's fact")
+    unmerged = shared / "unmerged-laptop-0a1b2c3d-2026-11-05"  # this machine's notes, which init moved aside
+    if state == "an unmerged folder":
+        unmerged.mkdir()
+        (unmerged / "fact.md").write_text("this machine's fact")
+    # Claude names its notes by topic, so a note may share a prefix or a part with these, and doctor would
+    # tell the user to delete it.
+    if state.startswith("a note named like"):
+        name = "unmerged-prs.md" if "unmerged" in state else "howto.sync-conflict-resolution.md"
+        (shared / name).write_text("a note")
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    assert [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
+    ] == {
+        "linked": [("OK", f"{link} leads to {shared}")],
+        "missing": [("WARN", f"{path} is missing; {run}, which links it to {shared}")],
+        "a directory": [
+            ("WARN", f"{path} is a directory of its own; {run}, which moves its notes into {shared}")
+        ],
+        "a link elsewhere": [
+            ("WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {run}")
+        ],
+        "a dangling link": [
+            ("WARN", f"{path} leads to {shared}, which is no directory; {run}, which makes it")
+        ],
+        "a conflict copy": [
+            ("OK", f"{link} leads to {shared}"),
+            (
+                "WARN",
+                f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it",
+            ),
+        ],
+        "an unmerged folder": [
+            ("OK", f"{link} leads to {shared}"),
+            ("WARN", f"{unmerged} holds notes init moved aside: merge them into {shared}, then delete it"),
+        ],
+        "a note named like an unmerged folder": [("OK", f"{link} leads to {shared}")],
+        "a note named like a sync conflict": [("OK", f"{link} leads to {shared}")],
+    }[state.removesuffix(" in a folder")]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "user settings",
+        "cowork user settings",
+        "a malformed user settings.json",
+        "a user settings.json holding an array",
+        "project settings",
+        "local settings",
+        "managed settings",
+        "a managed drop-in",
+        "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_PROJECT_DIR_NAME alone",
+        "CLAUDE_CODE_REMOTE_MEMORY_DIR",
+        "CLAUDE_COWORK_MEMORY_PATH_OVERRIDE",
+    ],
+)
+def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
+    project, tmp_path, monkeypatch, override
+):
+    # Claude Code 2.1.316 then keeps its memory elsewhere, so the link is unused: doctor names the override.
+    monkeypatch.setattr(init, "MANAGED", tmp_path / "managed")
+    settings = {
+        "user settings": Path.home() / ".claude" / "settings.json",
+        "cowork user settings": Path.home() / ".claude" / "cowork_settings.json",
+        "project settings": project / ".claude" / "settings.json",
+        "local settings": project / ".claude" / "settings.local.json",
+        "managed settings": tmp_path / "managed" / "managed-settings.json",
+        "a managed drop-in": tmp_path / "managed" / "managed-settings.d" / "10-memory.json",
+    }.get(override)
+    if settings:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"autoMemoryDirectory": "/elsewhere"}))
+    # Claude skips a user settings file it cannot take as a JSON object, and memory stays at the link.
+    skipped = {
+        "a malformed user settings.json": '{"autoMemoryDirectory": "/elsewhere",}',
+        "a user settings.json holding an array": '["autoMemoryDirectory"]',
+    }.get(override)
+    if skipped:
+        (Path.home() / ".claude" / "settings.json").write_text(skipped)
+    environ = dict(os.environ) | {
+        "cowork user settings": {"CLAUDE_CODE_USE_COWORK_PLUGINS": "1"},
+        "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR": {
+            "CLAUDE_CODE_PROJECT_DIR_NAME": "elsewhere",
+            "CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"),  # the config home it is in already
+        },
+        # Without CLAUDE_CONFIG_DIR, Claude ignores it.
+        "CLAUDE_CODE_PROJECT_DIR_NAME alone": {"CLAUDE_CODE_PROJECT_DIR_NAME": "elsewhere"},
+        "CLAUDE_CODE_REMOTE_MEMORY_DIR": {"CLAUDE_CODE_REMOTE_MEMORY_DIR": "/elsewhere"},
+        "CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": {"CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": "/elsewhere"},
+    }.get(override, {})
+    link, shared = init.claude_memory(project, environ), project / "memory"
+    named = f"autoMemoryDirectory in {settings}" if settings else override
+    report = doctor.diagnose(str(project), environ, project)
+    assert [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
+    ] == (
+        [("OK", f"{link} leads to {shared}")]
+        if override == "CLAUDE_CODE_PROJECT_DIR_NAME alone" or skipped
+        else [
+            (
+                "WARN",
+                f"{named} moves Claude's memory away from {link}, so it is not shared through {shared};"
+                " unset it to share it",
+            )
+        ]
+    )
 
 
 @pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])

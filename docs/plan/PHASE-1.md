@@ -3,7 +3,8 @@
 Phase 1 builds the smallest steward that can run its own development: a coordinator dispatches a lane, the
 lane reports back, watchers notice what happened, and the owner can see it in a browser. The design is
 [`docs/design/DESIGN.md`](../design/DESIGN.md); this file is the build order. The lease, handoff and resume,
-secrets, MCP rendering, the GitHub watcher and the check runner follow in phase 1b (DESIGN §9).
+secrets, MCP rendering, the GitHub watcher and the check runner follow in phase 1b (DESIGN §9), whose
+build order is [`PHASE-1B.md`](PHASE-1B.md).
 
 **How every slice is built.** Each slice has one issue in the `phase-1` milestone and ships as one PR that
 `Closes` it. An author lane writes it, a fresh gate lane runs `/code-review high <PR>` on the exact

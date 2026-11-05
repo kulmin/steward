@@ -18,7 +18,7 @@ from steward import dispatch, environment, events, lanecmd, lanes, log, orca, sy
 from steward.config import ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
-from steward.init import claude_memory, clones, made_by_steward, memory_overrides, root_git
+from steward.init import UNMERGED, claude_memory, clones, made_by_steward, memory_overrides, root_git
 from steward.orcabackend import said
 from steward.project import ProjectError, resolve
 
@@ -266,6 +266,7 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
+    unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
     if events.same(link, shared) and shared.is_dir():
         found = "OK", f"{link} leads to {shared}"
     elif events.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
@@ -282,10 +283,13 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
         *(
             ("WARN", f"{folder} holds notes init moved aside: merge them into {shared}, then delete it")
             for folder in sorted(shared.glob("unmerged-*"))
+            if unmerged.fullmatch(folder.name)
         ),
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
+            # Syncthing's form: <name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>
             for copy in sorted(shared.rglob("*.sync-conflict-*"))
+            if re.fullmatch(r".*\.sync-conflict-\d{8}-\d{6}-[A-Z2-7]{7}(\.[^.]*)?", copy.name)
         ),
     ]
 

@@ -30,6 +30,8 @@ COMMIT = "steward init"
 UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
 # Where Claude Code reads its managed settings, which hold settings of the machine's administrator.
 MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
+# The folder `link_memory` moves a machine's own notes aside into, by host id and UTC date; doctor finds it.
+UNMERGED = "unmerged-{host}-{day}"
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -292,7 +294,9 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
                 ) from None
             if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
                 raise
-            aside = shared / f"unmerged-{events.host_id(environ)}-{time.strftime('%Y-%m-%d', time.gmtime())}"
+            aside = shared / UNMERGED.format(
+                host=events.host_id(environ), day=time.strftime("%Y-%m-%d", time.gmtime())
+            )
             os.rename(link, aside)
             warning = f"{shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"
             print(log.inert(f"WARN: {warning}"))

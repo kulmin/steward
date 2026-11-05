@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
-from lanefixtures import orca_lab, plain_lab
+from lanefixtures import Watching, orca_lab, plain_lab
 
 from steward import orca, process
 from steward.project import register
@@ -131,3 +131,18 @@ def either_lab(request, project, tmp_path, fake_bin, monkeypatch, made):
     """A lane lab on each backend: plain, and Orca through the fake."""
     lab = plain_lab if request.param == "plain" else orca_lab
     yield from lab(project, tmp_path, fake_bin, monkeypatch, made)
+
+
+@pytest.fixture
+def watching():
+    started = []
+
+    def start(*args, **kwargs):
+        started.append(Watching(*args, **kwargs))
+        return started[-1]
+
+    yield start
+    for watcher in started:
+        if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
+            watcher.process.terminate()
+            watcher.process.wait(timeout=20)

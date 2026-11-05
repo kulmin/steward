@@ -104,7 +104,7 @@ COMMANDS: list[Command] = [
     ),
     Command(
         "now",
-        "show the current state: lanes, questions, expectations, watchers and pins",
+        "show the current state: lanes, PRs, questions, expectations, watchers and pins",
         "now",
         READ,
         configure=None,
@@ -118,8 +118,11 @@ COMMANDS: list[Command] = [
         run="run_pin",
     ),
     Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
-    Command(  # WRITE: it fetches the PR's head and base into the repo's checkout
-        "pr", "check a PR's merge readiness, reading GitHub only", "pr", {"ready": WRITE}
+    Command(  # ready is WRITE: it fetches the PR's head and base into the repo's checkout
+        "pr",
+        "check a PR's merge readiness, reading GitHub only, or wait for CI on its head, reading the cache",
+        "pr",
+        {"ready": WRITE, "wait": READ},
     ),
     Command(  # LANE: the gate lane on the PR records, or root
         "gate",

@@ -83,9 +83,11 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 
    When GitHub refuses that write twice (the pacing rule in the lane contract above), record the verdict
    instead, with the same body on stdin: `steward gate record <N> --head <sha> --verdict clean` (or
-   `changes-requested`) `--body-file - <<'EOF'`. It refuses a head that is not the PR's head now. Then
-   `steward pr ready` and the coordinator (`steward gate show <N>`) see the verdict: of a recorded verdict
-   and a review on the same head, the later counts.
+   `changes-requested`) `--body-file - <<'EOF'`. It refuses a head that is not the PR's head now, or not
+   the one you checked out. Then `steward pr ready` and the coordinator (`steward gate show <N>`) see the
+   verdict. `pr ready` reads each source's latest verdict on the head, the reviews' and the recorded ones',
+   and passes only when each is CLEAN: a recorded CLEAN never lifts a CHANGES REQUESTED review, nor the
+   reverse.
 9. **Report** with one `steward lane done` whose body gives the verdict, the head SHA and the review's
    link, or that `steward gate record` recorded it, with the event id it printed.
 

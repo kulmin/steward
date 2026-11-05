@@ -18,7 +18,20 @@ import zoneinfo
 from contextlib import closing
 from pathlib import Path
 
-from steward import blobs, cache, config, dispatch, environment, events, lanecmd, lanes, log, process, scrub
+from steward import (
+    blobs,
+    cache,
+    config,
+    dispatch,
+    environment,
+    events,
+    lanecmd,
+    lanes,
+    log,
+    now,
+    process,
+    scrub,
+)
 from steward.dispatch import Marked, Refusal, Written, parts
 from steward.project import resolve
 
@@ -131,16 +144,16 @@ def run_gate(args: argparse.Namespace) -> int:
 
 def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
     """Record the verdict `args` names as a gate.recorded event and return its id. Refused for a caller that
-    is neither root nor the gate lane on the PR, as this host's launch record names it, and for a head that is
-    not the PR's head on GitHub now."""
+    is neither root nor the gate lane on the PR that checked out `--head`, as this host's launch record names
+    it, and for a head that is not the PR's head on GitHub now."""
     number = args.number
     role, lane, why = environment.role(os.environ, Path.cwd(), root, lanes.records(root))
     launch = (lane and lanes.record(root, lane)) or {}
-    gate = (launch.get("kind"), launch.get("pr"), launch.get("repo")) == ("gate", number, repo.name)
-    if role != "coordinator" and not gate:
+    gate = ("gate", number, repo.name, args.head)
+    if role != "coordinator" and tuple(map(launch.get, ("kind", "pr", "repo", "checked_out"))) != gate:
         raise Refusal(
-            f"refused: only the gate lane on PR #{number} of {repo.name}, or root, records its verdict, and "
-            f"the caller is {lane or role} (",
+            f"refused: only the gate lane on PR #{number} of {repo.name} at --head, or root, records its "
+            f"verdict, and the caller is {lane or role} (",
             *why,
             ")",
         )
@@ -165,15 +178,10 @@ def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
 
 
 def _show(root: Path, repo: config.Repo, number: int, body: bool, zone: zoneinfo.ZoneInfo) -> list[str]:
-    """The verdicts recorded on PR `number` of `repo`, grouped by head, newest first, with their bodies when
-    `body` asks."""
-    with closing(cache.refresh(root)) as connection:
-        rows = connection.execute(
-            "SELECT * FROM gates WHERE repo_id = ? AND pr = ? ORDER BY created_at DESC, id DESC",
-            (repo.name, number),
-        ).fetchall()
+    """The verdicts recorded on PR `number` of `repo`, grouped by head, newest first in the log's order, with
+    their bodies when `body` asks."""
     heads: dict[str | None, list[sqlite3.Row]] = {}
-    for row in rows:
+    for row in reversed(_recorded(root, repo, number)):
         heads.setdefault(row["head"], []).append(row)
     lines = []
     for head, verdicts in heads.items():
@@ -181,9 +189,20 @@ def _show(root: Path, repo: config.Repo, number: int, body: bool, zone: zoneinfo
         for row in verdicts:
             lines.append(f"  {log.local(row['created_at'], zone)}  {row['lane'] or 'root'}  {row['verdict']}")
             if body:
-                text = blobs.get(root, str(row["body_blob"])).decode(errors="replace")
+                text = now.text(root, row["body_blob"])
                 lines += [f"    {line}" if line else "" for line in text.splitlines()]
     return lines
+
+
+def _recorded(root: Path, repo: config.Repo, number: int) -> list[sqlite3.Row]:
+    """The verdicts recorded on PR `number` of `repo` in the log's order, (hlc, host, id) as DESIGN §3 orders
+    events, which clock skew between hosts cannot change, as it can wall times."""
+    with closing(cache.refresh(root)) as connection:
+        return connection.execute(
+            "SELECT gates.* FROM gates JOIN events USING (id) WHERE repo_id = ? AND pr = ?"
+            " ORDER BY hlc, host, id",
+            (repo.name, number),
+        ).fetchall()
 
 
 def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
@@ -199,34 +218,34 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     if pr["state"] != "OPEN":
         blockers.append(Marked(("the PR is not open",)).marked("Its state", Written(pr["state"])))
 
-    # Each gate verdict on the head: (when, its source, whether it is CLEAN, what it reads), from the first
-    # line of each submitted review by that account, in order, and from `gate record`. The list holds the
-    # account's own PENDING reviews too, which no one else sees.
-    verdicts = [
-        (review["submitted_at"], "a GitHub review", line == f"Gate verdict for {head}: CLEAN", line)
+    # The latest gate verdict on the head from each source that has one, as (source, whether it is CLEAN,
+    # what it reads); no clock is compared across sources. Of the submitted reviews by that account, the last
+    # in GitHub's order, by its first line; the list holds the account's own PENDING reviews too, which no
+    # one else sees. Of the verdicts `gate record` recorded, the last in the log's order, which clock skew
+    # cannot change.
+    reviews = [
+        line
         for review in _items(_gh("api", "--paginate", f"{pull}/reviews?per_page=100"))
         if review["state"] != "PENDING"
         if review["commit_id"] == head and (review["user"] or {}).get("login") == login
         if (line := review["body"].split("\n", 1)[0]).startswith("Gate verdict for ")
     ]
-    with closing(cache.refresh(root)) as connection:
-        recorded = connection.execute(
-            "SELECT created_at, verdict FROM gates WHERE repo_id = ? AND pr = ? AND head = ? ORDER BY id",
-            (repo.name, number, head),
-        ).fetchall()
-    verdicts += [(row[0] or "", "`steward gate record`", row[1] == "clean", row[1]) for row in recorded]
-    # The latest wins. GitHub's times and steward's are UTC in ISO 8601, to the second and to the
-    # millisecond, so the text sorts as the time does; a tie keeps the list's order.
-    verdicts.sort(key=lambda verdict: verdict[0])
-    if not verdicts:
+    recorded = [row["verdict"] for row in _recorded(root, repo, number) if row["head"] == head]
+    latest = []
+    if reviews:
+        latest.append(("a GitHub review", reviews[-1] == f"Gate verdict for {head}: CLEAN", reviews[-1]))
+    if recorded:
+        latest.append(("`steward gate record`", recorded[-1] == "clean", recorded[-1]))
+    if not latest:
         blockers.append(
             Marked(("no gate verdict is on the head, by the lanes' account on GitHub or recorded",)).marked(
                 "The account", Written(login)
             )
         )
-    elif not verdicts[-1][2]:
-        verdict = Marked((f"the last gate verdict on the head, by {verdicts[-1][1]}, is not CLEAN",))
-        blockers.append(verdict.marked("It reads", Written(verdicts[-1][3])))
+    for source, clean, said in latest:
+        if not clean:
+            verdict = Marked((f"the last gate verdict on the head, by {source}, is not CLEAN",))
+            blockers.append(verdict.marked("It reads", Written(said)))
 
     # CI reports as check runs and as commit statuses. The combined /status reads "pending" when there is no
     # status, so the list itself is read: of each context, the latest status, which GitHub lists first.
@@ -272,7 +291,8 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     blockers += conflict
     if blockers:
         return [(f"BLOCKED: PR #{number} at {head}: ", *blocker) for blocker in blockers]
-    line = f"READY: PR #{number} at {head}, gated CLEAN by {verdicts[-1][1]}, its base at {base_sha}"
+    sources = " and ".join(source for source, _, _ in latest)
+    line = f"READY: PR #{number} at {head}, gated CLEAN by {sources}, its base at {base_sha}"
     return [Marked((line,)).marked("The base", Written(base))]
 
 

@@ -1425,13 +1425,13 @@ merged. **So the database is never synced.**
   Where that is missing, the first owner-side command makes it (`init`, an event the coordinator or a watcher
   appends, the coordinator's `doctor`): it writes and syncs the id to a new name, then links it in, as a link
   never replaces a name, so no command finds the file empty or partial, a create cut off before the link (a
-  full disk, a kill) leaves none, and of two at once the loser reads the winner's file. One killed between
-  the link and removing the new name leaves that second name, which the next owner-side command removes
-  once it has outlasted a second; a lane refuses it, as any second name. It adopts the id the host had
-  beside the registry, `$XDG_CONFIG_HOME/steward/host-id` when that is set and `~/.config/steward/host-id`
-  otherwise, so the host keeps its log directory, and generates one only without it. That old file is never
-  deleted, as another root may still adopt it; `doctor` warns once none needs it. A lane never makes the
-  file: without it, a lane reads the old id, writing nothing, and with neither, it
+  full disk, a kill) leaves none, and of two at once the loser reads the winner's file. So each name the file
+  has holds the whole id, and every command reads it whatever its link count: one cut off before it removes
+  its new name (`.host-id.<16 hex>`) leaves it, which nothing reads and the owner may remove. It adopts the id
+  the host had beside the registry, `$XDG_CONFIG_HOME/steward/host-id` when that is set and
+  `~/.config/steward/host-id` otherwise, so the host keeps its log directory, and generates one only without
+  it. That old file is never deleted, as another root may still adopt it; `doctor` warns once none needs it. A
+  lane never makes the file: without it, a lane reads the old id, writing nothing, and with neither, it
   refuses, naming the coordinator's `steward doctor`.
 - **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI

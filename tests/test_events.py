@@ -548,9 +548,15 @@ def test_a_refusal_below_a_walked_directory_names_the_whole_path(project, write)
 @pytest.mark.parametrize(
     ("reader", "planted"),
     [
-        *itertools.product(
-            ["registry", "host id", "project.toml", "rule snippet"],
-            ["fifo", "link", "hard link", "link to a secret-shaped name"],
+        # A hard link at host-id is read (#392): a lane that could make one could read what it names itself,
+        # and write any file there (#336)
+        *(
+            case
+            for case in itertools.product(
+                ["registry", "host id", "project.toml", "rule snippet"],
+                ["fifo", "link", "hard link", "link to a secret-shaped name"],
+            )
+            if case != ("host id", "hard link")
         ),
         # a FIFO, a socket or a FIFO at mode 000 there: test_cache's row of `now` (#206)
         ("watcher lock", "link"),
@@ -707,55 +713,72 @@ def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypa
     assert won[0].startswith("winner-")
 
 
+# What another command, or the owner, does with host-id's names as this one runs: what is there first (its
+# id, a staging name linked to it, neither, or a staging name a maker killed before its link left), and, where
+# the other acts during this command, the call of this one's it acts at, the name that call is given, and
+# whether it acts before or after it.
+OTHERS = {
+    # a maker that linked host-id in and has yet to remove its staging name, or was killed there
+    "keeps its staging name": ("linked", None),
+    # b2e2a15 and 72a9997: a stale refusal for a valid id; FileNotFoundError out of host_id
+    "removes its staging name as this command looks at host-id": ("linked", ("lstat", "host-id", "before")),
+    "removes its staging name as this command lists local/": ("linked", ("listdir", "local", "after")),
+    "removes host-id as this command looks at it": ("linked", ("lstat", "host-id", "before")),
+    # 72a9997: the maker's own cleanup raised FileNotFoundError; the owner removing a staging name
+    "removes this command's staging name after its link": ("missing", ("link", None, "after")),
+    "removes this command's staging name before its link": ("missing", ("link", None, "before")),
+    "was killed before its link": ("killed", None),
+}
+
+
 @pytest.mark.parametrize(
-    "goes",
-    [
-        "after a while",
-        "the other name, as it refuses",
-        "host-id, as it refuses",
-        "never, as its maker was killed",
-    ],
+    ("actor", "other"), [("lane:lane_1", "keeps its staging name"), *(("root", other) for other in OTHERS)]
 )
-def test_a_host_id_a_first_command_still_links_in_from_its_other_name_is_read_once_that_name_goes(
-    project, monkeypatch, goes
-):
-    # `_created` links the id in from a name it then removes, so a command that reads it in between finds it
-    # with a second name: a lane's hard link refuses there (#225), but this one is waited out. b2e2a15
-    # decided by a second look at the name: removed just after the read refused, the other name raised the
-    # stale refusal for a valid id, and host-id's own escaped as FileNotFoundError; once it goes, a new id
-    # is made, as on a first run. A maker killed before it removes that name leaves it for good: 8067125
-    # refused every append then, the owner's and each lane's, until the owner removed it by hand. The next
-    # owner-side one removes it; a lane's, which makes nothing in `local/`, still refuses.
+def test_host_id_is_read_whatever_another_command_does_with_its_names(project, monkeypatch, actor, other):
+    # `_created` syncs the id to a staging name, links host-id to it and removes that name, so whatever
+    # another command or the owner does with either name, at any moment, this one reads the id, or makes it
+    # where host-id is missing, and never raises a traceback. b2e2a15, 8067125 and 72a9997 refused a second
+    # name and then took a second look at it, which another command could change under them (#392).
     path = events.local_dir(project) / "host-id"
-    path.write_text("host-0123abcd\n")
     staging = path.with_name(".host-id.0123456789abcdef")
-    os.link(path, staging)
-    if goes.startswith("never"):
-        with pytest.raises(events.Linked):
-            events.append(project, "note", actor="lane:lane_1", environ=os.environ)
-        assert events.append(project, "note", actor="root", environ=os.environ)["host"] == "host-0123abcd"
-        assert [name for name in os.listdir(path.parent) if name.startswith(".host-id")] == []
-        return
-    if goes == "after a while":
-        removal = threading.Timer(0.2, staging.unlink)
-        removal.start()
-        try:
-            assert events.host_id(project, os.environ, create=True) == "host-0123abcd"
-        finally:
-            removal.join()
-        return
-    linked, gone = events.linked, staging if goes.startswith("the other") else path
-
-    def refused_then_gone(name, kind):
-        gone.unlink(missing_ok=True)
-        return linked(name, kind)
-
-    monkeypatch.setattr(events, "linked", refused_then_gone)
-    read = events.host_id(project, os.environ, create=True)
-    if gone == staging:
-        assert read == "host-0123abcd"
+    first, during = OTHERS[other]
+    if first == "linked":
+        path.write_text("host-0123abcd\n")
+        os.link(path, staging)
     else:
-        assert events.HOST_ID.fullmatch(read) and read != "host-0123abcd"
+        path.unlink()
+    if first == "killed":
+        staging.write_text("host-89abcdef\n")
+    left = sorted(os.listdir(path.parent))
+    if during:
+        call, name, when = during
+        real = getattr(os, call)
+
+        def hooked(*args, **kwargs):
+            if name is not None and Path(os.fspath(args[0])).name != name:
+                return real(*args, **kwargs)
+            monkeypatch.setattr(os, call, real)  # once
+            gone = args[0] if call == "link" else path if other.startswith("removes host-id") else staging
+            if when == "before":
+                os.unlink(gone)
+            done = real(*args, **kwargs)
+            if when == "after":
+                os.unlink(gone)
+            return done
+
+        monkeypatch.setattr(os, call, hooked)
+    read = events.append(project, "note", actor=actor, environ=os.environ)["host"]
+    if other.startswith("removes host-id"):  # the id it held, or one made in its place
+        assert events.HOST_ID.fullmatch(read)
+    elif first == "linked":
+        assert read == "host-0123abcd"
+    else:  # made, and only a killed maker's staging name left
+        assert read == path.read_text().strip() != "host-89abcdef"
+        assert [name for name in os.listdir(path.parent) if name.startswith(".host-id")] == (
+            [staging.name] if first == "killed" else []
+        )
+    if actor.startswith("lane"):  # which writes nothing in local/
+        assert sorted(os.listdir(path.parent)) == left
 
 
 def test_a_host_id_create_cut_off_by_a_full_disk_leaves_none_and_the_next_owner_command_makes_it(project):

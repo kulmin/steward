@@ -75,7 +75,8 @@ def at_terminal(*args, typed=None):
     )
     command = [sys.executable, "-c", claim, sys.executable, str(CHECKOUT / "bin" / "steward"), *args]
     pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-    with subprocess.Popen(command, pass_fds=(slave,), **pipes) as child:
+    # os.environ, not the C environ an imported readline adds LINES and COLUMNS to
+    with subprocess.Popen(command, pass_fds=(slave,), env=os.environ, **pipes) as child:
         os.close(slave)
         try:
             said = b""
@@ -110,22 +111,32 @@ def kinds(project):
     return [json.loads(line) for line in logged(project).splitlines() if line]
 
 
-@pytest.mark.parametrize("backend", ["keepassxc", "secret-service"])
-def test_a_value_reaches_the_command_only(vault, project, tmp_path, backend):
+@pytest.mark.parametrize(
+    "backend, lang", [("keepassxc", None), ("secret-service", None), ("secret-service", "C")]
+)
+def test_a_value_reaches_the_command_only(vault, project, monkeypatch, backend, lang):
     # On the backend project.toml names, whatever the host has, the value reaches the command's environment,
-    # and none of argv, steward's output or the log; the vault password reaches keepassxc-cli on stdin only.
-    # Secret Service finds the entry by its path below the exposed `agents` group.
+    # which is otherwise steward's as given, and none of argv, steward's output or the log; the vault password
+    # reaches keepassxc-cli on stdin only. Secret Service finds the entry by its path below the exposed
+    # `agents` group. Under a C locale, CPython's PEP 538 coercion adds the one difference DESIGN §6.5 names.
+    if lang:
+        for name in [name for name in os.environ if name.startswith("LC_")]:
+            monkeypatch.delenv(name)
+        monkeypatch.setenv("LANG", lang)
     configure(project, backend)
     tool = "keepassxc-cli" if backend == "keepassxc" else "secret-tool"
-    script = f'printf %s "$TOKEN" > "{tmp_path / "got"}"'
-    argv = ["secret", "run", "--env", "TOKEN=agents/app/api", "--", "sh", "-c", script]
+    argv = ["secret", "run", "--env", "TOKEN=agents/app/api", "--", "env"]
     with at_terminal(*argv, typed=PASSWORD if backend == "keepassxc" else None) as child:
         out, err = child.communicate(timeout=TIMEOUT)
     assert child.returncode == 0, err
-    assert (tmp_path / "got").read_text() == VALUE
+    probe = [sys.executable, "-c", "import os; print(os.environ.get('LC_CTYPE', ''), end='')"]
+    coerced = subprocess.run(probe, capture_output=True, text=True, check=True).stdout
+    given = {**os.environ, **({"LC_CTYPE": coerced} if coerced else {}), "TOKEN": VALUE}
+    lines = b"".join(os.fsencode(f"{name}={value}\n") for name, value in given.items())
+    assert sorted(out.split(b"\n")) == sorted(lines.split(b"\n"))
     called = vault.read_text()
     assert called.startswith(tool) and called.count("\n") == 1, called
-    assert VALUE.encode() not in out + err + logged(project) and VALUE not in called + script
+    assert VALUE.encode() not in err + logged(project) and VALUE not in called
     assert PASSWORD not in called
     [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
     assert read["data"] == {"entry": "agents/app/api", "field": "password"} and read["actor"] == "root"
@@ -233,6 +244,8 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
         "steward secret run: refused: secret-tool could not read it (exit 1). The entry: agents/app/gone\n"
     )
     assert not (tmp_path / "ran").exists()
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]  # logged before the read
+    assert read["data"] == {"entry": "agents/app/gone", "field": "password"}
 
 
 def test_list_shows_names_and_modified_times_only(vault, project, capfd):
@@ -268,6 +281,8 @@ def test_ctrl_d_at_the_password_prompt_is_refused(vault, project, capfd, monkeyp
     refusal = f"refused: no password was typed for {project / 'vault' / 'agents.kdbx'}"
     assert capfd.readouterr() == ("", f"steward secret list: {refusal}\n")
     assert not vault.exists()
+    [listed] = [event for event in kinds(project) if event["kind"] == "secret.list"]  # logged before the read
+    assert listed["data"] == {"group": "agents/app"}
 
 
 def test_doctor_names_the_backend_checks_its_tools_and_which_command_refuses(vault, project, fake_bin):

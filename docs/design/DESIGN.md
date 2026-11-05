@@ -1791,6 +1791,10 @@ limit (the 2 GB cap already set on this host).
     other content, or a link that leads elsewhere, refuses before anything moves and names both paths.
   - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
     and warns on each Syncthing conflict copy there (§6.3).
+  - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
+    file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
+    `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the
+    link is unused: `init` and `doctor` warn, naming it, that memory is then not shared.
 
   Phase 1b must verify that Claude Code follows the symlink for both read and write (risk; fallback: a bind
   mount). Only the lease holder's root writes memory. Lanes on other machines never run, because handoff

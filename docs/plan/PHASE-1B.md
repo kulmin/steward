@@ -65,7 +65,7 @@ ruling binds every slice, and DESIGN states each one where it applies.
 | `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | PR #375 open. It also corrects DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
 | `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Open. Follows #372. |
 | `secret run --file` | #377 | Open. Follows #372. |
-| `secret set`, `get --to-file`, `show --reveal`, `doctor`'s secret scan | #374 | Open. Follows #373, since writes need the vault password and only the broker holds it. |
+| `secret set`, `get --to-file`, `show --reveal`, `doctor`'s secret scan | #374 | Open. Follows #373, since writes need the vault password and only the broker holds it. Lands before the lease, so B9 adds the lease check to its writes. |
 | Refused oversized events leave no blob | #378, #379 | Done (#380, #381). |
 | `pregate`'s shared gate and CI classifier | #359 | Done as `steward pr ready <N>` (#361). B1 adds recorded verdicts to it. |
 
@@ -91,7 +91,7 @@ ruling binds every slice, and DESIGN states each one where it applies.
 | [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
 | [B7](#b7-steward-report) | `steward report write\|append\|attach\|show`; the viewer's Reports page | — | new |
 | [B8](#b8-the-host-id-under-the-root) | The host id at `<root>/local/host-id` | — | new |
-| [B9](#b9-the-lease) | `steward lease show\|take\|release`, epochs, fencing, the lease checks | B8, B2 | new |
+| [B9](#b9-the-lease) | `steward lease show\|take\|release`, epochs, fencing, the lease checks (vault writes among them) | B8, B2, #374 | new |
 | [B10](#b10-steward-handoff) | `steward handoff` | B9 | new |
 | [B11](#b11-steward-resume) | `steward resume` | B9, B10, #373 | new |
 | [B12](#b12-parking-and-lane-redispatch) | `handoff --park` and `steward lane redispatch` | B7, B10, B11 | new |
@@ -107,7 +107,9 @@ B1, B2, B3, B7, B8 and B13 can start at once. The secret issues run beside them 
   B5), a token reaches an MCP server only through `secret run`, the coordinator reads PR state from
   `watch github` instead of `gh`, and the gate's verdict is on the PR or recorded (B1).
 - A `handoff` and `resume` round trip between two scratch roots on this host keeps every lane, report and
-  event (B10 to B12). The real two-machine round trip is phase 4b.
+  event (B10 to B12). Each root runs under its own HOME with `XDG_CONFIG_HOME` unset, so neither adopts
+  this host's old id (B8) and the two get distinct host ids, as two machines would. The real two-machine
+  round trip is phase 4b.
 
 ---
 
@@ -155,14 +157,28 @@ place (DESIGN §2, the `gate record|dispose|show` row; the owner's "gate records
   - It polls the open PRs of every `[[repos]]` slug in `project.toml`. Conditional REST requests carry
     ETags, so an unchanged answer costs no rate limit. One batched GraphQL query per tick reads review
     threads and reviews.
-  - It writes transitions as events: `pr.head` (new head), `pr.ci` (a check run's conclusion on the head),
-    `pr.verdict` (a gate verdict review by the lanes' account on the head), `pr.threads` (unresolved
-    count), `pr.merged`, `pr.closed`.
+  - It writes transitions as events: `pr.head` (new head), `pr.ci` (a check run's or commit status's state
+    on the head, pending ones included), `pr.verdict` (a gate verdict review by the lanes' account on the
+    head), `pr.threads` (unresolved count), `pr.merged`, `pr.closed`.
   - Its lines are `HEAD`, `CI`, `VERDICT`, `THREADS`, `MERGED` and `CLOSED`, each with `pr:<N>` as the
     subject.
   - Its token comes from `gh auth token`, read once per start and never logged.
-- `steward pr wait <N> --head <sha> [--timeout <s>]` reads those events and exits 0 when CI on that head
-  passed, 1 when it failed, and 2 when the head moved. It never polls GitHub itself.
+- `steward pr wait <N> --head <sha> [--timeout <s>]` reads those events and never polls GitHub itself.
+  - CI on the head has *passed* by `pr ready`'s rule: at least one check ran, every check run on the head
+    has concluded, each with a conclusion in `PASSED` (`success`, `neutral`, `skipped`), and every commit
+    status is `success`. It has *failed* once one check run concludes outside `PASSED` or one status
+    is `failure` or `error`. Anything else is still pending, so a first green check never ends the wait.
+  - Each outcome has its own exit code, and none reuses 2, every steward command's usage error:
+
+    | Exit | Outcome |
+    | --- | --- |
+    | 0 | CI on the head passed |
+    | 1 | CI on the head failed |
+    | 2 | usage error |
+    | 3 | `--timeout` passed with CI still pending (as `lane ask`'s 3: no answer yet) |
+    | 4 | the head moved |
+    | 5 | the PR was merged or closed |
+    | 6 | refused (the project, the log or the cache could not be read) |
 - The cache gains a `prs` table projected from those events. `steward now` shows each open PR's head, CI,
   verdict and unresolved threads.
 - A second copy of the watcher on the same host refuses. That is the phase 1 exception, until B9 adds the
@@ -176,7 +192,8 @@ place (DESIGN §2, the `gate record|dispose|show` row; the owner's "gate records
   - an unchanged state prints nothing;
   - a 304 answer counts as unchanged.
 - Killing and re-arming the watcher repeats at most the line in flight, with the same subject.
-- `pr wait` exits 0, 1 or 2 as above against recorded events, and never calls the fake API.
+- `pr wait` exits with each code in the table against recorded events, and never calls the fake API. With
+  one check run green and another pending, it keeps waiting.
 - A 403 that names the secondary rate limit, or a `retry-after` header, delays the next tick by at least
   that long. The watcher says so in one line and never retries in a loop.
 - No request, line or event holds the token. The fake API checks that the header carries it.
@@ -217,10 +234,27 @@ decisions 17 and 18; the owner's "per-lane tool access" gap).
 
 **Scope:**
 - `catalog/mcp.toml` in the tool repo, with decision 17's first contents: `cloudflare`, `resend`, and
-  `dokploy` split into staging (`write`) and production (`prod-write`). A project extends it under
-  `[mcp.servers.*]` in `project.toml`.
-- `[mcp] servers = [...]` per project, and `[mcp.roles] <kind> = [...]` per lane kind. Config validation
-  enforces each role's hard limit from §7's table.
+  `dokploy` split into staging (`write`) and production (`prod-write`).
+- In `project.toml`, `[mcp] servers` selects the project's set, `[mcp.roles]` gives each lane kind its
+  list, and the project's own entries extend the catalog as `[mcp.catalog.<name>]` tables, under a key of
+  their own, since `servers` is already the list (checked with `tomllib.loads`):
+
+  ```toml
+  [mcp]
+  servers = ["cloudflare", "dokploy-staging", "mine"]
+
+  [mcp.roles]
+  gate = ["cloudflare"]
+
+  [mcp.catalog.mine]
+  transport = "stdio"
+  command = "mine-mcp"
+  args = ["--read-only"]
+  auth = "none"
+  access = "read"
+  ```
+
+  Config validation enforces each role's hard limit from §7's table.
 - `steward mcp list [--role <r>]` prints names, transport, access and auth kind, never a secret.
 - `steward mcp render --agent claude|codex --role <r> --worktree <path>`:
   - for Claude, it writes `<worktree>.mcp.json` and the `--settings` JSON, with
@@ -339,19 +373,29 @@ owner's root rule; decision 24).
 
 **Scope:**
 - The host id, which names the log directory `state/log/<host-id>/`, is read from `<root>/local/host-id`.
-- On first use:
-  - when that file is absent and `~/.config/steward/host-id` exists, its value is adopted, so the host's
-    existing log directory stays its own;
-  - otherwise a new id is generated, as today.
+- The old id sits beside the registry, where `events.host_id` keeps it today:
+  `$XDG_CONFIG_HOME/steward/host-id` when `XDG_CONFIG_HOME` is set, otherwise `~/.config/steward/host-id`
+  (`registry_path`). Adoption reads that same path, so a host with `XDG_CONFIG_HOME` set keeps its log
+  directory too.
+- Who creates `local/host-id`: the first owner-side command that needs the id. That is `init` for a new
+  root and, for an existing root after the update, root's first command that appends, or `doctor`, or a
+  watcher. It writes the old id's value when that file exists, and otherwise a new id, as today.
+- A lane never creates it, on either agent. A Codex lane cannot, since `local/` is outside every Codex
+  writable root, and a Claude lane does not, so one rule covers both. A lane that finds it missing reads
+  the old file's value and writes nothing. That is the case of a lane live across the update whose
+  `lane heartbeat` or `lane done` comes before root's first command, so its event still lands in the
+  host's existing log directory. With neither file, the lane's command refuses in one line and names
+  `steward doctor`, which root runs. The lane's event is not written, and the refusal says so.
 - The old file is never written again and never removed: it is the owner's to delete.
-- A Codex lane cannot write `local/host-id`, which sits outside every Codex writable root, like the other
-  files under `local/`. A Claude lane can, as it can write any of the owner's files (§2 Known limits).
 - DESIGN §3 and decision 24 name the new path.
 
 **Acceptance criteria:**
-- With an old host id, the root's id equals it and new events go to the same directory.
+- With an old host id, the root's id equals it and new events go to the same directory, both with
+  `XDG_CONFIG_HOME` set and without it.
 - With none, a new id is written once, mode 600. Two roots on one host each get their own id.
-- Nothing under `~/.config/steward` is created or changed.
+- A lane's append with `local/host-id` missing lands under the old id and creates no file. With neither
+  file, it refuses, naming `steward doctor`.
+- Nothing beside the registry is created or changed.
 - A `local/host-id` that is a link, or that does not hold one id line, refuses in one line with its
   remedy, as other `local/` files do (`events.beneath`).
 - It works on macOS as on Linux.
@@ -373,23 +417,37 @@ ref (DESIGN §6.2; decision 3).
   So no lease push is ever forced, which keeps the owner's "pushes are never forced" rule.
 - `steward lease show` reads the ref with `git ls-remote`. `lease take [--steal --reason <why>]` and
   `lease release` push it, paced as GitHub writes. Each writes a `lease.taken` or `lease.released` event.
-- Events carry the holder's epoch. An event whose epoch is older than the lease's is shown as *fenced* in
-  `now` and the viewer, and is never projected as current state.
+- Events carry the holder's epoch. Fencing follows DESIGN §6.2: only events from the old epoch that arrive
+  after a steal are fenced.
+  - `lease take --steal` records, in its `lease.taken` event, the highest clock it has read from each
+    host's log.
+  - An event of an older epoch whose clock is above the value recorded for its host had not reached the
+    stealing host when it stole: it arrived late. It is shown as *fenced* in `now` and the viewer and is
+    never projected as current state.
+  - Every other event of an older epoch is history and projects as before. So the previous holder's lanes,
+    reports and other state survive an ordinary handoff, and a steal too.
+  - The boundary is stored in the log, so a cache rebuilt anywhere fences exactly the same events.
 - The lease checks, which end the phase 1 exception (§2):
   - `lane start`, `pr ready`, `watch inbox` and `watch github` refuse without the lease, with
     `LEASE: held by <host> since <time> (epoch N)`;
+  - so does every vault write, `secret set` among them, since §6.2 lets only the holder write the vault
+    and §6.5's `secret set` row says "Lease holder only". #374 lands before B9, while no lease exists
+    (the phase 1 exception), so B9 adds this check to #374's writes;
   - the holder re-reads the ref before each dispatch and each merge check;
   - `doctor` flags a missing lease.
-  Read-only commands, the viewer and `secret run` work everywhere.
+  Read-only commands, the viewer and `secret run` (reads) work everywhere.
 - The `steward-coordinator` and `steward-portability` skills. `--steal` needs the owner's explicit OK.
 
 **Acceptance criteria:**
 - Two scratch hosts take the lease against one bare remote at once: exactly one wins, and the other
   refuses with the holder's line.
 - The fake remote's log shows no forced update.
-- With the lease held elsewhere, `lane start`, `pr ready`, `watch inbox` and `watch github` refuse before
-  any side effect. `now`, `log` and `view` still work.
-- After `take --steal`, a later event from the old epoch shows as fenced and changes no projection.
+- With the lease held elsewhere, `lane start`, `pr ready`, `watch inbox`, `watch github` and `secret set`
+  refuse before any side effect; the fake vault is unchanged. `now`, `log`, `view` and `secret run` still
+  work.
+- After `take --steal`, an event the old holder writes in the old epoch, after the steal read its log,
+  shows as fenced and changes no projection. Its events from before that still project.
+- After an ordinary release and take, no event of the old epoch is fenced.
 - A rebuilt cache fences the same events.
 - It works on macOS as on Linux.
 
@@ -405,13 +463,19 @@ owner's "moving between machines" gap).
   naming it:
   1. every lane is retired;
   2. every checkout `project.toml` lists, and the tool repo, is clean or pushed;
-  3. the inbox is drained and acknowledged;
+  3. the inbox is drained and acknowledged, and the run is recorded as ended (`run.ended`);
   4. every watcher on this host is stopped, with its last cursor logged;
   5. no `agents.sync-conflict-*.kdbx` is in `vault/`;
   6. the log is fsynced and a `handoff` event is written;
   7. the lease is released (B9);
   8. steward waits for Syncthing's `/rest/db/completion` to reach 100% toward `--to`, or warns when that
      device is offline.
+- A refusal at steps 1 to 6, or a release that GitHub refuses at step 7, leaves the lease held. A refusal
+  after step 3 also says that the run is recorded as ended, so root starts a new run before it dispatches
+  again.
+- Step 8 comes after the release. When the device is still below 100% at the timeout, handoff exits
+  non-zero and says that the lease is already released and the sync is incomplete, naming the device and
+  its completion. It never takes the lease back, since another host may already hold it.
 - A vault conflict copy refuses the handoff and names the copy. The owner merges it at their own terminal,
   since only the owner's process holds the vault password (#373).
 - §6.6 step 5's dev stacks and containers wait for steward's cleanup commands. Until then, handoff names
@@ -419,9 +483,11 @@ owner's "moving between machines" gap).
 - `--park` is B12.
 
 **Acceptance criteria:**
-- Each step's failure refuses with its own reason and leaves the lease held.
-- A clean scratch project hands off, and the log ends with `handoff` and then `lease.released`.
-- Syncthing's API is the fake; a device below 100% blocks until the timeout, then refuses.
+- Each failure at steps 1 to 6, and a refused release at step 7, refuses with its own reason and leaves the
+  lease held.
+- A clean scratch project hands off, and the log holds `run.ended`, then `handoff`, then `lease.released`.
+- Syncthing's API is the fake. A device below 100% blocks until the timeout; handoff then exits non-zero
+  with the lease released, says so, and writes no new `lease.taken`.
 - The Syncthing API key is read from Syncthing's own config and never printed or logged.
 - It works on macOS as on Linux.
 
@@ -439,10 +505,16 @@ owner's "moving between machines" gap).
   3. the lease is taken (B9);
   4. projects are registered, and every listed repo is cloned or fetched at its path, with submodules and
      its `setup`;
-  5. `init`'s memory link is made, and the broker check runs: #373's broker answers for `agent_prefix`, or
-     resume warns and names `steward secret unlock`, never prompting;
+  5. memory and secrets:
+     - `init`'s memory link is made;
+     - resume fails fast when the agent key file (§6.5) is missing, naming its path: the key file is
+       machine-local and never synced, so a new machine is exactly where it is absent;
+     - the broker check runs: #373's broker answers for `agent_prefix`, or resume warns and names
+       `steward secret unlock`, never prompting;
   6. the cache is rebuilt and the hybrid logical clock advanced;
-  7. a new coordinator run is recorded;
+  7. a new coordinator run is started and recorded; under Orca, a new Orca run is created and bound. The
+     old run lived on the other machine: it is recorded as ended when handoff did not (a steal), and it
+     is never rebound;
   8. `steward now` is printed.
 - Regenerating `.stignore` (§6.3 step 4) is phase 4b; until then resume says it skipped it.
 - The scan of `~/Projects` for `project.toml` runs once and stops at `.git`, `node_modules` and `src/`.
@@ -456,6 +528,11 @@ owner's "moving between machines" gap).
 - A conflict copy refuses and names it.
 - A missing broker warns, naming `steward secret unlock`, and never prompts: the in-process row fails on
   any `getpass`.
+- A missing key file refuses at step 5, naming its path, before the broker check and before the cache
+  rebuild.
+- Against the fake `orca-ide`, resume creates and binds a new Orca run and never binds the old run's id.
+  After a steal, the old run is recorded as ended; after a handoff, B10's `run.ended` stands and is not
+  written twice.
 - The first event written after resume orders after every synced event, even with the new host's clock an
   hour behind.
 - Resume run with a HOME under `/Users/` (faked) resolves the same project.
@@ -502,8 +579,9 @@ decision 11).
   - State and cursor live in `<root>/local/monitors/`.
 - Each check is throttled to its own interval, so a slow check never delays another. This applies the
   PHASE-1 "Later" note about `watch expectations` to the new runner.
-- A check runs as the owner. Like an expectation's check, it runs only from `project.toml`, which a Codex
-  lane cannot write; DESIGN names the Claude lane limit (§2 Known limits).
+- A check runs as the owner, so it runs only as `project.toml` declares it, which a Codex lane cannot
+  write; DESIGN names the Claude lane limit (§2 Known limits). An expectation's check differs: it runs
+  from the host copy that `expect add` writes under `local/`, never from `project.toml`.
 - A check that needs a credential names it as `secret run --env NAME=<entry> -- <cmd>`.
 - **Out of this repository's scope:** the FreightClaims checks (health, api, signin, inbound, outbound,
   jobs, forms, takein, containers). They are that project's plugins, ported there when the owner allows
@@ -533,5 +611,13 @@ decision 11).
 - `gate dispose` per finding, once findings are structured (B1).
 - Issue, milestone and release transitions in `watch github`, with receipts (phase 2 and the release
   skill).
-- The PHASE-1 "Later" notes that no slice above closes stay there: `watch lanes`' sign of life, and
-  authenticated `lane.message` delivery.
+- `steward rules`, with `steward decide`, in phase 2. PHASE-1's S7 listed `rules` for phase 1b, but it
+  prints the project's active `decision` events (DESIGN §1, item 2), and none exist until `decide` writes
+  them and phase 2's import brings in the owner's rulings (DESIGN §9). Until then a project's rules reach
+  every author and gate brief as `rules/` snippets (DESIGN §1, item 6), which phase 1 built. The
+  `steward` skill names `steward rules` once it lands.
+- The PHASE-1 "Later" notes that no slice above closes stay there:
+  - `watch lanes`' sign of life;
+  - authenticated `lane.message` delivery;
+  - `watch expectations` still runs every check on every tick, one after another (S6). Throttle each to
+    its own interval, as B13's runner does, so a slow check does not delay the others.

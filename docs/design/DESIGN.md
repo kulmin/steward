@@ -1417,9 +1417,10 @@ merged. **So the database is never synced.**
   still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
   the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
   UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
-  wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once into
-  `~/.config/steward/host-id`, which PHASE-1B's B8 moves to `<root>/local/host-id` (decision 24), adopting the
-  old value so a host keeps its log directory.
+  wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once beside the registry, into
+  `$XDG_CONFIG_HOME/steward/host-id` when that is set and `~/.config/steward/host-id` otherwise. PHASE-1B's
+  B8 moves it to `<root>/local/host-id` (decision 24), adopting the old value from that same path so a host
+  keeps its log directory; an owner-side command creates the new file, and a lane never does.
 - **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI
   call and watcher tick, in a write transaction that waits on neither the disk (`synchronous=NORMAL`: the

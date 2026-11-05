@@ -488,15 +488,16 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
     vault, project, tmp_path, monkeypatch, capfd
 ):
     # `unlock` takes the vault's lock before its prompt, and the agent holds it for its life, though unlock
-    # ran with stderr closed: another unlock, while one prompts or an agent runs, refuses before any prompt
-    # (OWNER's raises). `lock` succeeds only once no agent holds it, so it fails while an unlock prompts.
+    # ran with stdout and stderr closed: another unlock, while one prompts or an agent runs, refuses before
+    # any prompt (OWNER's raises). `lock` succeeds only once no agent holds it, so it fails while an unlock
+    # prompts.
     configure(project, "keepassxc")
     monkeypatch.setattr(secret, "WAIT", 1)
     held = (
         "steward secret unlock: refused: an agent holds the vault already, or another unlock is at its "
         "prompt; `steward secret lock` ends the agent\n"
     )
-    with terminal(project, tmp_path, "secret", "unlock", closed=[2]) as first:
+    with terminal(project, tmp_path, "secret", "unlock", closed=[1, 2]) as first:
         first.asked()
         with terminal(project, tmp_path, "secret", "unlock", prompt=False) as second:
             assert second.done() == (1, "", held)
@@ -507,7 +508,7 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
             "ending the session it was unlocked in ends it\n",
         )
         first.type(PASSWORD)
-        assert first.done() == (0, UNLOCKED, "")
+        assert first.done() == (0, "", "")
         [pid] = agents(tmp_path)
         running = pid, process.start_time(pid)
         with terminal(project, tmp_path, "secret", "unlock", prompt=False) as third:

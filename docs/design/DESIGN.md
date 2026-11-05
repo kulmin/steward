@@ -1895,8 +1895,10 @@ its CLI is installed on this host today. The current Secret Service provider is 
     agent bound (never one put in its place, by its device and inode) and ends the process that holds the
     password. `lock` asks the agent to end, then waits for the vault's lock to be free, and refuses if it is
     not: it succeeds only once no agent holds the lock. On Linux an exiting agent frees its memory before it
-    releases that lock, so a successful `lock` means the password is gone, though the process may still be
-    exiting. A killed agent leaves its socket behind, which then
+    releases that lock, so a successful `lock` means the agent's own copy of the password is gone, though the
+    process may still be exiting. Two other processes can still hold the password until they end: a
+    `keepassxc-cli` call that a SIGKILLed agent left running, and an `unlock` stopped between its fork and its
+    exit; the same-uid limit below applies to them. A killed agent leaves its socket behind, which then
     refuses every connection: the vault is locked then too, and the next `unlock` removes it under the lock.
   - `secret run` and `secret list` on `keepassxc` ask the agent and nothing else. With no agent they refuse
     in fixed words, before any event and any prompt: ``refused: the vault is locked; the owner unlocks it

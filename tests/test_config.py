@@ -21,7 +21,7 @@ from steward import config, doctor
         ('[due]\ngate = "soon"', "due.gate"),
         ("[plain]\nclaude_args = [1]", "plain.claude_args"),
         # Relative, it would name a tool in the caller's directory, which a lane chooses
-        ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),
+        ('[secrets]\nsecret_tool = "bin/secret-tool"', "secrets.secret_tool"),
     ],
     ids=[
         "not-toml",

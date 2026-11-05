@@ -305,28 +305,22 @@ def _local(root: Path) -> tuple[str, str]:
 
 
 def _secret(config: Config) -> tuple[str, ...]:
-    """The backend `secrets.backend` names, and where the tools the commands read through are, as they find
-    them (`secret.located`): `secret run` the backend's own, and `secret list` always `keepassxc-cli`. A
-    missing one fails only while `secrets.agent_prefix` lets an agent read anything, and names the commands
-    that refuse without it and the key that takes its path."""
-    run = secret.SecretService if config.secret_backend == "secret-service" else secret.KeePassXC
-    reads = {"run": run, "list": secret.KeePassXC}
-    found = {tool: secret.located(config, tool) for tool in dict.fromkeys([secret.KeePassXC, run])}
-    missing = [tool for tool, path in found.items() if not path]
+    """The backend `secrets.backend` names, and where `secret run` finds `secret-tool` (`secret.located`). A
+    backend that cannot read warns, or fails for a missing tool, only while `secrets.agent_prefix` lets an
+    agent read anything."""
     named = f"{config.secret_backend} (secrets.backend): "
-    if not missing:
-        listed = [
-            part for tool, path in found.items() for part in (", ", f"{tool.name} at ", Written(str(path)))
-        ]
-        return "OK", named, *listed[1:]
-    gone = ", ".join(tool.name for tool in missing)
+    if config.secret_backend == "keepassxc":
+        locked = "the vault is locked until `steward secret unlock` (#373), so `steward secret run` refuses"
+        return "WARN" if config.agent_prefix else "OK", named + locked
+    found = secret.located(config)
+    if found:
+        return "OK", named, "secret-tool at ", Written(found)
     if not config.agent_prefix:
-        return "OK", f"{named}{gone} not found, unused while secrets.agent_prefix is empty"
-    refusing = [f"`steward secret {command}`" for command, tool in reads.items() if tool in missing]
-    verb = "refuses" if len(refusing) == 1 else "refuse"
-    keys = ", ".join(f"secrets.{tool.key}" for tool in missing)
-    takes = "takes its absolute path" if len(missing) == 1 else "take their absolute paths"
-    return "FAIL", f"{named}{gone} not found, so {' and '.join(refusing)} {verb}; {keys} {takes}"
+        return "OK", f"{named}secret-tool not found, unused while secrets.agent_prefix is empty"
+    missing = (
+        "secret-tool not found, so `steward secret run` refuses; secrets.secret_tool takes its absolute path"
+    )
+    return "FAIL", named + missing
 
 
 def _missing_worktrees(launches: dict[str, dict]) -> list[str]:

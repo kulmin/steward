@@ -106,7 +106,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     if config:
-        check("secret", *_secret(config, environ))
+        check("secret", *_secret(config))
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
@@ -304,22 +304,29 @@ def _local(root: Path) -> tuple[str, str]:
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
 
 
-def _secret(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
-    """The backend `secrets.backend` names, and whether the tools the commands read through are on PATH:
-    `secret run` the backend's own, and `secret list` always `keepassxc-cli`. A missing one fails only while
-    `secrets.agent_prefix` lets an agent read anything, and names the commands that refuse without it."""
+def _secret(config: Config) -> tuple[str, ...]:
+    """The backend `secrets.backend` names, and where the tools the commands read through are, as they find
+    them (`secret.located`): `secret run` the backend's own, and `secret list` always `keepassxc-cli`. A
+    missing one fails only while `secrets.agent_prefix` lets an agent read anything, and names the commands
+    that refuse without it and the key that takes its path."""
     run = secret.SecretService if config.secret_backend == "secret-service" else secret.KeePassXC
-    reads = {"run": run.name, "list": secret.KeePassXC.name}
-    tools = list(dict.fromkeys([secret.KeePassXC.name, reads["run"]]))
-    missing = [tool for tool in tools if not shutil.which(tool, path=environ.get("PATH"))]
+    reads = {"run": run, "list": secret.KeePassXC}
+    found = {tool: secret.located(config, tool) for tool in dict.fromkeys([secret.KeePassXC, run])}
+    missing = [tool for tool, path in found.items() if not path]
     named = f"{config.secret_backend} (secrets.backend): "
     if not missing:
-        return "OK", f"{named}{', '.join(tools)} on PATH"
+        listed = [
+            part for tool, path in found.items() for part in (", ", f"{tool.name} at ", Written(str(path)))
+        ]
+        return "OK", named, *listed[1:]
+    gone = ", ".join(tool.name for tool in missing)
     if not config.agent_prefix:
-        return "OK", f"{named}{', '.join(missing)} not on PATH, unused while secrets.agent_prefix is empty"
+        return "OK", f"{named}{gone} not found, unused while secrets.agent_prefix is empty"
     refusing = [f"`steward secret {command}`" for command, tool in reads.items() if tool in missing]
     verb = "refuses" if len(refusing) == 1 else "refuse"
-    return "FAIL", f"{named}{', '.join(missing)} not on PATH, so {' and '.join(refusing)} {verb}"
+    keys = ", ".join(f"secrets.{tool.key}" for tool in missing)
+    takes = "takes its absolute path" if len(missing) == 1 else "take their absolute paths"
+    return "FAIL", f"{named}{gone} not found, so {' and '.join(refusing)} {verb}; {keys} {takes}"
 
 
 def _missing_worktrees(launches: dict[str, dict]) -> list[str]:

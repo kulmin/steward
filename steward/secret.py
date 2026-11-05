@@ -2,9 +2,9 @@
 
 A value passes only through a backend's pipe into steward's own process and on into the command's
 environment: never argv, steward's output, the log or a refusal, which name an entry and never its value. The
-vault's password reaches `keepassxc-cli` on its stdin only. Steward execs the command, so it runs as it would
-on its own: the same process, terminal and process group, every signal reaching it once, and its exit status
-steward's.
+vault's password reaches `keepassxc-cli` on its stdin only, and only one found where the caller's PATH has no
+say (`located`). Steward execs the command, so it runs as it would on its own: the same process, terminal and
+process group, every signal reaching it once, and its exit status steward's.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import errno
 import getpass
 import io
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from steward import config, environment, events, lanes, log, process
-from steward.config import ConfigError
+from steward.config import Config, ConfigError
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
 from steward.project import ProjectError, resolve
@@ -77,7 +78,7 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     project = config.load(root)
     for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry, "entry")
-    backend = KeePassXC(root) if project.secret_backend == "keepassxc" else SecretService()
+    backend = KeePassXC(project) if project.secret_backend == "keepassxc" else SecretService(project)
     env = dict(environ)
     for name, entry, field in args.env:
         _record(root, "secret.read", entry, {"entry": entry, "field": field}, environ)
@@ -92,11 +93,15 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
 
 
 def _list(root: Path, group: str, environ: dict[str, str]) -> int:
+    from steward.lanecmd import recordable  # which imports every backend
+
     group = group.rstrip("/")
-    _allowed(config.load(root).agent_prefix, f"{group}/", "group")
+    project = config.load(root)
+    _allowed(project.agent_prefix, f"{group}/", "group")
+    backend = KeePassXC(project)
     _record(root, "secret.list", group, {"group": group}, environ)
-    for modified, name in KeePassXC(root).names(group):
-        print(log.shown(f"{modified}  {name}"))
+    for modified, name in backend.names(group):  # the vault's words, so a secret-shaped one is withheld
+        print(log.shown(recordable(Written(modified), "  ", Written(name))))
     return 0
 
 
@@ -122,10 +127,30 @@ def _record(root: Path, kind: str, name: str, data: dict, environ: Mapping[str, 
     )
 
 
+# Where KeePassXC.app keeps the CLI it bundles on macOS
+KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"
+
+
+def located(project: Config, backend: type[SecretBackend]) -> str | None:
+    """The backend's tool: the absolute path its `[secrets]` key gives, else the one on the system's default
+    path or in KeePassXC.app, never on the caller's PATH. A lane sets that PATH, so a tool found there could
+    be its own, and would get the vault's password and key file."""
+    trusted = os.pathsep.join([os.confstr("CS_PATH") or "", KEEPASSXC_APP])
+    return shutil.which(project.secret_tools[backend.key] or backend.name, path=trusted)
+
+
 class SecretBackend:
-    """One way to read a vault entry's field, by its path in the vault (`agents/<project>/<title>`)."""
+    """One way to read a vault entry's field, by its path in the vault (`agents/<project>/<title>`), through a
+    tool steward finds where the caller has no say (`located`)."""
 
     name: str
+    key: str  # project.toml's [secrets] key for the tool's absolute path
+
+    def __init__(self, project: Config):
+        found = located(project, type(self))
+        if not found:
+            raise Refusal(f"refused: {self.name} is not found; set secrets.{self.key} to its absolute path")
+        self.path = found
 
     def read(self, entry: str, field: str) -> bytes:
         raise NotImplementedError
@@ -133,7 +158,7 @@ class SecretBackend:
     def _call(self, argv: list[str], what: str, name: str, password: bytes = b"") -> bytes:
         """What `argv` printed, from its pipe; a failure names the tool and `name`, never what it said."""
         with process.group(
-            [self.name, *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            [self.path, *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         ) as child:
             said, _ = child.communicate(password)
         if child.returncode:
@@ -151,7 +176,7 @@ class SecretService(SecretBackend):
     reads. KeePassXC writes `Path` from that exposed group down, `/` for the group itself, so `agents/app/api`
     is `/app/api` there."""
 
-    name = "secret-tool"
+    name, key = "secret-tool", "secret_tool"
 
     def read(self, entry: str, field: str) -> bytes:
         if field.lower() != "password":
@@ -171,10 +196,12 @@ class KeePassXC(SecretBackend):
     (`<root>/local/keys/agents.keyx`, never synced) and the vault's password, asked once per call on the
     terminal until `steward secret unlock` holds it (#373), and passed on stdin."""
 
-    name = "keepassxc-cli"
+    name, key = "keepassxc-cli", "keepassxc_cli"
 
-    def __init__(self, root: Path):
-        self.vault, self.key = root / "vault" / "agents.kdbx", root / "local" / "keys" / "agents.keyx"
+    def __init__(self, project: Config):
+        super().__init__(project)
+        root = project.root
+        self.vault, self.key_file = root / "vault" / "agents.kdbx", root / "local" / "keys" / "agents.keyx"
         self.password: bytes | None = None
 
     def read(self, entry: str, field: str) -> bytes:
@@ -206,7 +233,7 @@ class KeePassXC(SecretBackend):
         """`keepassxc-cli <command> … <vault> <after>` with the key file and the password."""
         if self.password is None:
             self.password = os.fsencode(_typed(self.vault)) + b"\n"
-        argv = [command[0], "-q", "-k", str(self.key), *command[1:], str(self.vault), *after]
+        argv = [command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
         return self._call(argv, what, name, self.password)
 
 

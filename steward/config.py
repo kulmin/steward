@@ -64,6 +64,8 @@ class Config:
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
     secret_backend: str  # what `steward secret run` reads through, never guessed from the host
+    # Each backend tool's absolute path by its [secrets] key (keepassxc_cli, secret_tool); empty: the default
+    secret_tools: dict[str, str]
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -183,6 +185,10 @@ def load(root: Path) -> Config:
         raise secrets.error(
             "agent_prefix", f"must be a group path under {SECRET_GROUP} ending in /, not {agent_prefix!r}"
         )
+    secret_tools = {key: secrets.get(key, str, "") for key in ("keepassxc_cli", "secret_tool")}
+    for key, path in secret_tools.items():
+        if path and not os.path.isabs(path):
+            raise secrets.error(key, f"must be an absolute path, not {path!r}")
     tools = plain.per_lane_kind("allowed_tools")
     waits = plain.table("ask_wait")
     tables.append(waits)
@@ -220,6 +226,7 @@ def load(root: Path) -> Config:
         due=due_seconds,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
+        secret_tools=secret_tools,
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
     )
 
@@ -279,6 +286,7 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 {per_kind["due"]}
 # The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
 # backend: keepassxc (keepassxc-cli, on every OS) or secret-service (secret-tool, KeePassXC serving it).
+# keepassxc_cli, secret_tool: a tool's absolute path, when the system's default path lacks it (never PATH).
 [secrets]
 agent_prefix = ""
 backend = "keepassxc"

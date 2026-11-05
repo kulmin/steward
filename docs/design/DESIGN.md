@@ -1858,12 +1858,19 @@ its CLI is installed on this host today. The current Secret Service provider is 
 **Which backend.** `project.toml` names it, and steward never guesses it from the host: a session bus and
 `secret-tool` on PATH do not mean that KeePassXC serves the vault there (gnome-keyring may own the bus name,
 or nothing does). `[secrets] backend` is `keepassxc` (`keepassxc-cli`, the default, on every OS, macOS
-included) or `secret-service`. The `secret` line of `doctor` names it and checks that its tools are on PATH,
-failing for a missing one while `agent_prefix` lets an agent read anything, and naming the command that then
-refuses. `secret list` always reads through `keepassxc-cli`: Secret Service has no search by group. Neither
-`keepassxc-cli ls` nor `show` prints a modified time, so it reads the vault's CSV export, values too, into
-steward's process through its pipe, and prints only each entry's path and `Last Modified`. An export that does
-not parse into those columns refuses in steward's words, quoting none of it.
+included) or `secret-service`. Steward finds each tool where the caller has no say: at the absolute path
+`[secrets] keepassxc_cli` or `secret_tool` gives, else on the system's default path (`confstr(_CS_PATH)`,
+`/usr/bin:/bin:/usr/sbin:/sbin` on macOS) or in `/Applications/KeePassXC.app/Contents/MacOS`, where
+KeePassXC.app bundles its CLI; never on PATH. A lane sets steward's PATH, so a tool found there could be its
+own, and would get the vault's password and key file. This keeps the choice of tool from the caller, not the
+tool's file from a lane, which runs as the owner (§2 Known limits). The `secret` line of `doctor` names the
+backend and where it finds each tool, failing for a missing one while `agent_prefix` lets an agent read
+anything, and naming the command that then refuses and the key that takes the tool's path. `secret list`
+always reads through `keepassxc-cli`: Secret Service has no search by group. Neither `keepassxc-cli ls` nor
+`show` prints a modified time, so it reads the vault's CSV export, values too, into steward's process through
+its pipe, and prints only each entry's path and `Last Modified`: the vault's words, so a secret-shaped one is
+withheld, as in every refusal (`lanecmd.recordable`). An export that does not parse into those columns
+refuses in steward's words, quoting none of it.
 
 **The `secret` command group.** All commands use one interface, `SecretBackend`, the one `secrets.backend`
 names. Values pass only through pipes into steward's own process. `run --env` and `list` are built (#372);

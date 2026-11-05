@@ -20,6 +20,8 @@ from steward import config, doctor
         ('[rules]\nauthr = ["touch-it-move-it"]', "rules.authr"),
         ('[due]\ngate = "soon"', "due.gate"),
         ("[plain]\nclaude_args = [1]", "plain.claude_args"),
+        # Relative, it would name a tool in the caller's directory, which a lane chooses
+        ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),
     ],
     ids=[
         "not-toml",
@@ -33,6 +35,7 @@ from steward import config, doctor
         "unknown-lane-kind",
         "due",
         "args-type",
+        "secret-tool-relative",
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):

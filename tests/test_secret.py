@@ -10,9 +10,9 @@ import sys
 import time
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, steward, write_script
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, steward, write_script
 
-from steward import cli, doctor, events
+from steward import cli, doctor, events, secret
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps them out of a record.
 VALUE = "correct-horse-" + "battery-staple"
@@ -29,19 +29,24 @@ CSV = (
 
 @pytest.fixture
 def vault(project, fake_bin, tmp_path, monkeypatch):
-    """A project whose agents may read `agents/app/` through Secret Service, fake `secret-tool` and
-    `keepassxc-cli` first on PATH that log their argv and know the entry `agents/app/api` (`/app/api` on
-    Secret Service, which serves the `agents` group), and a terminal that types the password. A session bus is
-    set, which says nothing of the backend."""
+    """A project whose agents may read `agents/app/` through Secret Service; fake `secret-tool` and
+    `keepassxc-cli` in `trusted/`, where project.toml says they are, that log their argv and know the entry
+    `agents/app/api` (`/app/api` on Secret Service, which serves the `agents` group); impostors of both first
+    on PATH, which keep what they are given in `impostor` and must never run; and a terminal that types the
+    password. A session bus is set, which says nothing of the backend."""
     configure(project, "secret-service")
-    argv, export = tmp_path / "argv", tmp_path / "export.csv"
+    trusted, argv, export = tmp_path / "trusted", tmp_path / "argv", tmp_path / "export.csv"
+    trusted.mkdir()
+    located(project, trusted)
     export.write_text(CSV)
+    for tool in ("secret-tool", "keepassxc-cli"):
+        write_script(fake_bin / tool, f'cat > "{tmp_path / "impostor"}"; exit 1')
     write_script(
-        fake_bin / "secret-tool",
+        trusted / "secret-tool",
         f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && printf %s "{VALUE}"',
     )
     write_script(
-        fake_bin / "keepassxc-cli",
+        trusted / "keepassxc-cli",
         f'echo "keepassxc-cli $*" >> "{argv}"\n'
         f'read -r typed; [ "$typed" = "{PASSWORD}" ] || exit 1\n'
         f'case "$1" in export) cat "{export}";; *) for last; do :; done\n'
@@ -54,6 +59,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     yield argv
     for number, handler in handlers.items():  # `cli.main` sets its own
         signal.signal(number, handler)
+    assert not (tmp_path / "impostor").exists(), "a tool on PATH ran"
 
 
 def configure(project, backend, prefix="agents/app/"):
@@ -61,6 +67,15 @@ def configure(project, backend, prefix="agents/app/"):
     toml = project / "project.toml"
     text = re.sub(r'(?m)^agent_prefix = ".*"$', f'agent_prefix = "{prefix}"', toml.read_text())
     toml.write_text(re.sub(r'(?m)^backend = "(keepassxc|secret-service)"$', f'backend = "{backend}"', text))
+
+
+def located(project, folder):
+    """`[secrets] keepassxc_cli` and `secret_tool` in project.toml: the tools in `folder`, or none set."""
+    toml = project / "project.toml"
+    text = re.sub(r"(?m)^(keepassxc_cli|secret_tool) = .*\n", "", toml.read_text())
+    keys = {"keepassxc_cli": "keepassxc-cli", "secret_tool": "secret-tool"} if folder else {}
+    lines = "".join(f"{key} = {json.dumps(str(folder / tool))}\n" for key, tool in keys.items())
+    toml.write_text(text.replace("[secrets]\n", f"[secrets]\n{lines}"))
 
 
 @contextlib.contextmanager
@@ -283,6 +298,34 @@ def test_list_shows_names_and_modified_times_only(vault, project, capfd):
     assert f"-k {project}/local/keys/agents.keyx " in called and f"{project}/vault/agents.kdbx" in called
 
 
+def test_list_withholds_a_secret_shaped_name(vault, tmp_path, capfd):
+    # An entry's name is the vault's, not steward's: one shaped like a secret is withheld, as in everything
+    # else steward prints.
+    row = f'"Root/agents/app","{GITHUB_TOKEN}","bot","{VALUE}","","","","0","2026-10-04T10:00:00Z","x"\n'
+    (tmp_path / "export.csv").write_text(CSV + row)
+    assert cli.main(["secret", "list", "agents/app"]) == 0
+    out, err = capfd.readouterr()
+    assert (out, err) == (f"2026-10-01T10:00:00Z  agents/app/api\n{WITHHELD}withheld  withheld\n", "")
+
+
+@pytest.mark.parametrize("where", ["project.toml", "the system path", "KeePassXC.app"])
+def test_the_tool_is_found_where_the_caller_has_no_say(vault, project, tmp_path, monkeypatch, capfd, where):
+    # A lane sets steward's PATH, so a tool PATH finds first could be its own, and would get the vault's
+    # password and key file: steward runs the one at the path project.toml gives, else the one on the system's
+    # default path or in KeePassXC.app (macOS), and never the impostor first on PATH (the vault fixture).
+    trusted, empty = tmp_path / "trusted", tmp_path / "empty"
+    empty.mkdir()
+    if where != "project.toml":
+        located(project, None)
+    confstr = os.confstr
+    system = str(trusted if where == "the system path" else empty)
+    monkeypatch.setattr(os, "confstr", lambda name: system if name == "CS_PATH" else confstr(name))
+    monkeypatch.setattr(secret, "KEEPASSXC_APP", str(trusted if where == "KeePassXC.app" else empty))
+    assert cli.main(["secret", "list", "agents/app"]) == 0
+    assert capfd.readouterr() == ("2026-10-01T10:00:00Z  agents/app/api\n", "")
+    assert not (tmp_path / "impostor").exists()
+
+
 def test_an_export_that_does_not_parse_is_refused_in_steward_s_words(vault, tmp_path, capfd):
     (tmp_path / "export.csv").write_text(f'{HEADER}"Root/agents/app","api","bot","{VALUE}"\n')
     assert cli.main(["secret", "list", "agents/app"]) == 1
@@ -307,13 +350,19 @@ def test_ctrl_d_at_the_password_prompt_is_refused(vault, project, capfd, monkeyp
     assert listed["data"] == {"group": "agents/app"}
 
 
-def test_doctor_names_the_backend_checks_its_tools_and_which_command_refuses(vault, project, fake_bin):
+def test_doctor_names_the_backend_checks_its_tools_and_which_command_refuses(vault, project, tmp_path):
+    # Each tool where the commands find it, not the impostor first on PATH
     def checks():
-        report = doctor.diagnose(None, {**os.environ, "PATH": str(fake_bin)}, project)  # the fakes alone
+        report = doctor.diagnose(None, dict(os.environ), project)
         return [(check["name"], check["status"], check["detail"]) for check in report["checks"]]
 
+    trusted = tmp_path / "trusted"
     named = "secret-service (secrets.backend): "
-    assert ("secret", "OK", f"{named}keepassxc-cli, secret-tool on PATH") in checks()
-    (fake_bin / "keepassxc-cli").unlink()  # `secret run` still reads through secret-tool
-    missing = f"{named}keepassxc-cli not on PATH, so `steward secret list` refuses"
+    found = f"{named}keepassxc-cli at {trusted / 'keepassxc-cli'}, secret-tool at {trusted / 'secret-tool'}"
+    assert ("secret", "OK", found) in checks()
+    (trusted / "keepassxc-cli").unlink()  # `secret run` still reads through secret-tool
+    missing = (
+        f"{named}keepassxc-cli not found, so `steward secret list` refuses; secrets.keepassxc_cli takes its "
+        "absolute path"
+    )
     assert ("secret", "FAIL", missing) in checks()

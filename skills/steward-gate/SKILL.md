@@ -82,11 +82,13 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    ```
 
    When GitHub refuses that write twice (the pacing rule in the lane contract above), record the verdict
-   instead, with the same body on stdin: `steward gate record <N> --head <sha> --verdict clean` (or
-   `changes-requested`) `--body-file - <<'EOF'`. It refuses a head that is not the PR's head now, or not
-   the one you checked out. Then `steward pr ready` and the coordinator (`steward gate show <N>`) see the
-   verdict. `pr ready` reads each source's latest verdict on the head, the reviews' and the recorded ones',
-   and passes only when each is CLEAN: a recorded CLEAN never lifts a CHANGES REQUESTED review, nor the
+   instead. When the head already holds a recorded verdict (`steward gate show <N>`), record yours as well as
+   posting the review, so that source's latest is yours: a recorded `changes-requested` lifts only by a later
+   recorded `clean`. Record with the same body on stdin: `steward gate record <N> --head <sha> --verdict
+   clean` (or `changes-requested`) `--body-file - <<'EOF'`. It refuses a head that is not the PR's head now,
+   or not the one you checked out. Then `steward pr ready` and the coordinator (`steward gate show <N>`) see
+   the verdict. `pr ready` reads each source's latest verdict on the head, the reviews' and the recorded
+   ones', and passes only when each is CLEAN: a recorded CLEAN never lifts a CHANGES REQUESTED review, nor the
    reverse.
 9. **Report** with one `steward lane done` whose body gives the verdict, the head SHA and the review's
    link, or that `steward gate record` recorded it, with the event id it printed.
@@ -103,7 +105,7 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 - **Never change live behaviour by backfill.** A new setting defaults to today's behaviour, and a migration
   never silently changes what existing users see. "nothing about confirmation should change."
 - **GitHub first.** Findings and the verdict live on the PR; only a verdict review GitHub refuses twice goes
-  to `steward gate record` (step 8). "migrate back to github for code-review ... and restore the old
-  workflow"
+  to `steward gate record` instead, and once a head holds a recorded verdict, every later gate on it records
+  its verdict too (step 8). "migrate back to github for code-review ... and restore the old workflow"
 
 Codex: the review command is `$code-review` instead of `/code-review high <PR>`.

@@ -3,7 +3,8 @@ command that writes nothing to GitHub. It prints READY with the head and the bas
 blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`.
 
 `steward gate record|show`: a gate's verdict kept as a `gate.recorded` event when GitHub refused the gate's
-review twice (the steward-gate skill), which `pr ready` reads beside the reviews; and the verdicts kept."""
+review twice, or the head already holds one (the steward-gate skill), which `pr ready` reads beside the
+reviews; and the verdicts kept."""
 
 from __future__ import annotations
 
@@ -101,7 +102,8 @@ def configure_gate(parser: argparse.ArgumentParser) -> None:
     record = actions.add_parser(
         "record",
         parents=[global_options()],
-        help="record a gate's verdict on a PR's head, when GitHub refused the gate's review twice",
+        help="record a gate's verdict on a PR's head, when GitHub refused the gate's review twice or the "
+        "head already holds a recorded verdict",
         description="Record the verdict of the gate lane on that PR, or of root, on the PR's current head as "
         "a gate.recorded event, its body as a blob: `pr ready` reads it beside the gate's reviews on GitHub. "
         "Reads the head from GitHub, never writes to it.",

@@ -367,7 +367,9 @@ def test_a_lock_a_logout_and_an_idle_agent_each_clear_the_vault(vault, project, 
 
 
 @pytest.mark.parametrize(
-    "argv", [["run", "--env", "TOKEN=agents/app/api", "--", "cmd"], ["list", "agents/app"]]
+    "argv",
+    [["run", "--env", "TOKEN=agents/app/api", "--", "cmd"], ["list", "agents/app"]],
+    ids=["run", "list"],
 )
 def test_a_keepassxc_read_with_no_agent_refuses_before_any_prompt(vault, project, tmp_path, capfd, argv):
     # A lane chooses the PATH, the python and the LD_PRELOAD of every steward it starts, so a password prompt

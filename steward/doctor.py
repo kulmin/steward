@@ -305,23 +305,23 @@ def _local(root: Path) -> tuple[str, str]:
 
 
 def _secret(config: Config) -> tuple[str, ...]:
-    """The backend `secrets.backend` names, and where `secret run` finds `secret-tool` (`secret.located`). A
-    backend that cannot read warns, or fails for a missing tool, only while `secrets.agent_prefix` lets an
-    agent read anything."""
+    """The backend `secrets.backend` names, and where steward finds its tool (`secret.located`): for
+    keepassxc, the one `secret unlock` hands the agent. A missing tool fails only while
+    `secrets.agent_prefix` lets an agent read anything."""
     named = f"{config.secret_backend} (secrets.backend): "
-    if config.secret_backend == "keepassxc":
-        locked = "the vault is locked until `steward secret unlock` (#373), so `steward secret run` refuses"
-        return "WARN" if config.agent_prefix else "OK", named + locked
-    found = secret.located(config)
+    keepassxc = config.secret_backend == "keepassxc"
+    tool, key = ("keepassxc-cli", "keepassxc_cli") if keepassxc else ("secret-tool", "secret_tool")
+    configured, command = getattr(config, key), "unlock" if keepassxc else "run"
+    found = secret.located(tool, configured)
     if found:
-        return "OK", named, "secret-tool at ", Written(found)
+        return "OK", named, f"{tool} at ", Written(found)
     if not config.agent_prefix:
-        return "OK", f"{named}secret-tool not found, unused while secrets.agent_prefix is empty"
-    if config.secret_tool:
-        wrong = "secrets.secret_tool names no executable secret-tool, so `steward secret run` refuses; "
-        return "FAIL", named, wrong, "correct that path: ", Written(config.secret_tool)
+        return "OK", f"{named}{tool} not found, unused while secrets.agent_prefix is empty"
+    if configured:
+        wrong = f"secrets.{key} names no executable {tool}, so `steward secret {command}` refuses; "
+        return "FAIL", named, wrong, "correct that path: ", Written(configured)
     missing = (
-        "secret-tool not found, so `steward secret run` refuses; secrets.secret_tool takes its absolute path"
+        f"{tool} not found, so `steward secret {command}` refuses; secrets.{key} takes its absolute path"
     )
     return "FAIL", named + missing
 

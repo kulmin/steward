@@ -71,6 +71,7 @@ class Config:
     secret_tool: (
         str  # `secret-tool`'s absolute path ([secrets] secret_tool); empty: the system's default path
     )
+    keepassxc_cli: str  # `keepassxc-cli`'s ([secrets] keepassxc_cli); empty: that path, then KeePassXC.app
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -195,9 +196,10 @@ def load(root: Path) -> Config:
         raise secrets.error(
             "agent_prefix", f"must be a group path under {SECRET_GROUP} ending in /, not {agent_prefix!r}"
         )
-    secret_tool = secrets.get("secret_tool", str, "")
-    if secret_tool and not os.path.isabs(secret_tool):
-        raise secrets.error("secret_tool", f"must be an absolute path, not {secret_tool!r}")
+    secret_tools = {key: secrets.get(key, str, "") for key in ("secret_tool", "keepassxc_cli")}
+    for key, path in secret_tools.items():
+        if path and not os.path.isabs(path):
+            raise secrets.error(key, f"must be an absolute path, not {path!r}")
     tools = plain.per_lane_kind("allowed_tools")
     waits = plain.table("ask_wait")
     tables.append(waits)
@@ -235,7 +237,8 @@ def load(root: Path) -> Config:
         due=due_seconds,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
-        secret_tool=secret_tool,
+        secret_tool=secret_tools["secret_tool"],
+        keepassxc_cli=secret_tools["keepassxc_cli"],
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
     )
 
@@ -297,9 +300,9 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 [due]
 {per_kind["due"]}
 # The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
-# backend: keepassxc (keepassxc-cli, on every OS; locked until `steward secret unlock`, #373) or
-# secret-service (secret-tool, KeePassXC serving it). secret_tool: its absolute path, when the system's
-# default path lacks it (never PATH).
+# backend: keepassxc (keepassxc-cli, on every OS, read by the agent `steward secret unlock` starts) or
+# secret-service (secret-tool, KeePassXC serving it). secret_tool, keepassxc_cli: the tool's absolute path,
+# when the system's default path lacks it (never PATH).
 [secrets]
 agent_prefix = ""
 backend = "keepassxc"

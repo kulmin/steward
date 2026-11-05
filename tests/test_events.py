@@ -1036,3 +1036,16 @@ def test_a_refused_oversized_event_leaves_the_blob_store_as_it_was(project):
     with pytest.raises(events.EventError, match="even with its fields in blobs"):
         events.append(project, "note", actor="root", data=data, environ=os.environ, inline=("long",))
     assert {path: path.read_bytes() for path in store.rglob("*") if path.is_file()} == before
+
+
+def test_every_field_an_accepted_event_moves_reads_back_from_its_blob(project):
+    # _fit writes the moved fields' blobs only after deciding the size (#378); a reader needs each of them.
+    data = {"text": "the brief " * 500, "other": "another brief " * 300, "short": "x"}
+    events.append(project, "note", actor="root", data=dict(data), environ=os.environ)
+    (day,) = events.log_files(project)
+    written = json.loads(day.read_bytes())["data"]
+    refs = {key: value for key, value in written.items() if value.startswith(blobs.PREFIX)}
+    assert refs.keys() == {"text", "other"} and written["short"] == "x"
+    assert {key: blobs.get(project, ref).decode() for key, ref in refs.items()} == {
+        key: data[key] for key in refs
+    }

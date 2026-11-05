@@ -7,8 +7,8 @@ refusing a write, and moving the coordinator between machines. The design is
 
 **What the order follows.** The owner asked whether steward is ready for a real project. The gaps named were
 secrets, moving between machines, a GitHub watcher, per-lane tool access and gate records. The slices go
-smallest and most useful first. One host can run a real project once the secret issues, B1, B2 and B4 have
-merged. Moving between machines (B8 to B12) comes after that, because phase 4b is the first time a second
+smallest and most useful first. One host can run a real project once the secret issues and B1 to B5 have
+merged; B5 is what gives Orca lanes, the backend in use, their role's tool set. Moving between machines (B8 to B12) comes after that, because phase 4b is the first time a second
 machine joins.
 
 **How every slice is built.** The same way as in phase 1. Each slice has one issue in the `phase-1b`
@@ -161,8 +161,8 @@ place (DESIGN §2, the `gate record|dispose|show` row; the owner's "gate records
   - Its lines are `HEAD`, `CI`, `VERDICT`, `THREADS`, `MERGED` and `CLOSED`, each with `pr:<N>` as the
     subject.
   - Its token comes from `gh auth token`, read once per start and never logged.
-- `steward pr wait <N> --head <sha> [--timeout <s>]` reads those events and exits 0 when CI on that head has
-  concluded, 1 when it failed, and 2 when the head moved. It never polls GitHub itself.
+- `steward pr wait <N> --head <sha> [--timeout <s>]` reads those events and exits 0 when CI on that head
+  passed, 1 when it failed, and 2 when the head moved. It never polls GitHub itself.
 - The cache gains a `prs` table projected from those events. `steward now` shows each open PR's head, CI,
   verdict and unresolved threads.
 - A second copy of the watcher on the same host refuses. That is the phase 1 exception, until B9 adds the
@@ -334,7 +334,8 @@ the `report` row; §3's `reports` and `attachments` tables). B12's parked lanes 
 
 ## B8. The host id under the root
 
-**Goal:** the last per-project file outside the root moves in (the owner's root rule; decision 24).
+**Goal:** the host id, steward's last file outside the root that is not a named exception, moves in (the
+owner's root rule; decision 24).
 
 **Scope:**
 - The host id, which names the log directory `state/log/<host-id>/`, is read from `<root>/local/host-id`.
@@ -343,8 +344,8 @@ the `report` row; §3's `reports` and `attachments` tables). B12's parked lanes 
     existing log directory stays its own;
   - otherwise a new id is generated, as today.
 - The old file is never written again and never removed: it is the owner's to delete.
-- A lane cannot write `local/host-id`. It sits outside every lane-writable root, like the other files
-  under `local/`.
+- A Codex lane cannot write `local/host-id`, which sits outside every Codex writable root, like the other
+  files under `local/`. A Claude lane can, as it can write any of the owner's files (§2 Known limits).
 - DESIGN §3 and decision 24 name the new path.
 
 **Acceptance criteria:**
@@ -469,9 +470,9 @@ owner's "moving between machines" gap).
 **Scope:**
 - `handoff --park`:
   - tells each live lane, with `lane send`, to push its work to its branch, append its report (B7) and
-    finish;
-  - records each lane as `parked`, with branch, head, brief and report;
-  - refuses while a lane has unpushed commits.
+    finish, and waits for each one's `lane done`;
+  - records each finished lane as `parked`, with branch, head, brief and report;
+  - parks no lane that finished with unpushed commits, and refuses the handoff naming it.
 - `steward lane redispatch <old lane>` starts a fresh lane of the same kind:
   - its brief is the stored brief behind a resume preamble that names the branch, the head and the report;
   - it runs on the pushed branch, in a fresh worktree;
@@ -481,7 +482,7 @@ owner's "moving between machines" gap).
 **Acceptance criteria:**
 - A parked fake lane's branch and report reach the second host through the bare remote and the log.
   Redispatch there starts on that head with the stored brief and the resume preamble, in that order.
-- A lane with unpushed commits refuses the park and stays running.
+- A lane that finishes with unpushed commits is not parked, and the handoff refuses, naming it.
 - A parked lane is redispatched once; a second `redispatch` refuses and names the new lane.
 - It works on macOS as on Linux.
 
@@ -520,7 +521,7 @@ decision 11).
 
 ## Open questions
 
-- **Heavy slots and dev-stack locks (for the owner, when `heavy` lands; not phase 1b).** DESIGN §2 puts
+- **Heavy slots and dev-stack locks (for the owner, when `heavy` lands; not phase 1b).** DESIGN §2 had put
   them under `~/.local/state/steward/`, because they bound the host's RAM across projects: FreightClaims
   and steward lanes share this host. The owner's root rule allows nothing of steward outside a root, and
   per-root slots would not bound the host. The owner decides between the two. The PHASE-1 "Later" note on

@@ -34,7 +34,10 @@ head GitHub names now:
    verdict on an earlier head counts, however small the delta.
 2. **CI passed on that head,** by the rule `steward pr wait` reads it by, from a fresh snapshot in the
    cache's `prs` mirror while `steward watch github` runs and from GitHub when it does not: no latest
-   attempt of a check run (by name and workflow and event, as `gh pr checks` keeps them) or commit status on it failed, and every check the repo's `checks` in project.toml names succeeded, was skipped or was
+   attempt of a check on it failed (a commit status by its context, an Actions check run by its name,
+   workflow id and event, any other check run by its name and app: a key at least as fine as the one
+   `gh pr checks` keeps, which takes a workflow by its name and reads no app, so it never merges two checks
+   gh keeps apart), and every check the repo's `checks` in project.toml names succeeded, was skipped or was
    neutral; with no `checks`, every check seen did and none appeared or completed in the last
    `checks_settle` seconds (60), by GitHub's times, so a check that starts after that window is missed.
 3. **No conflict:** the head origin holds is the head GitHub named, and the PR is up to date with its base,

@@ -305,11 +305,13 @@ def _gate_lines(reviews, head: str, login: str) -> list[str]:
 
 def ci(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[str, ...]]:
     """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, source, state, started,
-    at}, of which only the latest attempt of each check counts, a check being its name and source (`_source`)
-    as `gh pr checks` keeps them: an attempt drops only for one of the same check that started later or has
-    not started yet. `failed` once a check completed otherwise than PASSED; `passed` once every check `repo`
-    names completed in PASSED, or, when it names none, once every check seen did and none appeared or
-    completed (`at`, GitHub's time) within the last `checks_settle` seconds before `now`; else `pending`.
+    at}, of which only the latest attempt of each check counts, a check being its name and source (`_source`),
+    a key at least as fine as `gh pr checks`'s, which takes a workflow by its name and reads no app, so it
+    never merges two checks gh keeps apart: an attempt drops only for one of the same check that started
+    later or has not started yet. `failed` once a check completed otherwise than PASSED; `passed` once every
+    check `repo` names completed in PASSED, or, when it names none, once every check seen did and none
+    appeared or completed (`at`, GitHub's time) within the last `checks_settle` seconds before `now`; else
+    `pending`.
     With what keeps it from passing, as `pr ready` says it."""
     # GitHub's times, in the one form that sorts as the time does; "~" sorts after every one of them.
     started = [((check["name"], check["source"]), check["started"] or "~") for check in checks]

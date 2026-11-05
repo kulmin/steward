@@ -1393,12 +1393,13 @@ and never repeats an unchanged state:
   `gate record`'s), and calls no GitHub; a PR whose snapshot is no longer fresh says `stale, read <age>
   ago` beside them.
 - **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check only the latest
-  attempt counts, a check being what `gh pr checks` keeps apart: its name and, for a check run, its GitHub
-  Actions workflow and event, or its app when it is no Actions run. An attempt drops only for one of the
-  same check that started later or has not started yet, so a re-run, or a run started again in a new check
-  suite (a PR closed and reopened), replaces the run before it, and a namesake in another workflow is
-  judged too. CI has
-  failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
+  attempt counts, a check being a status's context, a GitHub Actions check run's name, workflow id and
+  event, or any other check run's name and app. That key is at least as fine as the one `gh pr checks`
+  keeps, which takes a workflow by its name and reads no app, so steward never merges two checks gh keeps
+  apart. An attempt drops only for one of the same check that started later or has not started yet, so a
+  re-run, or a run started again in a new check suite (a PR closed and reopened), replaces the run before
+  it, and a namesake in another workflow, or the same workflow's run on another event, is judged too. CI
+  has failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
   head must pass, and CI has passed once every named check completed successfully, whatever other checks
   still run. With no list, it has passed once every check seen completed successfully and none appeared or
   completed within the last `checks_settle` seconds (60 by default), by GitHub's own times (a check run's
@@ -1513,7 +1514,7 @@ lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, n
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
-prs(repo_id, number, title, state, head, checks JSON /*{name, suite, state, started, at} each*/,
+prs(repo_id, number, title, state, head, checks JSON /*{name, source, state, started, at} each*/,
     gate /*last verdict line*/, updated_at, stale_at, PRIMARY KEY(repo_id, number))
     -- mirror, written by `watch github` each tick (§2), never logged
 pr_heads(repo_id, pr, sha, first_seen, ci_final)

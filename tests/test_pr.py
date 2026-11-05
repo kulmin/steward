@@ -516,9 +516,9 @@ def unlimited(monkeypatch):
     monkeypatch.setattr(pr, "_SAID", set(), raising=False)
 
 
-def check(name, state="success", at=OLD, workflow=1, suite=1):
-    """A check run of Actions workflow `workflow`, run on a pull_request event in check suite `suite`, on the
-    head as the watcher's GraphQL reads it, started at `at` and completed then unless it waits."""
+def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request"):
+    """A check run of Actions workflow `workflow`, run on `event` in check suite `suite`, on the head as the
+    watcher's GraphQL reads it, started at `at` and completed then unless it waits."""
     done = state not in RUNNING
     return {
         "__typename": "CheckRun",
@@ -530,7 +530,7 @@ def check(name, state="success", at=OLD, workflow=1, suite=1):
         "checkSuite": {
             "databaseId": suite,
             "app": {"databaseId": 15368},
-            "workflowRun": {"event": "pull_request", "workflow": {"databaseId": workflow}},
+            "workflowRun": {"event": event, "workflow": {"databaseId": workflow}},
         },
     }
 
@@ -784,7 +784,7 @@ def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_upd
     assert [tuple(row) for row in mirrored] == [(7, SECOND)]
 
 
-def rest(name, state="success", at=OLD, workflow=1, suite=1):
+def rest(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request"):
     """The check run `check` makes, as GitHub's REST API reports it, which names no workflow: the workflow
     run of its check suite does."""
     done = state not in RUNNING
@@ -815,6 +815,11 @@ AGREED = {
         "READY",
         0,
     ),
+    "a failed push run, then a pull_request run of the same workflow": (
+        [("build", "failure", OLD, 1, 1, "push"), ("build", "success", LATER, 1, 2)],
+        FAILED.format("build"),
+        4,
+    ),
     "a re-run, listed before the attempt it supersedes": (
         [("build", "success", LATER), ("build", "failure", OLD)],
         "READY",
@@ -836,7 +841,7 @@ def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, cas
     env = {"STEWARD_CLOCK": T0}
     checks = [check(*spec) for spec in specs]
     workflows = [
-        {"check_suite_id": suite["databaseId"], "event": "pull_request"}
+        {"check_suite_id": suite["databaseId"], "event": suite["workflowRun"]["event"]}
         | {"workflow_id": suite["workflowRun"]["workflow"]["databaseId"]}
         for suite in (each["checkSuite"] for each in checks)
     ]

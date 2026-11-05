@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, lanecmd, lanes, log, orca, syncthing, watch
+from steward import dispatch, environment, lanecmd, lanes, log, orca, secret, syncthing, watch
 from steward.config import ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
@@ -105,6 +105,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
+    check("secret", "OK", "{} ({})".format(*secret.backend(environ)))
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes

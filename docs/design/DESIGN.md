@@ -1610,7 +1610,6 @@ change is ON HOLD):
 ```
 ~/Projects/                                  # Syncthing folder (its own .stignore, §6.3)
   .stignore
-  .vault/agents.kdbx                         # agent-readable secrets, encrypted (§6.5)
   steward/                                   # the steward project (Orca project; local git repository, no code)
     .git/, .gitignore                        #   the local repository: tracks project.toml and rules/ (.git NOT synced)
     project.toml, rules/, state/, memory/    #   synced, as below
@@ -1623,6 +1622,7 @@ change is ON HOLD):
       state/log/<host-id>/*.jsonl            # event logs                (synced)
       state/blobs/                           # content-addressed blobs   (synced)
       memory/                                # Claude project memory     (synced; symlinked, §6.4)
+      vault/agents.kdbx                      # agent-readable secrets, encrypted at rest (synced, §6.5)
       .git/, .gitignore                      # the local repository Orca hosts the coordinator in (.git NOT synced)
       src/                                   # every code and reference repo
         freightclaims-platform/              # primary checkout; auth is its submodule deps/freightclaims-auth  (git; NOT synced)
@@ -1632,8 +1632,8 @@ change is ON HOLD):
         legacy/fc-*-ms, fc-claimsUI, …       # the ~30 legacy repos, C# reference code, read-only (synced, without .git)
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
-      drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in .vault/agents.kdbx (§6.5)
-      local/                                 # machine-local, never synced: steward's runtime data (§2), dumps (legacy-prod-dump, mode 700), scratch
+      drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in vault/agents.kdbx (§6.5)
+      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
 - **Worktrees.** Every lane worktree, Orca's too, is under `<root>/local/worktrees/`, machine-local and
@@ -1770,7 +1770,7 @@ so the reference code still syncs without its `.git`. No live `.git` syncs, incl
 as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b), `doctor`'s
 `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it there.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
-`.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `.vault/`, and checks Syncthing's memory
+`.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).
 
 ### 6.4 Memory and agent state
@@ -1791,22 +1791,27 @@ its CLI is installed on this host today. The current Secret Service provider is 
 
 - **Vaults.** There are two, so that personal secrets stay out of agents' reach by construction, not just
   by policy:
-  - `~/Projects/.vault/agents.kdbx` holds only what agents may use, in a group per project
-    (`agents/freightclaims/...`). It is synced: KDBX is encrypted at rest.
+  - `<root>/vault/agents.kdbx` holds only what agents may use, in a group per project
+    (`agents/freightclaims/...`). It is synced: KDBX is encrypted at rest. Like everything of steward's,
+    it lives under the project root (the owner, 2026-10-19).
   - The owner's personal vault is never exposed through Secret Service on an agent machine and never
     opened by steward.
 - **Unlock per machine** with the master password plus a **key file or YubiKey**. The key file lives at
-  `~/.local/share/steward/keys/agents.keyx` (mode 600), **never inside a synced folder**, and is
-  transferred once per machine out of band. A synced vault without the key file is useless to a thief.
+  `<root>/local/keys/agents.keyx` (mode 600), machine-local like the rest of `local/`, **never synced**,
+  and is transferred once per machine out of band. A synced vault without the key file is useless to a thief.
 - **Desktop path: Secret Service.** KeePassXC runs as the freedesktop Secret Service provider, exposing
   only the `agents` group. gnome-keyring's secrets component must stop owning `org.freedesktop.secrets`,
   because only one provider can own it. Entries carry the same attributes as today, for example
   `service=freightclaims-e2e environment=staging purpose=legacy-canonical-comparison`. Existing
   `secret-tool lookup …` calls then keep working unchanged; phase 1b verifies this on that exact entry,
-  including the known ambiguity where two items match.
+  including the known ambiguity where two items match. Steward reads an entry there by KeePassXC's `Path`
+  attribute (`secret-tool lookup Path <entry>`), and so its **password field only**, all that
+  `secret-tool lookup` returns; another field refuses by name.
 - **Headless fallback: `keepassxc-cli`.**
-  - Reading is `keepassxc-cli show -s -a password -k <keyfile> <vault> <entry>`, with the vault password
-    on **stdin**, never in argv.
+  - Reading is `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`, with the vault password
+    on **stdin**, never in argv. Until `steward secret unlock` lands, each `steward secret` call asks for
+    it once on the terminal (no echo), and refuses where there is none rather than read the stdin that is
+    the child's.
   - On a headless machine, `steward secret unlock` prompts once on the TTY and holds the password in a
     small per-session agent process: a mode-600 unix socket, memory only, cleared on lock or logout,
     like ssh-agent.
@@ -1823,8 +1828,16 @@ its CLI is installed on this host today. The current Secret Service provider is 
 
   SECRETS.md's location table becomes `steward secret list`, which shows names and modified times only.
 
+**Which backend.** On macOS, which has no Secret Service, `keepassxc-cli`; on Linux, Secret Service when a
+session bus is set (`DBUS_SESSION_BUS_ADDRESS`) and `secret-tool` is on PATH, else `keepassxc-cli`. The
+`secret` line of `doctor` names the one in use and why. `secret list` always reads through `keepassxc-cli`:
+Secret Service has no search by group. Neither `keepassxc-cli ls` nor `show` prints a modified time, so it
+reads the vault's CSV export, values too, into steward's process through its pipe, and prints only each
+entry's path and `Last Modified`.
+
 **The `secret` command group.** All commands use one interface, `SecretBackend`: Secret Service through
-`secret-tool` first, then `keepassxc-cli`. Values pass only through pipes into steward's own process.
+`secret-tool` first, then `keepassxc-cli`. Values pass only through pipes into steward's own process. `run`
+and `list` are built (#372); `unlock` is #373, and `set`, `get` and `show` are #374.
 
 | Command | Behaviour |
 | --- | --- |
@@ -1838,10 +1851,15 @@ its CLI is installed on this host today. The current Secret Service provider is 
 - **Values are never in argv.** No subcommand accepts a value argument, and `keepassxc-cli` gets its
   password on stdin.
 - **Agents see only the agent vault.** An allowlist of entry prefixes per project in `project.toml`
-  (`secrets.agent_prefix = "agents/freightclaims/"`) is checked on every call, and the personal vault is
-  not reachable at all.
+  (`[secrets] agent_prefix = "agents/freightclaims/"`, a group path ending in `/`) is checked on every call,
+  before any read, and an entry outside it refuses; with none set, every entry refuses. Steward never opens
+  the personal vault. That binds steward's commands, not a lane's shell: a lane runs as the owner (§2 Known
+  limits), so its `Bash` can still call `secret-tool` itself, and only a personal vault that Secret Service
+  does not expose on an agent machine keeps that out of reach.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (the one §2's role rule names) and time. The viewer has a Secrets-access page.
+  (the one §2's role rule names) and time, written before the read, so no read goes unlogged: subject
+  `secret:<entry>`, data the entry and field (`read`) or the group (`list`). A refusal names the entry and
+  the tool's exit code, never what the tool said. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
   paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case

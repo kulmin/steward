@@ -58,6 +58,8 @@ class Config:
     allowed_tools: dict[str, tuple[str, ...]]
     rules: dict[str, tuple[str, ...]]
     due: dict[str, int]
+    # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
+    agent_prefix: str
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -168,7 +170,11 @@ def load(root: Path) -> Config:
 
     dispatch = top.table("dispatch")
     plain = top.table("plain")
-    tables += [dispatch, plain]
+    secrets = top.table("secrets")
+    tables += [dispatch, plain, secrets]
+    agent_prefix = secrets.get("agent_prefix", str, "")
+    if agent_prefix and not agent_prefix.endswith("/"):  # else `agents/app` would let `agents/apple/` by
+        raise secrets.error("agent_prefix", f"must be a group path ending in /, not {agent_prefix!r}")
     tools = plain.per_lane_kind("allowed_tools")
     waits = plain.table("ask_wait")
     tables.append(waits)
@@ -204,6 +210,7 @@ def load(root: Path) -> Config:
         allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
+        agent_prefix=agent_prefix,
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
     )
 
@@ -260,4 +267,8 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 {per_kind["rules"]}
 # How long a lane of each kind has before its worker_done is overdue.
 [due]
-{per_kind["due"]}"""
+{per_kind["due"]}
+# The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
+[secrets]
+agent_prefix = ""
+"""

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -569,18 +570,22 @@ def _fit(root: Path, event: dict, inline: tuple[str, ...] = ()) -> None:
         for key, value in data.items()
         if key not in inline
     }
+    moved = []
     for key in sorted(texts, key=lambda k: -len(texts[k])):
         if size <= MAX_LINE:
-            return
-        try:
-            data[key] = blobs.put(root, texts[key].encode())
-        except blobs.BlobError as error:  # a lane can write state/: refused as append refuses any field
-            raise EventError(f"the {event['kind']} event's {key} cannot move to a blob: {error}") from None
+            break
+        data[key] = blobs.PREFIX + hashlib.sha256(texts[key].encode()).hexdigest()  # `put`'s, not yet written
+        moved.append(key)
         size = len(_encode(event))
-    if size > MAX_LINE:
+    if size > MAX_LINE:  # before any blob is written, so a refused event leaves none behind (#378)
         raise EventError(
             f"the {event['kind']} event is {size} bytes, over {MAX_LINE} even with its fields in blobs"
         )
+    for key in moved:
+        try:
+            blobs.put(root, texts[key].encode())
+        except blobs.BlobError as error:  # a lane can write state/: refused as append refuses any field
+            raise EventError(f"the {event['kind']} event's {key} cannot move to a blob: {error}") from None
 
 
 def _write(descriptor: int, data: bytes) -> None:

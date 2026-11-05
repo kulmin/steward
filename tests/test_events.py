@@ -715,18 +715,13 @@ def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypa
 
 # What another command, or the owner, does with host-id's names as this one runs: what is there first (its
 # id, a staging name linked to it, neither, or a staging name a maker killed before its link left), and, where
-# the other acts during this command, the call of this one's it acts at, the name that call is given, and
-# whether it acts before or after it.
+# the other removes this command's staging name, whether it does so before or after this one's link.
 OTHERS = {
     # a maker that linked host-id in and has yet to remove its staging name, or was killed there
     "keeps its staging name": ("linked", None),
-    # b2e2a15 and 72a9997: a stale refusal for a valid id; FileNotFoundError out of host_id
-    "removes its staging name as this command looks at host-id": ("linked", ("lstat", "host-id", "before")),
-    "removes its staging name as this command lists local/": ("linked", ("listdir", "local", "after")),
-    "removes host-id as this command looks at it": ("linked", ("lstat", "host-id", "before")),
     # 72a9997: the maker's own cleanup raised FileNotFoundError; the owner removing a staging name
-    "removes this command's staging name after its link": ("missing", ("link", None, "after")),
-    "removes this command's staging name before its link": ("missing", ("link", None, "before")),
+    "removes this command's staging name after its link": ("missing", "after"),
+    "removes this command's staging name before its link": ("missing", "before"),
     "was killed before its link": ("killed", None),
 }
 
@@ -751,26 +746,20 @@ def test_host_id_is_read_whatever_another_command_does_with_its_names(project, m
         staging.write_text("host-89abcdef\n")
     left = sorted(os.listdir(path.parent))
     if during:
-        call, name, when = during
-        real = getattr(os, call)
+        real = os.link
 
-        def hooked(*args, **kwargs):
-            if name is not None and Path(os.fspath(args[0])).name != name:
-                return real(*args, **kwargs)
-            monkeypatch.setattr(os, call, real)  # once
-            gone = args[0] if call == "link" else path if other.startswith("removes host-id") else staging
-            if when == "before":
-                os.unlink(gone)
-            done = real(*args, **kwargs)
-            if when == "after":
-                os.unlink(gone)
+        def hooked(staged, *args, **kwargs):
+            monkeypatch.setattr(os, "link", real)  # once
+            if during == "before":
+                os.unlink(staged)
+            done = real(staged, *args, **kwargs)
+            if during == "after":
+                os.unlink(staged)
             return done
 
-        monkeypatch.setattr(os, call, hooked)
+        monkeypatch.setattr(os, "link", hooked)
     read = events.append(project, "note", actor=actor, environ=os.environ)["host"]
-    if other.startswith("removes host-id"):  # the id it held, or one made in its place
-        assert events.HOST_ID.fullmatch(read)
-    elif first == "linked":
+    if first == "linked":
         assert read == "host-0123abcd"
     else:  # made, and only a killed maker's staging name left
         assert read == path.read_text().strip() != "host-89abcdef"

@@ -13,6 +13,9 @@ LANE_KINDS = ("author", "gate", "accept", "investigate")
 BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
+SECRET_BACKENDS = ("keepassxc", "secret-service")
+# The vault group every agent_prefix lies in, the one KeePassXC serves on Secret Service (DESIGN §6.5).
+SECRET_GROUP = "agents/"
 # A gate runs `/code-review` through the Skill tool, which `dontAsk` denies unless it is listed.
 DEFAULT_ALLOWED_TOOLS = {
     kind: ("Bash", "Read", "Edit", "Write", "Glob", "Grep") + (("Skill",) if kind == "gate" else ())
@@ -58,6 +61,12 @@ class Config:
     allowed_tools: dict[str, tuple[str, ...]]
     rules: dict[str, tuple[str, ...]]
     due: dict[str, int]
+    # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
+    agent_prefix: str
+    secret_backend: str  # what `steward secret run` reads through, never guessed from the host
+    secret_tool: (
+        str  # `secret-tool`'s absolute path ([secrets] secret_tool); empty: the system's default path
+    )
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -168,7 +177,18 @@ def load(root: Path) -> Config:
 
     dispatch = top.table("dispatch")
     plain = top.table("plain")
-    tables += [dispatch, plain]
+    secrets = top.table("secrets")
+    tables += [dispatch, plain, secrets]
+    agent_prefix = secrets.get("agent_prefix", str, "")
+    # Ending in a slash, else `agents/app` would let `agents/apple/` by; and in SECRET_GROUP, else Secret
+    # Service would read another entry than the one named and logged
+    if agent_prefix and not (agent_prefix.startswith(SECRET_GROUP) and agent_prefix.endswith("/")):
+        raise secrets.error(
+            "agent_prefix", f"must be a group path under {SECRET_GROUP} ending in /, not {agent_prefix!r}"
+        )
+    secret_tool = secrets.get("secret_tool", str, "")
+    if secret_tool and not os.path.isabs(secret_tool):
+        raise secrets.error("secret_tool", f"must be an absolute path, not {secret_tool!r}")
     tools = plain.per_lane_kind("allowed_tools")
     waits = plain.table("ask_wait")
     tables.append(waits)
@@ -204,6 +224,9 @@ def load(root: Path) -> Config:
         allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
+        agent_prefix=agent_prefix,
+        secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
+        secret_tool=secret_tool,
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
     )
 
@@ -260,4 +283,12 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 {per_kind["rules"]}
 # How long a lane of each kind has before its worker_done is overdue.
 [due]
-{per_kind["due"]}"""
+{per_kind["due"]}
+# The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
+# backend: keepassxc (keepassxc-cli, on every OS; locked until `steward secret unlock`, #373) or
+# secret-service (secret-tool, KeePassXC serving it). secret_tool: its absolute path, when the system's
+# default path lacks it (never PATH).
+[secrets]
+agent_prefix = ""
+backend = "keepassxc"
+"""

@@ -13,6 +13,7 @@ LANE_KINDS = ("author", "gate", "accept", "investigate")
 BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
+SECRET_BACKENDS = ("keepassxc", "secret-service")
 # A gate runs `/code-review` through the Skill tool, which `dontAsk` denies unless it is listed.
 DEFAULT_ALLOWED_TOOLS = {
     kind: ("Bash", "Read", "Edit", "Write", "Glob", "Grep") + (("Skill",) if kind == "gate" else ())
@@ -60,6 +61,7 @@ class Config:
     due: dict[str, int]
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
+    secret_backend: str  # what `steward secret run` reads through, never guessed from the host
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -211,6 +213,7 @@ def load(root: Path) -> Config:
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
         agent_prefix=agent_prefix,
+        secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
     )
 
@@ -269,6 +272,8 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 [due]
 {per_kind["due"]}
 # The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
+# backend: keepassxc (keepassxc-cli, on every OS) or secret-service (secret-tool, KeePassXC serving it).
 [secrets]
 agent_prefix = ""
+backend = "keepassxc"
 """

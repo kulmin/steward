@@ -1,15 +1,15 @@
 """`steward secret run` and `steward secret list`: the read path agents use for a vault entry (DESIGN §6.5).
 
-A value passes only through a backend's pipe into steward's own process and on into the child's environment,
-or a mode-600 file the child's environment names and steward deletes once the child exits: never argv,
-steward's output, the log or a refusal, which name an entry and never its value. The vault's password reaches
-`keepassxc-cli` on its stdin only.
+A value passes only through a backend's pipe into steward's own process and on into the command's environment,
+or a mode-600 file the command's environment names, under `<root>/local/secrets/`: never argv, steward's
+output, the log or a refusal, which name an entry and never its value. The vault's password reaches
+`keepassxc-cli` on its stdin only. Steward execs the command, so it runs as it would on its own: the same
+process, terminal and process group, every signal reaching it once, and its exit status steward's.
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import getpass
 import io
@@ -18,10 +18,11 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
+import time
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
+from typing import NoReturn
 
 from steward import config, environment, events, lanes, log, process
 from steward.config import ConfigError
@@ -39,7 +40,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "run",
         parents=[global_options()],
         help="run a command with vault entries in its environment",
-        description="Run <cmd> with each entry's field (password unless named) in its environment: as the "
+        description="Exec <cmd> with each entry's field (password unless named) in its environment: as the "
         "value (--env) or as the path of a mode-600 file holding it, deleted once <cmd> exits (--file).",
     )
     for option in ("--env", "--file"):
@@ -75,47 +76,86 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
 
-def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoReturn:
+    project = config.load(root)
     bindings = [(*binding, False) for binding in args.env] + [(*binding, True) for binding in args.file]
-    prefix = config.load(root).agent_prefix
     for _, entry, _, _ in bindings:
-        _allowed(prefix, entry, "entry")
-    backend = chosen(root, environ)
-    env, files = dict(environ), []
+        _allowed(project.agent_prefix, entry, "entry")
+    backend = KeePassXC(root) if project.secret_backend == "keepassxc" else SecretService()
+    if args.file:
+        directory, run = _directory(root)
+    env = dict(environ)
+    for index, (name, entry, field, to_file) in enumerate(bindings):
+        _record(root, "secret.read", entry, {"entry": entry, "field": field}, environ)
+        value = backend.read(entry, field)
+        if to_file:
+            path = directory / str(index)
+            with events.named(path):
+                descriptor = os.open(
+                    str(index), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=run
+                )
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(value)
+            value = os.fsencode(path)
+        env[name] = os.fsdecode(value)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execvpe(args.argv[0], args.argv, env)
+
+
+def _directory(root: Path) -> tuple[Path, int]:
+    """This run's own directory, mode 700, under `secrets_dir`, and a descriptor of it. It is named by the PID
+    of the sentinel forked first (`_sentinel`), which removes it once steward, and then the command steward
+    execs, has exited, however it ends, so no file in it outlives the command."""
+    secrets, top = secrets_dir(root)
+    caught = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, caught)  # until the sentinel ignores them
     try:
-        for name, entry, field, to_file in bindings:
-            _record(root, "secret.read", entry, {"entry": entry, "field": field}, environ)
-            value = backend.read(entry, field)
-            if to_file:
-                descriptor, path = tempfile.mkstemp(prefix="steward-secret-")  # mode 600
-                files.append(path)
-                with os.fdopen(descriptor, "wb") as file:
-                    file.write(value)
-                value = os.fsencode(path)
-            env[name] = os.fsdecode(value)
-        return _child(args.argv, env)
+        parent, sentinel = os.getpid(), os.fork()
+        if not sentinel:
+            _sentinel(parent, top, caught)
     finally:
-        for path in files:
-            with contextlib.suppress(FileNotFoundError):  # the child may delete it itself
-                os.unlink(path)
-
-
-def _child(command: list[str], env: dict[str, str]) -> int:
-    """Run `command` with `env` and return its exit code, a shell's for a signal. A signal that ends steward
-    kills the child's group and returns here, so the caller still deletes its files (`process.cancel`)."""
-    ended: list[int] = []
-
-    def end(number: int, frame: object) -> None:
-        ended.append(number)
-        process.cancel()
-
-    process.catch(end, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    directory = secrets / str(sentinel)
     try:
-        with process.group(command, env=env) as child:
-            code = child.wait()
-    except process.Cancelled:
-        return 128 + ended[0]
-    return 128 - code if code < 0 else code
+        with events.named(directory):
+            os.mkdir(str(sentinel), 0o700, dir_fd=top)
+            return directory, os.open(str(sentinel), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+    finally:
+        os.close(top)
+
+
+def secrets_dir(root: Path) -> tuple[Path, int]:
+    """`<root>/local/secrets/`, made mode 700, where every `secret run --file` keeps its files (decision 24),
+    and a descriptor of it; a Codex lane's sandbox may write it (`plain.launch_args`)."""
+    local = events.local_dir(root)
+    secrets = local / "secrets"
+    descriptor = events.beneath(local, secrets, make=True)
+    os.fchmod(descriptor, 0o700)
+    return secrets, descriptor
+
+
+def _sentinel(parent: int, top: int, caught: tuple[int, ...]) -> NoReturn:
+    """In the process `_directory` forks: wait until `parent` has exited, steward and then the command it
+    execs, as the PID this process reports as its parent changes once it is adopted (by init or a subreaper),
+    then remove the run's directory, `top`'s entry named by this PID. It knows no value and holds no file but
+    `top`: it ignores the signals a terminal or a group sends, leaves steward's session, and closes every
+    other descriptor, so it outlives whatever ends steward and holds no caller's pipe open."""
+    try:
+        for number in caught:
+            signal.signal(number, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, caught)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for descriptor in (0, 1, 2):
+            os.dup2(null, descriptor)
+        os.closerange(3, top)
+        os.closerange(top + 1, os.sysconf("SC_OPEN_MAX"))
+        while os.getppid() == parent:
+            time.sleep(0.05)
+        shutil.rmtree(str(os.getpid()), dir_fd=top)
+    finally:
+        os._exit(0)
 
 
 def _list(root: Path, group: str, environ: dict[str, str]) -> int:
@@ -130,12 +170,10 @@ def _list(root: Path, group: str, environ: dict[str, str]) -> int:
 def _allowed(prefix: str, name: str, what: str) -> None:
     """Refuse `name` (an entry, or a group with its slash) outside `secrets.agent_prefix`, before any read."""
     if not prefix or not name.startswith(prefix):
-        said = ("is ", Written(prefix)) if prefix else ("is not set",)
-        raise Refusal(
-            *Marked(
-                (f"refused: the {what} is outside secrets.agent_prefix, which project.toml ", *said)
-            ).marked(f"The {what}", Written(name))
-        )
+        unset = "" if prefix else ", which project.toml leaves empty"
+        refused = Marked((f"refused: the {what} is outside secrets.agent_prefix{unset}",))
+        refused = refused.marked(f"The {what}", Written(name))
+        raise Refusal(*refused.marked("secrets.agent_prefix", *((Written(prefix),) if prefix else ())))
 
 
 def _record(root: Path, kind: str, name: str, data: dict, environ: Mapping[str, str]) -> None:
@@ -149,22 +187,6 @@ def _record(root: Path, kind: str, name: str, data: dict, environ: Mapping[str, 
         data=data,
         environ=environ,
     )
-
-
-def chosen(root: Path, environ: Mapping[str, str]) -> SecretBackend:
-    """The backend this host reads with: Secret Service on a Linux desktop, else `keepassxc-cli`."""
-    return SecretService() if backend(environ)[0] == SecretService.name else KeePassXC(root)
-
-
-def backend(environ: Mapping[str, str]) -> tuple[str, str]:
-    """The name of the backend this host reads with, and why, as `doctor` shows them."""
-    if sys.platform == "darwin":
-        return KeePassXC.name, "macOS has no Secret Service"
-    if not environ.get("DBUS_SESSION_BUS_ADDRESS"):
-        return KeePassXC.name, "no session bus: DBUS_SESSION_BUS_ADDRESS is not set"
-    if not shutil.which(SecretService.name, path=environ.get("PATH")):
-        return KeePassXC.name, f"{SecretService.name} is not on PATH"
-    return SecretService.name, f"a session bus and {SecretService.name} on PATH"
 
 
 class SecretBackend:
@@ -191,8 +213,10 @@ class SecretBackend:
 
 
 class SecretService(SecretBackend):
-    """The freedesktop Secret Service through `secret-tool`, which KeePassXC serves the agent vault's group
-    on: an entry by its `Path` attribute, its password only, since that is all `secret-tool lookup` reads."""
+    """The freedesktop Secret Service through `secret-tool`, which KeePassXC serves the agent vault's `agents`
+    group on: an entry by its `Path` attribute, its password only, since that is all `secret-tool lookup`
+    reads. KeePassXC writes `Path` from that exposed group down, `/` for the group itself, so `agents/app/api`
+    is `/app/api` there."""
 
     name = "secret-tool"
 
@@ -203,7 +227,10 @@ class SecretService(SecretBackend):
                     "The field", Written(field)
                 )
             )
-        return self._call(["lookup", "Path", entry], "entry", entry)
+        return self._call(["lookup", "Path", "/" + entry.removeprefix(EXPOSED)], "entry", entry)
+
+
+EXPOSED = "agents/"  # the vault group KeePassXC serves on Secret Service (DESIGN §6.5)
 
 
 COLUMNS = ("Group", "Title", "Last Modified")  # what `secret list` reads of an export
@@ -224,17 +251,26 @@ class KeePassXC(SecretBackend):
         said = self._opened(["show", "-s", "-a", field], [entry], "entry", entry)
         return said.removesuffix(b"\n")  # the line break it ends the value with
 
-    def names(self, group: str) -> Iterator[tuple[str, str]]:
+    def names(self, group: str) -> list[tuple[str, str]]:
         """Each entry under `group` with its modified time. `show` and `ls` print no time, so this reads the
-        vault's CSV export, values too, into steward's process, and keeps only names and times from it."""
+        vault's CSV export, values too, into steward's process, and keeps only names and times from it. An
+        export that does not parse refuses in words of steward's alone, quoting none of it."""
         said = self._opened(["export", "-f", "csv"], [], "group", group)
-        rows = csv.DictReader(io.StringIO(said.decode(errors="replace")))
-        if not set(COLUMNS) <= set(rows.fieldnames or ()):
-            raise Refusal(f"refused: the CSV {self.name} exported has no {', '.join(COLUMNS)} columns")
-        for row in rows:
-            path = "/".join([*row["Group"].split("/")[1:], row["Title"]])  # without the root group's name
-            if path.startswith(f"{group}/"):
-                yield row["Last Modified"], path
+        csv.field_size_limit(max(len(said), csv.field_size_limit()))  # a Notes field may hold a PEM bundle
+        try:
+            rows = csv.DictReader(io.StringIO(said.decode(errors="replace")))
+            if not set(COLUMNS) <= set(rows.fieldnames or ()):
+                raise csv.Error
+            listed = [[row[column] for column in COLUMNS] for row in rows]
+            if any(None in row for row in listed):  # a row short of a column
+                raise csv.Error
+        except csv.Error:
+            raise Refusal(
+                f"refused: the CSV {self.name} exported does not hold {', '.join(COLUMNS)} in every row"
+            ) from None
+        # Each path without the root group's name, which the export writes first
+        paths = ((modified, "/".join([*parent.split("/")[1:], title])) for parent, title, modified in listed)
+        return [(modified, path) for modified, path in paths if path.startswith(f"{group}/")]
 
     def _opened(self, command: list[str], after: list[str], what: str, name: str) -> bytes:
         """`keepassxc-cli <command> … <vault> <after>` with the key file and the password."""

@@ -1633,7 +1633,7 @@ change is ON HOLD):
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
       drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in vault/agents.kdbx (§6.5)
-      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), dumps (legacy-prod-dump, mode 700), scratch
+      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), `secret run --file`'s files (secrets/, mode 700, §6.5), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
 - **Worktrees.** Every lane worktree, Orca's too, is under `<root>/local/worktrees/`, machine-local and
@@ -1805,8 +1805,10 @@ its CLI is installed on this host today. The current Secret Service provider is 
   `service=freightclaims-e2e environment=staging purpose=legacy-canonical-comparison`. Existing
   `secret-tool lookup …` calls then keep working unchanged; phase 1b verifies this on that exact entry,
   including the known ambiguity where two items match. Steward reads an entry there by KeePassXC's `Path`
-  attribute (`secret-tool lookup Path <entry>`), and so its **password field only**, all that
-  `secret-tool lookup` returns; another field refuses by name.
+  attribute, and so its **password field only**, all that `secret-tool lookup` returns; another field
+  refuses by name. KeePassXC writes `Path` from the exposed group down, `/` for that group itself, so the
+  entry `agents/app/api` is `secret-tool lookup Path /app/api`. The allowlist checks the vault path, before
+  that mapping.
 - **Headless fallback: `keepassxc-cli`.**
   - Reading is `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`, with the vault password
     on **stdin**, never in argv. Until `steward secret unlock` lands, each `steward secret` call asks for
@@ -1828,24 +1830,42 @@ its CLI is installed on this host today. The current Secret Service provider is 
 
   SECRETS.md's location table becomes `steward secret list`, which shows names and modified times only.
 
-**Which backend.** On macOS, which has no Secret Service, `keepassxc-cli`; on Linux, Secret Service when a
-session bus is set (`DBUS_SESSION_BUS_ADDRESS`) and `secret-tool` is on PATH, else `keepassxc-cli`. The
-`secret` line of `doctor` names the one in use and why. `secret list` always reads through `keepassxc-cli`:
-Secret Service has no search by group. Neither `keepassxc-cli ls` nor `show` prints a modified time, so it
-reads the vault's CSV export, values too, into steward's process through its pipe, and prints only each
-entry's path and `Last Modified`.
+**Which backend.** `project.toml` names it, and steward never guesses it from the host: a session bus and
+`secret-tool` on PATH do not mean that KeePassXC serves the vault there (gnome-keyring may own the bus name,
+or nothing does). `[secrets] backend` is `keepassxc` (`keepassxc-cli`, the default, on every OS, macOS
+included) or `secret-service`. The `secret` line of `doctor` names it and checks that its tools are on PATH,
+failing for a missing one while `agent_prefix` lets an agent read anything. `secret list` always reads
+through `keepassxc-cli`: Secret Service has no search by group. Neither `keepassxc-cli ls` nor `show` prints a
+modified time, so it reads the vault's CSV export, values too, into steward's process through its pipe, and
+prints only each entry's path and `Last Modified`. An export that does not parse into those columns refuses
+in steward's words, quoting none of it.
 
-**The `secret` command group.** All commands use one interface, `SecretBackend`: Secret Service through
-`secret-tool` first, then `keepassxc-cli`. Values pass only through pipes into steward's own process. `run`
-and `list` are built (#372); `unlock` is #373, and `set`, `get` and `show` are #374.
+**The `secret` command group.** All commands use one interface, `SecretBackend`, the one `secrets.backend`
+names. Values pass only through pipes into steward's own process. `run` and `list` are built (#372);
+`unlock` is #373, and `set`, `get` and `show` are #374.
 
 | Command | Behaviour |
 | --- | --- |
-| `steward secret run --env NAME=<entry>[:field] … [--file NAME=<entry>] -- <cmd>` | **The default way agents use secrets.** Resolves the entries and execs `<cmd>` with them added to **that child's environment only**. `--file` writes a mode-600 temp file, passes its path in `NAME`, and deletes it when the child exits. The value never appears in argv, steward's stdout or the transcript. |
+| `steward secret run --env NAME=<entry>[:field] … [--file NAME=<entry>[:field]] -- <cmd>` | **The default way agents use secrets.** Resolves the entries and execs `<cmd>` with them added to **its environment only**. `<cmd>` then runs as it would on its own: the same PID, terminal and process group, so ssh and sudo prompts work and every signal reaches it once; its exit status is steward's. `--file` writes a mode-600 file, passes its path in `NAME`, and deletes it once `<cmd>` exits (below). The value never appears in argv, steward's stdout or the transcript. |
 | `steward secret set <entry> [--field password]` | The value comes **only from stdin** (a no-echo prompt on a TTY, or a pipe). The vault's entry history keeps the previous value. Lease holder only. |
 | `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value. The calling command must remove it, and steward logs the path so `doctor` can flag a file left behind. Prefer `secret run --file`. |
 | `steward secret list <group>` | Entry names and modified times. Never values. |
 | `steward secret show <entry> --reveal` | Prints a value only with the explicit flag **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment (`CLAUDECODE`, Codex thread variables, `ORCA_*` pane variables). This exists for the owner at a terminal. |
+
+**`--file`'s files** live in `<root>/local/secrets/<sentinel PID>/` (decision 24): `local/secrets/` and
+each run's directory are mode 700, and each file is created there with O_EXCL and mode 600. Before its first
+read, `secret run` forks a sentinel: it leaves steward's session, ignores SIGINT, SIGTERM and SIGHUP, and
+closes every descriptor but that of `local/secrets/`, so it knows no value and holds no caller's pipe. Once
+steward's PID has exited (steward, and then the command it execs), which the sentinel sees as its parent PID
+changing on adoption by init or a subreaper, it removes the run's directory, within about 50 ms. That
+covers every way steward or the command can end: a normal exit, a refusal, SIGINT, SIGTERM, SIGHUP and
+SIGKILL, during a read or during the command. Nothing cleans up when the sentinel itself is SIGKILLed (the
+OOM killer, `kill -9` of it) or on a power loss or kernel crash. Such a directory stays under `local/`,
+where `doctor`'s `secret.leftover` check names it once its sentinel is gone. The command inherits the sentinel
+as a child it never started, so a command that waits for every child it has, as an init such as tini does,
+waits for it too. A Codex lane's sandbox may write `local/secrets/` (`--add-dir`), so it can read another
+run's files there. That is acceptable: lanes run as the owner (§2 Known limits), and nothing sandboxes a
+read anyway.
 
 **Guardrails:**
 - **Values are never in argv.** No subcommand accepts a value argument, and `keepassxc-cli` gets its

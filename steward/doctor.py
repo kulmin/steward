@@ -14,8 +14,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, events, lanecmd, lanes, log, orca, syncthing, watch
-from steward.config import ConfigError, load
+from steward import dispatch, environment, events, lanecmd, lanes, log, orca, secret, syncthing, watch
+from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
 from steward.init import UNMERGED, claude_memory, clones, made_by_steward, memory_overrides, root_git
@@ -105,6 +105,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
+    if config:
+        check("secret", *_secret(config))
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
@@ -300,6 +302,28 @@ def _local(root: Path) -> tuple[str, str]:
     if syncthing.synced(local):
         return "WARN", f"a Syncthing folder may sync {local}; exclude it in that folder's .stignore"
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
+
+
+def _secret(config: Config) -> tuple[str, ...]:
+    """The backend `secrets.backend` names, and where `secret run` finds `secret-tool` (`secret.located`). A
+    backend that cannot read warns, or fails for a missing tool, only while `secrets.agent_prefix` lets an
+    agent read anything."""
+    named = f"{config.secret_backend} (secrets.backend): "
+    if config.secret_backend == "keepassxc":
+        locked = "the vault is locked until `steward secret unlock` (#373), so `steward secret run` refuses"
+        return "WARN" if config.agent_prefix else "OK", named + locked
+    found = secret.located(config)
+    if found:
+        return "OK", named, "secret-tool at ", Written(found)
+    if not config.agent_prefix:
+        return "OK", f"{named}secret-tool not found, unused while secrets.agent_prefix is empty"
+    if config.secret_tool:
+        wrong = "secrets.secret_tool names no executable secret-tool, so `steward secret run` refuses; "
+        return "FAIL", named, wrong, "correct that path: ", Written(config.secret_tool)
+    missing = (
+        "secret-tool not found, so `steward secret run` refuses; secrets.secret_tool takes its absolute path"
+    )
+    return "FAIL", named + missing
 
 
 def _missing_worktrees(launches: dict[str, dict]) -> list[str]:

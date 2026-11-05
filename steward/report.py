@@ -94,7 +94,7 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
         )
     subject = f"report:{args.id}"
     if args.action == "append":
-        section = _read(Path(args.file)) if args.file else sys.stdin.buffer.read()
+        section = _read(Path(args.file) if args.file else None)
         section.decode()  # a section is text, shown as text
         _append(
             root,
@@ -133,10 +133,15 @@ def _append(root: Path, kind: str, actor: str, subject: str, data: dict, *conten
     )
 
 
-def _read(path: Path) -> bytes:
+def _read(path: Path | None) -> bytes:
     """The bytes of the regular file at `path`, opened never through a link and never blocking, and checked on
-    its descriptor (`events.regular`); refused for a link, a FIFO, a device or a directory, and for one over
-    MAX_ATTACHMENT bytes."""
+    its descriptor (`events.regular`), or of stdin when `path` is None; refused for a link, a FIFO, a device
+    or a directory, and for more than MAX_ATTACHMENT bytes."""
+    if path is None:
+        content = sys.stdin.buffer.read(MAX_ATTACHMENT + 1)
+        if len(content) > MAX_ATTACHMENT:
+            raise Refusal(f"refused: stdin holds over the {MAX_ATTACHMENT} bytes a report may take")
+        return content
     try:
         descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as error:

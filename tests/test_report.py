@@ -174,3 +174,12 @@ def test_an_attachment_or_section_file_that_is_not_a_regular_file_or_is_too_big_
     why = f"is over the {report.MAX_ATTACHMENT} bytes" if "bound" in kind else "is not a regular file"
     assert result.returncode == 1 and f"{path} {why}" in result.stderr, result.stderr
     assert kinds(project) == ["report.opened"]
+
+
+def test_a_section_on_stdin_over_the_bound_is_refused(project):
+    ident = opened(project)
+    result = steward(
+        "report", "append", ident, cwd=project, stdin=b"x" * (report.MAX_ATTACHMENT + 1), text=False
+    )
+    assert result.returncode == 1 and b"stdin holds over the" in result.stderr, result.stderr
+    assert kinds(project) == ["report.opened"]

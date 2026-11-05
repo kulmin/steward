@@ -281,7 +281,7 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
         *overrides,
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
-            for copy in sorted(shared.glob("*.sync-conflict-*"))
+            for copy in sorted(shared.rglob("*.sync-conflict-*"))
         ),
     ]
 

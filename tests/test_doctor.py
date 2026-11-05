@@ -635,7 +635,16 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
 
 
 @pytest.mark.parametrize(
-    "state", ["linked", "missing", "a directory", "a link elsewhere", "a dangling link", "a conflict copy"]
+    "state",
+    [
+        "linked",
+        "missing",
+        "a directory",
+        "a link elsewhere",
+        "a dangling link",
+        "a conflict copy",
+        "a conflict copy in a folder",
+    ],
 )
 def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(project, tmp_path, state):
     link, shared = init.claude_memory(project, os.environ), project / "memory"
@@ -649,7 +658,10 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
     elif state == "a link elsewhere":
         link.symlink_to(tmp_path)
     copy = shared / "fact.sync-conflict-20261105-120000-ABCDEFG.md"
-    if state == "a conflict copy":
+    if state == "a conflict copy in a folder":
+        copy = shared / "topics" / copy.name
+        copy.parent.mkdir()
+    if "conflict copy" in state:
         copy.write_text("the other machine's fact")
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert [
@@ -673,7 +685,7 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
                 f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it",
             ),
         ],
-    }[state]
+    }[state.removesuffix(" in a folder")]
 
 
 @pytest.mark.parametrize(

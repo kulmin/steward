@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import filecmp
 import json
 import os
@@ -255,8 +256,9 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
     with the root recalls the same notes (DESIGN §6.4). A link there already must lead to it. A directory of
     its own there moves its notes in first: a note `memory/` lacks moves, an identical one is dropped, the
     index lines `memory/MEMORY.md` lacks are appended to it, and a note of the same name with other content
-    refuses before anything moves. An init that stops part way leaves notes a rerun moves the same way.
-    Only the root's path is linked: a lane's session keys its memory by its clone (`claude_memory`)."""
+    refuses before anything moves, or, when sync brings it in meanwhile, before that note moves. An init that
+    stops part way leaves notes a rerun moves the same way. Only the root's path is linked: a lane's session
+    keys its memory by its clone (`claude_memory`)."""
     shared, link = root / "memory", claude_memory(root, environ)
     shared.mkdir(exist_ok=True)
     # By identity, so a path that leads there through a link above it never moves a note onto itself.
@@ -294,10 +296,26 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
                         gap = b"\n" if index and not index.endswith(b"\n") else b""
                         file.write(gap + b"\n".join(lacked) + b"\n")
                 note.unlink()
-            elif os.path.lexists(there):  # an identical note, as the clashes leave no other
-                note.unlink()
-            else:
+            elif note.is_dir():  # one no folder is there for, as the clashes leave no other
                 shutil.move(note, there)
+            else:
+                # Never over a note sync brought in since the clashes, and dropped only while identical to
+                # the one there at that moment.
+                try:
+                    os.link(note, there)
+                except FileExistsError:
+                    pass
+                except OSError:  # another device, or one without hard links: a copy, made only if new
+                    with contextlib.suppress(FileExistsError):
+                        with note.open("rb") as source, there.open("xb") as copy:
+                            shutil.copyfileobj(source, copy)
+                        shutil.copystat(note, there)
+                if not filecmp.cmp(note, there, shallow=False):
+                    raise ProjectError(
+                        f"notes of one name with different content: {note} and {there}; make them one note"
+                        f" in {shared}, then init again"
+                    )
+                note.unlink()
         link.rmdir()
         print(log.inert(f"moved: the notes of {link} into {shared}"))
     link.parent.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,6 @@
 import concurrent.futures
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -154,6 +155,41 @@ def test_init_refuses_to_link_over_notes_it_would_lose_and_names_both_paths(tmp_
     refused = steward("init", str(root))
     assert refused.returncode == 1 and all(path in refused.stderr for path in named), refused.stderr
     assert snapshot(root / "memory", link) == before and link.is_symlink() == (found == "a link elsewhere")
+
+
+@pytest.mark.parametrize("device", ["one device", "another device"])
+def test_a_note_sync_brings_in_during_the_migration_is_neither_overwritten_nor_taken_for_this_machines(
+    tmp_path, monkeypatch, device
+):
+    # Syncthing writes the laptop's fact.md into memory/ after the scan found no clash for it, here while
+    # the scan compares later.md: init then refuses, naming both, and both notes keep their content.
+    root = tmp_path / "project"
+    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    shared.mkdir(parents=True)
+    link.mkdir(parents=True)
+    (link / "a.md").write_text("a new fact")  # moved before fact.md
+    (link / "fact.md").write_text("this machine's fact")
+    for folder in (shared, link):
+        (folder / "later.md").write_text("one fact")
+    compare = init.filecmp.cmp
+
+    def synced(*args, **kwargs):
+        if not (shared / "fact.md").exists():
+            (shared / "fact.md").write_text("the laptop's fact")
+        return compare(*args, **kwargs)
+
+    def cross_device(*args, **kwargs):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    monkeypatch.setattr(init.filecmp, "cmp", synced)
+    if device == "another device":
+        monkeypatch.setattr(init.os, "link", cross_device)
+    with pytest.raises(project.ProjectError) as refused:
+        init.link_memory(root, os.environ)
+    assert str(link / "fact.md") in str(refused.value) and str(shared / "fact.md") in str(refused.value)
+    assert (link / "fact.md").read_text() == "this machine's fact"
+    assert (shared / "fact.md").read_text() == "the laptop's fact"
+    assert (shared / "a.md").read_text() == "a new fact" and not (link / "a.md").exists()
 
 
 def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_bin):

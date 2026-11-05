@@ -15,7 +15,7 @@ import os
 import sqlite3
 import sys
 import zoneinfo
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 
 from steward import blobs, cache, config, environment, events, lanecmd, lanes, log, now, plain
@@ -75,10 +75,14 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _write(root: Path, args: argparse.Namespace) -> list[str]:
-    """Log the event of `args.action` and return what it prints: a new report's id, else nothing. A caller
-    with no lane writes as root, to any report; a lane appends to and attaches to only a report its own lane
-    opened."""
-    lane = environment.role(os.environ, Path.cwd(), root, lanes.records(root))[1]
+    """Log the event of `args.action` and return what it prints: a new report's id, else nothing. The
+    coordinator writes as root, to any report; a lane appends to and attaches to only a report its own lane
+    opened; any other caller is refused, as `gate record` refuses one."""
+    role, lane, why = environment.role(os.environ, Path.cwd(), root, lanes.records(root))
+    if not lane and role != "coordinator":
+        raise Refusal(
+            f"refused: only a lane or the coordinator writes a report, and the caller is {role} (", *why, ")"
+        )
     actor = lanes.actor(lane) if lane else "root"
     if args.action == "write":
         data = {"kind": args.kind, "title": args.title, "pr": args.pr, "issue": args.issue, "lane": lane}
@@ -225,10 +229,28 @@ def listed(
 
 
 # The `reports` and `attachments` tables and the reports' rows of `search`, projected from the events (DESIGN
-# §3). A section's text is indexed as its blob reads here; one not synced here yet is not.
+# §3): the title and each section one row, which the Reports page joins per report.
 def _index(connection: sqlite3.Connection, ident: str, text: str) -> None:
     if cache.has_search(connection):
         connection.execute("INSERT INTO search(kind, ref, text) VALUES ('report', ?, ?)", (ident, text))
+
+
+def _section(connection: sqlite3.Connection, ident: str, section: str) -> None:
+    """Index report `ident`'s `section`, a blob ref; one whose blob is not here yet (it syncs apart from its
+    event) waits in `unindexed` for the refresh that finds it (`arrived`)."""
+    try:
+        text = plain.text_of(connection.root, section)
+    except (blobs.BlobError, OSError):
+        connection.execute("INSERT INTO unindexed VALUES (?, ?)", (ident, section))
+    else:
+        _index(connection, ident, text)
+
+
+def arrived(connection: sqlite3.Connection) -> None:
+    """Index each section in `unindexed` whose blob is here now, so the cache holds what a rebuild gives."""
+    for rowid, ident, section in connection.execute("SELECT rowid, * FROM unindexed").fetchall():
+        connection.execute("DELETE FROM unindexed WHERE rowid = ?", (rowid,))
+        _section(connection, ident, section)
 
 
 def _opened(connection: sqlite3.Connection, event: dict) -> None:
@@ -260,8 +282,7 @@ def _appended(connection: sqlite3.Connection, event: dict) -> None:
         "UPDATE reports SET sections = ?, updated_at = ? WHERE id = ?",
         (json.dumps([*json.loads(row["sections"]), section]), lanes.as_text(event.get("ts")), ident),
     )
-    with suppress(blobs.BlobError, OSError):  # a blob syncs apart from its event
-        _index(connection, ident, plain.text_of(connection.root, section))
+    _section(connection, ident, section)
 
 
 def _attached(connection: sqlite3.Connection, event: dict) -> None:

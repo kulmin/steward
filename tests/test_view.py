@@ -208,15 +208,40 @@ def test_reports_list_and_show_their_sections_as_text_with_attachments_and_lanes
 
 
 def test_the_reports_page_finds_a_report_by_its_text(project, serve):
-    flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
+    flaky = written(project, "write", "--kind", "investigation", "--title", "Database latency")
+    written(project, "append", flaky, stdin="Connection timeout detected.")
     written(project, "append", flaky, stdin="The flaky row is test_wait.")
     other = written(project, "write", "--kind", "record", "--title", "Unrelated")
     viewer = serve()
-    for terms, found in (("flaky", [flaky]), ("FLAKY test_wait", [flaky]), ("unrelated", [other])):
+    for terms, found in (
+        ("flaky", [flaky]),
+        ("FLAKY test_wait", [flaky]),
+        ("unrelated", [other]),
+        ("Database timeout", [flaky]),  # the title and a section
+        ("timeout flaky", [flaky]),  # two sections
+        ("latency unrelated", []),  # one word in each of two reports
+        ("report", []),  # every report's kind label in the index
+        (flaky, []),  # its id, the index's ref
+    ):
         body = fetch(viewer, f"/reports?q={terms.replace(' ', '+')}")[2]
         assert re.findall(r'<a href="/reports/(\w+)">', body) == found, terms
-    status, _, body = fetch(viewer, "/reports?q=%22AND+(")  # FTS5 syntax is searched for as words
-    assert status == 200 and "<p class=muted>none</p>" in body
+
+
+def test_the_reports_page_reads_any_query_as_words(project, serve):
+    flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
+    written(project, "append", flaky, stdin="The flaky row is test_wait.")
+    viewer = serve()
+    # FTS5 syntax and control characters are never read as a query: what is left are the words.
+    for terms, found in (
+        ("%22AND+(", []),
+        ("NEAR(flaky", []),
+        ("flaky*", [flaky]),
+        ("%00", []),
+        ("a%00b", []),
+        ("flaky+%00", [flaky]),
+    ):
+        status, _, body = fetch(viewer, f"/reports?q={terms}")
+        assert status == 200 and re.findall(r'<a href="/reports/(\w+)">', body) == found, terms
 
 
 def test_without_fts5_the_reports_page_lists_every_report_and_offers_no_search(project, serve, monkeypatch):

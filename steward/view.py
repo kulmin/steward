@@ -17,6 +17,7 @@ import html
 import http.server
 import json
 import os
+import re
 import sqlite3
 import sys
 import urllib.parse
@@ -291,15 +292,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 f'<form method="get" action="/reports"><label>search<input name="q" value="{_html(terms)}">'
                 "</label><button>Search</button></form>"
             )
-            if terms:  # each word a phrase of its own, so no word is FTS5 syntax
-                match = " ".join('"' + word.replace('"', '""') + '"' for word in terms.split())
-                found = {
-                    ref
-                    for (ref,) in connection.execute(
-                        "SELECT ref FROM search WHERE search MATCH ? AND kind = 'report'", (match,)
-                    )
-                }
-                rows = [row for row in rows if row["id"] in found]
+            if terms:
+                # A report holds every word, each in its title or any section: one phrase per word of letters
+                # and digits, as FTS5 splits words, so no text a viewer sends is FTS5 syntax.
+                found = None
+                for word in dict.fromkeys(re.findall(r"[^\W_]+", terms)):
+                    refs = {
+                        ref
+                        for (ref,) in connection.execute(
+                            "SELECT ref FROM search WHERE text MATCH ? AND kind = 'report'", (f'"{word}"',)
+                        )
+                    }
+                    found = refs if found is None else found & refs
+                rows = [row for row in rows if row["id"] in (found or ())]
         table = _table(
             ("Report", "Kind", "Title", "Lane", "On", "Updated"),
             (

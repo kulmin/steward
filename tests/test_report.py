@@ -75,9 +75,15 @@ def test_a_lane_banks_a_report_that_show_and_list_read_back(project, tmp_path):
 def snapshot(root):
     with closing(cache.refresh(root)) as connection:
         return {
-            table: [tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY 1, 2, 3")]
-            for table in ("reports", "attachments", "search")
+            table: sorted(tuple(row) for row in connection.execute(f"SELECT * FROM {table}"))
+            for table in ("reports", "attachments", "search", "unindexed")
         }
+
+
+def found(root, word):
+    with closing(cache.refresh(root)) as connection:
+        rows = connection.execute("SELECT ref FROM search WHERE text MATCH ? AND kind = 'report'", (word,))
+        return [ref for (ref,) in rows]
 
 
 def test_each_write_is_an_event_with_its_blob_and_a_cache_rebuild_gives_the_same_rows(project, tmp_path):
@@ -85,22 +91,30 @@ def test_each_write_is_an_event_with_its_blob_and_a_cache_rebuild_gives_the_same
     assert run(project, "append", ident, stdin="The flaky row is test_wait.\n").returncode == 0
     (tmp_path / "shot.png").write_bytes(PNG)
     assert run(project, "attach", ident, str(tmp_path / "shot.png")).returncode == 0
-    assert kinds(project) == ["report.opened", "report.appended", "report.attached"]
-    for content in (b"The flaky row is test_wait.\n", PNG):
+    # As on a host where Syncthing delivered the log line before the blob: the section is found once it lands.
+    late = b"Synced late: the timeout.\n"
+    assert run(project, "append", ident, stdin=late.decode()).returncode == 0
+    blobs.path(project, blobs.ref(late).removeprefix(blobs.PREFIX)).unlink()
+    assert found(project, "timeout") == []  # its refresh projects the line without the blob
+    blobs.put(project, late)
+    assert found(project, "timeout") == [ident]
+    assert kinds(project) == ["report.opened", "report.appended", "report.attached", "report.appended"]
+    for content in (b"The flaky row is test_wait.\n", PNG, late):
         assert blobs.get(project, blobs.ref(content)) == content
 
     before = snapshot(project)
     assert steward("cache", "rebuild", cwd=project).returncode == 0
     assert snapshot(project) == before
-    assert [len(before[table]) for table in ("reports", "attachments")] == [1, 1]
-    with closing(cache.refresh(project)) as connection:
-        found = connection.execute("SELECT ref FROM search WHERE search MATCH 'flaky' AND kind = 'report'")
-        assert [ref for (ref,) in found] == [ident]
+    assert [len(before[table]) for table in ("reports", "attachments", "unindexed")] == [1, 1, 0]
+    assert found(project, "flaky") == [ident]
 
 
+@pytest.mark.parametrize("owner", ["lane_a", None])  # None: root opened it
 @pytest.mark.parametrize("action", ["append", "attach"])
-def test_a_lane_adds_only_to_its_own_lanes_report_and_the_coordinator_to_any(project, tmp_path, action):
-    ident = opened(project, lane(project, "lane_a"))
+def test_a_lane_adds_only_to_its_own_lanes_report_and_the_coordinator_to_any(
+    project, tmp_path, action, owner
+):
+    ident = opened(project, lane(project, owner) if owner else None)
     (tmp_path / "notes.txt").write_text("from another lane\n")
     args = ("--file", str(tmp_path / "notes.txt")) if action == "append" else (str(tmp_path / "notes.txt"),)
     refused = run(project, action, ident, *args, env=lane(project, "lane_b"))
@@ -109,6 +123,21 @@ def test_a_lane_adds_only_to_its_own_lanes_report_and_the_coordinator_to_any(pro
     assert kinds(project) == ["report.opened"]
     assert run(project, action, ident, *args).returncode == 0  # the coordinator, at the root
     assert kinds(project) == ["report.opened", f"report.{action}ed"]
+
+
+def test_a_caller_neither_a_lane_nor_the_coordinator_writes_no_report(project, tmp_path):
+    ident = opened(project)
+    (tmp_path / "notes.txt").write_text("from outside the root\n")
+    outside = {"STEWARD_PROJECT": str(project)}  # no lane, and the cwd outside the root: the unknown role
+    for args in (
+        ("write", "--kind", "record", "--title", "Stray"),
+        ("append", ident, "--file", str(tmp_path / "notes.txt")),
+        ("attach", ident, str(tmp_path / "notes.txt")),
+    ):
+        refused = steward("report", *args, cwd=tmp_path, env=outside)
+        assert refused.returncode == 1, args
+        assert "only a lane or the coordinator writes a report, and the caller is unknown" in refused.stderr
+    assert kinds(project) == ["report.opened"]
 
 
 def secret_files(root):

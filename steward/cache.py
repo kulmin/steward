@@ -55,6 +55,9 @@ CREATE TABLE reports(id TEXT PRIMARY KEY, kind TEXT, title TEXT, repo_id TEXT, p
     release TEXT, lane TEXT, sections TEXT, verdict TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE attachments(id TEXT PRIMARY KEY, report_id TEXT, name TEXT, mime TEXT, blob TEXT, bytes INTEGER,
     caption TEXT);
+-- A report section whose blob was not here when its event was projected: each refresh indexes those whose
+-- blob has arrived since (`report.arrived`).
+CREATE TABLE unindexed(report_id TEXT, section TEXT);
 -- A mirror `steward watch github` writes on every tick, never projected from the logs (DESIGN §3): a rebuild
 -- empties it until the next tick. `checks` holds each check on the head as {name, source, state, started,
 -- at}, `gate` the last gate verdict line on the head by the account the watcher polls as. `stale_at`, two of
@@ -265,6 +268,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
                 if why:
                     raise Unusable(root, "holds a database steward cannot clear", why)
                 _ingest(connection, root, warnings)
+            report.arrived(connection)
             _read_monitors(connection, root)
             connection.execute("COMMIT")
         except BaseException:

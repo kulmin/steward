@@ -1492,6 +1492,10 @@ merged. **So the database is never synced.**
      merged), for history. A new machine repopulates the mirror within one watcher cycle, as a rebuild,
      which empties the `prs` mirror, is refilled by the next tick of `watch github`.
   3. *Derived data* is cache-only: `now`, receipt status and search indexes.
+- **The cache is the events and the blobs present, whatever order they arrived in.** A blob syncs apart from
+  the event that names it, so a report section whose blob is not here when its event is projected waits in
+  `unindexed`, and each refresh indexes those whose blob has arrived since: from then on the cache holds what
+  a rebuild gives, without one.
 - **Schema change is free.** The logs are the contract, the cache is disposable, and readers ignore
   unknown event kinds.
 
@@ -1529,6 +1533,7 @@ findings(id PK, gate_id, severity, file, line, claim, scenario,
 reports(id PK, kind /*gate|acceptance|investigation|design|incident|support|release|record*/, title, repo_id,
         pr, issue, release, lane, sections JSON /*ordered blob refs*/, verdict, created_at, updated_at)
 attachments(id PK, report_id, name, mime, blob, bytes, caption)
+unindexed(report_id, section)  -- a report section whose blob was not here when its event was projected
 releases(version PK, milestone, state /*open|rc|tagged|deployed*/, prev_tag, rc_sha, tagged_sha, tagged_at,
          deployed_at, scope_note)
 receipts(release, repo_id, pr, merge_sha, what, gate_id, accepted_on, acceptance_report_id,

@@ -292,19 +292,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "</label><button>Search</button></form>"
             )
             if terms:
-                # A report holds every piece, each in its title or any section. Each whitespace piece, NUL
-                # dropped and `"` doubled, is one phrase, so FTS5's tokenizer alone splits it into words, and
-                # no text a viewer sends is FTS5 syntax. A piece FTS5 finds no word in (`-`) asks for nothing:
-                # a temp FTS5 table, tokenized as `search` is, holds the pieces, and one without a word fails
-                # to match its own row.
-                pieces = list(dict.fromkeys(terms.replace("\0", "").split()))
+                # A report holds every piece, each in its title or any section. Each whitespace piece of the
+                # query, `searchable` as the indexed text is, NUL dropped and `"` doubled, is one phrase, so
+                # FTS5's tokenizer alone splits it into words, and no text a viewer sends is FTS5 syntax. A
+                # piece FTS5 finds no word in (`-`) asks for nothing: it is an empty phrase, which matches no
+                # row, not even a temp FTS5 table's one row holding the query, tokenized as `search` is.
+                query = cache.searchable(terms.replace("\0", ""))
                 connection.execute("CREATE VIRTUAL TABLE temp.query USING fts5(text)")
-                connection.executemany("INSERT INTO temp.query(rowid, text) VALUES (?, ?)", enumerate(pieces))
+                connection.execute("INSERT INTO temp.query VALUES (?)", (query,))
                 found = None
-                for rowid, piece in enumerate(pieces):
+                for piece in dict.fromkeys(query.split()):
                     phrase = '"' + piece.replace('"', '""') + '"'
                     if not connection.execute(
-                        "SELECT 1 FROM temp.query WHERE query MATCH ? AND rowid = ?", (phrase, rowid)
+                        "SELECT 1 FROM temp.query WHERE query MATCH ?", (phrase,)
                     ).fetchone():
                         continue
                     refs = {

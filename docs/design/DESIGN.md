@@ -1549,7 +1549,7 @@ lease(epoch PK, host, taken_at, released_at, reason)
 secret_access(at, host, actor, lane, entry, op /*read|write|list|reveal*/, ok)
 events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` verbatim
 monitors(name PK, host, pid, started_at, last_beat, last_event, cursor JSON)   -- read from the machine-local monitor files (§2)
-search USING fts5(kind, ref, text)
+search USING fts5(kind, ref, text)   -- each text written and each query asked in one form, NFC (`cache.searchable`)
 ```
 
 **"Current state" (today's STATE.md head) is generated, never hand-edited.** `steward now` renders:

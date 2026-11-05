@@ -230,11 +230,6 @@ def listed(
 
 # The `reports` and `attachments` tables and the reports' rows of `search`, projected from the events (DESIGN
 # §3): the title and each section one row, which the Reports page joins per report.
-def _index(connection: sqlite3.Connection, ident: str, text: str) -> None:
-    if cache.has_search(connection):
-        connection.execute("INSERT INTO search(kind, ref, text) VALUES ('report', ?, ?)", (ident, text))
-
-
 def _section(connection: sqlite3.Connection, ident: str, section: str) -> None:
     """Index report `ident`'s `section`, a blob ref; one whose blob is not here yet (it syncs apart from its
     event) waits in `unindexed` for the refresh that finds it (`arrived`)."""
@@ -243,7 +238,7 @@ def _section(connection: sqlite3.Connection, ident: str, section: str) -> None:
     except (blobs.BlobError, OSError):
         connection.execute("INSERT INTO unindexed VALUES (?, ?)", (ident, section))
     else:
-        _index(connection, ident, text)
+        cache.index(connection, [("report", ident, text)])
 
 
 def arrived(connection: sqlite3.Connection) -> None:
@@ -269,7 +264,7 @@ def _opened(connection: sqlite3.Connection, event: dict) -> None:
             *[lanes.as_text(event.get("ts"))] * 2,
         ),
     )
-    _index(connection, event["id"], title or "")
+    cache.index(connection, [("report", event["id"], title or "")])
 
 
 def _appended(connection: sqlite3.Connection, event: dict) -> None:

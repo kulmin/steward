@@ -231,8 +231,11 @@ def test_the_reports_page_finds_a_report_by_its_text(project, serve):
 
 def test_the_reports_page_reads_any_query_as_words(project, serve):
     naive, private = "na" + chr(0xEF) + "ve", "a" + chr(0xE000) + "b"  # an NFC word, a private-use one
+    # Words whose two forms unicode61 does not fold into one: a letter with two diacritics, a syllable.
+    viet, korea = (unicodedata.normalize("NFC", word) for word in ("Việt", "한국"))
     flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
-    written(project, "append", flaky, stdin=f"The flaky row is test_wait, a {naive} {private} plan.")
+    written(project, "append", flaky, stdin=f"The flaky row is test_wait, a {naive} {private} {viet} plan.")
+    nfd = written(project, "write", "--kind", "record", "--title", unicodedata.normalize("NFD", korea))
     viewer = serve()
     # FTS5 syntax and control characters are never read as a query: what is left are FTS5's words.
     for terms, found in (
@@ -244,6 +247,8 @@ def test_the_reports_page_reads_any_query_as_words(project, serve):
         ("flaky+%00", [flaky]),
         ("flaky+-", [flaky]),  # a piece without a word
         (urllib.parse.quote(unicodedata.normalize("NFD", naive)), [flaky]),  # as pasted from macOS
+        (urllib.parse.quote(unicodedata.normalize("NFD", viet)), [flaky]),  # an NFC report, an NFD query
+        (urllib.parse.quote(korea), [nfd]),  # an NFD report, an NFC query
         (urllib.parse.quote(private), [flaky]),
     ):
         status, _, body = fetch(viewer, f"/reports?q={terms}")

@@ -15,8 +15,9 @@ import sqlite3
 import stat
 import sys
 import time
+import unicodedata
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from steward import events
@@ -340,11 +341,25 @@ def has_search(connection: sqlite3.Connection) -> bool:
     return connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'search'").fetchone() is not None
 
 
+def searchable(text: str) -> str:
+    """`text` in the one form `search` holds and is asked in, NFC, so text that is the same to a reader is the
+    same to search: unicode61 alone folds only some NFD letters (a Latin one with one diacritic)."""
+    return unicodedata.normalize("NFC", text)
+
+
+def index(connection: sqlite3.Connection, rows: Iterable[tuple[str, str, str]]) -> None:
+    """Add each (kind, ref, text) row to `search`, its text `searchable`; a SQLite without FTS5 has none."""
+    if has_search(connection):
+        connection.executemany(
+            "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
+            ((kind, ref, searchable(text)) for kind, ref, text in rows),
+        )
+
+
 def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str, ...]]) -> bool:
     """Read the bytes each file gained since the last refresh, adding a warning per line skipped, as a
     refusal's parts. False when a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
-    search = has_search(connection)
     log = events.log_dir(root)
     seen, new = set(), []
     for file in events.log_files(root):
@@ -372,11 +387,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
             more = f" and {skipped - 1} more" if skipped > 1 else ""
             where = f", line {first} after byte {offset}{more}"
             warnings.append(("steward: skipped an invalid line in ", Written(str(file)), where))
-        if search:
-            connection.executemany(
-                "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
-                [(row[7], row[0], row[9]) for row in rows if row[9]],
-            )
+        index(connection, ((row[7], row[0], row[9]) for row in rows if row[9]))
         connection.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (name, end, max(size, end)))
         new.extend(rows)
     if known.keys() - seen:

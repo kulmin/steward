@@ -358,6 +358,7 @@ LEGACY = (
 # the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave it.
 RECORD = {
     **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
+    "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
     "worktree": {str, Path},
     **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),

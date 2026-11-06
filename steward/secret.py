@@ -228,9 +228,10 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
             if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
                 refused = Marked((f"refused: {backend.name} reads an entry's password only",))
                 raise Refusal(*refused.marked("The field", Written(read["field"])))
-        # An owner-side run's in local/secret/, a lane's in its temp dir
-        folder = Path(environ.get("TMPDIR") or "/tmp") if lane else _folder(root)
-        files = [_filed(folder) for _ in range(filed.count(True))]
+        files = []
+        if any(filed):  # only a read that files a value prepares a folder, an owner-side run's local/secret/
+            folder = Path(environ.get("TMPDIR") or "/tmp") if lane else _folder(root)
+            files = [_filed(folder) for _ in range(filed.count(True))]
         kind, data = _logged(request)
         events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
         values, made = [], iter(files)
@@ -518,15 +519,21 @@ def _asked(root: Path, request: dict, files: int = 0) -> dict:
 def _received(connection: socket.socket, deadline: float, files: int = 0) -> tuple[bytes, list[int]]:
     """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's), and the
     descriptors that came with it, `files` at most, each closed at exec: the system drops any more, and any at
-    all where `files` is 0. Descriptors the system could not all hand over (MSG_CTRUNC), as at the caller's
-    open-file limit, refuse by that reason, those that came closed."""
+    all where `files` is 0. Descriptors the system could not all hand over, as at the caller's open-file
+    limit, refuse by that reason, those that came closed: Linux delivers fewer and sets MSG_CTRUNC, macOS
+    fails the receive with EMSGSIZE (DESIGN §6.5)."""
     said, fds = b"", []
     while True:
         if (left := deadline - time.monotonic()) <= 0:
             raise TimeoutError("no whole message came on the agent's socket in time")
         connection.settimeout(left)
         if files > len(fds):
-            chunk, given, flags, _ = socket.recv_fds(connection, 65536, files - len(fds))
+            try:
+                chunk, given, flags, _ = socket.recv_fds(connection, 65536, files - len(fds))
+            except OSError as error:  # macOS's way: it delivers none and fails the receive, never MSG_CTRUNC
+                if error.errno != errno.EMSGSIZE:
+                    raise
+                chunk, given, flags = b"", [], socket.MSG_CTRUNC
             for fd in given:
                 os.set_inheritable(fd, False)
             fds += given

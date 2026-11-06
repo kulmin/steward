@@ -226,8 +226,9 @@ os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
-# the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or
-# closed descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+# the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
+# closed descriptors, or a send of descriptors that the system refuses with the errno given. Its argv holds
+# the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -246,6 +247,11 @@ if settings.get("lead"):
     os.setsid()
 for fd in settings.get("closed", []):
     os.close(fd)
+if "unsent" in settings:
+    import socket
+    def unsent(*args):
+        raise OSError(settings["unsent"], os.strerror(settings["unsent"]))
+    socket.send_fds = unsent
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -946,21 +952,28 @@ def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_pat
 
 
 @pytest.mark.parametrize(
-    "count, cap, refusal",
+    "count, cap, unsent, refusal",
     [
-        (secret.FILES, secret.FILES, "the command could not be exec'd (ENOENT). The command: cmd"),
-        (secret.FILES + 1, secret.FILES, f"a run takes {secret.FILES} --file bindings at most"),
-        (254, 254, "the agent could not send the files (EINVAL)"),
+        (secret.FILES, secret.FILES, None, "the command could not be exec'd (ENOENT). The command: cmd"),
+        (secret.FILES + 1, secret.FILES, None, f"a run takes {secret.FILES} --file bindings at most"),
+        (254, 254, None, "the agent could not send the files (EINVAL)"),
+        (2, secret.FILES, errno.EMSGSIZE, "the agent could not send the files (EMSGSIZE)"),
     ],
-    ids=["the stated maximum", "one more", "more than one message carries, the maximum raised"],
+    ids=[
+        "the stated maximum",
+        "one more",
+        "more than one message carries, the maximum raised",
+        "a send macOS refuses, faked",
+    ],
 )
 def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_it_cannot_send(
-    vault, project, tmp_path, monkeypatch, capfd, count, cap, refusal
+    vault, project, tmp_path, monkeypatch, capfd, count, cap, unsent, refusal
 ):
     # The agent sends every `--file`'s descriptor with its answer, which carries no more than the system's
     # limit for one message (Linux's SCM_MAX_FD, 253). A run takes a stated maximum, well below it: one more
-    # is refused before any event and any read. An answer the agent cannot send, as one past that limit, is
-    # refused by the system's reason, never left as no answer. The exec is faked, so it runs in-process.
+    # is refused before any event and any read. An answer the agent cannot send, as one past that limit or
+    # one macOS refuses (EMSGSIZE where it exceeds the socket's buffer, faked), is refused by the system's
+    # reason, never left as no answer. The exec is faked, so it runs in-process.
     configure(project, "keepassxc")
     monkeypatch.setattr(secret, "FILES", cap)
     seen = []
@@ -973,7 +986,7 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
 
     monkeypatch.setattr(os, "execvpe", execed)
     bindings = [part for n in range(count) for part in ("--file", f"K{n}=agents/app/api")]
-    with unlocked(project, tmp_path):
+    with unlocked(project, tmp_path, **({"unsent": unsent} if unsent else {})):
         assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
     assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
     assert seen == ([VALUE] * count if refusal.startswith("the command") else [])
@@ -981,12 +994,26 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
     assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
 
 
-def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(vault, project, tmp_path, capfd):
+@pytest.mark.parametrize("macos", [False, True], ids=["Linux", "macOS, faked"])
+def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
+    vault, project, tmp_path, monkeypatch, capfd, macos
+):
     # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
     # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
-    # each one that came is closed. Every descriptor below `top` is taken, and the limit leaves room above
-    # it for the socket and one file of the two. The exec is never reached, so it runs in-process.
+    # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS (XNU's
+    # unp_externalize) closes them all and fails the receive with EMSGSIZE, which is faked here. Every
+    # descriptor below `top` is taken, and the limit leaves room above it for the socket and one file of the
+    # two. The exec is never reached, so it runs in-process.
     configure(project, "keepassxc")
+    if macos:
+        received = socket.recv_fds
+
+        def refused(*args):
+            for fd in received(*args)[1]:
+                os.close(fd)
+            raise OSError(errno.EMSGSIZE, os.strerror(errno.EMSGSIZE))
+
+        monkeypatch.setattr(socket, "recv_fds", refused)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     with unlocked(project, tmp_path):
         top, held = max(map(int, os.listdir("/dev/fd"))) + 1, []
@@ -1015,14 +1042,14 @@ def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(vault, projec
     )
 
 
-@pytest.mark.parametrize("sent", ["a removed directory", "a named file", "none"])
+@pytest.mark.parametrize("sent", ["a removed directory", "a named file", "none", "one of two"])
 def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
     vault, project, tmp_path, capfd, sent
 ):
     # The command gets only, for each `--file`, a regular file that no name on disk reaches: never another
     # kind of file, as a removed directory, which no name reaches either; nor a file another process could
     # open by its name; and an agent unlocked before #377, which answers with the value and no file, is
-    # refused too.
+    # refused too, as is an answer whose control message holds fewer descriptors than the run has `--file`s.
     named, removed = tmp_path / "named", tmp_path / "removed"
     named.write_text(VALUE)
     removed.mkdir()
@@ -1036,16 +1063,26 @@ def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
         def agent():
             directory = os.open(removed, os.O_RDONLY | os.O_DIRECTORY)
             removed.rmdir()
-            with listener.accept()[0] as connection, open(named, "rb") as file:
+            with (
+                listener.accept()[0] as connection,
+                open(named, "rb") as file,
+                tempfile.TemporaryFile() as unnamed,
+            ):
                 secret._received(connection, time.monotonic() + TIMEOUT)
-                fds = {"a removed directory": [directory], "a named file": [file.fileno()], "none": []}[sent]
+                fds = {
+                    "a removed directory": [directory],
+                    "a named file": [file.fileno()],
+                    "none": [],
+                    "one of two": [unnamed.fileno()],
+                }[sent]
                 said = json.dumps({"values": [VALUE] if sent == "none" else []}).encode()
                 connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
             os.close(directory)
 
         served = pool.submit(agent)
         # A command that cannot be exec'd, so no mutant can replace pytest
-        assert cli.main(["secret", "run", "--file", "K=agents/app/api", "--", str(tmp_path / "cmd")]) == 1
+        bindings = ["--file", "K=agents/app/api"] * (2 if sent == "one of two" else 1)
+        assert cli.main(["secret", "run", *bindings, "--", str(tmp_path / "cmd")]) == 1
         served.result()
     assert capfd.readouterr() == (
         "",
@@ -1616,6 +1653,21 @@ def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tm
         {"reads": [{"entry": "agents/app/api", "field": "password"}]},
     )
     assert SHAPED.encode() not in logged(project)
+
+
+@pytest.mark.parametrize("read", ["run --env", "get --to-file", "show"])
+def test_an_owner_side_read_that_files_nothing_leaves_local_secret_alone(vault, project, read):
+    # Only a read that files a value prepares local/secret/: an owner-side Secret Service read without a
+    # `--file` never makes or changes it, so it runs where that name is a regular file.
+    held = project / "local" / "secret"
+    held.write_text("kept")
+    if read == "show":
+        status, _, err = revealed(project)
+    else:
+        argv = {"run --env": ["run", "--env", "T=agents/app/api", "--", "true"]}.get(read)
+        done = steward("secret", *(argv or ["get", "agents/app/api", "--to-file", "out"]), cwd=project)
+        status, err = done.returncode, done.stderr
+    assert (status, err, held.read_text()) == (0, "", "kept")
 
 
 FOUND = [

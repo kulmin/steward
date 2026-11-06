@@ -91,7 +91,7 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
         raise Refusal(
             f"refused: only a lane or the coordinator writes a report, and the caller is {role} (", *why, ")"
         )
-    actor = lanes.actor(lane) if lane else "root"
+    actor = lanes.actor(lane)
     if args.action == "write":
         data = {"kind": args.kind, "title": args.title, "pr": args.pr, "issue": args.issue, "lane": lane}
         subject = lanes.subject(lane) if lane else ""

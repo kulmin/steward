@@ -240,7 +240,7 @@ def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
     event = events.append(
         root,
         "gate.recorded",
-        actor=lanes.actor(lane) if lane else "root",
+        actor=lanes.actor(lane),
         subject=f"pr:{number}",
         data={**data, "body": blobs.ref(body)},
         environ=os.environ,

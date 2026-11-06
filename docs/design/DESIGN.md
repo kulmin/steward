@@ -1302,10 +1302,12 @@ and never repeats an unchanged state:
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
   lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
-  (§6.2): each reads it from origin as it starts, and on a host that does not hold it refuses with the LEASE
-  line. **The phase 1 exception has ended (B9):** phase 1 had no lease and skipped every lease check, so only
-  the lock refused a second inbox watcher, on its own host. Now dispatch, the merge check, both watchers and
-  `doctor`'s lease flag check the lease, so a second host's watcher refuses too.
+  (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
+  hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
+  steal; a tick whose read fails is skipped. **The phase 1 exception has ended (B9):** phase 1 had no
+  lease and skipped every lease check, so only the lock refused a second inbox watcher, on its own host.
+  Now dispatch, the merge check, both watchers and `doctor`'s lease flag check the lease, so a second
+  host's watcher refuses too.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
@@ -1866,7 +1868,7 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
   holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
-  are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` as they start, `lease
+  are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` (before each tick), `lease
   take` without `--steal` and `lease release`; release and tag commands take the check when they land, and
   #374's vault writes (`secret set`) take it in #374, which lands after B9. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
@@ -1878,22 +1880,33 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   checks pass, as it has nothing to dispatch, merge or poll on GitHub, and `doctor` says so in one line
   (`no lease arbiter`).
   - A lease is a commit, with the empty tree, whose message records host (the host id, §3), epoch, reason
-    and `taken_at`, one `key: value` line each; a release is a commit after it that records `released_at`
-    too. They are unsigned, as no key prompt may stop a take.
-  - Each take is a new lease, one epoch above the last; a first take creates the ref at epoch 1. Taking it
+    and `taken_at`, one `key: value` line each, and `hlc`, the clock of its event; a release is a commit
+    after it that records `released_at` too. They are unsigned, as no key prompt may stop a take.
+  - Each take is a new lease, one epoch above both origin's lease and the highest epoch the logs hold, so
+    epochs only grow, through a ref deleted on origin or an arbiter moved to an ops repo added later; a
+    first take creates the ref at epoch 1. Taking it
     pushes the new commit with the current one as its parent, without force: the ref update is atomic on
     GitHub and accepts only a fast-forward, so of two racing machines the second push is rejected and
     exactly one wins, and the loser refuses with the winner's LEASE line. A racing create is rejected the
     same way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
   - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
     `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
+    Each change is logged exactly once: the event passes every check (its size, secrets, its file) before
+    the push, and is written under the log's lock as the push lands, so no change lands on origin without
+    its event; a push that errors after origin took it has won. Its clock is above the clock the lease
+    commit before it records, and above every clock in the logs, so a change sorts after the one it
+    replaced and after every event its host has seen, whatever the hosts' clocks say.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
-    before each dispatch and merge check, and as each guarded watcher starts.
+    before each dispatch and merge check, and before each tick of a guarded watcher.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill
   requires the owner's explicit OK. It bumps the epoch like any take, and needs its reason.
 - **Fencing.** Every event carries the epoch current on its host when it was written (§3). An event whose
   epoch is below the epoch of the latest lease taken before it in log order (`lease.taken` or
-  `lease.stolen`) is *fenced*: it was written by a host that had not yet seen that lease. It stays in the log
+  `lease.stolen`) is *fenced*: it was written by a host that had not yet seen that lease. Every event the
+  taker has seen (origin's lease commit and the logs synced to it) sorts before the take, so is never
+  fenced by it. An event of the old holder that the taker never saw is concurrent with the take, and its
+  clock decides; fencing such an event is what a steal is for, by design: it is kept and shown fenced, never
+  dropped. It stays in the log
   and in the cache's `events` table and its search rows, and `steward log`, `steward now` (under Lease) and
   the viewer mark it, but it is never applied as current state. Every projection ignores it, which is each
   table projected from events: `lanes` (`lane.started`, `.supervisor`, `.session`, `.dispatched`,

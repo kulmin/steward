@@ -18,7 +18,9 @@ never forced. Code moves by git and state by the synced logs; the lease decides 
 - `steward lease show` prints who holds it, as origin has it now; doctor's `lease` line says whether this
   machine does.
 - **No machine holds it** (a new project, or one released): take it with `steward lease take`.
-- **You are done here**, moving to another machine: `steward lease release`, then the other machine takes it.
+- **You are done here**, moving to another machine: `steward lease release`; this machine's `watch github`
+  and `watch inbox` stop with the LEASE line before their next tick. Once `steward now` shows them stopped,
+  the other machine takes the lease and starts its own.
 - **Another machine holds it:** this machine coordinates nothing. Tell the owner which machine holds it and
   since when, and stop.
 

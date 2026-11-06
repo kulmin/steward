@@ -16,7 +16,7 @@ import re
 import secrets
 import socket
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -156,10 +156,15 @@ def append(
     inline: tuple[str, ...] = (),
     contents: tuple[bytes, ...] = (),
     epoch: int | None = None,
+    after: Hlc | None = None,
+    before: Callable[[dict], None] | None = None,
 ) -> dict:
     """Append one event to this host's log and return it as written, with the lease epoch current on this
     host: the highest the logs here hold (`latest`), or `epoch`, a lease event's own, which the cache fences
-    an event under an older one by (DESIGN §6.2).
+    an event under an older one by (DESIGN §6.2). Its clock is above every one in the logs and `after`, a
+    clock the caller saw elsewhere (the lease commit before a lease event's). `before` is called with the
+    event as it will be written, under the lock, once every check has passed and before anything is written:
+    one that raises writes nothing (a lease event's push, so its commit records the event's own clock).
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
@@ -198,6 +203,7 @@ def append(
         end = _tail(root, own) if own is not None else None
         # Every clock and every file first, so a clock that cannot advance or a file that cannot be written
         # refuses before any write changes anything.
+        hlc = max(filter(None, (hlc, after)), default=None)
         clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
         if end is not None:
             clocks.append(clocks[0].tick(physical))
@@ -227,6 +233,8 @@ def append(
             writes += [
                 (descriptors[file], _encode(entry)) for file, entry in zip(files, pending, strict=True)
             ]
+            if before is not None:
+                before(event)
             # After every clock and file check, so no refusal leaves a blob that nothing names (#379)
             for content in contents:
                 blobs.put(root, content)

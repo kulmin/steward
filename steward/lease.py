@@ -5,7 +5,9 @@ is a commit whose message records its host, epoch and reason, and a release a co
 `released_at`. Each change pushes a commit whose parent is the current one, never forced, so of two racing
 changes origin takes exactly one and the other refuses. Every take, steal and release is also an event, which
 the cache's `lease` table is projected from; an event written under an older epoch than the lease before it
-is fenced (`cache.FENCED`). `hold` is the check of every command only the holder runs.
+is fenced (`cache.FENCED`). Each commit records its event's clock, and the next change's event is above it,
+so a change is after the one it replaced in log order whatever the hosts' clocks say. `hold` is the check of
+every command only the holder runs.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import zoneinfo
 from pathlib import Path
 
 from steward import cache, clock, config, dispatch, events, lanes, log, scrub
+from steward.clock import Hlc
 from steward.dispatch import Refusal, Refused, Written, parts
 from steward.project import resolve
 
@@ -38,6 +41,7 @@ class Lease:
     reason: str
     taken_at: str
     released_at: str | None = None
+    hlc: str | None = None  # its event's clock: none on a commit not steward's own push made
 
     def line(self, zone: zoneinfo.ZoneInfo) -> str:
         if self.released_at:
@@ -53,6 +57,7 @@ class Lease:
             "reason": self.reason,
             "taken_at": self.taken_at,
             "released_at": self.released_at,
+            "hlc": self.hlc,
         }
         lines = (f"{key}: {value}" for key, value in fields.items() if value is not None)
         return f"steward lease: epoch {self.epoch}, {state}\n\n" + "\n".join(lines) + "\n"
@@ -82,15 +87,21 @@ def read(source: Path, url: str) -> Lease | None:
         return None
     if not dispatch.SHA.fullmatch(sha):
         raise Refusal(f"LEASE: origin's {REF} names no commit: ", Written(sha))
+    unlike = Refusal(f"LEASE: origin's {REF} is at {sha}, which is no lease commit steward wrote")
     if dispatch.source_git(source, "cat-file", "-t", sha, check=False) != "commit":
         fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
         dispatch.source_git(source, *fetch, url, REF, remote=url, registrations=True)
+        if dispatch.source_git(source, "cat-file", "-t", sha) != "commit":  # a blob, a tree or a tag
+            raise unlike
     message = dispatch.source_git(source, "cat-file", "commit", sha).partition("\n\n")[2]
     fields = dict(line.split(": ", 1) for line in message.splitlines() if ": " in line)
     host, epoch, taken = (fields.get(key, "") for key in ("host", "epoch", "taken_at"))
+    hlc = fields.get("hlc")
     if not (events.HOST_ID.fullmatch(host) and EPOCH.fullmatch(epoch) and taken):
-        raise Refusal(f"LEASE: origin's {REF} is at {sha}, which is no lease commit steward wrote")
-    return Lease(sha, host, int(epoch), fields.get("reason", ""), taken, fields.get("released_at"))
+        raise unlike
+    if hlc is not None and Hlc.parse(hlc) is None:
+        raise unlike
+    return Lease(sha, host, int(epoch), fields.get("reason", ""), taken, fields.get("released_at"), hlc)
 
 
 class Unheld(Refusal):
@@ -108,9 +119,9 @@ def refusal(lease: Lease | None, zone: zoneinfo.ZoneInfo) -> Unheld:
 def hold(root: Path, environ: dict[str, str]) -> Lease | None:
     """The lease this host holds, read from origin now, or None for a project with no arbiter; refused with
     the LEASE line (Unheld) on any other host: before each dispatch and merge check, as `watch github` and
-    `watch inbox` start, and in the coordinator's `doctor`. `init` writes `project.toml` only into a root
-    that has none, so with no repo there and no lease, it needs no check; a command that writes it into a
-    root that has one must take this check."""
+    `watch inbox` start and before each of their ticks, and in the coordinator's `doctor`. `init` writes
+    `project.toml` only into a root that has none, so with no repo there and no lease, it needs no check; a
+    command that writes it into a root that has one must take this check."""
     project = config.load(root)
     repo = arbiter(project)
     if repo is None:
@@ -174,19 +185,22 @@ def _act(
     if args.action == "release":
         if not held or lease.host != here:
             raise refusal(lease, zone)
-        new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)))
+        new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)), hlc=None)
         kind = "lease.released"
     elif held and lease.host == here:
         return f"{lease.line(zone)}, here already"
     elif held and not args.steal:
         raise refusal(lease, zone)
-    else:  # each take is a new lease, one epoch above the last; a steal takes one held elsewhere
+    else:  # each take is a new lease; a steal takes one held elsewhere
         reason = " ".join(args.reason.split()) or "take"
-        epoch = lease.epoch + 1 if lease else 1
+        # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to
+        # an ops repo added later, never starts the epochs again under the ones already logged
+        epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
         new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
         kind = "lease.stolen" if held else "lease.taken"
-    new = dataclasses.replace(new, commit=_push(source, url, new, lease, zone))
-    data = {field.name: getattr(new, field.name) for field in dataclasses.fields(new)}
+    data = {key: getattr(new, key) for key in ("host", "epoch", "reason", "taken_at", "released_at")}
+    # The push runs once the event has passed every check, under the log's lock, so the event is written
+    # exactly when origin takes the change, and the commit records the event's own clock
     events.append(
         root,
         kind,
@@ -196,13 +210,16 @@ def _act(
         environ=environ,
         inline=tuple(data),
         epoch=new.epoch,
+        after=Hlc.parse(lease.hlc) if lease else None,
+        before=lambda event: _push(source, url, dataclasses.replace(new, hlc=event["hlc"]), lease, zone),
     )
     return f"{'released' if new.released_at else 'took'} the lease: {new.line(zone)}"
 
 
-def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zoneinfo.ZoneInfo) -> str:
-    """Push `new` as a commit after `parent`, never forced, and return its SHA; refuse with the LEASE line
-    when another machine changed the lease first, as origin then refuses this push."""
+def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zoneinfo.ZoneInfo) -> None:
+    """Push `new` as a commit after `parent`, never forced; refuse with the LEASE line when another machine
+    changed the lease first, as origin then refuses this push. A push that fails once origin took it (the
+    connection dropped after the update) has won."""
     message = new.message()
     scrub.check(message)  # origin keeps it
     tree = dispatch.source_git(source, "mktree")  # the empty tree
@@ -216,10 +233,11 @@ def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zonein
         dispatch.source_git(source, *push, url, f"{commit}:{REF}", remote=url)
     except dispatch.Failed:
         now = read(source, url)
+        if now is not None and now.commit == commit:
+            return
         if now is not None and now.commit != (parent.commit if parent else None):
             raise refusal(now, zone) from None
         raise
-    return commit
 
 
 # The `lease` table, projected from the events (DESIGN §3). A fenced event never reaches it (`cache._ingest`).

@@ -1,21 +1,26 @@
 """`steward lease show|take|release` against a local bare origin (`lanefixtures`), never GitHub: the ref's
 compare-and-swap, the events and the `lease` table they project, fencing, and the holder-only checks."""
 
+import argparse
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
+import threading
 
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, on_host, steward, write_script
 from lanefixtures import build, git, hold
 
-from steward import config, doctor, lease
+from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, watch
 from steward.project import register
+from steward.view import Viewer
 
 OTHER = "other-0000"
 SINCE = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
+T0 = "2026-11-01T00:00:00.000Z"
 
 
 @pytest.fixture
@@ -71,17 +76,31 @@ def test_a_take_shows_and_releases_the_lease_as_commits_on_origin_each_after_the
     released = steward("lease", "release", cwd=lab.root)
     assert re.fullmatch(f"released the lease: released by {here} at {SINCE} \\(epoch 1\\)\n", released.stdout)
     parents, body = commit(lab.origin)
-    assert parents == first and body[-1].startswith("released_at: ")
+    assert parents == first and any(line.startswith("released_at: ") for line in body)
     release = git("rev-parse", lease.REF, cwd=lab.origin)
     again = steward("lease", "take", cwd=lab.root)
     assert re.fullmatch(f"took the lease: held by {here} since {SINCE} \\(epoch 2\\)\n", again.stdout)
     assert commit(lab.origin)[0] == release
 
+    # Epochs only grow: with the ref gone from origin (deleted, or the arbiter moved to a new ops repo), the
+    # next take is above every epoch the logs hold, so neither it nor what follows it is fenced
+    git("update-ref", "-d", lease.REF, cwd=lab.origin)
+    assert "(epoch 3)" in steward("lease", "take", cwd=lab.root).stdout
+    assert steward("pin", "after", cwd=lab.root).returncode == 0
+
     logged = steward("log", "--kind", "lease", "--json", cwd=lab.root).stdout.splitlines()
     kinds = [(event["kind"], event["epoch"], event["data"]["epoch"]) for event in map(json.loads, logged)]
-    assert kinds == [("lease.taken", 1, 1), ("lease.released", 1, 1), ("lease.taken", 2, 2)]
-    (line,) = steward("now", cwd=lab.root).stdout.split("Lease\n")[1].splitlines()[:1]
-    assert re.fullmatch(f"  held by {here} since {SINCE} \\(epoch 2\\)", line)
+    assert kinds == [
+        ("lease.taken", 1, 1),
+        ("lease.released", 1, 1),
+        ("lease.taken", 2, 2),
+        ("lease.taken", 3, 3),
+    ]
+    shown = steward("now", cwd=lab.root).stdout
+    assert re.fullmatch(
+        f"Lease\n  held by {here} since {SINCE} \\(epoch 3\\)\n", shown.split("Live lanes")[0]
+    )
+    assert shown.split("Pins\n")[1].split()[1] == "after"
 
 
 def test_of_two_machines_taking_the_lease_at_once_exactly_one_wins_and_the_other_refuses(lab):
@@ -157,6 +176,64 @@ def test_a_steal_bumps_the_epoch_after_the_held_lease_and_needs_a_reason(lab):
     assert (event["kind"], event["epoch"], event["data"]["reason"]) == ("lease.stolen", 2, "the desktop died")
 
 
+def test_a_steal_sorts_after_the_lease_it_replaced_whatever_the_hosts_clocks_say(lab):
+    other = machine(lab, OTHER)  # it has not seen the lab's log: its clock runs a second behind
+    assert (
+        steward("lease", "take", cwd=lab.root, env={"STEWARD_CLOCK": "2026-11-01T00:00:01Z"}).returncode == 0
+    )
+    stolen = steward(
+        "lease",
+        "take",
+        "--steal",
+        "--reason",
+        "dead",
+        cwd=other,
+        env={"STEWARD_CLOCK": "2026-11-01T00:00:00Z"},
+    )
+    assert stolen.returncode == 0, stolen.stderr
+    sync(lab.root, other)
+    shown = steward("now", cwd=other).stdout.split("Live lanes")[0]
+    assert re.fullmatch(f"Lease\n  held by {OTHER} since {SINCE} \\(epoch 2\\)\n", shown)
+    logged = steward("log", "--kind", "lease", cwd=other).stdout
+    assert "fenced" not in logged and len(logged.splitlines()) == 2
+
+
+def logged_leases(root):
+    return [
+        (event["kind"], event["data"]["host"], event["epoch"])
+        for event in map(
+            json.loads, steward("log", "--kind", "lease", "--json", cwd=root).stdout.splitlines()
+        )
+    ]
+
+
+def test_a_lease_change_whose_event_would_refuse_never_reaches_origin(lab):
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    first = git("rev-parse", lease.REF, cwd=lab.origin)
+    stolen = steward("lease", "take", "--steal", "--reason", "x" * 5000, cwd=other)
+    assert stolen.returncode == 1 and "over 4096" in stolen.stderr, stolen.stderr
+    assert git("rev-parse", lease.REF, cwd=lab.origin) == first
+    assert logged_leases(other) == []
+
+
+def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once(lab, monkeypatch, capsys):
+    real = dispatch.source_git
+
+    def dropped(source, *args, **options):  # the connection drops once origin has updated the ref
+        done = real(source, *args, **options)
+        if args[0] == "push":
+            raise dispatch.Failed("git push failed")
+        return done
+
+    monkeypatch.setattr(dispatch, "source_git", dropped)
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(action="take", steal=False, reason="", project=None)
+    assert lease.run(action) == 0, capsys.readouterr().err
+    assert capsys.readouterr().out.startswith("took the lease: held by ")
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
 def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is_fenced(lab):
     lab_host = host(lab.root)
     other = machine(lab, OTHER)
@@ -204,12 +281,54 @@ def test_a_holder_only_command_refuses_with_the_lease_line_where_origin_says_ano
     assert steward("now", cwd=lab.root).returncode == 0  # a read-only command works everywhere
 
 
-@pytest.mark.parametrize("state", ["missing", "elsewhere", "here", "no arbiter"])
+def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_holds_the_lease(
+    lab, monkeypatch, capsys
+):
+    hold(lab.origin, host(lab.root))
+    ticks = []
+
+    def tick(*_):
+        ticks.append(None)
+        assert len(ticks) == 1, "it ticked on without the lease"
+        hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
+
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(watcher="leased", group=None, project=None, interval=None)
+    assert watch.run(action) == 1
+    said = capsys.readouterr().err
+    assert re.fullmatch(f"steward watch leased: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
+
+
+@pytest.mark.parametrize("kind", ["blob", "tree", "tag"])
+def test_a_lease_ref_at_anything_but_a_commit_refuses_as_no_lease_commit(lab, kind):
+    made = hold(lab.origin, OTHER)  # a lease commit, which only the annotated tag points to
+    (lab.tmp / "blob").write_text("host: other-0000\n")
+    git("tag", "-a", "-m", "lease", "lease-tag", made, cwd=lab.origin)
+    target = git(
+        *{
+            "blob": ("hash-object", "-w", lab.tmp / "blob"),
+            "tree": ("write-tree",),
+            "tag": ("rev-parse", "lease-tag"),
+        }[kind],
+        cwd=lab.origin,
+    )
+    git("update-ref", lease.REF, target, cwd=lab.origin)
+    shown = steward("lease", "show", cwd=lab.root)
+    unlike = f"LEASE: origin's {lease.REF} is at {target}, which is no lease commit steward wrote"
+    assert (shown.returncode, shown.stderr) == (1, f"steward lease show: {unlike}\n")
+
+
+@pytest.mark.parametrize("state", ["missing", "elsewhere", "here", "released", "bad host id", "no arbiter"])
 def test_doctor_says_whether_this_host_holds_the_lease(lab, state, monkeypatch):
     if state == "elsewhere":
         hold(lab.origin, OTHER)
-    if state == "here":
+    if state in ("here", "bad host id"):
         hold(lab.origin, host(lab.root))
+    if state == "released":
+        hold(lab.origin, host(lab.root), released_at="2026-01-02T00:00:00.000Z")
+    if state == "bad host id":
+        (lab.root / "local" / "host-id").write_text("Bad Id\n")
     if state == "no arbiter":
         (lab.root / "project.toml").write_text(lab.skeleton)
     monkeypatch.chdir(lab.root)
@@ -221,6 +340,8 @@ def test_doctor_says_whether_this_host_holds_the_lease(lab, state, monkeypatch):
         "missing": ("FAIL", re.escape(f"LEASE: no machine holds it, as origin has no {lease.REF}: ") + ".*"),
         "elsewhere": ("FAIL", f"LEASE: held by {OTHER} since {SINCE} \\(epoch 1\\)"),
         "here": ("OK", f"held by {host(lab.root)} since {SINCE} \\(epoch 1\\), here"),
+        "released": ("FAIL", f"LEASE: released by {host(lab.root)} at {SINCE} \\(epoch 1\\): .*"),
+        "bad host id": ("WARN", "steward cannot read the lease: .*local/host-id: not a host id: 'Bad Id'"),
         "no arbiter": ("WARN", "no lease arbiter: no ops or primary repo, so no lease check refuses"),
     }[state]
     assert status == expected[0] and re.fullmatch(expected[1], detail), detail
@@ -237,3 +358,111 @@ def test_the_arbiter_is_the_ops_repo_else_the_primary_one(tmp_path, roles, arbit
     (tmp_path / "project.toml").write_text(repos)
     found = lease.arbiter(config.load(tmp_path))
     assert (found and found.name) == arbiter
+
+
+LANE = "lane_fenced"
+SUBJECT = f"lane:{LANE}"
+
+
+def at(second):
+    return {**os.environ, "STEWARD_CLOCK": f"2026-11-01T00:00:{second:02d}Z"}
+
+
+def read(root, query):
+    connection = cache.refresh(root)
+    try:
+        return query(connection)
+    finally:
+        connection.close()
+
+
+def met(root):
+    expect.tick(root, at(9))
+    return read(root, lambda connection: connection.execute("SELECT state FROM expectations").fetchone()[0])
+
+
+def marked_in_the_viewer_log(root):
+    viewer = Viewer(root, os.environ, 0)
+    threading.Thread(target=viewer.serve_forever, args=(0.05,), daemon=True).start()
+    connection = http.client.HTTPConnection(*viewer.server_address, timeout=10)
+    try:
+        connection.request("GET", "/log")
+        return "pin.added (fenced)" in connection.getresponse().read().decode()
+    finally:
+        connection.close()
+        viewer.shutdown()
+        viewer.server_close()
+
+
+# Each reader of current state: what the lab's host logs before the fenced event and after it, the fenced
+# event (its kind, actor and data), and what the reader gives with the fenced event left out.
+FENCED_READERS = {
+    "inbox entries": (
+        [],
+        ("lane.done", "root", {"outcome": "succeeded"}),
+        [],
+        lambda root: read(root, inbox._entries),
+        [],
+    ),
+    "expectations met": (
+        [("expect.added", {"id": "exp_1", "lane": LANE, "what": "done", "due_at": "2026-11-02T00:00:00Z"})],
+        ("lane.done", "root", {"outcome": "succeeded"}),
+        [],
+        met,
+        "open",
+    ),
+    "failing checks": (
+        [],
+        ("check.alert", "monitor:checks", {"text": "down"}),
+        [],
+        lambda root: read(root, checks.failing),
+        {},
+    ),
+    "pr history": (
+        [],
+        ("github.head", "monitor:github", {"repo": "kulmin/app", "pr": 7, "head": "a" * 40}),
+        [],
+        lambda root: read(root, pr._history),
+        {},
+    ),
+    "lane exited": (
+        [("lane.started", {"lane": LANE, "kind": "author", "backend": "plain", "branch": "x"})],
+        ("lane.ask", "root", {"question": "go on?"}),
+        [("lane.exited", {"code": 1})],
+        lambda root: read(
+            root, lambda connection: connection.execute("SELECT status FROM lanes").fetchone()[0]
+        ),
+        "exited",
+    ),
+    "events query": (
+        [],
+        ("pin.added", "root", {"text": "stale"}),
+        [],
+        lambda root: read(root, lambda connection: [row["kind"] for row in cache.query(connection)]),
+        ["lease.taken"],
+    ),
+    "viewer log": ([], ("pin.added", "root", {"text": "stale"}), [], marked_in_the_viewer_log, True),
+}
+
+
+@pytest.mark.parametrize("reader", FENCED_READERS)
+def test_no_reader_of_current_state_applies_a_fenced_event_and_the_log_views_mark_it(project, reader):
+    before, (kind, actor, data), after, reads, unfenced = FENCED_READERS[reader]
+    taken = {"host": host(project), "epoch": 2, "reason": "lab", "taken_at": T0, "released_at": None}
+    events.append(project, "lease.taken", actor="root", subject="lease:2", data=taken, environ=at(1), epoch=2)
+
+    def logged(entries, second):
+        for logged_kind, logged_data in entries:
+            events.append(
+                project, logged_kind, actor="root", subject=SUBJECT, data=logged_data, environ=at(second)
+            )
+
+    logged(before, 2)
+    with on_host(project, OTHER):  # it had not seen epoch 2
+        events.append(project, kind, actor=actor, subject=SUBJECT, data=data, environ=at(3), epoch=1)
+    logged(after, 4)
+    assert reads(project) == unfenced
+    marked = read(
+        project, lambda connection: [row["fenced"] for row in cache.query(connection, kind=kind, fenced=True)]
+    )
+    assert marked == [1]

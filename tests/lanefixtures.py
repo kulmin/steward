@@ -257,10 +257,11 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
     return lab
 
 
-def hold(origin, host, epoch=1, parent=None):
-    """The lease, held by `host` on `origin`, as a lab's root holds it so that its dispatch and merge checks
-    pass: a lease commit after `parent` put there by hand, with no event; its SHA."""
-    message = lease.Lease("", host, epoch, "lab", "2026-01-01T00:00:00.000Z").message()
+def hold(origin, host, epoch=1, parent=None, released_at=None):
+    """The lease, held by `host` on `origin` (or released at `released_at`), as a lab's root holds it so that
+    its dispatch and merge checks pass: a lease commit after `parent` put there by hand, with no event; its
+    SHA."""
+    message = lease.Lease("", host, epoch, "lab", "2026-01-01T00:00:00.000Z", released_at).message()
 
     def run(*args, stdin=""):
         done = subprocess.run(args, cwd=origin, input=stdin, check=True, capture_output=True, text=True)

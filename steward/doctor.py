@@ -356,7 +356,7 @@ def _lease(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
         held = lease.hold(config.root, environ)
     except lease.Unheld as error:
         return "FAIL", *error.args
-    except dispatch.Refused as error:
+    except (*lanecmd.ERRORS, ValueError) as error:  # origin unread, or the host id the host-id line names
         return "WARN", "steward cannot read the lease: ", *dispatch.parts(error)
     if held is None:
         return "WARN", "no lease arbiter: no ops or primary repo, so no lease check refuses"

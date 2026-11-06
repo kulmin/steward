@@ -23,6 +23,7 @@ from lanefixtures import COORDINATOR, build, git
 from test_lease import OTHER, commit, host
 
 from steward import blobs, cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
+from steward.project import remote_slug
 from steward.syncthing import excluded, rest, synced
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
@@ -286,6 +287,16 @@ def test_a_handoff_passes_a_checkout_only_behind_origin(lab, syncthing):
     assert (git("for-each-ref", cwd=lab.source), sorted(lab.root.rglob("FETCH_HEAD"))) == (refs, fetched)
 
 
+def test_a_handoff_and_the_project_read_origin_at_the_url_git_fetches_from(lab, syncthing):
+    # A push mirror added to the tool's origin, which lacks its branch: git fetches from the first URL, so
+    # handoff asks it, and the checkout names the slug of no GitHub repo, as its origin is the lab's bare one
+    mirror = "https://github.com/kulmin/mirror.git"
+    git("config", "--global", f"url.{lab.tmp / 'gone.git'}.insteadOf", mirror, cwd=lab.tmp)
+    git("remote", "set-url", "--add", "origin", mirror, cwd=lab.seed)
+    assert remote_slug(lab.seed) is None
+    assert cli.main(["handoff"]) == 0
+
+
 def test_a_handoff_refuses_until_the_inbox_is_drained_and_acknowledged(lab, syncthing, capsys):
     environ = dict(os.environ)
     lanes.append(
@@ -380,7 +391,7 @@ def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_ru
     assert cli.main(["handoff"]) == 0
 
 
-def test_a_handoff_refuses_on_a_conflict_copy_of_the_vault_and_locks_the_agent(lab, syncthing, capsys):
+def test_a_handoff_refuses_on_a_conflict_copy_of_the_vault(lab, syncthing, capsys):
     vault = lab.root / "vault"
     vault.mkdir(exist_ok=True)
     copy = vault / "agents.sync-conflict-20261106-120000-PEERPEE.kdbx"
@@ -389,27 +400,7 @@ def test_a_handoff_refuses_on_a_conflict_copy_of_the_vault_and_locks_the_agent(l
     assert f"keepassxc-cli merge -s {vault / 'agents.kdbx'} <the copy>" in said and copy.name in said
     assert unchanged(lab)
     copy.unlink()
-    # An unlocked agent ends on the lock handoff asks for, and handoff waits for its lock to be free
-    asked = []
-    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
-        folder = secret._folder(lab.root)
-        with secret._within(folder):
-            listener.bind(secret.SOCKET)
-        listener.listen()
-        listener.settimeout(20)
-        lock = watch.locked(folder / secret.LOCK, top=events.local_dir(lab.root), cause="agent")
-        lock.__enter__()
-
-        def agent():
-            with listener.accept()[0] as connection:
-                asked.append(json.loads(secret._received(connection, time.monotonic() + 20)))
-                connection.sendall(b"{}")
-            lock.__exit__(None, None, None)
-
-        served = pool.submit(agent)
-        assert cli.main(["handoff"]) == 0
-        served.result()
-    assert asked == [{"lock": True}]
+    assert cli.main(["handoff"]) == 0
 
 
 def test_a_handoff_fsyncs_its_event_before_the_release(lab, syncthing, monkeypatch, capsys):
@@ -447,10 +438,6 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
     )
     assert said.endswith("then hand off; `steward handoff` again is safe\n")
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
-    # With the pattern gone, a run again finishes, writing each event once
-    del syncthing.files[f"{lab.root.name}/{log.relative_to(lab.root).as_posix()}"]
-    assert cli.main(["handoff", "--to", "peer"]) == 0
-    assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
 
 
 def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
@@ -580,29 +567,21 @@ def test_a_handoff_that_fails_after_the_release_says_what_is_left_and_runs_again
     assert cli.main(["handoff", "--to", "peer"]) == 0
     out = capsys.readouterr().out
     assert out.endswith("handed off: the next machine takes over with `steward resume`\n")
-    assert "released the lease" not in out  # only the sync was left
+    assert "released the lease" not in out  # the first run released it, once
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
 
 
-def test_a_handoff_with_no_lease_runs_again_writing_each_event_once(lab, syncthing, monkeypatch, capsys):
-    monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
-    monkeypatch.setattr(handoff, "SYNC_WAIT", 0.2)
-    syncthing.completion = [(50.0, 1)]
-    assert "all but the sync is done; left: the sync" in refused(capsys)
-    syncthing.completion = [(100.0, 0)]
-    assert cli.main(["handoff"]) == 0
-    assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended")] == [1, 1]
-
-
-@pytest.mark.parametrize("before", ["nothing", "unindexed", "unsynced"])
+@pytest.mark.parametrize("before", ["nothing", "unindexed", "unsynced", "restarted"])
 @pytest.mark.parametrize("leased", [True, False], ids=["lease", "no-lease"])
 def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
-    lab, syncthing, monkeypatch, capsys, leased, before
+    lab, syncthing, watching, monkeypatch, capsys, leased, before
 ):
     # A run starts with the lease held or none, after no earlier run or one that refused once its `handoff`
-    # event was logged: at step 10, before the release, or at the sync, after it, so the lease is released.
-    # Every other start refuses at the LEASE line before any check (`…not_hold_the_lease`,
-    # `…new_work_and_a_release_by_hand`). In each of these, a checkout dirtied since refuses
+    # event was logged: at step 10, before the release, or at the sync, after it, so the lease is released,
+    # and then a watcher started (`restarted`). Every other start refuses at the LEASE line before any check
+    # (`…not_hold_the_lease`, `…new_work_and_a_release_by_hand`). In each, with the vault's agent unlocked
+    # since, as commands without the lease may, a checkout dirtied since refuses; once it is clean, a run
+    # stops the watcher, locks the agent and writes each event once
     if not leased:
         monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
     log = f"{lab.root.name}/state/log/{host(lab.root)}"
@@ -610,14 +589,40 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
         syncthing.files[log] = "ignored"
         assert "which the next machine needs" in refused(capsys)
         del syncthing.files[log]
-    elif before == "unsynced":
+    elif before in ("unsynced", "restarted"):
         monkeypatch.setattr(handoff, "SYNC_WAIT", 0.2)
         syncthing.completion = [(50.0, 1)]
         assert "all but the sync is done" in refused(capsys)
         syncthing.completion = [(100.0, 0)]
-    (lab.source / "new").write_text("work\n")
-    assert f"{lab.source} has changes git has not committed" in refused(capsys)
-    assert len(logged(lab, "handoff")) == (before != "nothing")
+    if before == "restarted":
+        assert watching("lanes", lab.root).line().split()[:2] == ["START", "lanes"]
+    asked = []  # of a stand-in agent that holds the vault's lock and listens, and ends on the lock asked
+    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
+        folder = secret._folder(lab.root)
+        with secret._within(folder):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+        listener.settimeout(20)
+        lock = watch.locked(folder / secret.LOCK, top=events.local_dir(lab.root), cause="agent")
+        lock.__enter__()
+
+        def agent():
+            with listener.accept()[0] as connection:
+                asked.append(json.loads(secret._received(connection, time.monotonic() + 20)))
+                connection.sendall(b"{}")
+            lock.__exit__(None, None, None)
+
+        served = pool.submit(agent)
+        (lab.source / "new").write_text("work\n")
+        assert f"{lab.source} has changes git has not committed" in refused(capsys)
+        assert len(logged(lab, "handoff")) == (before != "nothing")
+        (lab.source / "new").unlink()
+        assert cli.main(["handoff"]) == 0
+        served.result()
+    assert asked == [{"lock": True}] and not watch.running(lab.root, "lanes")
+    anew = before == "restarted" and not leased  # with no lease, the watcher's start is new work to hand off
+    counts = [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")]
+    assert counts == [1 + anew, 1 + anew, int(leased)]
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
@@ -635,12 +640,18 @@ def test_syncthing_matches_each_name_in_the_case_its_platform_does(tmp_path, mon
         "Local/cache.sqlite": mac,
         "src/App/README": mac,  # the clone of the repo named `app`
         "src/legacy/Web/app.js": False,
+        f"src/legacy/D{chr(0x130)}ST/app.js": mac,  # Go lowers U+0130 to i, where Python gives two characters
     }.items():
         assert excluded(PurePosixPath(path), {"app"}) is out, path
     (tmp_path / ".stfolder").mkdir()
-    for stignore, out in {"/projects\n": not mac, "/Projects\n!/projects/steward\n": mac}.items():
-        (tmp_path / ".stignore").write_text(stignore)
-        assert synced(tmp_path / "Projects" / "steward") is out, stignore
+    greek = "".join(map(chr, (0x3BF, 0x3B4, 0x3BF, 0x3C3)))  # its last a sigma, never final in Go
+    for stignore, name, out in (
+        ("/projects\n", "Projects", not mac),
+        ("/Projects\n!/projects/steward\n", "Projects", mac),
+        (f"/{greek}\n", greek.upper(), not mac),
+    ):
+        (tmp_path / ".stignore").write_text(stignore, encoding="utf-8")
+        assert synced(tmp_path / name / "steward") is out, stignore
 
 
 def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, syncthing, capsys):

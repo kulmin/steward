@@ -8,9 +8,9 @@ handoff act: it stops this host's watchers, locks the vault's agent, records the
 writes its `handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at
 that event's epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder
 in sync. Each step is safe to run again: every run, a run again too, makes every check against the state
-then, and only then acts; an event already logged at the epoch is not written twice, with a lease or none
-(`_done`), and on a host whose own handoff released the lease only the sync is left. Any other host refuses
-with the LEASE line, so nothing runs on a non-holder.
+then, and then every step; only what must happen once checks its own state: an event already logged at the
+epoch is not written twice, with a lease or none (`_done`), nor is a lease this host's own handoff released
+released again. Any other host refuses with the LEASE line, so nothing runs on a non-holder.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from steward import (
 )
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import said
-from steward.project import resolve
+from steward.project import fetch_url, resolve
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
 SCAN_WAIT = 120.0  # seconds Syncthing has to scan the project for what handoff wrote
@@ -106,30 +106,31 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
         held is not None and held.host == here and (not released or "handoff" in done)
     ):
         raise lease.refusal(held, zone)
-    # Every run checks the state now, whatever an earlier one did or where it refused, as with no lease a
-    # refusal after the `handoff` event leaves the same log as a handoff that only the sync failed
+    # Every run makes every step, whatever an earlier one did, so a watcher or an unlocked agent started after
+    # the release, which takes no lease, ends again; only the events and the release check their own state
     scan, devices = _checked(root, project, to, environ)
-    if not released:  # else this host's own handoff released the lease, and only the sync is left
-        cursors = _stop_watchers(root)
-        _inbox(root)  # again: a watcher may have delivered an entry before it stopped
-        secret._lock(root, argparse.Namespace(), environ)
-        _say("vault: no conflict copy, and no agent holds it unlocked")
-        if "run.ended" not in done:
-            runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
-            data = {"run": runs[-1] if runs else None}
-            events.append(root, "run.ended", actor="root", data=data, environ=environ, epoch=epoch)
-        _say("inbox: drained and acknowledged; the coordinator's run is recorded as ended")
-        if "handoff" not in done:
-            data = {"epoch": epoch, "to": to, "cursors": cursors}
-            events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
-        _fsync(root, here)  # before the release, so no power loss after it loses the event
-        log_area = events.log_dir(root) / here  # and what it wrote is in Syncthing's index, so a peer gets it
-        _held(root, scan, environ, {log_area: _days(log_area)})
-        _say(f"log: the handoff is logged at epoch {epoch}, fsynced and in Syncthing's index")
-        if held is not None:
-            _say(lease.release(root, source, url, held, environ, zone))
-        else:
-            _say("lease: none, as project.toml names no ops or primary repo")
+    cursors = _stop_watchers(root)
+    _inbox(root)  # again: a watcher may have delivered an entry before it stopped
+    secret._lock(root, argparse.Namespace(), environ)
+    _say("vault: no conflict copy, and no agent holds it unlocked")
+    if "run.ended" not in done:
+        runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
+        data = {"run": runs[-1] if runs else None}
+        events.append(root, "run.ended", actor="root", data=data, environ=environ, epoch=epoch)
+    _say("inbox: drained and acknowledged; the coordinator's run is recorded as ended")
+    if "handoff" not in done:
+        data = {"epoch": epoch, "to": to, "cursors": cursors}
+        events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
+    _fsync(root, here)  # before the release, so no power loss after it loses the event
+    log_area = events.log_dir(root) / here  # and what it wrote is in Syncthing's index, so a peer gets it
+    _held(root, scan, environ, {log_area: _days(log_area)})
+    _say(f"log: the handoff is logged at epoch {epoch}, fsynced and in Syncthing's index")
+    if held is None:
+        _say("lease: none, as project.toml names no ops or primary repo")
+    elif released:  # once, by this host's own handoff
+        _say(f"lease: {held.line(zone)}")
+    else:
+        _say(lease.release(root, source, url, held, environ, zone))
     _synced(scan, devices, to, environ)
     _say("handed off: the next machine takes over with `steward resume`")
 
@@ -197,10 +198,7 @@ def _code(root: Path, project: config.Config) -> None:
         if not git("rev-parse", "--verify", "--quiet", "HEAD", check=False):
             continue  # no commit yet
         try:
-            if slug:
-                url = dispatch.origin_url(dispatch.common_dir(path), slug)
-            else:
-                url = git("config", "--get", "remote.origin.url")
+            url = dispatch.origin_url(dispatch.common_dir(path), slug) if slug else fetch_url(git)
             listed = git("ls-remote", url, "refs/heads/*", remote=url)
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only

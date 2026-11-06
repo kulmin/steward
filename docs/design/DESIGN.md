@@ -2046,7 +2046,8 @@ steward (`syncthing.excluded`: the whole-tree exclusions and the project's block
 writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
 matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
 macOS, where Syncthing's patterns always are, else only for a `(?i)` pattern, so a reference code's `Dist/`
-is excluded on a Mac and synced on Linux, as Syncthing does. No live `.git` syncs, including the
+is excluded on a Mac and synced on Linux, as Syncthing does; lowered as Go's `strings.ToLower` lowers, each
+character alone (U+0130 to `i`, no final sigma). No live `.git` syncs, including the
 nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
@@ -2473,10 +2474,10 @@ Only then does it act, each step safe to run again:
     index, then waits, at most 600 s, until `/rest/db/completion` reports the folder in sync toward each
     device: 100% complete with no item and no deletion left (`needItems`, `needDeletes`), as Syncthing
     reports 100% once the peer has the bytes, before it applied them. It prints the summary. A failure after
-    the release (Syncthing gone, or the wait over) prints what is left. A run again makes steps 1–6 anew,
-    then, on the host whose own `handoff` released the lease, the sync alone; with no lease it makes steps
-    7–11 again, writing no event twice, as a refusal at step 10 leaves the same log as a handoff whose sync
-    alone failed.
+    the release (Syncthing gone, or the wait over) prints what is left. A run again makes every step anew,
+    1–12, with a lease or none: it writes no event twice, and a lease its own `handoff` released it does not
+    release again, so a watcher or an unlocked agent that a command without the lease started after the
+    release (`steward watch lanes`, `steward secret unlock`) is stopped again before it says handed off.
 
 **Syncthing's REST API** is reached only through `syncthing.rest`. It reads the GUI address and API key from
 Syncthing's own `config.xml` (on Linux `$XDG_CONFIG_HOME/syncthing`, where an install before 1.27 keeps it,

@@ -36,6 +36,7 @@ TREE = (
     "__pycache__",
 )
 SUFFIXES = (".db-wal", ".db-shm")
+GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other than `str.lower` does alone
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -55,11 +56,15 @@ def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
 
 
 def folded(name: str, fold: bool = False) -> str:
-    """`name` as Syncthing's matcher compares a pattern and a path: lowercased, as its `strings.ToLower` does,
-    for a `(?i)` pattern (`fold`) and for every pattern on macOS, where they are always case-insensitive
-    (stignore(5)); else as it is, as on Linux. The one case rule of each comparison steward makes of whether
-    Syncthing carries a path."""
-    return name.lower() if fold or sys.platform == "darwin" else name
+    """`name` as Syncthing's matcher compares a pattern and a path: lowercased for a `(?i)` pattern (`fold`)
+    and for every pattern on macOS, where they are always case-insensitive (stignore(5)); else as it is, as on
+    Linux. The one case rule of each comparison steward makes of whether Syncthing carries a path. Lowered as
+    Go's `strings.ToLower` lowers it, each character alone, by its one-character mapping: so with no final
+    sigma, which `str.lower` writes at a word's end, and U+0130 to `i` (`GO_LOWER`), the one character
+    `str.lower` lowers to two."""
+    if fold or sys.platform == "darwin":
+        return "".join(char.lower() for char in name.translate(GO_LOWER))
+    return name
 
 
 class Unreachable(Refusal):

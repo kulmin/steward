@@ -1442,8 +1442,13 @@ and never repeats an unchanged state:
   whatever the runner does meanwhile, keeping the first 4 KB and dropping the rest; it never touches the
   cache. Past its timeout the whole group is killed (`os.killpg`), and so is whatever a run that exited left
   in it. The group is signalled only while its leader is unreaped, so its number is still its group's, never
-  another's: the runner sees a leader's exit without reaping it (its start time reads none once it is a
-  zombie, `process.start_time`), signals the group, and only then reaps it.
+  another's: the runner learns of a leader's exit from the kernel's own exit notice, which reaps nothing
+  (`waitid` with `WNOHANG|WNOWAIT` on Linux, a kqueue's `NOTE_EXIT` on macOS), signals the group, and only
+  then reaps it. It never takes a run for exited unless the kernel says so: when it cannot tell (no
+  descriptor for a kqueue, a call that fails), the run still runs, with no kill and no verdict, and its
+  timeout still governs; nothing about telling ends a tick or the runner. `/proc` and `ps` are not asked,
+  as they cannot tell an exit from a read that failed (no descriptor left, a leader `hidepid` hides) or from
+  a leader thread that ended while the others run.
 - A check's verdict depends on the check alone. A run that exited is judged by its exit status, however late
   the runner looks: nothing the runner does between two looks (a wait of up to 30 s on the cache's lock, the
   refresh of an emit, a tick longer than the interval) reaches a run, as its reader drains its output
@@ -1467,17 +1472,18 @@ and never repeats an unchanged state:
   log's order, so a restart writes no transition twice.
 - Every run that ends on its own is recorded exactly once. An outcome the runner cannot write yet (a busy
   cache) is kept, and the ticks start no check until it is written. As the runner ends, it kills every run
-  in flight, and it never judges one it killed: on a stop (`process.cancel`), a run whose leader the stop's
-  SIGKILL ended; on any other end, a run still running. A run that had exited by then is judged by its
-  status, and every outcome kept is written, with the cache's usual wait. The one gap: when another
+  in flight, then reaps each and judges it by its status, never asking whether it had exited: a status of
+  SIGKILL's (or none) is the runner's own kill, never judged, and so is one after a stop (`process.cancel`);
+  any other status is the run's own end, judged. Every outcome kept is written, with the cache's usual wait. The one gap: when another
   process holds the cache's lock past that wait (30 s) at the runner's end, the runner names each outcome
   it leaves unwritten on stderr, and those are lost.
 - `steward now` lists, under `Failing checks`, each declared check that is failing now, with its summary
   and since when, from the events alone, so with no runner running. Doctor's `watchers` line names each
   declared group whose runner does not run, beside the other watchers.
 - It runs on macOS as on Linux: process groups end through `os.killpg`, a run's output is read through
-  `poll` and FIONREAD, and a leader's exit is seen through `process.start_time`, which reads `/proc` on
-  Linux and `ps` elsewhere; `os.waitid`, which macOS's Python lacks, is not used.
+  `poll` and FIONREAD, and a leader's exit is heard through `os.waitid` where Python has it (Linux) and
+  through `select.kqueue` where it does not (macOS, whose Python lacks `waitid`). Its rows run on both: a
+  row that needs `waitid` is skipped without it, and off macOS the kqueue route runs on a stand-in.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 

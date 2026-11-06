@@ -1,13 +1,17 @@
 import contextlib
+import errno
 import itertools
 import json
 import os
 import re
 import resource
+import select
 import signal
 import subprocess
 import sys
+import threading
 import time
+import types
 from contextlib import closing
 
 import pytest
@@ -15,6 +19,8 @@ from helpers import CHECKOUT, steward, write_script
 
 from steward import cache, checks, process
 from steward.plain import CUT, ERROR_BYTES
+
+WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
 
 
 def declare(root, *entries):
@@ -39,8 +45,54 @@ def ticks(root, runs, seconds):
     """Tick the runner in this process for `seconds`, as `steward watch checks` would."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        checks._tick(root, dict(os.environ), 0.05, runs)
+        checks._tick(root, runs.environ, 0.05, runs)
         time.sleep(0.05)
+
+
+def exited(child):
+    """Wait until the runner's own look sees `child`, a run's leader, exited, which leaves it unreaped."""
+    deadline = time.monotonic() + 5
+    while not checks._exited(child) and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+class Kqueue:
+    """`select.kqueue` as the runner uses it on macOS, for a system without one, from Linux's `waitid`: it
+    takes a descriptor, as a kqueue does, says NOTE_EXIT for a watched process once it has exited, and
+    refuses with ESRCH to watch one that already has, as XNU refuses a zombie."""
+
+    def __init__(self):
+        self.fd, self.watched = os.open(os.devnull, os.O_RDONLY), []
+
+    def close(self):
+        os.close(self.fd)
+
+    def control(self, changes, most, timeout=None):
+        def gone(pid):
+            return WAITID(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+        for change in changes or ():
+            if gone(change.ident):
+                raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+            self.watched.append(change.ident)
+        return [pid for pid in self.watched if gone(pid)][:most]
+
+
+@pytest.fixture(params=["waitid", "kqueue"])
+def tell(request, monkeypatch):
+    """How the runner hears of a leader's exit: Linux's `waitid`, or macOS's kqueue, the real one where
+    there is one, else `Kqueue`."""
+    if request.param == "waitid" and WAITID is None:
+        pytest.skip("no os.waitid here, as on macOS")
+    if request.param == "kqueue":
+        monkeypatch.delattr(os, "waitid", raising=False)
+        if not hasattr(select, "kqueue"):
+            monkeypatch.setattr(select, "kqueue", Kqueue, raising=False)
+            monkeypatch.setattr(
+                select, "kevent", lambda ident, *_: types.SimpleNamespace(ident=ident), raising=False
+            )
+            for name in ("KQ_FILTER_PROC", "KQ_EV_ADD", "KQ_NOTE_EXIT"):
+                monkeypatch.setattr(select, name, 0, raising=False)
 
 
 def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a_restart(project, watching):
@@ -164,11 +216,27 @@ def test_nothing_the_runner_adds_changes_what_a_check_may_do_and_its_output_is_r
     )  # past any pipe's
     declare(project, ("big", "g", "big.sh", 60, 5), ("reopen", "g", "reopen.sh", 60, 5))
     declare(project, ("flood", "g", "flood.sh", 60, 5))
-    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
-        ticks(project, runs, 1.5)
-        assert not runs.started  # each ran to its end
+    # a daemon of its own session, which keeps the output open for 10 s after the check exits
+    hold = 'import os, time; os.setsid(); open("held.pid", "w").write(str(os.getpid())); time.sleep(10)'
+    write_script(
+        project / "held.sh",
+        f"{sys.executable} -c '{hold}' &\nwhile [ ! -s held.pid ]; do sleep 0.1; done\nexit 1",
+    )
+    declare(project, ("held", "g", "held.sh", 60, 5))
+    threads = threading.active_count()
+    try:
+        with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+            began = time.monotonic()
+            ticks(project, runs, 1.5)
+            assert time.monotonic() - began < 4, "a tick waited for what holds a run's output"
+            assert not runs.started  # each ran to its end
+        assert threading.active_count() == threads  # each reader ended with its run
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int((project / "held.pid").read_text()), signal.SIGKILL)
     assert sorted(transitions(project)) == [
         ("check:flood", "check.alert", "flood summary"),
+        ("check:held", "check.alert", "exited with status 1"),
         ("check:reopen", "check.alert", "db down"),
     ]
 
@@ -208,31 +276,72 @@ def test_a_check_that_cannot_start_is_failing_with_its_reason_and_never_ends_the
     ]
 
 
-@pytest.mark.parametrize("platform", [sys.platform, "darwin"])  # darwin: start times from ps, as on macOS
-def test_a_runs_group_is_signalled_only_while_its_leader_is_unreaped(project, monkeypatch, platform):
+def test_a_run_whose_exit_the_runner_cannot_tell_out_of_descriptors_runs_on_to_its_own_verdict(project, tell):
+    write_script(project / "slow.sh", "sleep 1\necho slow is down; exit 1")
+    declare(project, ("slow", "g", "slow.sh", 60, 30))
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        checks._tick(project, runs.environ, 0.05, runs)
+        # out of file descriptors, none left
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        taken = [os.open(os.devnull, os.O_RDONLY)]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (taken[0] + 16, hard))
+        try:
+            with contextlib.suppress(OSError):
+                while True:
+                    taken.append(os.open(os.devnull, os.O_RDONLY))
+            told = checks._exited(runs.started["slow"].child)
+        finally:
+            for fd in taken:
+                os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        assert told is False  # it still runs: not killed, not judged
+        ticks(project, runs, 2.0)
+        assert not runs.started
+    assert transitions(project) == [("check:slow", "check.alert", "slow is down")]
+
+
+def test_a_runner_that_can_tell_no_exit_still_times_runs_out_and_judges_each_at_its_end(project, monkeypatch):
+    write_script(project / "quick.sh", "echo quick is down; exit 1")
+    write_script(project / "hung.sh", "sleep 30")
+    declare(project, ("quick", "g", "quick.sh", 60, 30), ("hung", "g", "hung.sh", 60, 1))
+    environ = dict(os.environ)  # the checks', with their programs on its PATH
+
+    def failing():
+        raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+    with monkeypatch.context() as mac:  # a Mac on which neither ps nor the kernel's exit notice answers
+        mac.setattr(sys, "platform", "darwin")
+        mac.delattr(os, "waitid", raising=False)
+        mac.setattr(select, "kqueue", failing, raising=False)
+        mac.setenv("PATH", str(project / "nothing"))
+        with closing(checks.Runs(project, "g", environ)) as runs:
+            ticks(project, runs, 1.5)
+            assert list(runs.started) == ["quick"]  # exited, but never told: not killed, not judged
+    assert transitions(project) == [
+        ("check:hung", "check.alert", "timed out after 1 s"),
+        ("check:quick", "check.alert", "quick is down"),  # by its status, at the runner's end
+    ]
+
+
+def test_a_runs_group_is_signalled_only_while_its_leader_is_unreaped(project, monkeypatch, tell):
     write_script(project / "done.sh", "exit 0")
     write_script(project / "hung.sh", "sleep 30")
     write_script(project / "slow.sh", "sleep 30")
     declare(project, ("done", "g", "done.sh", 60, 5), ("hung", "g", "hung.sh", 60, 1))
     declare(project, ("slow", "g", "slow.sh", 60, 30))
-    killpg, signalled = os.killpg, {}
+    killpg, signalled, leaders = os.killpg, {}, {}
 
     def spied(pgid, number):  # whether its leader, steward's child, is unreaped: so its number is its group's
-        try:
-            os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            signalled.setdefault(pgid, True)
-        except ChildProcessError:
-            signalled[pgid] = False
+        leader = leaders.get(pgid)  # Popen records each reap it makes
+        signalled[pgid] = signalled.get(pgid, True) and leader is not None and leader.returncode is None
         killpg(pgid, number)
 
-    monkeypatch.setattr(os, "killpg", spied)
-    monkeypatch.setattr(sys, "platform", platform)
-    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
-        checks._tick(project, dict(os.environ), 0.05, runs)
-        leaders = {name: run.child.pid for name, run in runs.started.items()}
+    with monkeypatch.context() as spying, closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        spying.setattr(os, "killpg", spied)
+        checks._tick(project, runs.environ, 0.05, runs)
+        leaders.update((run.child.pid, run.child) for run in runs.started.values())
         ticks(project, runs, 1.5)
-    monkeypatch.undo()
-    assert signalled == dict.fromkeys(leaders.values(), True)  # each run's end: exited, timed out, in flight
+    assert signalled == dict.fromkeys(leaders, True)  # each run's end: exited, timed out, in flight
     assert transitions(project) == [("check:hung", "check.alert", "timed out after 1 s")]
 
 
@@ -246,7 +355,7 @@ def test_a_check_is_judged_by_its_own_exit_while_the_runner_waits_on_the_cache(p
     hold += "c.execute('BEGIN IMMEDIATE')\nprint('held', flush=True)\ntime.sleep(3)"
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         checks._tick(project, dict(os.environ), 0.05, runs)
-        runs.started["down"].child.wait()
+        exited(runs.started["down"].child)
         holder = subprocess.Popen(
             [sys.executable, "-c", hold, str(cache.path(project))], stdout=subprocess.PIPE, text=True
         )
@@ -313,11 +422,11 @@ def test_the_runners_end_judges_each_run_that_ended_on_its_own_and_none_it_kille
     monkeypatch.setattr(process, "cancelled", False)  # which `cancel` sets for good
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         checks._tick(project, dict(os.environ), 0.05, runs)
-        quick, slow = (runs.started[name].child.pid for name in ("quick", "slow"))
-        os.waitid(os.P_PID, quick, os.WEXITED | os.WNOWAIT)  # exited on its own, not yet reaped
+        quick, slow = (runs.started[name].child for name in ("quick", "slow"))
+        exited(quick)  # on its own
         if stop != "none":  # else the watcher ends without one, as when its reader is gone
             process.cancel()  # a stop's, as the runner's SIGTERM handler calls it
-            os.waitid(os.P_PID, slow, os.WEXITED | os.WNOWAIT)  # killed, not yet reaped
+            exited(slow)  # killed
         if stop == "in-a-tick":
             checks._tick(project, dict(os.environ), 0.05, runs)
     assert transitions(project) == [("check:quick", "check.alert", "quick is down")]
@@ -337,7 +446,7 @@ def test_an_outcome_a_busy_cache_holds_back_is_written_once_at_the_next_tick_or_
 
     def held_back(runs, times):
         checks._tick(project, dict(os.environ), 0.05, runs)
-        runs.started["down"].child.wait()
+        exited(runs.started["down"].child)
         busy[:] = [cache.Busy("the cache was locked by another process")] * times
         with pytest.raises(cache.Busy):
             checks._tick(project, dict(os.environ), 0.05, runs)

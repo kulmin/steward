@@ -96,27 +96,29 @@ class Runs:
         self.ended: dict[str, tuple[config.Check, tuple | None]] = {}  # each one's check and what it `said`
         self.due: dict[str, float] = {}  # monotonic
 
-    def end(self, name: str, exited: bool, judged: bool = True) -> None:
-        """End the run of `name`, whose leader has `exited`, or which is past its timeout: kill what is left
-        of its group, reap its leader and keep its outcome until its transition is written, unless it is not
-        `judged`, as one the runner's end kills. A run the runner's stop (`process.cancel`) killed is never
-        judged either, while one that had exited by then still is, by its status. The group is signalled
-        before its leader is reaped, so its number is still its group's (DESIGN §2)."""
+    def end(self, name: str, late: bool = False, last: bool = False) -> None:
+        """End the run of `name`: kill what is left of its group, reap its leader and keep its outcome until
+        its transition is written. A run past its timeout (`late`) is timed out; any other is judged by the
+        status its reap gives, as one whose leader has exited (`_exited`), or one the runner's end (`last`)
+        kills. A run the runner killed is never judged: one whose status is SIGKILL's, or none, at the
+        runner's end or after its stop (`process.cancel`), while one that had exited by then still is, by its
+        status. The group is signalled before its leader is reaped, so its number is still its group's
+        (DESIGN §2)."""
         run = self.started.pop(name)
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(run.child.pid, signal.SIGKILL)
         line = run.reader.summary()
         with contextlib.suppress(process.Cancelled):  # a stop's: the watcher ends after this tick
             run.stack.close()  # its leader reaped, its pipe closed
-        code = run.child.returncode if exited else None
-        if not judged or (process.cancelled and code in (None, -signal.SIGKILL)):
+        code = run.child.returncode
+        if (last or process.cancelled) and code in (None, -signal.SIGKILL):
             return
-        if code is None:
+        if late:
             said = (f"timed out after {run.check.timeout} s", *((": ", Written(line)) if line else ()))
-        elif code:
-            said = (Written(line),) if line else (f"exited with status {code}",)
-        else:
+        elif code == 0:
             said = None
+        else:
+            said = (Written(line),) if line else (f"exited with status {code}",)
         self.ended[name] = (run.check, said)
 
     def write(self) -> None:
@@ -126,10 +128,10 @@ class Runs:
             del self.ended[name]
 
     def close(self) -> None:
-        """At the watcher's end: what a busy cache leaves unwritten then is named on stderr."""
-        for name, run in list(self.started.items()):
-            exited = _exited(run.child)
-            self.end(name, exited, judged=exited)
+        """At the watcher's end, which kills every run in flight: what a busy cache leaves unwritten then is
+        named on stderr."""
+        for name in list(self.started):
+            self.end(name, last=True)
         try:
             self.write()
         except cache.Busy as error:
@@ -143,9 +145,10 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> N
     project.toml is read, so one the owner leaves invalid stops none, and one a busy cache stops waits in
     `runs`, as does every check's next start."""
     for name, run in list(runs.started.items()):
-        exited = _exited(run.child)
-        if exited or time.monotonic() - run.began >= run.check.timeout:
-            runs.end(name, exited)
+        if _exited(run.child):
+            runs.end(name)
+        elif time.monotonic() - run.began >= run.check.timeout:
+            runs.end(name, late=True)
     runs.write()
     for check in config.load(root).checks:
         if check.group != runs.group or check.name in runs.started:
@@ -175,9 +178,25 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> N
 
 
 def _exited(child: process.Leader) -> bool:
-    """Whether the run's leader has exited, seen without reaping it: until it is reaped, its number is its
-    group's, never another's, so `Runs.end` may signal the group. Only `Runs.end` reaps a run's leader."""
-    return process.start_time(child.pid) is None
+    """Whether the kernel says the run's leader has exited, through its exit notice, which reaps nothing:
+    until it is reaped, its number is its group's, never another's, so `Runs.end` may signal the group. Only
+    `Runs.end` reaps a run's leader. When the kernel does not say (a kqueue's descriptor cannot be had, a
+    call fails), the leader still runs: no kill and no verdict, and its timeout still governs. Linux:
+    `waitid`, which takes no descriptor and reports a leader only once its every thread has exited. macOS,
+    whose Python has no `waitid`: a kqueue's NOTE_EXIT, which a leader that exited already refuses with
+    ESRCH."""
+    try:
+        if hasattr(os, "waitid"):
+            return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        with closing(select.kqueue()) as queue:
+            notice = select.kevent(child.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+            try:
+                queue.control([notice], 0)
+            except ProcessLookupError:  # no process left to watch: a zombie, as only `Runs.end` reaps it
+                return True
+            return bool(queue.control(None, 1, 0))
+    except OSError:
+        return False
 
 
 def _judge(root: Path, environ: dict[str, str], group: str, check: config.Check, said: tuple | None) -> None:

@@ -50,7 +50,7 @@ LOCKED = (
 )
 IDLE = 3600  # seconds without an answered request after which the agent ends, suspended time included
 WATCH = 2.0  # seconds at most between the agent's looks at its session and its idle time, and for a request
-WAIT = 60  # seconds a caller waits for the agent, and the agent for a caller's request or keepassxc-cli
+WAIT = 60  # seconds a caller waits for the agent, the agent for a caller's request, and each tool's call
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
 SOCKET = "agent.sock"  # in <root>/local/secret/
 LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
@@ -229,7 +229,8 @@ class SecretService:
     """The freedesktop Secret Service through `secret-tool`, which KeePassXC serves the agent vault's `agents`
     group on: an entry by its `Path` attribute, its password only, since that is all `secret-tool lookup`
     reads. KeePassXC writes `Path` from that exposed group down, `/` for the group itself, so `agents/app/api`
-    is `/app/api` there. The owner's desktop session unlocks it, never a prompt of steward's."""
+    is `/app/api` there. The owner's desktop session unlocks it, never a prompt of steward's: a lookup
+    that a locked item's prompt holds is ended at WAIT seconds, as every `keepassxc-cli` call is."""
 
     name = "secret-tool"
 
@@ -237,23 +238,33 @@ class SecretService:
         self.path = _tool(self.name, "secret_tool", project.secret_tool)
 
     def read(self, entry: str) -> bytes:
-        """The entry's password, as `secret-tool lookup` printed it, from its pipe; a failure names the tool
-        and the entry, never what it said."""
+        """The entry's password, as `secret-tool lookup` printed it, from its pipe (`_called`)."""
         path = "/" + entry.removeprefix(config.SECRET_GROUP)
-        with process.group(
-            [self.path, "lookup", "Path", path],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        ) as child:
-            said, _ = child.communicate()
-        if child.returncode:
-            raise Refusal(
-                *Marked((f"refused: {self.name} could not read it (exit {child.returncode})",)).marked(
-                    "The entry", Written(entry)
-                )
-            )
+        return _called(self.name, [self.path, "lookup", "Path", path], b"", "entry", entry)
+
+
+def _called(tool: str, argv: list[str], given: bytes, what: str, name: str) -> bytes:
+    """What `argv` printed, `given` on its stdin, never in argv, within WAIT seconds: a call that has not
+    answered by then, as a locked item's prompt keeps it, is ended, its whole process group SIGKILLed as
+    `process.group` leaves it. A failure or a timeout names `tool` and the `what` called `name`, never what
+    the tool said, part of a value included."""
+    with process.group(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as child:
+        try:
+            said, _ = child.communicate(given, timeout=WAIT)
+        except subprocess.TimeoutExpired:
+            said = None
+    if said is None:
+        failed = (
+            f"refused: {tool} gave no answer within {WAIT} seconds and was stopped; it may be locked or "
+            "waiting on a prompt"
+        )
+    elif child.returncode:
+        failed = f"refused: {tool} could not read it (exit {child.returncode})"
+    else:
         return said
+    raise Refusal(*Marked((failed,)).marked(f"The {what}", Written(name)))
 
 
 class NoAgent(Refusal):
@@ -553,16 +564,6 @@ class KeePassXC:
 
     def call(self, command: list[str], after: list[str], what: str, name: str) -> bytes:
         """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed, the password on its
-        stdin, never in argv; a failure names the tool and `name`, never what it said."""
+        stdin (`_called`)."""
         argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
-        with process.group(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        ) as child:
-            said, _ = child.communicate(self.password, timeout=WAIT)
-        if child.returncode:
-            raise Refusal(
-                *Marked((f"refused: {self.name} could not read it (exit {child.returncode})",)).marked(
-                    f"The {what}", Written(name)
-                )
-            )
-        return said
+        return _called(self.name, argv, self.password, what, name)

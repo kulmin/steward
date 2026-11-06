@@ -818,6 +818,28 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
     assert read["data"] == {"reads": [{"entry": "agents/app/gone", "field": "password"}]}
 
 
+def test_a_lookup_that_never_answers_is_stopped_and_refused(vault, project, tmp_path, monkeypatch, capfd):
+    # A lookup that matches a locked item waits on the provider's prompt: this one, after part of a value,
+    # waits with a member of its group far past the bound. At WAIT seconds the whole group is ended, and the
+    # run refuses naming the tool and the entry, before any exec, with nothing the tool printed in any output
+    # or the log.
+    monkeypatch.setattr(secret, "WAIT", 2)
+    pids = tmp_path / "pids"
+    write_script(
+        tmp_path / "trusted" / "secret-tool",
+        f'sleep {TIMEOUT} & echo "$$ $!" > "{pids}"; printf %s "{VALUE}"; wait',
+    )
+    # A command that cannot be exec'd, so no mutant can replace pytest
+    assert cli.main(["secret", "run", "--env", "T=agents/app/api", "--", str(tmp_path / "cmd")]) == 1
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: secret-tool gave no answer within 2 seconds and was stopped; it may be "
+        "locked or waiting on a prompt. The entry: agents/app/api\n",
+    )
+    assert soon(lambda: all(process.start_time(int(pid)) is None for pid in pids.read_text().split()))
+    assert VALUE.encode() not in logged(project)
+
+
 @pytest.mark.parametrize("where", ["project.toml", "the system path", "nowhere", "a wrong project.toml"])
 def test_the_tool_is_found_where_the_caller_has_no_say(vault, project, tmp_path, monkeypatch, capfd, where):
     # A lane sets steward's PATH, so a tool PATH finds first could be its own: steward runs the one at the

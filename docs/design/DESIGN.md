@@ -2010,7 +2010,11 @@ its CLI is installed on this host today. The current Secret Service provider is 
   attribute, and so its **password field only**, all that `secret-tool lookup` returns; another field
   refuses by name. KeePassXC writes `Path` from the exposed group down, `/` for that group itself, so the
   entry `agents/app/api` is `secret-tool lookup Path /app/api`. The allowlist checks the vault path, before
-  that mapping. The owner's desktop session unlocks it, never a prompt of steward's.
+  that mapping. The owner's desktop session unlocks it, never a prompt of steward's. Each lookup is
+  bounded at 60 seconds, as each `keepassxc-cli` call is (#410): one still unanswered then, as when it
+  matches a locked item and waits on the provider's prompt, is ended with its whole process group, and
+  `secret run` refuses, naming `secret-tool` and the entry and saying that it may be locked or waiting on a
+  prompt; nothing the lookup printed reaches any output, the log or an event.
 - **Headless fallback: `keepassxc-cli`, read only by the agent that `steward secret unlock` starts (#373).**
   - **No steward process a lane starts ever asks for the vault's password.** A lane chooses that process's
     PATH, so which `python3` runs `bin/steward` (`#!/usr/bin/env python3`), and its `LD_PRELOAD`: a prompt

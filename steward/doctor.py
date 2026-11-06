@@ -40,9 +40,6 @@ from steward.project import ProjectError, registered, registry_path, resolve
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
 MIN_GIT = (2, 32)
-# A JSON escape, which the secret scan also reads as a line break: the letter of `\n` or `\u0041` right
-# before a token would keep a pattern's left guard from matching it (`events.strings`)
-ESCAPE = re.compile(rb"\\(?:u[0-9A-Fa-f]{4}|.)", re.DOTALL)
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
 # reuses while the scrub's patterns are too: a rescan of every log and blob takes seconds once they hold some
 # tens of MiB
@@ -401,8 +398,8 @@ def _secret(config: Config) -> tuple[str, ...]:
 
 
 def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
-    """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as stored
-    and with each JSON escape read as a line break: each day file of the event log and each blob, which
+    """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as every
+    write path's scrub reads it (`scrub.found`): each day file of the event log and each blob, which
     every write of steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's
     `<lane>.log`, its agent's output. And each file a `secret get --to-file` of this host wrote that is still
     there, by the path its event names. A file is read again only once it or the scrub's patterns changed
@@ -428,7 +425,7 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         for blob in _entries(fan_out, found)
     ]
     printed = [tee for tee in _entries(dispatch.worktrees_dir(root), found) if tee.name.endswith(".log")]
-    patterns = [(name, pattern.pattern, pattern.flags) for name, pattern in [*scrub.PATTERNS, ("", ESCAPE)]]
+    patterns = [(name, each.pattern, each.flags) for name, each in [*scrub.PATTERNS, ("", scrub.BREAK)]]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
     for path, why in [*((path, made) for path in [*logs, *stored]), *((tee, agents) for tee in printed)]:
@@ -467,18 +464,16 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
 
 
 def _scanned(content: bytes, own: bool) -> dict:
-    """What the scan finds in a file's `content`: the first secret pattern, in its bytes or with each JSON
-    escape read as a line break, and in a day file of this host's (`own`), the file each `secret get
-    --to-file` it logs wrote, as logged: a blob holds its path when it was too long for the line
-    (`events.append`), which `_scan` reads at each scan."""
+    """What the scan finds in a file's `content`: the first secret pattern (`scrub.found`), and in a day file
+    of this host's (`own`), the file each `secret get --to-file` it logs wrote, as logged: a blob holds its
+    path when it was too long for the line (`events.append`), which `_scan` reads at each scan."""
     reads = (events.parsed(line) for line in content.splitlines() if own and b'"secret.read"' in line)
     data = [
         event.get("data") or {}
         for event in reads
         if events.fits(event, {"kind": str, "data": {"file": Path}}) and event.get("kind") == "secret.read"
     ]
-    found = scrub.found(content) or scrub.found(ESCAPE.sub(b"\n", content))
-    return {"found": found, "files": [each["file"] for each in data if each.get("file")]}
+    return {"found": scrub.found(content), "files": [each["file"] for each in data if each.get("file")]}
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

@@ -84,3 +84,24 @@ def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(proj
         leaked.append(f"U+{ord(char):04X}")
     assert leaked == []
     assert events.log_files(project) == []
+
+
+# Terminal control sequences an agent prints, whose final byte is a letter or digit: a CSI by ESC or by its C1
+# character, a character set's designation, a reset.
+ESC = chr(0x1B)
+SEQUENCES = [f"{ESC}[31m", f"{ESC}[38;5;196m", f"{chr(0x9B)}1m", f"{ESC}(B", f"{ESC}c"]
+
+
+@pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
+def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothing(project, secret):
+    leaked = []
+    for sequence in SEQUENCES:
+        try:
+            events.append(
+                project, "note", actor="root", data={"text": f"here:{sequence}{secret}"}, environ=os.environ
+            )
+        except scrub.SecretError:
+            continue
+        leaked.append(repr(sequence))
+    assert leaked == []
+    assert events.log_files(project) == []

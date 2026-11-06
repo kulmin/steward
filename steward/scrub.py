@@ -28,15 +28,31 @@ PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
 )
 
 
+# What the scrub also reads as a line break, so that no left guard stands right before a token there: a
+# terminal control sequence (ECMA-48: a CSI, by ESC [ or its C1, else ESC with its intermediates and final
+# byte), whose final byte is often a letter, raw or with its introducer a JSON escape; and any other JSON
+# escape, whose last letter or digit would guard (`\n`, `A`). An agent's output holds the first, a
+# JSON line both. Every write path and doctor's secret scan read through this one view, so they cannot drift.
+BREAK = re.compile(
+    rb"(?:\x1b\[|\xc2\x9b|\\u001[bB]\[|\\u009[bB])[0-?]*[ -/]*[@-~]"
+    rb"|(?:\x1b|\\u001[bB])[ -/]*[0-~]"
+    rb"|\\(?:u[0-9A-Fa-f]{4}|.)",
+    re.DOTALL,
+)
+
+
 class SecretError(ValueError):
     """A write held a secret-shaped string. The message names the pattern, never the value."""
 
 
 def found(content: bytes | str) -> str | None:
-    """The name of the first pattern that matches `content`, or None when it holds no secret-shaped string. A
-    str that is not UTF-8 (a surrogate) raises, as every write of it would, so a check refuses it first."""
+    """The name of the first pattern that matches `content`, as it is or with each BREAK read as a line break,
+    or None when it holds no secret-shaped string. A str that is not UTF-8 (a surrogate) raises, as every
+    write of it would, so a check refuses it first."""
     data = content.encode() if isinstance(content, str) else content
-    return next((name for name, pattern in PATTERNS if pattern.search(data)), None)
+    broken = BREAK.sub(b"\n", data)
+    views = (data,) if broken == data else (data, broken)
+    return next((name for name, pattern in PATTERNS for view in views if pattern.search(view)), None)
 
 
 def check(content: bytes | str) -> None:

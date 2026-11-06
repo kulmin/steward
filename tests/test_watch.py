@@ -1152,27 +1152,52 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"]
 
 
-@pytest.mark.parametrize(("past", "said"), [(False, False), (True, True)], ids=["at-its-head", "past-it"])
-def test_a_lane_pushed_by_url_is_unpushed_only_past_the_head_of_an_open_pr_watch_github_mirrors(
-    plain, past, said
+FRESH = "2026-10-16T11:02:00Z"  # a snapshot `watch github` took for LATER's tick, still fresh then
+OLD = ["2 commits not pushed, the oldest for 1h00m"]
+
+
+@pytest.mark.parametrize(
+    ("mirrored", "row", "fresh", "said"),
+    [
+        ("HEAD", {}, False, []),
+        ("HEAD~1", {}, False, ["1 commits not pushed, the oldest for 1h00m"]),
+        ("HEAD", {}, True, []),
+        ("HEAD", {"state": "MERGED"}, False, OLD),
+        ("HEAD", {"stale_at": T0}, False, OLD),
+        ("HEAD", {"repo_id": "other"}, False, OLD),
+        ("HEAD", {"head": "f" * 40}, False, OLD),
+    ],
+    ids=["at-its-head", "past-it", "a-fresh-commit-past-it", "closed", "stale", "another-repos", "not-held"],
+)
+def test_a_lane_pushed_by_url_counts_only_its_commits_past_a_fresh_open_pr_head_of_its_repo(
+    plain, monkeypatch, mirrored, row, fresh, said
 ):
     # A push by a URL other than origin's moves no remote-tracking ref, and steward changes no git config to
-    # make it: a lane whose HEAD is the head of an open PR in `watch github`'s mirror is pushed, so never
-    # UNPUSHED, while one with a commit past that head still is (#407).
+    # make it: the head of an open PR of the lane's repo in a fresh snapshot of `watch github`'s mirror is
+    # pushed, so a lane at it is never UNPUSHED, and one past it counts and dates only the commits past it
+    # (#407). A closed PR's row, a stale one, another repo's or one at a head this clone does not hold leaves
+    # main's local count.
     lab = plain
     lab.set_behaviour("git commit --quiet --allow-empty -m pushed\ngit commit --quiet --allow-empty -m local")
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", "--branch", "steward/work", env=old)
     lab.wait_unlocked(lane, "lane.exited")
-    worktree, pushed = lanes.record(lab.root, lane)["worktree"], "HEAD~1" if past else "HEAD"
-    git("push", "--quiet", f"file://{lab.origin}", f"{pushed}:refs/heads/steward/work", cwd=worktree)
+    worktree = lanes.record(lab.root, lane)["worktree"]
+    git("push", "--quiet", f"file://{lab.origin}", f"{mirrored}:refs/heads/steward/work", cwd=worktree)
     assert git("for-each-ref", "refs/remotes/origin/steward", cwd=worktree) == ""
-    row = ("app", 8, "work", "OPEN", git("rev-parse", pushed, cwd=worktree), "[]", None, T0, T0)
+    head = git("rev-parse", mirrored, cwd=worktree)
+    columns = {"repo_id": "app", "state": "OPEN", "head": head, "stale_at": FRESH} | row
+    values = (columns["repo_id"], 8, "work", columns["state"], columns["head"])
     with contextlib.closing(cache.refresh(lab.root)) as connection:
-        connection.execute("INSERT INTO prs VALUES (?,?,?,?,?,?,?,?,?)", row)
+        connection.execute(
+            "INSERT INTO prs VALUES (?,?,?,?,?,?,?,?,?)", (*values, "[]", None, T0, columns["stale_at"])
+        )
         connection.commit()
+    if fresh:  # made at the tick's own time, so 0 s old
+        monkeypatch.setenv("GIT_COMMITTER_DATE", LATER["STEWARD_CLOCK"])
+        git("commit", "--quiet", "--allow-empty", "-m", "fresh", cwd=worktree)
     watch._tick_lanes(lab.root, {**os.environ, **LATER})
-    assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"] * said
+    assert [event["data"]["text"] for event in logged(lab.root, "lane.unpushed")] == said
 
 
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):

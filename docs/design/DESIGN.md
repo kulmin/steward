@@ -2467,8 +2467,8 @@ Only then does it act, each step safe to run again:
     synced, or written for the first time, as the first event of a new day is, refuses with the event
     logged, so a run again finishes.
 11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
-    `handoff` event. `run.ended` and `handoff` are written once per epoch, with no lease (epoch 0) too: a
-    run again writes neither while this host has logged nothing else since, but the release and the clock
+    `handoff` event. `run.ended` and `handoff` are each written once for the work this host did at the
+    epoch before them, with no lease (epoch 0) too: a run again writes neither while this host has logged nothing else since, but the release and the clock
     floor its push reserves (`log.reserved`); once this host released the lease, so at the release: its own
     handoff released it only with nothing else of this host's between them, whatever it logged since (a
     `steward note` takes no lease).
@@ -2477,9 +2477,11 @@ Only then does it act, each step safe to run again:
     device: 100% complete with no item and no deletion left (`needItems`, `needDeletes`), as Syncthing
     reports 100% once the peer has the bytes, before it applied them. It prints the summary. A failure after
     the release (Syncthing gone, or the wait over) prints what is left. A run again makes every step anew,
-    1–12, with a lease or none: it writes no event twice, and a lease its own `handoff` released it does not
-    release again, so a watcher or an unlocked agent that a command without the lease started after the
-    release (`steward watch lanes`, `steward secret unlock`) is stopped again before it says handed off.
+    1–12, with a lease or none: it writes `run.ended` and `handoff` again only once this host logged
+    something else at the epoch since (step 11), as a watcher it stops again does, and a lease its own
+    `handoff` released it does not release again, so a watcher or an unlocked agent that a command without
+    the lease started after the release (`steward watch lanes`, `steward secret unlock`) is stopped again
+    before it says handed off.
 
 **Syncthing's REST API** is reached only through `syncthing.rest`. It reads the GUI address and API key from
 Syncthing's own `config.xml` (on Linux `$XDG_CONFIG_HOME/syncthing`, where an install before 1.27 keeps it,

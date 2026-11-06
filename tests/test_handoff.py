@@ -22,7 +22,6 @@ from lanefixtures import COORDINATOR, build, git
 from test_lease import OTHER, commit, host
 
 from steward import blobs, cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
-from steward.project import remote_slug
 from steward.syncthing import excluded, rest, synced
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
@@ -148,10 +147,15 @@ class FakeSyncthing:
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch, made):
-    """The lab's root, holding the lease at epoch 1, with the clean seed clone standing in for the tool's own
-    checkout, run from the root (`cli.main` in this process, so the waits can be short)."""
+    """The lab's root, holding the lease at epoch 1, with a clean clone of its origin standing in for the
+    tool's own checkout, at `src/steward` of a project of its own that lists it, as DESIGN lays it out, run
+    from the root (`cli.main` in this process, so the waits can be short)."""
     lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
-    monkeypatch.setattr(dispatch, "CHECKOUT", lab.seed)
+    lab.tool = tmp_path / "steward" / "src" / "steward"
+    lab.tool.parent.mkdir(parents=True)
+    (lab.tool.parent.parent / "project.toml").write_text('[[repos]]\nname = "steward"\nslug = "kulmin/app"\n')
+    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(lab.tool), cwd=tmp_path)
+    monkeypatch.setattr(dispatch, "CHECKOUT", lab.tool)
     monkeypatch.chdir(lab.root)
     monkeypatch.setattr(handoff, "POLL", 0.05)
     return lab
@@ -255,18 +259,27 @@ def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does
         git("push", "--quiet", "origin", "topic", cwd=lab.source)
         git("branch", "--quiet", "-D", "topic", cwd=lab.origin)
     elif left == "unasked":  # the tool's origin cannot be asked
-        git("remote", "set-url", "origin", str(lab.tmp / "gone.git"), cwd=lab.seed)
+        git(
+            "config",
+            "--global",
+            f"url.{lab.tmp / 'gone'}.insteadOf",
+            "https://github.com/kulmin/gone",
+            cwd=lab.tmp,
+        )
+        (lab.tool.parent.parent / "project.toml").write_text(
+            '[[repos]]\nname = "steward"\nslug = "kulmin/gone"\n'
+        )
     else:  # dirty, as `…checks_the_state_now_in_each_state_a_run_starts_in` makes a repo's checkout
-        (lab.seed / "README").write_text("changed\n")
+        (lab.tool / "README").write_text("changed\n")
     said = refused(capsys, "--to", "peer")
     if left in ("unpushed", "deleted"):
         assert f"no branch on origin holds the head of {lab.source}; push it, then hand off" in said
         assert said.endswith(f". Its branch: {'main' if left == 'unpushed' else 'topic'}\n")
     elif left == "unasked":
-        assert f"steward cannot ask origin whether it holds the head of {lab.seed}: git ls-remote " in said
+        assert f"steward cannot ask origin whether it holds the head of {lab.tool}: git ls-remote " in said
         assert "; reach origin, then hand off; `steward handoff` again is safe. Git said: " in said
     else:
-        assert f"{lab.seed} has changes git has not committed" in said
+        assert f"{lab.tool} has changes git has not committed" in said
     assert unchanged(lab)
 
 
@@ -286,14 +299,39 @@ def test_a_handoff_passes_a_checkout_only_behind_origin(lab, syncthing):
     assert (git("for-each-ref", cwd=lab.source), sorted(lab.root.rglob("FETCH_HEAD"))) == (refs, fetched)
 
 
-def test_a_handoff_and_the_project_read_origin_at_the_url_git_fetches_from(lab, syncthing):
-    # A push mirror added to the tool's origin, which lacks its branch: git fetches from the first URL, so
-    # handoff asks it, and the checkout names the slug of no GitHub repo, as its origin is the lab's bare one
-    mirror = "https://github.com/kulmin/mirror.git"
-    git("config", "--global", f"url.{lab.tmp / 'gone.git'}.insteadOf", mirror, cwd=lab.tmp)
-    git("remote", "set-url", "--add", "origin", mirror, cwd=lab.seed)
-    assert remote_slug(lab.seed) is None
-    assert cli.main(["handoff"]) == 0
+def test_a_handoff_reads_the_tool_checkout_by_no_config_a_lane_may_write(lab, syncthing, capsys):
+    # The tool's head is only on a fork, and a lane, which shares the tool's repository, writes its config:
+    # an `insteadOf` that sends origin's URL to the fork, and a clean filter, which a git reading that config
+    # runs as the owner on a file whose stat its index no longer holds
+    fork, ran = lab.tmp / "fork.git", lab.tmp / "filter-ran"
+    git("clone", "--quiet", "--bare", str(lab.origin), str(fork), cwd=lab.tmp)
+    git("commit", "--quiet", "--allow-empty", "-m", "only on the fork", cwd=lab.tool)
+    git("push", "--quiet", str(fork), "HEAD:refs/heads/fork", cwd=lab.tool)
+    git("config", f"url.{fork}.insteadOf", "https://github.com/kulmin/app.git", cwd=lab.tool)
+    git("config", "filter.lane.clean", f"touch {ran}; cat", cwd=lab.tool)
+    (lab.tool / ".git" / "info" / "attributes").write_text("* filter=lane\n")
+    os.utime(lab.tool / "README", ns=(0, 0))
+    said = refused(capsys)
+    assert f"no branch on origin holds the head of {lab.tool}; push it, then hand off" in said
+    assert not ran.exists() and unchanged(lab)
+
+
+@pytest.mark.parametrize("where", ["elsewhere", "unlisted"])
+def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, capsys, monkeypatch, where):
+    # Then only the checkout's own config, which a lane may write, names its origin
+    if where == "elsewhere":  # at no project's src/
+        monkeypatch.setattr(dispatch, "CHECKOUT", lab.seed)
+    else:  # at a project's src/, which lists another repo
+        (lab.tool.parent.parent / "project.toml").write_text(
+            '[[repos]]\nname = "other"\nslug = "kulmin/app"\n'
+        )
+    tool = dispatch.CHECKOUT
+    assert refused(capsys) == (
+        f"steward handoff: {tool}, the tool's own checkout, is no `[[repos]]` entry of a project, so only "
+        "its own config, which a lane may write, names its origin; keep it at <project>/src/<name>, listed "
+        "as that project's `[[repos]]` entry <name>, then hand off; `steward handoff` again is safe\n"
+    )
+    assert unchanged(lab)
 
 
 def test_a_handoff_refuses_until_the_inbox_is_drained_and_acknowledged(lab, syncthing, capsys):
@@ -580,7 +618,8 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
     # and then a watcher started (`restarted`). Every other start refuses at the LEASE line before any check
     # (`…not_hold_the_lease`, `…new_work_and_a_release_by_hand`). In each, with the vault's agent unlocked
     # since, as commands without the lease may, a checkout dirtied since refuses; once it is clean, a run
-    # stops the watcher, locks the agent and writes each event once
+    # stops the watcher, locks the agent and writes each event once for the work before it: again after a
+    # watcher's start with no lease
     if not leased:
         monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
     log = f"{lab.root.name}/state/log/{host(lab.root)}"

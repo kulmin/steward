@@ -8,9 +8,11 @@ handoff act: it stops this host's watchers, locks the vault's agent, records the
 writes its `handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at
 that event's epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder
 in sync. Each step is safe to run again: every run, a run again too, makes every check against the state
-then, and then every step; only what must happen once checks its own state: an event already logged at the
-epoch is not written twice, with a lease or none (`_done`), nor is a lease this host's own handoff released
-released again. Any other host refuses with the LEASE line, so nothing runs on a non-holder.
+then, and then every step; only the events and the release check their own state: `run.ended` and
+`handoff` are each written once for the work this host did at the epoch before them, so a run again writes
+them again only once this host logged something else there since, as a watcher it stops again does, with a
+lease or none (`_done`); and a lease this host's own handoff released is not released again. Any other host
+refuses with the LEASE line, so nothing runs on a non-holder.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ from steward import (
 )
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import said
-from steward.project import fetch_url, resolve
+from steward.project import resolve
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
 SCAN_WAIT = 120.0  # seconds Syncthing has to scan the project for what handoff wrote
@@ -53,7 +55,7 @@ SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward t
 POLL = 1.0  # seconds between its looks at the completion
 PARK = "--park is B12's and not built yet; settle and retire every lane, then hand off"
 SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
-OWN = ("run.ended", "handoff")  # the events handoff writes, once per epoch
+OWN = ("run.ended", "handoff")  # the events handoff writes, once for the work before them (`_done`)
 SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
 UNREAD = "Syncthing answers in a shape steward does not read"
 
@@ -178,27 +180,23 @@ def _code(root: Path, project: config.Config) -> None:
     HEAD is in the history of a branch `git ls-remote` reads on origin, never of a remote-tracking ref, which
     a branch deleted or moved on origin since the last fetch leaves behind. A checkout whose origin cannot be
     asked refuses."""
-    # A checkout lanes share is read through steward's own git directory for it (`source_git`), and asked of
-    # GitHub at its slug's URL (`origin_url`); the tool's own, unless it is one of them, at its origin's URL
-    checkouts = [
-        (
-            root / "src" / repo.name,
-            functools.partial(dispatch.source_git, root / "src" / repo.name, registrations=True),
-            repo.slug,
-        )
-        for repo in project.repos
-    ]
-    if not any(events.same(dispatch.CHECKOUT, path) for path, _, _ in checkouts):
-        checkouts.append((dispatch.CHECKOUT, functools.partial(dispatch.git, cwd=dispatch.CHECKOUT), None))
-    for path, git, slug in checkouts:
+    # Each, the tool's own too, is read through steward's own git directory for it (`source_git`), as a lane
+    # may write the config of the repository it shares, and asked of GitHub at its slug's URL (`origin_url`)
+    checkouts = [(root / "src" / repo.name, repo.slug) for repo in project.repos]
+    if not any(events.same(dispatch.CHECKOUT, path) for path, _ in checkouts):
+        if not os.path.lexists(dispatch.CHECKOUT / ".git"):  # steward runs from no checkout: git refuses
+            dispatch.git("status", cwd=dispatch.CHECKOUT)
+        checkouts.append(_tool())
+    for path, slug in checkouts:
         if not path.is_dir():  # not cloned here: nothing here to lose
             continue
+        git = functools.partial(dispatch.source_git, path, registrations=True)
         if git("status", "--porcelain", "-z", "--untracked-files=normal"):
             raise Refused(f"{path} has changes git has not committed; commit and push them, then hand off")
         if not git("rev-parse", "--verify", "--quiet", "HEAD", check=False):
             continue  # no commit yet
         try:
-            url = dispatch.origin_url(dispatch.common_dir(path), slug) if slug else fetch_url(git)
+            url = dispatch.origin_url(dispatch.common_dir(path), slug)
             listed = git("ls-remote", url, "refs/heads/*", remote=url)
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only
@@ -217,6 +215,21 @@ def _code(root: Path, project: config.Config) -> None:
             unpushed = Marked((f"no branch on origin holds the head of {path}; push it, then hand off",))
             raise Refusal(*unpushed.marked("Its branch", *([Written(branch)] if branch else [])))
     _say("code: every checkout is clean and origin holds its head")
+
+
+def _tool() -> tuple[Path, str]:
+    """The tool's own checkout and its slug, which the project it is a repo of names: at
+    `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2). Refused anywhere
+    else, as then only the checkout's own config names its origin, and a lane may write that (#122, #128)."""
+    tool, top = dispatch.CHECKOUT, dispatch.CHECKOUT.parent.parent
+    listed = config.load(top).repos if tool.parent.name == "src" and (top / "project.toml").is_file() else ()
+    if slug := next((repo.slug for repo in listed if repo.name == tool.name), None):
+        return tool, slug
+    raise Refused(
+        f"{tool}, the tool's own checkout, is no `[[repos]]` entry of a project, so only its own config, "
+        "which a lane may write, names its origin; keep it at <project>/src/<name>, listed as that project's "
+        "`[[repos]]` entry <name>, then hand off"
+    )
 
 
 def _inbox(root: Path) -> None:
@@ -432,11 +445,11 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
 
 def _done(root: Path, here: str, epoch: int, released: bool) -> set[str]:
     """Which of handoff's own events (`OWN`) this host logged at `epoch` since it last did anything else
-    there, so a run again writes none twice: any other event of this host's at that epoch but the lease's
-    release (and the floor its push reserves first, `log.reserved`) is new work, which a handoff then hands
-    off anew. Once this host has `released` the lease at `epoch`, so at its last release there: its handoff
-    released it only with no other event between, and what it logged since counts not (a `steward note`
-    takes no lease)."""
+    there, so a run again writes neither until this host logs something else there: any other event of this
+    host's at that epoch but the lease's release (and the floor its push reserves first, `log.reserved`) is
+    new work, which a handoff then hands off anew. Once this host has `released` the lease at `epoch`, so at
+    its last release there: its handoff released it only with no other event between, and what it logged
+    since counts not (a `steward note` takes no lease)."""
     query = (
         "WITH mine AS (SELECT kind, hlc FROM events WHERE host = ?1 AND epoch = ?2 AND (NOT ?5 OR hlc < ("
         "SELECT max(hlc) FROM events WHERE host = ?1 AND epoch = ?2 AND kind = 'lease.released'))) "

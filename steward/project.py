@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import functools
 import os
 import re
 import subprocess
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -189,17 +188,13 @@ def _common_dir(path: Path) -> Path | None:
 
 
 def remote_slug(cwd: Path) -> str | None:
-    """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout. A byte of its
-    URL that is not UTF-8 is replaced, so it names no registered repo."""
-    url = fetch_url(functools.partial(_git, cwd, errors="replace"))
-    match = GITHUB_REMOTE.fullmatch((url or "").strip())
+    """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout: of its first URL
+    as configured, which `insteadOf` may send elsewhere (`ssh.github.com:443`, a mirror), never the last one,
+    which `git config --get` reads (a push mirror's). A byte of it that is not UTF-8 is replaced, so it names
+    no registered repo."""
+    urls = _git(cwd, "config", "-z", "--get-all", "remote.origin.url", errors="replace")
+    match = GITHUB_REMOTE.fullmatch((urls or "").partition("\0")[0].strip())
     return match.group(1) if match else None
-
-
-def fetch_url(git: Callable[..., str | None]) -> str | None:
-    """The URL `git`, a git of a checkout, fetches origin from: the first of its URLs, as the owner's
-    `insteadOf` rewrites it, never the last one, which `git config --get` reads (a push mirror's)."""
-    return git("remote", "get-url", "origin")
 
 
 def _git(cwd: Path, *args: str, errors: str) -> str | None:

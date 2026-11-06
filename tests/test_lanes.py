@@ -4010,7 +4010,7 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
         write_script(fake_bin / "git", f'case " $* " in *" remote ") {hold};; esac\nexec {real} "$@"')
     elif child == "checkout's git":
         write_script(
-            fake_bin / "git", f'case " $* " in *" get-url origin "*) {hold};; esac\nexec {real} "$@"'
+            fake_bin / "git", f'case " $* " in *" remote.origin.url "*) {hold};; esac\nexec {real} "$@"'
         )
         argv, cwd = ["now"], tmp_path
     elif child == "Orca call":

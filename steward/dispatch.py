@@ -562,10 +562,12 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             return (f"{error.filename} is not the link steward made ({error.strerror})",)
         # each leads to its own name in the common directory, a link there left to the walk below: not through
         # a link on the way, as a lane swaps one in at src/<repo>, nor to another link that leads there
+        # a link once on the way to each directory they lead into, nearly all into one (#416)
+        through = {parent: linked([parent]) for parent in {Path(own, to).parent for to in led.values()}}
         wrong = []
         for name in led:
             to, at = Path(own, led[name]), common / name
-            if linked([to.parent]) or to.name != at.name or not events.same(to.parent, at.parent):
+            if through[to.parent] or to.name != at.name or not events.same(to.parent, at.parent):
                 wrong.append(name)
         if len(wrong) == len(led):
             moved = (

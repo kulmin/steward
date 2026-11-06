@@ -18,7 +18,7 @@ from pathlib import Path
 
 from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
 
-from steward import cache, dispatch, lanes, plain, process
+from steward import cache, dispatch, lanes, lease, plain, process
 
 HAS_TMUX = shutil.which("tmux") is not None
 # How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
@@ -252,8 +252,25 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
             shutil.copytree(path, template, symlinks=True)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
+    hold(lab.origin, (root / "local" / "host-id").read_text().strip())
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background
     return lab
+
+
+def hold(origin, host, epoch=1, parent=None, released_at=None):
+    """The lease, held by `host` on `origin` (or released at `released_at`), as a lab's root holds it so that
+    its dispatch and merge checks pass: a lease commit after `parent` put there by hand, with no event; its
+    SHA."""
+    message = lease.Lease("", host, epoch, "lab", "2026-01-01T00:00:00.000Z", released_at).message()
+
+    def run(*args, stdin=""):
+        done = subprocess.run(args, cwd=origin, input=stdin, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    after = ("-p", parent) if parent else ()
+    commit = run("git", "commit-tree", *after, run("git", "mktree"), stdin=message)
+    run("git", "update-ref", lease.REF, commit)
+    return commit
 
 
 def stop(lab):

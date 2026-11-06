@@ -29,6 +29,7 @@ from steward import (
     environment,
     events,
     lanes,
+    lease,
     log,
     orca,
     orcabackend,
@@ -340,6 +341,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         _check_names(source, repo, args, pr)
     except dispatch.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*_denied(source, error)) from None
+    # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
+    # changes or a Run is bound.
+    lease.hold(root, environ)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -1277,7 +1281,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     connection = cache.refresh(root)
     try:
         row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
-        history = [dict(event) for event in cache.query(connection, subject=lanes.subject(ident))]
+        history = [
+            dict(event) for event in cache.query(connection, subject=lanes.subject(ident), fenced=True)
+        ]
     finally:
         connection.close()
     if row is None and not history:
@@ -1286,18 +1292,17 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     launch = lanes.record(root, ident) or {}
     if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
         lane["server"] = plain.socket(launch)
+    # Each fenced event marked (`cache.FENCED`), as `steward log` and the viewer mark it: never applied
     if args.json:
-        print(
-            json.dumps(
-                {"lane": lane, "events": [events.parsed(event["line"]) for event in history]}, indent=2
-            )
-        )
+        shown = [{**events.parsed(event["line"]), "fenced": bool(event["fenced"])} for event in history]
+        print(json.dumps({"lane": lane, "events": shown}, indent=2))
         return 0
     for key, value in lane.items():
         if value is not None:
             print(log.shown(f"{key}: {value}"))
     for event in history:
-        print(log.shown(f"{event['ts']}  {event['actor']}  {event['kind']}  {event['data']}"))
+        kind = f"{event['kind']} (fenced)" if event["fenced"] else event["kind"]
+        print(log.shown(f"{event['ts']}  {event['actor']}  {kind}  {event['data']}"))
     return 0
 
 

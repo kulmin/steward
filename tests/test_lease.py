@@ -1,0 +1,856 @@
+"""`steward lease show|take|release` against a local bare origin (`lanefixtures`), never GitHub: the ref's
+compare-and-swap, the events and the `lease` table they project, fencing, and the holder-only checks."""
+
+import argparse
+import http.client
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import threading
+
+import pytest
+from helpers import CHECKOUT, on_host, steward, write_script
+from lanefixtures import build, git, hold
+
+from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, watch
+from steward.project import register
+from steward.view import Viewer
+
+OTHER = "other-0000"
+SINCE = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
+T0 = "2026-11-01T00:00:00.000Z"
+
+
+@pytest.fixture
+def lab(project, tmp_path, fake_bin, monkeypatch, made):
+    """The lab's root and origin with no lease on origin yet."""
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
+    git("update-ref", "-d", lease.REF, cwd=lab.origin)
+    return lab
+
+
+def host(root):
+    return (root / "local" / "host-id").read_text().strip()
+
+
+def machine(lab, name):
+    """Another machine's root, `name`: what syncs of the lab's root, with its own `local/` and host id."""
+    root = lab.tmp / name
+    shutil.copytree(lab.root, root, symlinks=True)
+    shutil.rmtree(root / "local")
+    (root / "local").mkdir()
+    (root / "local" / "host-id").write_text(f"{name}\n")
+    register(root, os.environ)
+    return root
+
+
+def sync(source, target):
+    """Syncthing's delivery of `source`'s own log to `target`."""
+    name = host(source)
+    shutil.copytree(source / "state" / "log" / name, target / "state" / "log" / name, dirs_exist_ok=True)
+
+
+def commit(origin):
+    """The lease commit on `origin`: its parents and its message's lines."""
+    return git("log", "-1", "--format=%P", lease.REF, cwd=origin), git(
+        "log", "-1", "--format=%B", lease.REF, cwd=origin
+    ).splitlines()
+
+
+def test_a_take_shows_and_releases_the_lease_as_commits_on_origin_each_after_the_last(lab):
+    here = host(lab.root)
+    assert steward("lease", "show", cwd=lab.root).stdout == "no lease: take it with `steward lease take`\n"
+
+    took = steward("lease", "take", "--reason", "first  machine", cwd=lab.root)
+    assert re.fullmatch(f"took the lease: held by {here} since {SINCE} \\(epoch 1\\)\n", took.stdout)
+    first = git("rev-parse", lease.REF, cwd=lab.origin)
+    parents, body = commit(lab.origin)
+    assert parents == ""
+    assert body[0] == f"steward lease: epoch 1, held by {here}"
+    assert body[2:5] == [f"host: {here}", "epoch: 1", "reason: first machine"]
+    shown = steward("lease", "show", cwd=lab.root).stdout
+    assert re.fullmatch(f"held by {here} since {SINCE} \\(epoch 1\\), here\n", shown)
+
+    released = steward("lease", "release", cwd=lab.root)
+    assert re.fullmatch(f"released the lease: released by {here} at {SINCE} \\(epoch 1\\)\n", released.stdout)
+    parents, body = commit(lab.origin)
+    assert parents == first and any(line.startswith("released_at: ") for line in body)
+    release = git("rev-parse", lease.REF, cwd=lab.origin)
+    again = steward("lease", "take", cwd=lab.root)
+    assert re.fullmatch(f"took the lease: held by {here} since {SINCE} \\(epoch 2\\)\n", again.stdout)
+    assert commit(lab.origin)[0] == release
+
+    # Epochs only grow: with the ref gone from origin (deleted, or the arbiter moved to a new ops repo), the
+    # next take is above every epoch the logs hold, so neither it nor what follows it is fenced
+    git("update-ref", "-d", lease.REF, cwd=lab.origin)
+    assert "(epoch 3)" in steward("lease", "take", cwd=lab.root).stdout
+    assert steward("pin", "after", cwd=lab.root).returncode == 0
+
+    logged = steward("log", "--kind", "lease", "--json", cwd=lab.root).stdout.splitlines()
+    kinds = [(event["kind"], event["epoch"], event["data"]["epoch"]) for event in map(json.loads, logged)]
+    assert kinds == [
+        ("lease.taken", 1, 1),
+        ("lease.released", 1, 1),
+        ("lease.taken", 2, 2),
+        ("lease.taken", 3, 3),
+    ]
+    shown = steward("now", cwd=lab.root).stdout
+    assert re.fullmatch(
+        f"Lease\n  held by {here} since {SINCE} \\(epoch 3\\)\n", shown.split("Live lanes")[0]
+    )
+    assert shown.split("Pins\n")[1].split()[1] == "after"
+
+
+def test_of_two_machines_taking_the_lease_at_once_exactly_one_wins_and_the_other_refuses(lab):
+    other = machine(lab, OTHER)
+    # Each push waits in origin until both are in, so both read a free lease before either lands.
+    barrier = lab.tmp / "barrier"
+    barrier.mkdir()
+    write_script(
+        lab.origin / "hooks" / "pre-receive",
+        f'touch "{barrier}/$$"\nfor _ in $(seq 200); do [ "$(ls "{barrier}" | wc -l)" -ge 2 ] && exit 0; '
+        "sleep 0.05; done",
+    )
+    takes = [
+        subprocess.Popen(
+            [CHECKOUT / "bin" / "steward", "lease", "take"],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for root in (lab.root, other)
+    ]
+    done = [(take.wait(timeout=60), *take.communicate()) for take in takes]
+    assert len(os.listdir(barrier)) == 2
+    (winner,) = [root for root, (code, _, _) in zip((lab.root, other), done, strict=True) if code == 0]
+    ((code, _, said),) = [result for result in done if result[0] != 0]
+    assert code == 1
+    assert re.fullmatch(
+        f"steward lease take: LEASE: held by {host(winner)} since {SINCE} \\(epoch 1\\)\n", said
+    )
+    assert f"host: {host(winner)}" in commit(lab.origin)[1]
+
+
+def test_a_take_never_forces_over_a_lease_that_moved_after_it_read_it(lab):
+    lab_host = host(lab.root)
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    first = git("rev-parse", lease.REF, cwd=lab.origin)
+    # The lab's machine takes it again (epoch 2) the moment the other has read epoch 1: as origin packs that
+    # commit for the other's fetch, before the other pushes its steal after epoch 1.
+    second = hold(lab.origin, lab_host, epoch=2, parent=first)
+    git("update-ref", lease.REF, first, cwd=lab.origin)
+    hook = write_script(
+        lab.tmp / "pack-hook",
+        f'[ -e "{lab.tmp}/moved" ] || {{ touch "{lab.tmp}/moved"; '
+        f'git --git-dir="{lab.origin}" update-ref {lease.REF} {second} {first}; }}\nexec "$@"',
+    )
+    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
+
+    stolen = steward("lease", "take", "--steal", "--reason", "it looked dead", cwd=other)
+    assert (lab.tmp / "moved").exists()
+    assert stolen.returncode == 1
+    held = f"steward lease take: LEASE: held by {lab_host} since {SINCE} \\(epoch 2\\)\n"
+    assert re.fullmatch(held, stolen.stderr)
+    assert git("rev-parse", lease.REF, cwd=lab.origin) == second
+
+
+def test_a_steal_bumps_the_epoch_after_the_held_lease_and_needs_a_reason(lab):
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    first = git("rev-parse", lease.REF, cwd=lab.origin)
+
+    bare = steward("lease", "take", "--steal", cwd=other)
+    assert (bare.returncode, bare.stderr) == (
+        2,
+        "steward lease take: usage error: --steal needs --reason <why>\n",
+    )
+    stolen = steward("lease", "take", "--steal", "--reason", "the desktop died", cwd=other)
+    assert re.fullmatch(f"took the lease: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", stolen.stdout)
+    parents, body = commit(lab.origin)
+    assert parents == first and body[2:5] == [f"host: {OTHER}", "epoch: 2", "reason: the desktop died"]
+    (event,) = map(json.loads, steward("log", "--kind", "lease", "--json", cwd=other).stdout.splitlines())
+    assert (event["kind"], event["epoch"], event["data"]["reason"]) == ("lease.stolen", 2, "the desktop died")
+
+
+def test_a_steal_sorts_after_the_lease_it_replaced_whatever_the_hosts_clocks_say(lab):
+    other = machine(lab, OTHER)  # it has not seen the lab's log: its clock runs a second behind
+    assert (
+        steward("lease", "take", cwd=lab.root, env={"STEWARD_CLOCK": "2026-11-01T00:00:01Z"}).returncode == 0
+    )
+    stolen = steward(
+        "lease",
+        "take",
+        "--steal",
+        "--reason",
+        "dead",
+        cwd=other,
+        env={"STEWARD_CLOCK": "2026-11-01T00:00:00Z"},
+    )
+    assert stolen.returncode == 0, stolen.stderr
+    sync(lab.root, other)
+    shown = steward("now", cwd=other).stdout.split("Live lanes")[0]
+    assert re.fullmatch(f"Lease\n  held by {OTHER} since {SINCE} \\(epoch 2\\)\n", shown)
+    logged = steward("log", "--kind", "lease", cwd=other).stdout
+    assert "fenced" not in logged and len(logged.splitlines()) == 2
+
+
+def logged_leases(root):
+    return [
+        (event["kind"], event["data"]["host"], event["epoch"])
+        for event in map(
+            json.loads, steward("log", "--kind", "lease", "--json", cwd=root).stdout.splitlines()
+        )
+    ]
+
+
+def test_a_lease_change_whose_event_would_refuse_never_reaches_origin(lab):
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    first = git("rev-parse", lease.REF, cwd=lab.origin)
+    stolen = steward("lease", "take", "--steal", "--reason", "x" * 5000, cwd=other)
+    assert stolen.returncode == 1 and "over 4096" in stolen.stderr, stolen.stderr
+    assert git("rev-parse", lease.REF, cwd=lab.origin) == first
+    assert logged_leases(other) == []
+
+
+@pytest.mark.parametrize("stacked", [False, True])
+def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once(
+    lab, monkeypatch, capsys, stacked
+):
+    real = dispatch.source_git
+
+    def dropped(source, *args, **options):  # the connection drops once origin has updated the ref
+        done = real(source, *args, **options)
+        if args[0] == "push":
+            if stacked:  # and another machine steals before the read-back
+                hold(lab.origin, OTHER, epoch=2, parent=git("rev-parse", lease.REF, cwd=lab.origin))
+            raise dispatch.Failed("git push failed")
+        return done
+
+    monkeypatch.setattr(dispatch, "source_git", dropped)
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(action="take", steal=False, reason="", project=None)
+    assert lease.run(action) == 0, capsys.readouterr().err
+    assert capsys.readouterr().out.startswith("took the lease: held by ")
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
+def test_a_change_a_read_logged_while_its_push_was_in_flight_is_not_logged_again(lab, monkeypatch, capsys):
+    # The push runs with the log's lock free: so another process's read of this host's, once origin took the
+    # change and while its push is still in flight, logs it at once, and the push then logs it no more.
+    real, shown = dispatch.source_git, []
+
+    def read_meanwhile(source, *args, **options):
+        done = real(source, *args, **options)
+        if args[0] == "push":
+            shown.append(steward("lease", "show", cwd=lab.root).stdout)
+        return done
+
+    monkeypatch.setattr(dispatch, "source_git", read_meanwhile)
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(action="take", steal=False, reason="", project=None)
+    assert lease.run(action) == 0, capsys.readouterr().err
+    assert re.fullmatch(f"held by {host(lab.root)} since {SINCE} \\(epoch 1\\), here\n", *shown)
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
+class Stopped(BaseException):
+    """A signal or a crash: what no `except` of steward's catches."""
+
+
+def crashed(lab, monkeypatch, second=0, steal=False, reason="dead"):
+    """The lab's machine takes the lease (or steals it) at `second`, and its process stops once the push has
+    landed, before the event is written."""
+    real = events._write
+
+    def stop(descriptor, data):
+        if b'"kind":"lease.' in data:
+            raise Stopped
+        real(descriptor, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "_write", stop)
+        patch.setenv("STEWARD_CLOCK", f"2026-11-01T00:00:{second:02d}Z")
+        patch.chdir(lab.root)
+        with pytest.raises(Stopped):
+            lease.run(argparse.Namespace(action="take", steal=steal, reason=reason, project=None))
+
+
+@pytest.mark.parametrize("reader", ["show", "take", "release", "hold"])
+def test_a_change_that_landed_on_origin_but_was_never_logged_is_logged_once_at_the_next_read(
+    lab, monkeypatch, reader
+):
+    here = host(lab.root)
+    # The host's newest day file is a day before the change's clock, so its event goes into its clock's
+    assert (
+        steward("pin", "early", cwd=lab.root, env={"STEWARD_CLOCK": "2026-10-31T00:00:00Z"}).returncode == 0
+    )
+    crashed(lab, monkeypatch)
+    assert commit(lab.origin)[1][0] == f"steward lease: epoch 1, held by {here}"
+    assert logged_leases(lab.root) == []
+
+    other = machine(lab, OTHER)  # only the host the change names logs it
+    assert steward("lease", "show", cwd=other).returncode == 0
+    assert logged_leases(other) == []
+
+    if reader == "hold":  # each dispatch and merge check, and each leased watcher's start and tick
+        assert lease.hold(lab.root, dict(os.environ)).host == here
+    else:
+        done = steward("lease", reader, cwd=lab.root)
+        assert done.returncode == 0, done.stderr
+    logged = logged_leases(lab.root)
+    assert logged[0] == ("lease.taken", here, 1)
+    assert logged[1:] == ([("lease.released", here, 1)] if reader == "release" else [])
+    assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert logged_leases(lab.root) == logged
+
+
+def lab_log(root):
+    """The lease and pin events the root's log holds, in log order: each kind, pin text and fenced mark."""
+    rows = read(root, lambda connection: cache.query(connection, fenced=True))
+    return [
+        (row["kind"], json.loads(row["data"]).get("text"), row["fenced"])
+        for row in rows
+        if row["kind"].startswith(("lease.", "pin."))
+    ]
+
+
+def test_a_reconciled_steal_takes_its_commit_s_clock_so_the_old_holder_s_later_events_are_fenced_not_its_own(
+    lab, monkeypatch
+):
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    sync(other, lab.root)
+    crashed(lab, monkeypatch, second=5, steal=True)
+    assert steward("pin", "mid", cwd=lab.root, env=at(8)).returncode == 0  # before it read the lease again
+    assert steward("pin", "stale", cwd=other, env=at(7)).returncode == 0  # it has not seen the steal
+    sync(other, lab.root)
+
+    assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0
+    assert steward("pin", "late", cwd=lab.root, env=at(1)).returncode == 0  # its clock stepped back
+    assert lab_log(lab.root) == [
+        ("lease.taken", None, 0),
+        ("lease.stolen", None, 0),
+        ("pin.added", "stale", 1),
+        ("pin.added", "mid", 0),  # written under the epoch before, by the host that took this one
+        ("pin.added", "late", 0),
+    ]
+    assert pins(lab.root) == ["mid", "late"]
+    (stolen,) = read(lab.root, lambda connection: cache.query(connection, kind="lease.stolen"))
+    assert f"hlc: {stolen['hlc']}" in commit(lab.origin)[1] and stolen["epoch"] == 2
+
+
+@pytest.mark.parametrize("window", ["push", "crash"])
+@pytest.mark.parametrize("prior", ["released", "held"])
+def test_this_host_s_event_after_its_change_took_its_clock_sorts_after_the_change_whatever_its_clock_says(
+    lab, monkeypatch, prior, window
+):
+    # Another machine took the lease, and released it or holds it still; its log has not synced here. This
+    # host's event, written while its own change's push is in flight, or after the push landed and its process
+    # died, takes a clock below the change's own (a step back), and still sorts after it: so it is applied,
+    # and nothing this host wrote is fenced.
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    if prior == "released":
+        assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    steal = prior == "held"
+
+    def pin():
+        assert steward("pin", "window", cwd=lab.root, env=at(4)).returncode == 0
+
+    if window == "crash":
+        crashed(lab, monkeypatch, second=5, steal=steal)
+        pin()
+    else:
+        real = dispatch.source_git
+
+        def pin_meanwhile(source, *args, **options):
+            if args[0] == "push":
+                pin()
+            return real(source, *args, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(dispatch, "source_git", pin_meanwhile)
+            patch.setenv("STEWARD_CLOCK", "2026-11-01T00:00:05Z")
+            patch.chdir(lab.root)
+            assert lease.run(argparse.Namespace(action="take", steal=steal, reason="dead", project=None)) == 0
+    assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0  # logs a crashed change
+    sync(other, lab.root)
+    changes = ["lease.taken", "lease.stolen"] if steal else ["lease.taken", "lease.released", "lease.taken"]
+    assert lab_log(lab.root) == [*((kind, None, 0) for kind in changes), ("pin.added", "window", 0)]
+    assert pins(lab.root) == ["window"]
+    assert "fenced" not in steward("now", cwd=lab.root).stdout
+
+
+@pytest.mark.parametrize("seen", ["lost take", "lost steal", "release a steal beat", "read", "won stacked"])
+def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_are_applied_before_any_sync(
+    lab, monkeypatch, seen
+):
+    # This host sees another host's change on origin, by losing a race to it, by reading it back after its own
+    # won push errored, or by a read, before that host's log syncs here. Its events from then on carry the
+    # change's epoch and sort after it, so once the log syncs, none of them is fenced.
+    other, third = machine(lab, OTHER), machine(lab, "third-0000")
+    winner = third if seen == "lost steal" else other
+    if seen not in ("read", "won stacked"):
+        assert (
+            steward(
+                "lease", "take", cwd=lab.root if seen.startswith("release") else other, env=at(1)
+            ).returncode
+            == 0
+        )
+    if seen == "lost take":
+        assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    if seen == "read":
+        assert steward("lease", "take", cwd=winner, env=at(5)).returncode == 0
+        assert steward("lease", "show", cwd=lab.root, env=at(5)).returncode == 0
+    else:
+        real, raced = dispatch.source_git, []
+        stealing = () if seen == "lost take" else ("--steal", "--reason", "x")
+
+        def race(source, *args, **options):  # the winner's change lands first, or right after this host's
+            if args[0] != "push" or raced:
+                return real(source, *args, **options)
+            if seen == "won stacked":  # whose push then errors
+                real(source, *args, **options)
+            raced.append(steward("lease", "take", *stealing, cwd=winner, env=at(5)))
+            if seen == "won stacked":
+                raise dispatch.Failed("git push failed")
+            return real(source, *args, **options)
+
+        action = argparse.Namespace(
+            action="release" if seen.startswith("release") else "take",
+            steal=seen == "lost steal",
+            reason="dead",
+            project=None,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(dispatch, "source_git", race)
+            patch.setenv("STEWARD_CLOCK", "2026-11-01T00:00:05Z")
+            patch.chdir(lab.root)
+            assert lease.run(action) == (0 if seen == "won stacked" else 1)
+        assert raced[0].returncode == 0, raced[0].stderr
+    assert steward("pin", "after", cwd=lab.root, env=at(6)).returncode == 0
+    assert steward("lease", "show", cwd=lab.root, env=at(7)).returncode == 0
+    assert steward("pin", "later", cwd=lab.root, env=at(8)).returncode == 0
+    for source in {other, winner}:
+        sync(source, lab.root)
+    assert pins(lab.root) == ["after", "later"]
+
+
+def pins(root):
+    """The texts of the pins the cache's `pins` table holds, in log order."""
+    return read(root, lambda connection: [row[0] for row in connection.execute("SELECT text FROM pins")])
+
+
+def test_a_change_reconciled_on_a_later_day_is_the_epoch_of_its_host_s_later_events_and_of_the_next_take(
+    lab, monkeypatch
+):
+    crashed(lab, monkeypatch)  # on 2026-11-01
+    nextday = {**os.environ, "STEWARD_CLOCK": "2026-11-02T00:00:00Z"}
+    for command in (("pin", "before"), ("lease", "show"), ("pin", "after"), ("lease", "show")):
+        assert steward(*command, cwd=lab.root, env=nextday).returncode == 0
+    git("update-ref", "-d", lease.REF, cwd=lab.origin)  # the ref deleted on origin
+    assert steward("lease", "take", cwd=lab.root, env=nextday).returncode == 0
+    epochs = {
+        event["data"]["text"]: event["epoch"]
+        for event in map(
+            json.loads, steward("log", "--kind", "pin", "--json", cwd=lab.root).stdout.splitlines()
+        )
+    }
+    assert (epochs, pins(lab.root)) == ({"before": 0, "after": 1}, ["before", "after"])
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1), ("lease.taken", host(lab.root), 2)]
+
+
+def test_a_change_another_host_replaced_before_it_was_logged_is_logged_once_and_its_host_s_events_apply(
+    lab, monkeypatch
+):
+    here, other = host(lab.root), machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0  # neither has synced here
+    crashed(lab, monkeypatch, second=5)  # it reads epoch 1 released on origin and pushes epoch 2
+    assert steward("pin", "window", cwd=lab.root, env=at(6)).returncode == 0  # at origin's epoch it read, 1
+    assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(7)).returncode == 0
+    sync(other, lab.root)
+    for _ in range(2):
+        assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0
+    assert logged_leases(lab.root) == [
+        ("lease.taken", OTHER, 1),
+        ("lease.released", OTHER, 1),
+        ("lease.taken", here, 2),
+        ("lease.stolen", OTHER, 3),
+    ]
+    assert pins(lab.root) == ["window"]
+
+
+def test_after_a_reconcile_past_a_dead_writer_s_line_this_host_s_log_still_says_its_highest_epoch(
+    lab, monkeypatch
+):
+    here, other = host(lab.root), machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    crashed(lab, monkeypatch, second=5)  # epoch 2, replaced by the steal before it is logged
+    assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(7)).returncode == 0
+    sync(other, lab.root)
+    assert steward("pin", "mine", cwd=lab.root, env=at(8)).returncode == 0  # under epoch 3
+    newest = max(day for day in events.log_files(lab.root) if day.parent.name == here)
+    with newest.open("ab") as day:
+        day.write(b'{"v":1')  # a writer that died
+    assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0  # logs epoch 2 after the line
+
+    third = machine(lab, "third-0000")  # it has synced this host's log, not the other host's yet
+    shutil.rmtree(third / "state" / "log" / OTHER)
+    assert steward("pin", "third", cwd=third, env=at(10)).returncode == 0
+    sync(other, third)
+    assert pins(third) == ["mine", "third"]
+
+
+def test_a_logged_change_whose_line_lacks_only_its_newline_is_not_logged_again(lab):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    (day,) = [day for day in events.log_files(lab.root) if b"lease.taken" in day.read_bytes()]
+    day.write_bytes(day.read_bytes().removesuffix(b"\n"))  # the write stopped one byte short
+    assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert day.read_bytes().count(b'"kind":"lease.taken"') == 1
+
+
+def test_a_change_another_process_of_this_host_logged_first_is_not_logged_again(lab, monkeypatch):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    real, checked = lease._logged, []
+
+    def stale(root, change):  # the first check read the log just before another process logged the take
+        checked.append(change)
+        return len(checked) > 1 and real(root, change)
+
+    monkeypatch.setattr(lease, "_logged", stale)
+    assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
+def messages_read(lab, monkeypatch):
+    """How many lease commits' messages one `lease show` reads."""
+    real, read = dispatch.source_git, []
+
+    def counted(source, *args, **options):
+        done = real(source, *args, **options)
+        read.append(done.count("steward lease: epoch "))
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "source_git", counted)
+        patch.chdir(lab.root)
+        assert lease.run(argparse.Namespace(action="show", project=None)) == 0
+    return sum(read)
+
+
+def test_a_steady_read_of_the_lease_reads_its_tip_alone_however_many_changes_came_before(lab, monkeypatch):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    first = messages_read(lab, monkeypatch)
+    for action in ("release", "take") * 3:
+        assert steward("lease", action, cwd=lab.root).returncode == 0
+    # The ref's read and this host's newest change, the tip: after 1 change, and after 7
+    assert (first, messages_read(lab, monkeypatch)) == (2, 2)
+
+
+def stack(origin, changes):
+    """`changes` (Leases) stacked on origin's lease ref by hand, oldest first, with no event."""
+    tip = subprocess.run(["git", "rev-parse", "-q", "--verify", lease.REF], cwd=origin, capture_output=True)
+    stream = b"".join(
+        b"commit refs/steward/lease\ncommitter steward <steward@lab> 0 +0000\n"
+        + b"data %d\n%s\n" % (len(message), message)
+        + (b"from %s" % tip.stdout if n == 0 and tip.stdout else b"")
+        for n, message in enumerate(change.message().encode() for change in changes)
+    )
+    subprocess.run(
+        ["git", "fast-import", "--quiet"], cwd=origin, input=stream, check=True, capture_output=True
+    )
+
+
+def test_a_host_that_never_logged_a_change_reads_its_own_alone_however_many_other_hosts_made(
+    lab, monkeypatch
+):
+    here, other = host(lab.root), machine(lab, OTHER)
+    # The owner's config changes neither what the walk matches nor how a message reads
+    with (pathlib.Path(os.environ["HOME"]) / ".gitconfig").open("a") as config_file:
+        config_file.write("[grep]\n\tpatternType = fixed\n[i18n]\n\tcommitEncoding = latin1\n")
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    crashed(lab, monkeypatch, second=5, reason="réunion")  # epoch 2, after the release: its log holds none
+    # Each names this host only where no anchored line does: in a host id it begins, and a reason it ends
+    near = [
+        lease.Lease("", f"{here}-0", 2 + n, f"x host: {here}", T0, None, f"{1793491210000 + n}-0000")
+        for n in range(1, 201)
+    ]
+    stack(lab.origin, near)
+    # The ref's read, this host's change and its parent's; then the ref's read and this host's change
+    assert [messages_read(lab, monkeypatch) for _ in range(2)] == [3, 2]
+    assert logged_leases(lab.root) == [("lease.taken", here, 2)]
+    shown = json.loads(steward("log", "--kind", "lease", "--json", cwd=lab.root).stdout)
+    assert shown["data"]["reason"] == "réunion"
+
+
+def test_every_change_of_this_host_s_its_log_lacks_is_logged_once_however_many(lab):
+    here = host(lab.root)
+    taken, released = (
+        lease.Lease("", here, 1, "lab", T0, *end)
+        for end in ((None, "1793491201000-0000"), (T0, "1793491202000-0000"))
+    )
+    stack(lab.origin, [taken, released])  # as if both pushes had stopped before their events
+    for _ in range(2):
+        assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert logged_leases(lab.root) == [("lease.taken", here, 1), ("lease.released", here, 1)]
+
+
+def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is_fenced(lab):
+    lab_host = host(lab.root)
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    assert steward("pin", "before", cwd=lab.root).returncode == 0
+    assert steward("lease", "take", "--steal", "--reason", "partitioned", cwd=other).returncode == 0
+    # The lab's machine has not seen the steal yet: its pin is under epoch 1, after epoch 2 began.
+    assert steward("pin", "stale", cwd=lab.root).returncode == 0
+    sync(other, lab.root)
+    assert steward("pin", "after", cwd=lab.root).returncode == 0
+    # The old holder's next take exempts its own events after that take alone: `stale` stays fenced
+    assert steward("lease", "release", cwd=other).returncode == 0
+    sync(other, lab.root)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+
+    pins = steward("log", "--kind", "pin", "--json", cwd=lab.root).stdout.splitlines()
+    epochs = {event["data"]["text"]: event["epoch"] for event in map(json.loads, pins)}
+    assert epochs == {"before": 1, "stale": 1, "after": 2}
+    shown = steward("now", cwd=lab.root).stdout
+    lease_lines = shown.split("Lease\n")[1].split("Live lanes\n")[0].splitlines()
+    assert re.fullmatch(f"  held by {lab_host} since {SINCE} \\(epoch 3\\)", lease_lines[0])
+    fenced = f"  fenced: {SINCE}  {lab_host}  pin.added  pin:pin_\\w+: epoch 1, written under epoch 2, "
+    assert len(lease_lines) == 2 and re.fullmatch(fenced + "never applied", lease_lines[1])
+    assert [line.split()[1] for line in shown.split("Pins\n")[1].splitlines()] == ["before", "after"]
+    marked = [
+        line for line in steward("log", "--kind", "pin", cwd=lab.root).stdout.splitlines() if "stale" in line
+    ]
+    assert len(marked) == 1 and "  pin.added (fenced)  " in marked[0]
+
+
+HOLDER_ONLY = {
+    "lane start": ("lane", "start", "--kind", "author", "--spec", "-"),
+    "pr ready": ("pr", "ready", "7"),
+    "watch github": ("watch", "github"),
+    "watch inbox": ("watch", "inbox"),
+    "lease take": ("lease", "take"),
+    "lease release": ("lease", "release"),
+}
+
+
+@pytest.mark.parametrize("command", HOLDER_ONLY)
+def test_a_holder_only_command_refuses_with_the_lease_line_where_origin_says_another_holds_it(lab, command):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    hold(lab.origin, OTHER, epoch=2)  # moved on origin alone: the check reads origin, never the log
+    refused = steward(*HOLDER_ONLY[command], cwd=lab.root, stdin="Do the thing.", timeout=20)
+    assert refused.returncode == 1
+    held = f"steward {command}: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n"
+    assert re.fullmatch(held, refused.stderr)
+    assert steward("now", cwd=lab.root).returncode == 0  # a read-only command works everywhere
+
+
+def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_holds_the_lease(
+    lab, monkeypatch, capsys
+):
+    hold(lab.origin, host(lab.root))
+    ticks = []
+
+    def tick(*_):
+        ticks.append(None)
+        assert len(ticks) == 1, "it ticked on without the lease"
+        hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
+
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(watcher="leased", group=None, project=None, interval=None)
+    assert watch.run(action) == 1
+    said = capsys.readouterr().err
+    assert re.fullmatch(f"steward watch leased: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
+
+
+@pytest.mark.parametrize("kind", ["blob", "tree", "tag"])
+def test_a_lease_ref_at_anything_but_a_commit_refuses_as_no_lease_commit(lab, kind):
+    made = hold(lab.origin, OTHER)  # a lease commit, which only the annotated tag points to
+    (lab.tmp / "blob").write_text("host: other-0000\n")
+    git("tag", "-a", "-m", "lease", "lease-tag", made, cwd=lab.origin)
+    target = git(
+        *{
+            "blob": ("hash-object", "-w", lab.tmp / "blob"),
+            "tree": ("write-tree",),
+            "tag": ("rev-parse", "lease-tag"),
+        }[kind],
+        cwd=lab.origin,
+    )
+    git("update-ref", lease.REF, target, cwd=lab.origin)
+    shown = steward("lease", "show", cwd=lab.root)
+    unlike = f"LEASE: origin's {lease.REF} is at {target}, which is no lease commit steward wrote"
+    assert (shown.returncode, shown.stderr) == (1, f"steward lease show: {unlike}\n")
+
+
+@pytest.mark.parametrize("state", ["missing", "elsewhere", "here", "released", "bad host id", "no arbiter"])
+def test_doctor_says_whether_this_host_holds_the_lease(lab, state, monkeypatch):
+    if state == "elsewhere":
+        hold(lab.origin, OTHER)
+    if state in ("here", "bad host id"):
+        hold(lab.origin, host(lab.root))
+    if state == "released":
+        hold(lab.origin, host(lab.root), released_at="2026-01-02T00:00:00.000Z")
+    if state == "bad host id":
+        (lab.root / "local" / "host-id").write_text("Bad Id\n")
+    if state == "no arbiter":
+        (lab.root / "project.toml").write_text(lab.skeleton)
+    monkeypatch.chdir(lab.root)
+    report = doctor.diagnose(None, dict(os.environ), lab.root)
+    ((status, detail),) = [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lease"
+    ]
+    expected = {
+        "missing": ("FAIL", re.escape(f"LEASE: no machine holds it, as origin has no {lease.REF}: ") + ".*"),
+        "elsewhere": ("FAIL", f"LEASE: held by {OTHER} since {SINCE} \\(epoch 1\\)"),
+        "here": ("OK", f"held by {host(lab.root)} since {SINCE} \\(epoch 1\\), here"),
+        "released": ("FAIL", f"LEASE: released by {host(lab.root)} at {SINCE} \\(epoch 1\\): .*"),
+        "bad host id": ("WARN", "steward cannot read the lease: .*local/host-id: not a host id: 'Bad Id'"),
+        "no arbiter": ("WARN", "no lease arbiter: no ops or primary repo, so no lease check refuses"),
+    }[state]
+    assert status == expected[0] and re.fullmatch(expected[1], detail), detail
+
+
+@pytest.mark.parametrize(
+    ("roles", "arbiter"), [(("primary", "ops"), "b"), (("reference", "primary"), "b"), (("reference",), None)]
+)
+def test_the_arbiter_is_the_ops_repo_else_the_primary_one(tmp_path, roles, arbiter):
+    repos = "".join(
+        f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\nrole = "{role}"\n'
+        for name, role in zip("ab", roles, strict=False)
+    )
+    (tmp_path / "project.toml").write_text(repos)
+    found = lease.arbiter(config.load(tmp_path))
+    assert (found and found.name) == arbiter
+
+
+LANE = "lane_fenced"
+SUBJECT = f"lane:{LANE}"
+
+
+def at(second):
+    return {**os.environ, "STEWARD_CLOCK": f"2026-11-01T00:00:{second:02d}Z"}
+
+
+def read(root, query):
+    connection = cache.refresh(root)
+    try:
+        return query(connection)
+    finally:
+        connection.close()
+
+
+def met(root):
+    expect.tick(root, at(9))
+    return read(root, lambda connection: connection.execute("SELECT state FROM expectations").fetchone()[0])
+
+
+def marked_in_the_viewer_log(root):
+    viewer = Viewer(root, os.environ, 0)
+    threading.Thread(target=viewer.serve_forever, args=(0.05,), daemon=True).start()
+    connection = http.client.HTTPConnection(*viewer.server_address, timeout=10)
+    try:
+        connection.request("GET", "/log")
+        return "pin.added (fenced)" in connection.getresponse().read().decode()
+    finally:
+        connection.close()
+        viewer.shutdown()
+        viewer.server_close()
+
+
+def marked_in_lane_show(root):
+    """Whether `lane show` marks the fenced event in its text, and each event's `fenced` in its `--json`."""
+    text = steward("lane", "show", LANE, cwd=root).stdout
+    shown = json.loads(steward("lane", "show", LANE, "--json", cwd=root).stdout)["events"]
+    return "  lane.done (fenced)  " in text, [(event["kind"], event["fenced"]) for event in shown]
+
+
+# Each reader of current state: what the lab's host logs before the fenced event and after it, the fenced
+# event (its kind, actor and data), and what the reader gives with the fenced event left out.
+FENCED_READERS = {
+    "inbox entries": (
+        [],
+        ("lane.done", "root", {"outcome": "succeeded"}),
+        [],
+        lambda root: read(root, inbox._entries),
+        [],
+    ),
+    "expectations met": (
+        [("expect.added", {"id": "exp_1", "lane": LANE, "what": "done", "due_at": "2026-11-02T00:00:00Z"})],
+        ("lane.done", "root", {"outcome": "succeeded"}),
+        [],
+        met,
+        "open",
+    ),
+    "failing checks": (
+        [],
+        ("check.alert", "monitor:checks", {"text": "down"}),
+        [],
+        lambda root: read(root, checks.failing),
+        {},
+    ),
+    "pr history": (
+        [],
+        ("github.head", "monitor:github", {"repo": "kulmin/app", "pr": 7, "head": "a" * 40}),
+        [],
+        lambda root: read(root, pr._history),
+        {},
+    ),
+    "lane exited": (
+        [("lane.started", {"lane": LANE, "kind": "author", "backend": "plain", "branch": "x"})],
+        ("lane.ask", "root", {"question": "go on?"}),
+        [("lane.exited", {"code": 1})],
+        lambda root: read(
+            root, lambda connection: connection.execute("SELECT status FROM lanes").fetchone()[0]
+        ),
+        "exited",
+    ),
+    "events query": (
+        [],
+        ("pin.added", "root", {"text": "stale"}),
+        [],
+        lambda root: read(root, lambda connection: [row["kind"] for row in cache.query(connection)]),
+        ["lease.taken"],
+    ),
+    "viewer log": ([], ("pin.added", "root", {"text": "stale"}), [], marked_in_the_viewer_log, True),
+    "lane show": (
+        [("lane.started", {"lane": LANE, "kind": "author", "backend": "plain", "branch": "x"})],
+        ("lane.done", "root", {"outcome": "succeeded"}),
+        [],
+        marked_in_lane_show,
+        (True, [("lane.started", False), ("lane.done", True)]),
+    ),
+}
+
+
+@pytest.mark.parametrize("reader", FENCED_READERS)
+def test_no_reader_of_current_state_applies_a_fenced_event_and_the_log_views_mark_it(project, reader):
+    before, (kind, actor, data), after, reads, unfenced = FENCED_READERS[reader]
+    taken = {"host": host(project), "epoch": 2, "reason": "lab", "taken_at": T0, "released_at": None}
+    events.append(project, "lease.taken", actor="root", subject="lease:2", data=taken, environ=at(1), epoch=2)
+
+    def logged(entries, second):
+        for logged_kind, logged_data in entries:
+            events.append(
+                project, logged_kind, actor="root", subject=SUBJECT, data=logged_data, environ=at(second)
+            )
+
+    logged(before, 2)
+    with on_host(project, OTHER):  # it had not seen epoch 2
+        events.append(project, kind, actor=actor, subject=SUBJECT, data=data, environ=at(3), epoch=1)
+    logged(after, 4)
+    assert reads(project) == unfenced
+    marked = read(
+        project, lambda connection: [row["fenced"] for row in cache.query(connection, kind=kind, fenced=True)]
+    )
+    assert marked == [1]

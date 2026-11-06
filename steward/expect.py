@@ -179,7 +179,9 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
         ).fetchall()
         done = {
             row["subject"]
-            for row in connection.execute("SELECT subject FROM events WHERE kind = 'lane.done'")
+            for row in connection.execute(
+                f"SELECT subject FROM events WHERE kind = 'lane.done' AND NOT {cache.FENCED}"
+            )
         }
     finally:
         connection.close()

@@ -491,7 +491,8 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         return  # a lane keeps its first outcome, as `fold` does, even one it reported once it settled
     if kind == "lane.exited":  # asked or exited by the lane's open ask: its events up to this one decide
         before = connection.execute(
-            "SELECT * FROM events WHERE subject = ? AND (hlc, host, id) <= (?, ?, ?) ORDER BY hlc, host, id",
+            "SELECT * FROM events WHERE subject = ? AND (hlc, host, id) <= (?, ?, ?)"
+            f" AND NOT {cache.FENCED} ORDER BY hlc, host, id",
             (subject(lane), event["hlc"], event["host"], event["id"]),
         ).fetchall()
         state = fold(before)

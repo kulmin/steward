@@ -1301,13 +1301,13 @@ and never repeats an unchanged state:
   (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
   lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
-- Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
-  **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
-  phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host
-  (`~/Projects` is not synced to a second machine before phase 4b), and Orca gives a Run's mailbox only to
-  the terminal that coordinates it. So until the lease (§6.2), only the lock refuses a second inbox watcher,
-  on this host; nothing stops another host's, as no host can tell a watcher another host's log shows
-  unstopped from one that runs there.
+- Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
+  (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
+  hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
+  steal; a tick whose read fails is skipped. **The phase 1 exception has ended (B9):** phase 1 had no
+  lease and skipped every lease check, so only the lock refused a second inbox watcher, on its own host.
+  Now dispatch, the merge check, both watchers and `doctor`'s lease flag check the lease, so a second
+  host's watcher refuses too.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
@@ -1529,6 +1529,8 @@ merged. **So the database is never synced.**
   produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
+  `epoch` is the lease epoch current on the writing host: the highest the logs present there hold, read
+  from the same last lines as the clock (below), or a lease event's own (§6.2).
   Large text always goes to a blob, and so does any other field, of any type and from any source, that would
   still take a line past 4 KB (as its JSON), so lines stay small and no field's size can make a write fail.
   The Orca pull keeps only the shapes steward reads (a heartbeat's `phase` as text, a question's `options` as
@@ -1539,12 +1541,17 @@ merged. **So the database is never synced.**
   forged one would take past 4 KB. A line whose own id is of another shape is invalid, and an id it names of
   another shape is none (a message then goes by its event's id).
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
-  directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
+  directory, which covers both choosing the event's clock value and writing the line (a lease change's
+  event takes its clock under one hold, writing it as a `log.reserved` floor, and is written under a later
+  one, §6.2). The lock is held for local
+  work alone, never across a network call. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.
   An appender that finds such a line while holding the lock knows its writer died: it ends the fragment in
   place with a newline, so readers skip it as one invalid line (or read it, a whole event that lacked only
   its newline, whose clock the appender counts), and logs a `log.fragment` event naming the file and the
-  byte it ends at before its own. It reads only the file's last byte for this, and it never
+  byte it ends at before its own, at the highest epoch the logs there hold, even before a reconciled lease
+  event at an older one (§6.2), so the host's newest file never says an epoch below one its log already
+  wrote. It reads only the file's last byte for this, and it never
   cuts a file or moves a fragment to a blob: it opens every file it writes first, so a refused append
   changes nothing, and it only appends, so a write that fails part-way leaves a fragment the next append
   ends in turn, and no file shrinks below what a reader has passed. A line past 1 MiB, far above any steward
@@ -1553,11 +1560,13 @@ merged. **So the database is never synced.**
   exhausts or stalls a reader.
 - **Ordering.** Events sort by (hybrid logical clock, host, ulid). The clock is `<13-digit UTC ms>-<4-digit
   counter>`, so its text sorts as its value does. An appender takes it above the highest clock in every
-  host's logs (the last line of each host's newest day file, within its last 2 MiB), so a host whose wall clock is behind
-  still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
-  the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
-  UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
-  wall clock steps back. The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
+  host's logs (the last line with a clock in each host's newest day file, within its last 2 MiB, and the
+  lease events after it, §6.2), so a host whose wall clock is behind still orders its new events after the
+  ones it has read, and on `resume` the new host's clock starts above the highest clock it has seen; clock
+  skew between machines cannot reorder history. The day file is the UTC date of the event's clock, not of
+  its wall time, so a host's files follow its clock even when the wall clock steps back, with one exception:
+  a reconciled lease event keeps the clock its push chose and goes into the host's newest day file when that
+  is later than its clock's day (§6.2). The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
   Where that is missing, the first owner-side command makes it (`init`, an event the coordinator or a watcher
   appends, the coordinator's `doctor`): it writes and syncs the id to a new name, then links it in, as a link
   never replaces a name, so no command finds the file empty or partial, a create cut off before the link (a
@@ -1641,7 +1650,7 @@ decisions(id PK, at, source /*owner|root*/, scope /*generic|project*/, topic, qu
 owner_questions(id PK, asked_at, question, recommended, context, status /*open|answered|dropped*/, answer, answered_at)
 cases(id PK, customer, contact, opened_at, summary, status, next_step, issues JSON, prs JSON)
 pins(id PK, text, until)
-lease(epoch PK, host, taken_at, released_at, reason)
+lease(epoch PK, host, taken_at, released_at, reason, event /*the take's event, its place in log order*/)
 secret_access(at, host, actor, lane, entry, op /*read|write|list|reveal*/, ok)
 events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` verbatim
 monitors(name PK, host, pid, started_at, last_beat, last_event, cursor JSON)   -- read from the machine-local monitor files (§2)
@@ -1686,8 +1695,8 @@ prints a reply's first line as it is; both indent each line after the first.
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
 `steward doctor` on every wake. Doctor flags a dead watcher, a settled lane not yet retired, a stopped lane
 whose kept worktree needs a decision, an overdue
-expectation, a merged PR without a receipt, a log or memory conflict copy, and a missing lease (from
-phase 1b; phase 1 skips every lease check, §2).
+expectation, a merged PR without a receipt, a log or memory conflict copy, and a lease this host does
+not hold: missing, released or held elsewhere (§6.2).
 
 ## 4. Viewer
 
@@ -1863,23 +1872,118 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - change the lease;
   - write `project.toml` or the vault.
 
-  Phase 1 has no lease and skips every one of these checks (the §2 exception).
-
-  Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`. Read-only commands,
-  the viewer and `secret run` (reads) work everywhere.
+  Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
+  holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
+  Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
+  are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` (before each tick), `lease
+  take` without `--steal` and `lease release`; release and tag commands take the check when they land, and
+  #374's vault writes (`secret set`) take it in #374, which lands after B9. `init` is the only command that
+  writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
+  holds by construction; a later command that writes it into a root that has one must take the check.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
   brain. While sync is delayed, two online machines could each believe the lease is free. The lease is
-  `refs/steward/lease` in the project's ops repo, a commit whose message records host, epoch and reason.
-  - Taking it pushes a new lease commit whose parent is the current one, without force: the ref update
-    is atomic on GitHub and accepts only a fast-forward, so of two racing machines the second push is
-    rejected and exactly one wins. The first take creates the ref, and a racing create is rejected the same
-    way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
-  - Every take and release is also written to the log as an event.
+  `refs/steward/lease` on origin of the project's ops repo, or of its primary repo where it has no ops repo
+  (the first of that role in `project.toml`). A project with neither has no lease and no arbiter: its lease
+  checks pass, as it has nothing to dispatch, merge or poll on GitHub, and `doctor` says so in one line
+  (`no lease arbiter`).
+  - A lease is a commit, with the empty tree, whose message records host (the host id, §3), epoch, reason
+    and `taken_at`, one `key: value` line each, and `hlc`, the clock of its event; a release is a commit
+    after it that records `released_at` too. They are unsigned, as no key prompt may stop a take.
+  - Each take is a new lease, one epoch above both origin's lease and the highest epoch the logs hold, so
+    epochs only grow, through a ref deleted on origin or an arbiter moved to an ops repo added later; a
+    first take creates the ref at epoch 1. Taking it
+    pushes the new commit with the current one as its parent, without force: the ref update is atomic on
+    GitHub and accepts only a fast-forward, so of two racing machines the second push is rejected and
+    exactly one wins, and the loser refuses with the winner's LEASE line. A racing create is rejected the
+    same way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
+  - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
+    `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
+    Each change steward pushed is logged exactly once, replaced since or not: the event passes every check
+    (its size, secrets, its file) and takes its clock under the log's lock before the push, and once the
+    push lands it is written at that clock as a reconcile writes it (below), checked again under the lock,
+    so whichever of the two comes first logs it. In its place before the push, under that same hold, a
+    `log.reserved` event is written at that clock, at the higher of the epoch the logs hold and that of the
+    lease on origin the change follows: the floor of this host's later clocks, so each event it writes while
+    the push is in flight, or after its process died before the event was written, is above the change,
+    whatever its own clock says (the same millisecond, a peer's clock ahead, a step back), and is never fenced
+    by the lease before it. The floor itself sorts after that lease, whose epoch it carries, and before the
+    next change, whose clock is above it, so nothing fences it on a change that lands. The push runs with the
+    lock free: the lock is held for local work alone, so a writer bound by a deadline (the secret agent's,
+    §6.5) never waits on a push, and this host's events written meanwhile are never fenced by its own change. A push that errors after origin took
+    it has won, also when another change is already stacked on it. However else a landed change's event
+    goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
+    write that fails), the next lease read reconciles it: `lease show`, `take` and `release`, and the
+    holder check before each dispatch, merge check and guarded watcher's tick, log each change on origin's
+    lease history that names this host and that this host's log lacks, oldest first, as its push would
+    have written it: from its commit's own message, at the epoch and the clock (`hlc`) the commit records.
+    So it sorts where the push's own event would have, and an event of the old holder's written after a
+    reconciled steal is fenced as it would have been, while this host's own events written between its
+    landed change and that read are applied, as they would have been (Fencing, below).
+    - Whether a change is logged is read from the host's log itself, in its day files from the one of the
+      change's clock on to the first that holds it, counting a last line that lacks only its newline (the
+      next append ends it in place), never from the cache, which withholds that line. Only the host a change names logs it, and checks its log again
+      under the lock first, so its own log is the one place the event can be and a lagging sync never makes
+      a duplicate.
+    - The walk reads this host's changes alone: git's own filter (`git log --basic-regexp --grep '^host: <id>$'
+      --encoding=UTF-8`, whose syntax and encoding are named, and a push's commit names no `encoding`
+      either, so neither the owner's `grep.patternType` nor an `i18n.*` changes what is matched or read) goes back
+      from the tip, so no other host's commit reaches steward, and the walk stops at the first change of
+      this host's that its log holds, or at one with no `hlc`. Every push reads first, so an unlogged change
+      of this host only follows its newest logged one. Each unlogged change's kind is read from its parent's
+      message, whoever made it. The changes come in pages of 1, 2, 4 and on, so a read parses this host's
+      changes since its newest logged one, that one and each unlogged one's parent, never another host's
+      change: only git's own walk, inside git, passes other hosts' commits, so a read's cost barely grows
+      with them, and not with this host's changes before its newest logged one. A host that never logged a
+      change parses its own changes only. A steady read is the ref's read, one `git log` that returns this host's
+      newest change and the day files of this host's log from that change's clock's day to the one that
+      holds its event, however long the lease's history and whoever made it: one file when its push logged
+      it, and when a later read reconciled it, the files of the days in between, each one day's log.
+    - A change that another host's change replaced before this host logged it (a take a steal followed, a
+      release another host's take followed) is logged too, at its commit's clock, so it sorts before the
+      change that replaced it. Its host's events written while it held the change are then under it and
+      applied, as in the push world, and those written after the replacing change are fenced. Left unlogged,
+      they would sort after the lease before it, which may be another host's whose epoch this host had not
+      synced, and be fenced for good.
+    - A lease commit with no `hlc` was not made by steward (every steward push records one), so it has no
+      event to reconcile. `doctor`, which writes nothing, only reads the ref.
+    - A change's event has a clock above the clock the lease commit before it records, and above every
+      clock in the logs, so a change sorts after the one it replaced and after every event its host has
+      seen, whatever the hosts' clocks say. A reconciled event keeps the clock its push chose, which may be
+      below the host's events since. It is written into the host's newest day file (or its clock's, when
+      that is newer), so the clock and epoch the next event starts from, on every host the log syncs to,
+      and the epoch the next take counts from, are the highest of the host's last line with a clock in that
+      file and the lease events after it, the reconciled one among them, whichever day its clock is on.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
-    before each dispatch, merge or release.
+    before each dispatch and merge check, and before each tick of a guarded watcher.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill
-  requires the owner's explicit OK. It bumps the epoch, and events from the old epoch that arrive later
-  are shown as *fenced* in the viewer, never applied as current state.
+  requires the owner's explicit OK. It bumps the epoch like any take, and needs its reason.
+- **Fencing.** Every event carries the epoch current on its host when it was written (§3). An event whose
+  epoch is below the epoch of the latest lease taken before it in log order (`lease.taken` or
+  `lease.stolen`) is *fenced* when another host took that lease: it was written by a host that had not yet
+  seen it. An event of the host that took it is never fenced by it, as that host held the lease when it
+  wrote it: its events written between its landed change and the read that logged it carry the epoch
+  before (`cache.UNDER`). A host that reads on origin another host's lease whose epoch is above the one its
+  logs hold (a push refused after a lost take, steal or release, or any lease read but doctor's) writes a
+  `log.reserved` floor at that epoch, after the clock its commit records, before it writes another event.
+  So its later events carry that epoch and sort after that change, and a lease it has seen never fences
+  them, whether or not that change's own event has synced to it yet. Every event the
+  taker has seen (origin's lease commit and the logs synced to it) sorts before the take, so is never
+  fenced by it. An event of the old holder that the taker never saw is concurrent with the take, and its
+  clock decides; fencing such an event is what a steal is for, by design: it is kept and shown fenced, never
+  dropped. It stays in the log
+  and in the cache's `events` table and its search rows, and `steward log`, `steward now` (under Lease) and
+  the viewer mark it, but it is never applied as current state. Every projection ignores it, which is each
+  table projected from events: `lanes` (`lane.started`, `.supervisor`, `.session`, `.dispatched`,
+  `.heartbeat`, `.ask`, `.reply`, `.resumed`, `.done`, `.exited`, `.stopped`, `.retired`, `.refused`),
+  `expectations` (`expect.added`, `.met`, `.overdue`, `.closed`), `pins` (`pin.added`, `.removed`), `gates`
+  (`gate.recorded`), `reports` and `attachments` with their search rows (`report.opened`, `.appended`,
+  `.attached`) and `lease` itself (`lease.taken`, `.stolen`, `.released`). So does every reader that folds
+  current state from the events themselves: a lane's state (its phase, asks, replies and reads, which `now`,
+  `lane check` and `watch lanes` read), the inbox's entries, deliveries and acknowledgements, the
+  expectations a `lane.done` meets, the github watcher's transitions and the failing checks of `watch
+  checks`. Only what shows the log as it is reads fenced events, each marked `(fenced)` (`steward log`, `lane
+  show`, whose `--json` gives each event `fenced`, and the viewer's Log and lane pages), and the Orca pull, which logs a message only once whatever its epoch. The mirrors
+  (`prs`, `monitors`) are not projected from events, so fencing does not touch them.
 - Taking the lease needs GitHub to be reachable, which dispatch and merge need anyway.
 
 ### 6.3 Syncthing rules
@@ -2106,7 +2210,9 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks `agent_prefix`
     itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
     lane the caller names (§2's role rule, from the caller's environment and cwd, so no stronger than the
-    caller), and only for a request it takes up before that deadline: an event names reads the agent
+    caller), and only for a request it takes up before that deadline, under the log's lock, which no writer
+    holds across a network call (§3, a lease push included), so the event waits on local writes alone
+    and never on a push: an event names reads the agent
     attempted within its caller's deadline, not only those it delivered, and a read it names that the
     deadline cut off, during its call or before its start, was refused with the whole request. It returns
     the values of allowed entries alone, never the password or the key file.
@@ -2581,8 +2687,9 @@ owner's ruling of 2026-10-19.
 1. **Name:** `steward` (`steward lane start`, `steward-gate`).
 2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`
    under its own project root (decision 22).
-3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, taken by CAS as a
-   fast-forward push, never forced (§6.2). Steward's own project keeps its lease ref in `kulmin/steward`.
+3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, or its primary repo where it
+   has no ops repo, taken by CAS as a fast-forward push, never forced (§6.2). Steward's own project keeps its
+   lease ref in `kulmin/steward`.
 4. **Attachments:** content-addressed blobs, synced, never inside a database.
 5. **Project facts:** Claude's auto-memory stays the store, moved into the project tree and symlinked, with
    an export for Codex. Owner rulings are also `decision` events.

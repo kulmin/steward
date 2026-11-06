@@ -2188,22 +2188,25 @@ that key gives when it names no executable.
 
 **The `secret` command group.** Every command reads through the backend `secrets.backend` names. Values pass
 only through pipes into steward's own process, for `keepassxc` the agent's and on over its socket.
-`run --env` (#372), `list`, `unlock` and `lock` (#373) are built; `run --file` is #377, and `set`, `get` and
-`show` are #374.
+`run --env` (#372), `list`, `unlock` and `lock` (#373), and `set`, `get` and `show` (#374) are built; `run --file`
+is #377. An agent unlocked before #374 still runs its old code: it refuses a `set` (`'reads'`), and logs a
+`get` without its path and a `show` as a plain read, so the owner locks and unlocks again after the update.
 
 | Command | Behaviour |
 | --- | --- |
 | `steward secret run --env NAME=<entry>[:field] … [--file NAME=<entry>[:field]] -- <cmd>` | **The default way agents use secrets.** `<cmd>` follows the `--` that ends steward's options; a usage error requires that `--`, a non-empty command name and at least one `--env`. `<cmd>` reaches the command unchanged, its own `--` included. Nothing is read until every refusal that needs no read and no exec has passed (its usage, the prefix, the field, the backend, the tool and the log's own checks; for `keepassxc`, an agent that answers and the agent's own prefix check): its one `secret.read` event, naming every entry, is written before the first read, by the agent for `keepassxc`. A failure of a read itself, or of the exec itself, can still refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG, for example. Resolves the entries and execs `<cmd>` with them added to **its environment only**. `<cmd>` then runs as it would on its own: the same PID, terminal and process group, so ssh and sudo prompts work and every signal reaches it once; SIGPIPE and SIGXFSZ at their defaults, which CPython ignores; its exit status is steward's. Its environment is steward's as given plus the entries, with one difference: whenever `LC_ALL` is unset or empty and the C locale is in effect for `LC_CTYPE` at startup (as with no locale variable, `LANG=C`, `LC_CTYPE=C`, `LC_ALL=`, a locale the host does not have, or `LC_CTYPE=UTF-8` on Linux), CPython's PEP 538 coercion sets `LC_CTYPE` to its coercion target (`C.UTF-8` on Linux) before steward's first line runs, replacing any the caller gave, and the command gets that too. Steward cannot undo it: only the kernel's copy of the original environment still holds the caller's value. Steward execs it with Python's `os.execvpe`, which, unlike glibc's `execvp` and `execvpe`, never hands a file to `/bin/sh`: a script without a `#!` line, which a shell or `env` runs with `sh`, refuses with `(ENOEXEC)`; give it one, or run `sh <script>`. An exec that fails refuses in steward's words, naming the command and never the path it tried, which a binding of `PATH` would hold. `--file` (#377) writes a mode-600 file, passes its path in `NAME`, and deletes it once `<cmd>` exits. The value never appears in argv, steward's stdout or the transcript. |
-| `steward secret set <entry> [--field password]` | The value comes **only from stdin** (a no-echo prompt on a TTY, or a pipe). `--field` names the password or a protected custom field, never another: on the desktop path every other field is published as an item attribute (§6.5). The vault's entry history keeps the previous value. Lease holder only. |
-| `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value. The calling command must remove it, and steward logs the path so `doctor` can flag a file left behind. Prefer `secret run --file`. |
+| `steward secret set <entry> [--field password]` | The value comes **only from stdin**: a no-echo prompt on a TTY, or a pipe, whose one line break at the end is dropped. A value given as an argument is a usage error, which repeats no argument it did not take. The value must be one line of 1 to 65536 bytes, in UTF-8, without a NUL: `keepassxc-cli` reads it as one line, and takes an empty one as an empty password. `--field` names the password, never another field: on the desktop path every other field but a protected custom one is published as an item attribute (§6.5), and `keepassxc-cli` 2.8 writes no custom field, so any other refuses by name. `keepassxc` only, through the agent: it checks its prefix, writes the `secret.write` event (data the entry) and then gives the value to `keepassxc-cli edit -p` on stdin, after the vault's password. `edit` keeps the previous value in the entry's history; an entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist. On `secret-service` it refuses by name: B6 checked lookups, and its gate saw `secret-tool store` save a new item, but how KeePassXC's Secret Service store treats an existing entry's title, group and history was not observed, so writes through it are unverified. Every refusal that needs no value comes before stdin is read. Lease holder only: the lease (B9) adds that check. |
+| `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value alone, no line break added. O_EXCL refuses a file or a link already at the path, a dangling one too, before any event and any read. Its `secret.read` event names the entry and the absolute path (`file`), so `doctor` can flag a file left behind on this host; a read that refuses removes the file it made. The calling command must remove it. Prefer `secret run --file`. |
 | `steward secret list <group>` | Entry names and modified times, one line each, through `lanecmd.recordable`. Never values. The agent reads them from `keepassxc-cli export -f csv`, values too, into its own process alone, and hands back names and times. `keepassxc` only, since Secret Service has no search by group: on `secret-service` it refuses. |
 | `steward secret unlock` | Run by the owner at their own terminal, from the root: asks once for the vault's password and starts the agent that holds it (the headless fallback above). Refuses under agent markers or without a terminal on stdin, before any prompt. |
 | `steward secret lock` | Ends the agent. With none, it does nothing and succeeds. |
-| `steward secret show <entry> --reveal` | Prints a value only with the explicit flag **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment (`CLAUDECODE`, Codex thread variables, `ORCA_*` pane variables). This exists for the owner at a terminal. |
+| `steward secret show <entry> --reveal` | Prints the password only with the explicit flag, which it requires, **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment, those `unlock` refuses under (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, any `ORCA_*`). Both refusals come before any event and any read. Its `secret.reveal` event names the entry and field as a read's does (`reads`). This exists for the owner at a terminal. |
 
 **Guardrails:**
 - **Values are never in argv.** No subcommand accepts a value argument, and `keepassxc-cli` gets its
-  password on stdin, from the agent alone.
+  password on stdin, from the agent alone. No usage error repeats an argument a command did not take, as one
+  may be a value, and every other one prints through `lanecmd.recordable`, which withholds a secret-shaped
+  argument it quotes.
 - **Agents see only the agent vault.** An allowlist of entry prefixes per project in `project.toml`
   (`[secrets] agent_prefix = "agents/freightclaims/"`, a group path under `agents/` ending in `/`, since
   under Secret Service an entry outside the exposed group would read another entry than the one it names) is
@@ -2213,11 +2216,18 @@ only through pipes into steward's own process, for `keepassxc` the agent's and o
   limits), so its `Bash` can still call `secret-tool` itself, and only a personal vault that Secret Service
   does not expose on an agent machine keeps that out of reach.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (the one §2's role rule names) and time, written before the read, so no read goes unlogged: for `read`,
-  one per run, data every entry and field it reads (`reads`); for `list`, data the group. For `keepassxc` the agent writes them. A refusal
+  (the one §2's role rule names) and time, written before the read or the write, so none goes unlogged: for
+  `read`, one per `run` or `get`, data every entry and field it reads (`reads`), and for `get` the file's path
+  (`file`); for `reveal`, one per `show`, data as a read's; for `write`, data the entry; for `list`, data the
+  group. For `keepassxc` the agent writes them. A refusal
   names the entry and the tool's exit code, never what the tool said. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
-  paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
+  paths, on its `secret.scan` line. It FAILs for each day file of the event log, any host's, and each blob
+  that holds a secret-shaped string, naming the file and the pattern, never the string; a JSON escape there
+  reads as a line break, so the letter of a `\n` cannot hide a token from a pattern's left guard. It WARNs for
+  each file a `secret get --to-file` of this host wrote, by its event, while that file is still there. A
+  lane's own `<lane>.log` is not scanned. Every event and report write path scrubs secret-shaped strings and
+  refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
   withhold. `doctor`'s remedy for the root repository's remote is words only, never a command: git writes a

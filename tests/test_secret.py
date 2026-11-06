@@ -1259,35 +1259,42 @@ def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tm
 @pytest.mark.parametrize("found", ["a day file", "a blob", "a file left"])
 def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(vault, project, tmp_path, found):
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
-    # it, by the file and the pattern alone; and a file `get --to-file` of this host wrote while it is there,
-    # not one another host's event names.
+    # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
+    # to a file scanned before. And a file `get --to-file` of this host wrote while it is there, not one
+    # another host's event names.
     def scanned():
         report = doctor.diagnose(None, dict(os.environ), project)
         return [
             (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "secret.scan"
         ]
 
+    def clean():
+        [(status, detail)] = scanned()
+        return status == "OK" and detail.endswith("and no file `secret get --to-file` left")
+
+    rotate = "which no write of steward's makes: rotate that secret, and remove it there"
     if found == "a day file":
         path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}) + "\n")
+        path.write_text(json.dumps({"kind": "note", "data": {"text": "a"}}) + "\n")
+        assert clean()
+        with path.open("a") as day:
+            day.write(json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}) + "\n")
     if found == "a blob":
         path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
         path.parent.mkdir(parents=True)
         path.write_text(f"KEY={TOKEN}\n")
     if found != "a file left":
-        rotate = "which no write of steward's makes: rotate that secret, and remove it there"
-        assert scanned() == [("FAIL", f"{path} holds a secret-shaped string (GitHub token), {rotate}")]
+        flagged = [("FAIL", f"{path} holds a secret-shaped string (GitHub token), {rotate}")]
+        assert scanned() == flagged and scanned() == flagged
         return
     theirs, out = project / "theirs", project / "out"
     theirs.write_text("")
     other = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
     other.parent.mkdir(parents=True)
-    read = {"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}
-    other.write_text(json.dumps(read) + "\n")
+    other.write_text(json.dumps({"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}) + "\n")
     assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
-    assert scanned() == [("WARN", f"{remove}. The file: {out}")]
+    assert scanned() == [("WARN", f"{remove}. The file: {out}")] == scanned()
     out.unlink()
-    [(status, detail)] = scanned()
-    assert status == "OK" and detail.endswith("and no file `secret get --to-file` left")
+    assert clean()

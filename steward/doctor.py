@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
@@ -28,6 +29,10 @@ MIN_GIT = (2, 32)
 # A JSON escape, which the secret scan reads as a line break: the letter of `\n` or `\u0041` right before a
 # token would keep a pattern's left guard from matching it (`events.strings`)
 ESCAPE = re.compile(rb"\\(?:u[0-9A-Fa-f]{4}|.)", re.DOTALL)
+# What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
+# reuses: a rescan of every log and blob takes seconds once they hold some tens of MiB
+SCANNED = "secret-scan.json"
+SCAN = {"path": str, "own": bool, "size": int, "mtime": int, "inode": int, "found": str, "files": [Path]}
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -374,37 +379,58 @@ def _secret(config: Config) -> tuple[str, ...]:
 def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Each day file of the event log and each blob that holds a secret-shaped string, by its path and the
     pattern alone: every write of steward's refuses one (`scrub.check`), so it came from outside steward. And
-    each file a `secret get --to-file` of this host wrote that is still there, by the path its event names."""
+    each file a `secret get --to-file` of this host wrote that is still there, by the path its event names.
+    A file is read again only once it changed since the last scan (SCANNED)."""
     try:
         own = events.log_dir(root) / events.host_id(root, environ, create=False)
     except (events.EventError, OSError):  # no host id, so no event of this host's
         own = None
+    local = events.local_dir(root)
+    memo = {entry["path"]: entry for entry in events.stored(local / SCANNED, [SCAN], top=local) or []}
     logs = events.log_files(root)
     stored = [
         Path(fan_out.path, blob.name)
         for fan_out in _entries(root / "state" / "blobs", dirs=True)
         for blob in _entries(Path(fan_out.path), dirs=False)
     ]
-    found, left = [], {}
+    found, left, kept = [], {}, []
     for path in [*logs, *stored]:
         try:
-            content = events.contents(path)
+            status = os.lstat(path)  # before the read, so a write after it is read at the next scan
+            key = {"path": str(path), "own": path.parent == own, "size": status.st_size}
+            key.update(mtime=status.st_mtime_ns, inode=status.st_ino)
+            entry = memo.get(str(path), {})
+            if any(entry.get(name) != value for name, value in key.items()):
+                entry = {**key, **_scanned(events.contents(path), key["own"])}
         except OSError as error:
             found.append(("WARN", f"{path} cannot be scanned for secrets: {error.strerror or error}"))
             continue
-        if name := scrub.found(ESCAPE.sub(b"\n", content)):
+        kept.append(entry)
+        if entry.get("found"):
             rotate = "which no write of steward's makes: rotate that secret, and remove it there"
-            found.append(("FAIL", f"{path} holds a secret-shaped string ({name}), {rotate}"))
-        reads = (events.parsed(line) for line in content.splitlines() if b'"secret.read"' in line)
-        for event in reads if path.parent == own else ():
-            if events.fits(event, {"kind": str, "data": {"file": Path}}) and event["kind"] == "secret.read":
-                file = (event.get("data") or {}).get("file")
-                if file and os.path.lexists(file):
-                    left[file] = None
+            found.append(("FAIL", f"{path} holds a secret-shaped string ({entry['found']}), {rotate}"))
+        left.update(dict.fromkeys(file for file in entry.get("files") or () if os.path.lexists(file)))
+    with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
+        events.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in left]
     scanned = f"{len(logs)} day files of the log and {len(stored)} blobs"
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
+
+
+def _scanned(content: bytes, own: bool) -> dict:
+    """What the scan finds in a file's `content`: the first secret pattern, each JSON escape read as a line
+    break, and in a day file of this host's (`own`), the file each `secret get --to-file` it logs wrote."""
+    reads = (events.parsed(line) for line in content.splitlines() if own and b'"secret.read"' in line)
+    data = [
+        event.get("data") or {}
+        for event in reads
+        if events.fits(event, {"kind": str, "data": {"file": Path}}) and event["kind"] == "secret.read"
+    ]
+    return {
+        "found": scrub.found(ESCAPE.sub(b"\n", content)),
+        "files": [each["file"] for each in data if each.get("file")],
+    }
 
 
 def _entries(directory: Path, *, dirs: bool) -> list[os.DirEntry]:

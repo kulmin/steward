@@ -1798,7 +1798,7 @@ change is ON HOLD):
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
       drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in vault/agents.kdbx (§6.5)
-      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), the agent's socket (secret/agent.sock, mode 600 in a mode-700 folder, §6.5), dumps (legacy-prod-dump, mode 700), scratch
+      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), the agent's socket (secret/agent.sock, mode 600 in a mode-700 folder, §6.5), what doctor's secret scan found in each file (secret-scan.json, §6.5), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
 - **Worktrees.** Every lane worktree, Orca's too, is under `<root>/local/worktrees/`, machine-local and
@@ -2226,7 +2226,9 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
   that holds a secret-shaped string, naming the file and the pattern, never the string; a JSON escape there
   reads as a line break, so the letter of a `\n` cannot hide a token from a pattern's left guard. It WARNs for
   each file a `secret get --to-file` of this host wrote, by its event, while that file is still there. A
-  lane's own `<lane>.log` is not scanned. Every event and report write path scrubs secret-shaped strings and
+  lane's own `<lane>.log` is not scanned. What it found in each file it keeps in `local/secret-scan.json`,
+  and it reads a file again only once its size, mtime or inode changed: a whole scan of some tens of MiB takes
+  seconds, and doctor runs at every wake of the coordinator. Every event and report write path scrubs secret-shaped strings and
   refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot

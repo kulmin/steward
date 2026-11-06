@@ -1980,11 +1980,11 @@ limit (the 2 GB cap already set on this host).
 ### 6.5 Secrets: KeePassXC, shared and encrypted
 
 **The KeePassXC CLI exists.** `keepassxc-cli` ships with KeePassXC and supports `show`, `ls`, `add`, `edit`,
-`rm`, `merge`, `export`, key files (`-k`) and YubiKey challenge-response (`-y`). Neither KeePassXC nor
-its CLI is installed on this host today. The current Secret Service provider is `gnome-keyring-daemon`.
+`rm`, `merge`, `export`, key files (`-k`) and YubiKey challenge-response (`-y`). KeePassXC 2.8.0 and its
+CLI are installed on this host. The current Secret Service provider is still `gnome-keyring-daemon`.
 
 - **Vaults.** There are two, so that personal secrets stay out of agents' reach by construction, not just
-  by policy:
+  by policy (on the desktop path, only once the owner decides where other apps' secrets go, below):
   - `<root>/vault/agents.kdbx` holds only what agents may use, in a group per project
     (`agents/freightclaims/...`). It is synced: KDBX is encrypted at rest. Like everything of steward's,
     it lives under the project root (the owner, 2026-10-19). Its password is its own, never the personal
@@ -2002,19 +2002,69 @@ its CLI is installed on this host today. The current Secret Service provider is 
   `<root>/local/keys/agents.keyx` (mode 600), machine-local like the rest of `local/`, **never synced**,
   and is transferred once per machine out of band. A synced vault without the key file is useless to a thief.
 - **Desktop path: Secret Service.** KeePassXC runs as the freedesktop Secret Service provider, exposing
-  only the `agents` group. gnome-keyring's secrets component must stop owning `org.freedesktop.secrets`,
-  because only one provider can own it. Entries carry the same attributes as today, for example
+  only the `agents` group of the agent vault. Entries carry the same attributes as today, for example
   `service=freightclaims-e2e environment=staging purpose=legacy-canonical-comparison`. Existing
-  `secret-tool lookup …` calls then keep working unchanged; phase 1b verifies this on that exact entry,
-  including the known ambiguity where two items match. Steward reads an entry there by KeePassXC's `Path`
-  attribute, and so its **password field only**, all that `secret-tool lookup` returns; another field
-  refuses by name. KeePassXC writes `Path` from the exposed group down, `/` for that group itself, so the
-  entry `agents/app/api` is `secret-tool lookup Path /app/api`. The allowlist checks the vault path, before
-  that mapping. The owner's desktop session unlocks it, never a prompt of steward's. Each lookup is
-  bounded at 60 seconds, as the agent's `keepassxc-cli` calls are (#410): one still unanswered then, as
-  when it matches a locked item and waits on the provider's prompt, is ended with its whole process group,
-  and `secret run` refuses, naming `secret-tool` and the entry and saying that it may be locked or waiting
-  on a prompt; nothing the lookup printed reaches any output, the log or an event.
+  `secret-tool lookup …` calls then keep working unchanged. Phase 1b checked this on that exact entry (B6,
+  #390): on a private bus, with a scratch vault, KeePassXC 2.8.0 and libsecret 0.21.8. B6's report and its
+  gate's review on #409 hold the evidence; a claim below that neither observed says so. As on gnome-keyring,
+  matching is exact and case-sensitive in key and value, and a subset of an item's attributes matches it.
+  No lookup or search returns an entry outside the exposed group.
+  - **KeePassXC alone serves Secret Service.** Only one provider can own `org.freedesktop.secrets`, so
+    while gnome-keyring owns it, or takes it when KeePassXC is down, lookups reach gnome-keyring's items.
+    Phase 4b must hold this property: KeePassXC alone serves Secret Service for the owner's session, and
+    nothing else starts or owns `org.freedesktop.secrets`. The spike tested no switch, so phase 4b designs
+    and verifies its own, starting from the start paths seen so far, which are examples, not a complete
+    list. Read from the system's files and not run: D-Bus activation by three system service files,
+    `org.freedesktop.secrets.service`, `org.freedesktop.impl.portal.Secret.service` and
+    `org.gnome.keyring.service`; greetd's PAM session, which loads `pam_gnome_keyring` with `auto_start`;
+    the systemd user unit `gnome-keyring-daemon.service` (`--components=pkcs11,secrets`) and its `.socket`,
+    enabled for every user; and the XDG autostart entry `gnome-keyring-secrets.desktop`, shown only in
+    GNOME, Unity, MATE and Cinnamon. From the owner's own user units, a review also read
+    `keyring-recovery.service`, wanted by `graphical-session.target`; its script was not read.
+  - **Where other apps' secrets go: open, for the owner.** With only `agents` exposed, the `default` alias
+    is the agents collection. The gate's probe saw `secret-tool store` exit 0 with no dialog and save the
+    item into agents.kdbx, where any lookup reads it. So after the switch any desktop app that stores a
+    secret through Secret Service (a browser, NetworkManager) writes it into the synced vault agents read,
+    and personal secrets are no longer out of their reach by construction. No remedy was observed. Phase 4b
+    does not switch the provider until the owner decides where desktop apps' secrets go (PHASE-1B, Open
+    questions).
+  - **Two items that match.** A lookup returns the first in KeePassXC's tree order: a group's own entries,
+    in their place in the group, before its subgroups'. Creation time does not decide it. That order is
+    stable across calls and restarts, but it changes when the owner moves or reorders an entry.
+  - **Read by `Path`.** Steward reads an entry there by KeePassXC's `Path` attribute. KeePassXC writes
+    `Path` from the exposed group down, `/` for that group itself, so the entry `agents/app/api` is
+    `secret-tool lookup Path /app/api`. The allowlist checks the vault path, before that mapping. `Path`
+    answers with one entry at most, the first with that path, even to `secret-tool search --all`. So of two
+    entries with the same title in one group, which KeePassXC allows, `Path` reaches only the first, and no
+    check over Secret Service can see the second. The owner keeps the agent vault free of such pairs, as of
+    names that hold a `/`; steward does not check it.
+  - **One item each.** Before the switch, phase 4b checks that each attribute set a script looks up, and
+    each vault path steward reads, matches exactly one item. The check calls `SearchItems` over D-Bus
+    itself, as the spike did with `gdbus call`: that returns object paths only, so it reads no secret.
+    Never `secret-tool search`, which prints each item's secret (`secret = …`).
+  - **Which fields may hold a secret.** KeePassXC publishes Title, UserName, URL, Notes and every
+    unprotected custom field as item attributes, which any `secret-tool search` prints and any lookup can
+    match on. A protected custom field is not published. So a secret lives in the password field or a
+    protected custom field, and `secret set --field` writes only those. Both backends read the same vault:
+    `keepassxc` reads whatever field `[:field]` names (`keepassxc-cli show -a <field>`), and
+    `secret-service` reads the password alone, all that `secret-tool lookup` prints, and refuses another
+    field by name.
+  - **KeePassXC's settings.** `ConfirmAccessItem`, on by default, must be off: with it on, every lookup waits
+    for KeePassXC's access dialog. The spike's lookups were still waiting when killed at its 20 s and 90 s
+    bounds; whether the wait ever ends was not observed.
+  - **Locked or missing.** The owner's desktop session unlocks it, never a prompt of steward's. A lookup on a
+    locked vault returns nothing on stdout and fails with exit 1. With `UnlockBeforeSearch` (on by default),
+    it first blocks while KeePassXC shows its unlock dialog on the desktop, and fails when libsecret's
+    25-second D-Bus timeout ends the call. With it off, it fails at once, exactly as for a missing entry.
+    Phase 4b has not decided `UnlockBeforeSearch`: on, a lane's lookup raises the dialog on the owner's
+    desktop at a moment the lane picks; off, the failed lookup cannot tell locked from missing, so the
+    refusal cannot say "locked". A database that names no exposed group, such as the personal vault, gives
+    no collection, and a lookup then does not fail but blocks: with only such a database open, the spike's
+    three lookups and one search were killed at its 20 s bound. KeePassXC with no database open was not
+    probed. Each lookup is bounded at 60 seconds, as the agent's `keepassxc-cli` calls are (#410): one still
+    unanswered then is ended with its whole process group, and `secret run` refuses, naming `secret-tool` and
+    the entry and saying that it may be locked or waiting on a prompt; nothing the lookup printed reaches any
+    output, the log or an event.
 - **Headless fallback: `keepassxc-cli`, read only by the agent that `steward secret unlock` starts (#373).**
   - **No steward process a lane starts ever asks for the vault's password.** A lane chooses that process's
     PATH, so which `python3` runs `bin/steward` (`#!/usr/bin/env python3`), and its `LD_PRELOAD`: a prompt
@@ -2046,9 +2096,9 @@ its CLI is installed on this host today. The current Secret Service provider is 
     the entry or group and saying that it may be locked or waiting on a prompt, while it still waits. A
     request queued behind another the agent is serving still waits from its own send, so it can reach the
     end of its wait first. For each request it runs `keepassxc-cli` itself, at the path it holds, in its own
-    environment (the owner's, at unlock), never the caller's. The password goes on the tool's **stdin**, never in argv:
-    `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks `agent_prefix`
-    itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
+    environment (the owner's, at unlock), never the caller's. The password goes on the tool's **stdin**,
+    never in argv: `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks
+    `agent_prefix` itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
     lane the caller names (§2's role rule, from the caller's environment and cwd, so no stronger than the
     caller). It returns the values of allowed entries alone, never the password or the key file.
   - **It ends** on `steward secret lock`, after an hour without an answered request, and when the session it
@@ -2135,7 +2185,7 @@ only through pipes into steward's own process, for `keepassxc` the agent's and o
 | Command | Behaviour |
 | --- | --- |
 | `steward secret run --env NAME=<entry>[:field] … [--file NAME=<entry>[:field]] -- <cmd>` | **The default way agents use secrets.** `<cmd>` follows the `--` that ends steward's options; a usage error requires that `--`, a non-empty command name and at least one `--env`. `<cmd>` reaches the command unchanged, its own `--` included. Nothing is read until every refusal that needs no read and no exec has passed (its usage, the prefix, the field, the backend, the tool and the log's own checks; for `keepassxc`, an agent that answers and the agent's own prefix check): its one `secret.read` event, naming every entry, is written before the first read, by the agent for `keepassxc`. A failure of a read itself, or of the exec itself, can still refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG, for example. Resolves the entries and execs `<cmd>` with them added to **its environment only**. `<cmd>` then runs as it would on its own: the same PID, terminal and process group, so ssh and sudo prompts work and every signal reaches it once; SIGPIPE and SIGXFSZ at their defaults, which CPython ignores; its exit status is steward's. Its environment is steward's as given plus the entries, with one difference: whenever `LC_ALL` is unset or empty and the C locale is in effect for `LC_CTYPE` at startup (as with no locale variable, `LANG=C`, `LC_CTYPE=C`, `LC_ALL=`, a locale the host does not have, or `LC_CTYPE=UTF-8` on Linux), CPython's PEP 538 coercion sets `LC_CTYPE` to its coercion target (`C.UTF-8` on Linux) before steward's first line runs, replacing any the caller gave, and the command gets that too. Steward cannot undo it: only the kernel's copy of the original environment still holds the caller's value. Steward execs it with Python's `os.execvpe`, which, unlike glibc's `execvp` and `execvpe`, never hands a file to `/bin/sh`: a script without a `#!` line, which a shell or `env` runs with `sh`, refuses with `(ENOEXEC)`; give it one, or run `sh <script>`. An exec that fails refuses in steward's words, naming the command and never the path it tried, which a binding of `PATH` would hold. `--file` (#377) writes a mode-600 file, passes its path in `NAME`, and deletes it once `<cmd>` exits. The value never appears in argv, steward's stdout or the transcript. |
-| `steward secret set <entry> [--field password]` | The value comes **only from stdin** (a no-echo prompt on a TTY, or a pipe). The vault's entry history keeps the previous value. Lease holder only. |
+| `steward secret set <entry> [--field password]` | The value comes **only from stdin** (a no-echo prompt on a TTY, or a pipe). `--field` names the password or a protected custom field, never another: on the desktop path every other field is published as an item attribute (§6.5). The vault's entry history keeps the previous value. Lease holder only. |
 | `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value. The calling command must remove it, and steward logs the path so `doctor` can flag a file left behind. Prefer `secret run --file`. |
 | `steward secret list <group>` | Entry names and modified times, one line each, through `lanecmd.recordable`. Never values. The agent reads them from `keepassxc-cli export -f csv`, values too, into its own process alone, and hands back names and times. `keepassxc` only, since Secret Service has no search by group: on `secret-service` it refuses. |
 | `steward secret unlock` | Run by the owner at their own terminal, from the root: asks once for the vault's password and starts the agent that holds it (the headless fallback above). Refuses under agent markers or without a terminal on stdin, before any prompt. |
@@ -2463,7 +2513,7 @@ Memory defects found (to fix during the switch, not now):
 | --- | --- | --- |
 | 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
 | 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
-| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (linked, #376; the live recall check is left)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors<br>• Orca dispatch into a pre-launched agent terminal (§7) | Tests green; the spikes have answers. |
+| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (linked, #376; the live recall check is left)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes (answered by B6, #390: they keep working, given the settings and checks in §6.5)<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors<br>• Orca dispatch into a pre-launched agent terminal (§7) | Tests green; the spikes have answers. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
@@ -2506,8 +2556,11 @@ Memory defects found (to fix during the switch, not now):
 - *Rules lost in the rewrite* → the §8 list is generated from the classification and reviewed by the owner
   before the skills ship.
 - *MCP drift* (a new user-global server silently reaching lanes) → strict launch flags for Claude, `--ignore-user-config` for Codex, and a `doctor` diff of the global configs against the catalog.
-- *Replacing gnome-keyring* breaks other apps' stored secrets → migrate their items into KeePassXC (into
-  personal or agent groups) before switching the provider. Phase 4b, on the owner's go.
+- *Replacing gnome-keyring* breaks other apps' stored secrets → migrate their items into KeePassXC before
+  switching the provider. Neither vault fits them as §6.5 stands: the personal vault is never exposed, so
+  its items are out of their apps' reach, and `agents` is the `default` alias, so an app's item there,
+  migrated or newly stored, is agent-readable. Where they go is the owner's open question (§6.5, PHASE-1B).
+  Phase 4b, on the owner's go.
 
 ## 10. Decisions
 

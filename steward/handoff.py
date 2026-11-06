@@ -5,11 +5,12 @@ Every check runs first, in DESIGN's order, against the truth at that moment (ori
 asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
 lanes, the code, the inbox, what is left of each lane on this host, the vault and Syncthing. Only then does
 handoff act: it stops this host's watchers, locks the vault's agent, records the coordinator's run as ended,
-writes its `handoff` event, fsyncs the log and releases the lease at that event's epoch (`lease.release`),
-and last waits, bounded, for Syncthing to report the project's folder in sync. Each step is safe to run
-again: an event already logged at the epoch is not written twice, with a lease or none (`_done`), and a run
-on a host whose own handoff released the lease, or is its last word with no lease, goes on with the sync
-alone. Any other host refuses with the LEASE line, so nothing runs on a non-holder.
+writes its `handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at
+that event's epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder
+in sync. Each step is safe to run again: an event already logged at the epoch is not written twice, with a
+lease or none (`_done`), and a run on a host whose own handoff released the lease, or is its last word with
+no lease, goes on with the sync alone. Any other host refuses with the LEASE line, so nothing runs on a
+non-holder.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ POLL = 1.0  # seconds between its looks at the completion
 PARK = "--park is B12's and not built yet; settle and retire every lane, then hand off"
 SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
 OWN = ("run.ended", "handoff")  # the events handoff writes, once per epoch
+SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
+UNREAD = "Syncthing answers in a shape steward does not read"
 
 
 class Left(Refusal):
@@ -121,7 +124,9 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
             data = {"epoch": epoch, "to": to, "cursors": cursors}
             events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
         _fsync(root, here)  # before the release, so no power loss after it loses the event
-        _say(f"log: the handoff is logged at epoch {epoch} and fsynced")
+        log_area = events.log_dir(root) / here  # and what it wrote is in Syncthing's index, so a peer gets it
+        _held(root, scan, environ, {log_area: _days(log_area)})
+        _say(f"log: the handoff is logged at epoch {epoch}, fsynced and in Syncthing's index")
         if held is not None:
             _say(lease.release(root, source, url, held, environ, zone))
         else:
@@ -304,24 +309,7 @@ def _syncing(
             raise Refused(f"{holds} is paused, so it syncs nothing; resume it, then hand off")
         sub = at.relative_to(up)
         scan = {"folder": folder_id, **({"sub": sub.as_posix()} if sub != Path() else {})}
-        # Syncthing's own word on each file the next machine needs, as only it knows what its ignore patterns
-        # match: once it has scanned the project, its index holds the file at its size and time here, or it
-        # ignores the file, or holds only another device's copy. One listing per area, however many files
-        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
-        for area, files in _carried(root, here).items():
-            if not files:
-                continue
-            prefix = (sub / area.relative_to(root)).as_posix()
-            indexed = _indexed(syncthing.rest(environ, "/rest/db/browse", folder=folder_id, prefix=prefix))
-            for path in sorted(files):
-                stat = path.stat()
-                kept = (stat.st_size, stat.st_mtime_ns // 10**9)
-                if indexed.get(path.relative_to(area).as_posix()) != kept:
-                    raise Refused(
-                        f"{holds} does not sync {path}, which the next machine needs: Syncthing's index "
-                        "has no copy of it as it is here, as an ignore pattern matches it or a scan has not "
-                        "caught up; keep it out of the folder's .stignore, then hand off"
-                    )
+        _held(root, scan, environ, _carried(root, here))
         me = syncthing.rest(environ, "/rest/system/status")["myID"]
         names = {
             device["deviceID"]: str(device.get("name") or device["deviceID"])
@@ -346,9 +334,35 @@ def _syncing(
                 back = f"{name} does not share it back, so it would not receive the log; share it on {name}"
                 refused = Marked((f"{holds}: {back}, then hand off",))
                 raise Refusal(*refused.marked("Its state", Written(str(shown["remoteState"]))))
-    except (KeyError, TypeError, AttributeError, ValueError):
-        raise syncthing.Unreachable("Syncthing answers in a shape steward does not read") from None
+    except SHAPE:
+        raise syncthing.Unreachable(UNREAD) from None
     return scan, devices
+
+
+def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict[Path, list[Path]]) -> None:
+    """Syncthing's own word on each file of `areas`, as only it knows what its ignore patterns match: refused
+    unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
+    ignored, nor only another device's copy. One listing per area, however many files."""
+    syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
+    try:
+        for area, files in areas.items():
+            if not files:
+                continue
+            prefix = (Path(scan.get("sub", "")) / area.relative_to(root)).as_posix()
+            tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix)
+            indexed = _indexed(tree)
+            for path in sorted(files):
+                stat = path.stat()
+                kept = (stat.st_size, stat.st_mtime_ns // 10**9)
+                if indexed.get(path.relative_to(area).as_posix()) != kept:
+                    raise Refused(
+                        f"the Syncthing folder that holds {root} does not sync {path}, which the next "
+                        "machine needs: Syncthing's index has no copy of it as it is here, as an ignore "
+                        "pattern matches it or a scan has not caught up; keep it out of the folder's "
+                        ".stignore, then hand off"
+                    )
+    except SHAPE:
+        raise syncthing.Unreachable(UNREAD) from None
 
 
 def _carried(root: Path, here: str) -> dict[Path, list[Path]]:
@@ -356,11 +370,16 @@ def _carried(root: Path, here: str) -> dict[Path, list[Path]]:
     blobs, the vault and Claude's memory notes, never another file, such as a .DS_Store."""
     log, store, vault = events.log_dir(root) / here, root / "state" / "blobs", root / "vault" / "agents.kdbx"
     return {
-        log: list(log.glob("*.jsonl")),
+        log: _days(log) if log.is_dir() else [],
         store: [path for path in store.glob("*/*") if blobs.SHA256.fullmatch(path.name)],
         vault.parent: [vault] if vault.is_file() else [],
         root / "memory": [path for path in root.joinpath("memory").rglob("*.md") if path.name[0] != "."],
     }
+
+
+def _days(log: Path) -> list[Path]:
+    """A host's day files of the log, as `events` reads them: never a conflict copy Syncthing made of one."""
+    return [log / name for name in events._days(log)]
 
 
 def _indexed(tree: list[dict]) -> dict[str, tuple[int, int]]:
@@ -424,7 +443,7 @@ def _done(root: Path, here: str, epoch: int, released: bool) -> set[str]:
 def _fsync(root: Path, here: str) -> None:
     """Flush this host's log, each day file and its directory, to disk."""
     directory = events.log_dir(root) / here
-    for path in [*sorted(directory.glob("*.jsonl")), directory]:
+    for path in [*_days(directory), directory]:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fsync(descriptor)

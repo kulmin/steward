@@ -15,6 +15,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from helpers import ORCA_FAKES, write_script
@@ -35,10 +36,10 @@ class FakeSyncthing:
     """Syncthing's REST API as handoff asks it, on 127.0.0.1: one folder holding the lab, shared with PEER.
     It answers only a request that carries the API key, and records each one. Its index is the folder on disk,
     as a scan leaves it, but what `files` names by path in the folder: what its ignore patterns ignore
-    (`ignored`), or what it holds only another device's copy of, as for a file a peer announced and this host
-    ignores: an hour older (`older`), or of another size (`resized`). PEER shares the folder back as `remote`
-    says (`remoteState`). `completion` is what each look at the completion after a scan answers in turn, its
-    percentage and the items left, the last one again."""
+    (`ignored`), a directory with all below it, or what it holds only another device's copy of, as for a file
+    a peer announced and this host ignores: an hour older (`older`), or of another size (`resized`). PEER
+    shares the folder back as `remote` says (`remoteState`). `completion` is what each look at the completion
+    after a scan answers in turn, its percentage and the items left, the last one again."""
 
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files = folder, [], [(100.0, 0)], {}
@@ -119,6 +120,10 @@ class FakeSyncthing:
         """What Syncthing (v2.1) answers `/rest/db/browse` for `prefix`: its index below it, each entry with
         its size and modification time, to the nanosecond, in its zone, and a directory's children."""
         entries, top = [], self.top / prefix
+        if any(
+            self.files.get(above.as_posix()) == "ignored" for above in (Path(prefix), *Path(prefix).parents)
+        ):
+            return []
         for path in sorted(top.iterdir()) if top.is_dir() else []:
             name = path.relative_to(self.top).as_posix()
             if self.files.get(name) == "ignored":
@@ -177,7 +182,8 @@ def refused(capsys, *args):
 def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_the_sync(
     lab, syncthing, capsys
 ):
-    # Many files of what the next machine needs, beside files steward needs not, which Syncthing ignores
+    # Many files of what the next machine needs, beside files steward needs not, which Syncthing ignores, a
+    # conflict copy of a day file too
     assert cli.main(["note", "a day file in this host's log"]) == 0
     stored = [blobs.put(lab.root, f"blob {n}\n".encode()) for n in range(40)]
     fan_out = stored[0].removeprefix(blobs.PREFIX)[:2]
@@ -186,7 +192,8 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
         (lab.root / "memory" / "topics" / f"note-{n}.md").write_text(f"note {n}\n")
     (lab.root / "vault").mkdir(exist_ok=True)
     (lab.root / "vault" / "agents.kdbx").write_bytes(b"kdbx")
-    for junk in ("memory/.DS_Store", f"state/blobs/{fan_out}/.DS_Store", "vault/.DS_Store"):
+    copy = f"state/log/{host(lab.root)}/2026-11-06.sync-conflict-20261106-120000-PEERPEE.jsonl"
+    for junk in ("memory/.DS_Store", f"state/blobs/{fan_out}/.DS_Store", "vault/.DS_Store", copy):
         (lab.root / junk).write_bytes(b"Finder's")
         syncthing.files[f"{lab.root.name}/{junk}"] = "ignored"
     # At 100% while the peer still applies an item, the folder is not in sync yet (the first answer is to
@@ -206,16 +213,17 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
     assert event["data"]["to"] == "peer"
     assert event["hlc"] < released["hlc"]
     assert len(logged(lab, "run.ended")) == 1
-    # It asked Syncthing to scan the project, for the check and for what it wrote, and, before any change,
-    # whether the peer shares the folder back, then for the completion toward it
-    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 2
+    # It asked Syncthing to scan the project, for the check, for what it wrote before the release and for the
+    # sync, and, before any change, whether the peer shares the folder back, then for the completion toward it
+    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 3
     assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 3
-    # Its index of each area of what the next machine needs, in one listing, however many files it holds
-    areas = (f"state/log/{host(lab.root)}", "state/blobs", "vault", "memory")
+    # Its index of each area of what the next machine needs, in one listing, however many files it holds, and
+    # of this host's log once more for what handoff wrote
+    areas = (f"state/log/{host(lab.root)}", "state/blobs", "vault", "memory", f"state/log/{host(lab.root)}")
     assert [query["prefix"] for query in syncthing.asked("/rest/db/browse")] == [
         f"{lab.root.name}/{area}" for area in areas
     ]
-    assert len(syncthing.requests) == 13
+    assert len(syncthing.requests) == 15
 
 
 def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsys):
@@ -422,6 +430,28 @@ def test_a_handoff_fsyncs_its_event_before_the_release(lab, syncthing, monkeypat
     assert {day.stat().st_ino, directory.stat().st_ino} <= set(flushed)
 
 
+def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what_it_wrote(
+    lab, syncthing, capsys
+):
+    # This host has no day file yet, so the check asks nothing of its log, which an ignore pattern matches:
+    # the first event of a new day, or a day file ignored since it synced, would never reach the next machine
+    log = lab.root / "state" / "log" / host(lab.root)
+    syncthing.files[f"{lab.root.name}/{log.relative_to(lab.root).as_posix()}"] = "ignored"
+    said = refused(capsys, "--to", "peer")
+    (event,) = logged(lab, "handoff")
+    day = log / f"{event['ts'][:10]}.jsonl"
+    assert (
+        f"the Syncthing folder that holds {lab.root} does not sync {day}, which the next machine needs"
+        in said
+    )
+    assert said.endswith("then hand off; `steward handoff` again is safe\n")
+    assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
+    # With the pattern gone, a run again finishes, writing each event once
+    del syncthing.files[f"{lab.root.name}/{log.relative_to(lab.root).as_posix()}"]
+    assert cli.main(["handoff", "--to", "peer"]) == 0
+    assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
+
+
 def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     lab, syncthing, isolated_env, capsys
 ):
@@ -481,7 +511,7 @@ def test_a_handoff_finds_the_folder_that_syncthing_names_in_another_case(lab, fo
     # As Syncthing keeps the path it was given, a case-insensitive filesystem names the folder otherwise
     syncthing.folders[0]["path"] = str(lab.tmp.with_name(lab.tmp.name.swapcase()))
     assert cli.main(["handoff", "--to", "peer"]) == 0
-    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 2
+    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 3
 
 
 @pytest.mark.parametrize("where", ["darwin", "state", "unspecified"])

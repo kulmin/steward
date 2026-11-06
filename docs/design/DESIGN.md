@@ -2427,7 +2427,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is
    no receive-only or receive-encrypted one) and is not paused; Syncthing itself says it syncs each file the
-   next machine needs, this host's day files, each blob, `vault/agents.kdbx` and each memory note (`*.md`),
+   next machine needs, this host's day files (never a conflict copy of one), each blob, `vault/agents.kdbx` and each memory note (`*.md`),
    and no other (a `.DS_Store` never counts): once it has scanned the project (`/rest/db/scan`), one listing
    of each area's index (`/rest/db/browse`), however many files it holds, holds each at its size and
    modification time here, else Syncthing ignores it or holds only another device's copy, as only its own
@@ -2447,7 +2447,10 @@ Only then does it act, each step safe to run again:
    latest Orca lane, if any).
 10. **Flush.** A `handoff` event is written, carrying the lease's epoch, `--to` and each stopped watcher's
     final cursor, then this host's log, each day file and its directory, is fsynced, so no power loss after
-    the release loses it.
+    the release loses it, and, still before the release, Syncthing is asked as in step 6, one scan and one
+    listing of this host's log, whether its index holds each day file as it is now: one ignored since it
+    synced, or written for the first time, as the first event of a new day is, refuses with the event
+    logged, so a run again finishes.
 11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
     `handoff` event. `run.ended` and `handoff` are written once per epoch, with no lease (epoch 0) too: a
     run again writes neither while this host has logged nothing else since, but the release and the clock

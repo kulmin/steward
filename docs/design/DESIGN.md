@@ -2043,7 +2043,10 @@ keeps there) gets its own exclusion too: the generator excludes every directory,
 listed `src/<repo>` clones and `local`, it excludes just the `.git` directory of each other nested checkout,
 so the reference code still syncs without its `.git`. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
-writes as lines and `handoff` checks Syncthing against (§6.6 step 6). No live `.git` syncs, including the
+writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
+matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
+macOS, where Syncthing's patterns always are, else only for a `(?i)` pattern, so a reference code's `Dist/`
+is excluded on a Mac and synced on Linux, as Syncthing does. No live `.git` syncs, including the
 nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
@@ -2401,8 +2404,8 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
 ### 6.6 `steward handoff` and `steward resume`
 
 `steward handoff [--to <device>] [--park]` runs on the machine giving up the lease, and refuses with the
-LEASE line on any other (§6.2), so nothing of it runs on a non-holder. It runs every check first, in this
-order, each against the truth at that moment (origin, Orca and Syncthing, each asked then, never a view kept
+LEASE line on any other (§6.2), so nothing of it runs on a non-holder. Every run, a run again after any
+refusal or failure too, runs every check first, in this order, each against the truth at that moment (origin, Orca and Syncthing, each asked then, never a view kept
 from before), and refuses at the first that fails, naming what fails and the remedy, before it changes
 anything. A check that cannot reach its truth refuses too, with a remedy:
 1. **Lanes.** Every lane must be finished: worker_done processed and retired, in the log and on this host's
@@ -2470,8 +2473,10 @@ Only then does it act, each step safe to run again:
     index, then waits, at most 600 s, until `/rest/db/completion` reports the folder in sync toward each
     device: 100% complete with no item and no deletion left (`needItems`, `needDeletes`), as Syncthing
     reports 100% once the peer has the bytes, before it applied them. It prints the summary. A failure after
-    the release (Syncthing gone, or the wait over) prints what is left; on the host whose own `handoff`
-    released the lease, or is its last word with no lease, a run again goes on with the sync alone.
+    the release (Syncthing gone, or the wait over) prints what is left. A run again makes steps 1–6 anew,
+    then, on the host whose own `handoff` released the lease, the sync alone; with no lease it makes steps
+    7–11 again, writing no event twice, as a refusal at step 10 leaves the same log as a handoff whose sync
+    alone failed.
 
 **Syncthing's REST API** is reached only through `syncthing.rest`. It reads the GUI address and API key from
 Syncthing's own `config.xml` (on Linux `$XDG_CONFIG_HOME/syncthing`, where an install before 1.27 keeps it,

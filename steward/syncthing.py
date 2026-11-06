@@ -43,14 +43,23 @@ def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
     `[[repos]]` are named `repos`, out of Syncthing: a whole-tree exclusion (`TREE`, `SUFFIXES`), or the
     project's block, its `local`, each repo's clone under `src/` and every `.git`, the root's own included.
     The one definition of what steward syncs: `.stignore`'s generation writes it as lines, and handoff needs
-    each file it leaves (§6.6 step 6)."""
-    parts = path.parts
+    each file it leaves (§6.6 step 6). Each name is compared as Syncthing's matcher compares it (`folded`):
+    steward's own are lowercase, so the path's and the repos' alone are folded."""
+    parts = [folded(part) for part in path.parts]
     return (
         not {".git", *TREE}.isdisjoint(parts)
-        or path.name.endswith(SUFFIXES)
-        or parts[:1] == ("local",)
-        or (len(parts) > 1 and parts[0] == "src" and parts[1] in repos)
+        or folded(path.name).endswith(SUFFIXES)
+        or parts[:1] == ["local"]
+        or (len(parts) > 1 and parts[0] == "src" and parts[1] in {folded(repo) for repo in repos})
     )
+
+
+def folded(name: str, fold: bool = False) -> str:
+    """`name` as Syncthing's matcher compares a pattern and a path: lowercased, as its `strings.ToLower` does,
+    for a `(?i)` pattern (`fold`) and for every pattern on macOS, where they are always case-insensitive
+    (stignore(5)); else as it is, as on Linux. The one case rule of each comparison steward makes of whether
+    Syncthing carries a path."""
+    return name.lower() if fold or sys.platform == "darwin" else name
 
 
 class Unreachable(Refusal):
@@ -163,7 +172,7 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
             return False
         pattern, include, fold = _strip_prefixes(line)
         if include:
-            if _may_reach(pattern, parts):
+            if _may_reach(pattern, parts, fold):
                 return False
         elif _excludes(pattern, parts, fold):
             excluded = True
@@ -182,15 +191,14 @@ def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
 def _excludes(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
     if WILDCARDS & set(pattern):
         return False
-    if fold:
-        pattern, parts = pattern.lower(), tuple(part.lower() for part in parts)
+    pattern, parts = folded(pattern, fold), tuple(folded(part, fold) for part in parts)
     if pattern.startswith("/"):
         names = tuple(pattern.strip("/").split("/"))
         return parts[: len(names)] == names
     return "/" not in pattern and pattern in parts
 
 
-def _may_reach(pattern: str, parts: tuple[str, ...]) -> bool:
+def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
     """Whether an include could re-include `parts`, an ancestor of it, or something below it."""
     if not pattern.startswith("/"):
         return True
@@ -198,7 +206,7 @@ def _may_reach(pattern: str, parts: tuple[str, ...]) -> bool:
     for name in pattern.strip("/").split("/"):
         if WILDCARDS & set(name):
             break
-        literal.append(name.lower())
-    lowered = [part.lower() for part in parts]
-    shorter = min(len(literal), len(lowered))
-    return literal[:shorter] == lowered[:shorter]
+        literal.append(folded(name, fold))
+    names = [folded(part, fold) for part in parts]
+    shorter = min(len(literal), len(names))
+    return literal[:shorter] == names[:shorter]

@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 from helpers import ORCA_FAKES, write_script
@@ -23,7 +23,7 @@ from lanefixtures import COORDINATOR, build, git
 from test_lease import OTHER, commit, host
 
 from steward import blobs, cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
-from steward.syncthing import rest
+from steward.syncthing import excluded, rest, synced
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
 KEY = "test-api-key"
@@ -243,13 +243,11 @@ def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsy
     assert unchanged(lab) and not syncthing.requests
 
 
-@pytest.mark.parametrize("left", ["dirty", "unpushed", "deleted", "unasked", "tool"])
+@pytest.mark.parametrize("left", ["unpushed", "deleted", "unasked", "tool"])
 def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does_not_hold_now(
     lab, syncthing, capsys, left
 ):
-    if left == "dirty":
-        (lab.source / "new").write_text("work\n")
-    elif left == "unpushed":
+    if left == "unpushed":
         git("commit", "--quiet", "--allow-empty", "-m", "local", cwd=lab.source)
     elif left == "deleted":  # pushed, then deleted on origin: its remote-tracking ref still holds the head
         git("checkout", "--quiet", "-b", "topic", cwd=lab.source)
@@ -258,7 +256,7 @@ def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does
         git("branch", "--quiet", "-D", "topic", cwd=lab.origin)
     elif left == "unasked":  # the tool's origin cannot be asked
         git("remote", "set-url", "origin", str(lab.tmp / "gone.git"), cwd=lab.seed)
-    else:
+    else:  # dirty, as `…checks_the_state_now_in_each_state_a_run_starts_in` makes a repo's checkout
         (lab.seed / "README").write_text("changed\n")
     said = refused(capsys, "--to", "peer")
     if left in ("unpushed", "deleted"):
@@ -268,7 +266,7 @@ def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does
         assert f"steward cannot ask origin whether it holds the head of {lab.seed}: git ls-remote " in said
         assert "; reach origin, then hand off; `steward handoff` again is safe. Git said: " in said
     else:
-        assert f"{lab.seed if left == 'tool' else lab.source} has changes git has not committed" in said
+        assert f"{lab.seed} has changes git has not committed" in said
     assert unchanged(lab)
 
 
@@ -449,12 +447,8 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
     )
     assert said.endswith("then hand off; `steward handoff` again is safe\n")
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
-    # With the pattern gone, a run again checks everything anew, as after a failed release: a checkout dirtied
-    # since refuses; then it finishes, writing each event once
+    # With the pattern gone, a run again finishes, writing each event once
     del syncthing.files[f"{lab.root.name}/{log.relative_to(lab.root).as_posix()}"]
-    (lab.source / "new").write_text("work\n")
-    assert f"{lab.source} has changes git has not committed" in refused(capsys, "--to", "peer")
-    (lab.source / "new").unlink()
     assert cli.main(["handoff", "--to", "peer"]) == 0
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
 
@@ -590,17 +584,63 @@ def test_a_handoff_that_fails_after_the_release_says_what_is_left_and_runs_again
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
 
 
-def test_a_handoff_with_no_lease_runs_again_with_the_sync_alone_writing_each_event_once(
-    lab, syncthing, monkeypatch, capsys
-):
+def test_a_handoff_with_no_lease_runs_again_writing_each_event_once(lab, syncthing, monkeypatch, capsys):
     monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
     monkeypatch.setattr(handoff, "SYNC_WAIT", 0.2)
     syncthing.completion = [(50.0, 1)]
     assert "all but the sync is done; left: the sync" in refused(capsys)
     syncthing.completion = [(100.0, 0)]
     assert cli.main(["handoff"]) == 0
-    assert "vault:" not in capsys.readouterr().out  # only the sync was left
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended")] == [1, 1]
+
+
+@pytest.mark.parametrize("before", ["nothing", "unindexed", "unsynced"])
+@pytest.mark.parametrize("leased", [True, False], ids=["lease", "no-lease"])
+def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
+    lab, syncthing, monkeypatch, capsys, leased, before
+):
+    # A run starts with the lease held or none, after no earlier run or one that refused once its `handoff`
+    # event was logged: at step 10, before the release, or at the sync, after it, so the lease is released.
+    # Every other start refuses at the LEASE line before any check (`…not_hold_the_lease`,
+    # `…new_work_and_a_release_by_hand`). In each of these, a checkout dirtied since refuses
+    if not leased:
+        monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
+    log = f"{lab.root.name}/state/log/{host(lab.root)}"
+    if before == "unindexed":
+        syncthing.files[log] = "ignored"
+        assert "which the next machine needs" in refused(capsys)
+        del syncthing.files[log]
+    elif before == "unsynced":
+        monkeypatch.setattr(handoff, "SYNC_WAIT", 0.2)
+        syncthing.completion = [(50.0, 1)]
+        assert "all but the sync is done" in refused(capsys)
+        syncthing.completion = [(100.0, 0)]
+    (lab.source / "new").write_text("work\n")
+    assert f"{lab.source} has changes git has not committed" in refused(capsys)
+    assert len(logged(lab, "handoff")) == (before != "nothing")
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_syncthing_matches_each_name_in_the_case_its_platform_does(tmp_path, monkeypatch, platform):
+    # Syncthing's patterns are case-insensitive on macOS and case-sensitive on Linux (stignore(5)), so
+    # steward's own sync rules and its reading of a `.stignore` are too
+    monkeypatch.setattr(sys, "platform", platform)
+    mac = platform == "darwin"
+    for path, out in {
+        "src/legacy/Web/dist/app.js": True,  # a whole-tree exclusion at any depth
+        "src/legacy/Web/Dist/app.js": mac,
+        "state/cache.db-wal": True,
+        "state/cache.DB-WAL": mac,
+        "src/legacy/.GIT/config": mac,
+        "Local/cache.sqlite": mac,
+        "src/App/README": mac,  # the clone of the repo named `app`
+        "src/legacy/Web/app.js": False,
+    }.items():
+        assert excluded(PurePosixPath(path), {"app"}) is out, path
+    (tmp_path / ".stfolder").mkdir()
+    for stignore, out in {"/projects\n": not mac, "/Projects\n!/projects/steward\n": mac}.items():
+        (tmp_path / ".stignore").write_text(stignore)
+        assert synced(tmp_path / "Projects" / "steward") is out, stignore
 
 
 def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, syncthing, capsys):

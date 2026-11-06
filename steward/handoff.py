@@ -7,10 +7,10 @@ lanes, the code, the inbox, what is left of each lane on this host, the vault an
 handoff act: it stops this host's watchers, locks the vault's agent, records the coordinator's run as ended,
 writes its `handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at
 that event's epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder
-in sync. Each step is safe to run again: an event already logged at the epoch is not written twice, with a
-lease or none (`_done`), and a run on a host whose own handoff released the lease, or is its last word with
-no lease, goes on with the sync alone. Any other host refuses with the LEASE line, so nothing runs on a
-non-holder.
+in sync. Each step is safe to run again: every run, a run again too, makes every check against the state
+then, and only then acts; an event already logged at the epoch is not written twice, with a lease or none
+(`_done`), and on a host whose own handoff released the lease only the sync is left. Any other host refuses
+with the LEASE line, so nothing runs on a non-holder.
 """
 
 from __future__ import annotations
@@ -100,16 +100,16 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
         source, url = lease.origin(root, repo)
         held = lease.current(root, source, url, here, environ)
     epoch = held.epoch if held else events.latest(root)[1]
-    done = _done(root, here, epoch, bool(held and held.host == here and held.released_at))
+    released = bool(held and held.host == here and held.released_at)
+    done = _done(root, here, epoch, released)
     if repo is not None and not (
-        held is not None and held.host == here and (not held.released_at or "handoff" in done)
+        held is not None and held.host == here and (not released or "handoff" in done)
     ):
         raise lease.refusal(held, zone)
-    # This host's handoff is its last word, the lease released by it or none: only the sync is left
-    if "handoff" in done and (held is None or held.released_at):
-        scan, devices = _syncing(root, project, to, environ)
-    else:
-        scan, devices = _checked(root, project, to, environ)
+    # Every run checks the state now, whatever an earlier one did or where it refused, as with no lease a
+    # refusal after the `handoff` event leaves the same log as a handoff that only the sync failed
+    scan, devices = _checked(root, project, to, environ)
+    if not released:  # else this host's own handoff released the lease, and only the sync is left
         cursors = _stop_watchers(root)
         _inbox(root)  # again: a watcher may have delivered an entry before it stopped
         secret._lock(root, argparse.Namespace(), environ)

@@ -859,16 +859,28 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project
 
 
 # A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
-# remove nothing anywhere (ABI 1's rights but those to run and to read), and read as before
+# remove nothing (ABI 1's rights but those to run and to read) but beneath the folders its first argument
+# names, joined by os.pathsep, and write /dev/null, as Codex's sandbox lets them; and read as before
 SANDBOXED = """
 import ctypes, os, struct, sys
 libc = ctypes.CDLL(None, use_errno=True)
-rights = struct.pack("Q", 1 << 1 | sum(1 << bit for bit in range(4, 13)))
-ruleset = libc.syscall(444, rights, len(rights), 0)  # landlock_create_ruleset
+rights = 1 << 1 | sum(1 << bit for bit in range(4, 13))
+ruleset = libc.syscall(444, struct.pack("Q", rights), 8, 0)  # landlock_create_ruleset
+for folder in ["/dev/null", *filter(None, sys.argv[1].split(os.pathsep))]:  # landlock_add_rule, PATH_BENEATH
+    granted = rights if os.path.isdir(folder) else 1 << 1  # a file's: to write it
+    beneath = struct.pack("=Qi", granted, os.open(folder, os.O_PATH))
+    if ruleset < 0 or libc.syscall(445, ruleset, 1, beneath, 0):
+        raise OSError(ctypes.get_errno(), "Landlock refused a folder")
 if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
     raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
-os.execv(sys.argv[1], sys.argv[1:])
+os.execv(sys.argv[2], sys.argv[2:])
 """
+
+
+def sandboxed(*writable):
+    """`steward` in that sandbox, which lets it write beneath the folders `writable` and /dev/null alone."""
+    folders = os.pathsep.join(str(folder) for folder in writable)
+    return [sys.executable, "-c", SANDBOXED, folders, sys.executable, str(CHECKOUT / "bin" / "steward")]
 
 
 def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, project, tmp_path):
@@ -880,10 +892,9 @@ def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, pro
     folder = project / "local" / "secret"
     script = f'(: > "{folder / "probe"}") 2>&- || printf "unwritable "; printf "%s " "$T"; cat "$K"'
     run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
-    sandboxed = [sys.executable, "-c", SANDBOXED, sys.executable, str(CHECKOUT / "bin" / "steward"), *run]
     with unlocked(project, tmp_path):
         done = subprocess.run(
-            [*sandboxed, script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
+            [*sandboxed(), *run, script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
         )
         assert sorted(os.listdir(folder)) == ["agent.lock", "agent.sock"]
     assert (done.returncode, done.stdout, done.stderr) == (0, f"unwritable {VALUE} {OTHER}", "")
@@ -893,15 +904,77 @@ def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, pro
     }
 
 
-@pytest.mark.parametrize("sent", ["a pipe", "a named file", "none"])
+def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_path):
+    # With no agent between, as on Secret Service, a lane's run makes its `--file`'s file in the lane's own
+    # temp dir, as $TMPDIR names it, never in local/secret/, which a Codex lane's sandbox may not write and
+    # which holds an owner-side run's files: under a sandbox that lets it write only that dir and what a Codex
+    # lane may (state/, local/cache/), the command reads each value, its own, and nothing is left in the dir.
+    lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
+    temp, cache = tmp_path / "lane-tmp", project / "local" / "cache"
+    temp.mkdir()
+    cache.mkdir(exist_ok=True)
+    run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
+    done = subprocess.run(
+        [*sandboxed(temp, project / "state", cache), *run, 'printf "%s " "$T"; cat "$K"'],
+        cwd=project,
+        env={**os.environ, "STEWARD_LANE": "lane_a", "TMPDIR": str(temp)},
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (0, f"{VALUE} {OTHER}", "")
+    assert not list(temp.iterdir())
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
+    assert read["actor"] == "lane:lane_a"
+
+
+@pytest.mark.parametrize(
+    "count, cap, refusal",
+    [
+        (secret.FILES, secret.FILES, "the command could not be exec'd (ENOENT). The command: cmd"),
+        (secret.FILES + 1, secret.FILES, f"a run takes {secret.FILES} --file bindings at most"),
+        (254, 254, "the agent could not send the files (EINVAL)"),
+    ],
+    ids=["the stated maximum", "one more", "more than one message carries, the maximum raised"],
+)
+def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_it_cannot_send(
+    vault, project, tmp_path, monkeypatch, capfd, count, cap, refusal
+):
+    # The agent sends every `--file`'s descriptor with its answer, which carries no more than the system's
+    # limit for one message (Linux's SCM_MAX_FD, 253). A run takes a stated maximum, well below it: one more
+    # is refused before any event and any read. An answer the agent cannot send, as one past that limit, is
+    # refused by the system's reason, never left as no answer. The exec is faked, so it runs in-process.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "FILES", cap)
+    seen = []
+
+    def execed(file, argv, env):
+        for n in range(count):
+            seen.append(Path(env[f"K{n}"]).read_text())
+            os.close(int(env[f"K{n}"].removeprefix("/dev/fd/")))
+        raise FileNotFoundError(errno.ENOENT, "faked")
+
+    monkeypatch.setattr(os, "execvpe", execed)
+    bindings = [part for n in range(count) for part in ("--file", f"K{n}=agents/app/api")]
+    with unlocked(project, tmp_path):
+        assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
+    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
+    assert seen == ([VALUE] * count if refusal.startswith("the command") else [])
+    assert len([event for event in kinds(project) if event["kind"] == "secret.read"]) == (count <= cap)
+    assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
+
+
+@pytest.mark.parametrize("sent", ["a removed directory", "a named file", "none"])
 def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
     vault, project, tmp_path, capfd, sent
 ):
-    # The command gets only, for each `--file`, a regular file that no name on disk reaches: never a pipe, nor
-    # a file another process could open by its name; and an agent unlocked before #377, which answers with
-    # the value and no file, is refused too.
-    named = tmp_path / "named"
+    # The command gets only, for each `--file`, a regular file that no name on disk reaches: never another
+    # kind of file, as a removed directory, which no name reaches either; nor a file another process could
+    # open by its name; and an agent unlocked before #377, which answers with the value and no file, is
+    # refused too.
+    named, removed = tmp_path / "named", tmp_path / "removed"
     named.write_text(VALUE)
+    removed.mkdir()
     configure(project, "keepassxc")
     with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
         with secret._within(secret._folder(project)):
@@ -910,14 +983,14 @@ def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
         listener.settimeout(TIMEOUT)
 
         def agent():
-            read, write = os.pipe()
+            directory = os.open(removed, os.O_RDONLY | os.O_DIRECTORY)
+            removed.rmdir()
             with listener.accept()[0] as connection, open(named, "rb") as file:
                 secret._received(connection, time.monotonic() + TIMEOUT)
-                fds = {"a pipe": [read], "a named file": [file.fileno()], "none": []}[sent]
+                fds = {"a removed directory": [directory], "a named file": [file.fileno()], "none": []}[sent]
                 said = json.dumps({"values": [VALUE] if sent == "none" else []}).encode()
                 connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
-            os.close(read)
-            os.close(write)
+            os.close(directory)
 
         served = pool.submit(agent)
         # A command that cannot be exec'd, so no mutant can replace pytest

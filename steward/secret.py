@@ -61,6 +61,9 @@ WAIT = 60  # seconds a caller waits for the agent or its lock, and a Secret Serv
 MARGIN = 5
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
 VALUE = 1 << 16  # bytes at most of a value `set` writes: its request, however JSON escapes it, is under LIMIT
+# `--file` bindings at most in one run: the descriptors of one answer, well below any system's limit for one
+# message (Linux's SCM_MAX_FD is 253; macOS's is unverified)
+FILES = 64
 SOCKET = "agent.sock"  # in <root>/local/secret/
 LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
@@ -90,7 +93,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="the value in a file the command inherits, at /dev/fd/<n> in NAME: a program that closes the "
         "descriptors it inherits, as ssh does, or hands the path to one that does not inherit them, finds "
         "nothing there, so give ssh its key through ssh-agent; on macOS each open of the path shares the "
-        "descriptor's offset, so the value reads once per run: a second read starts where the first stopped",
+        "descriptor's offset, so the value reads once per run: a second read starts where the first stopped; "
+        f"{FILES} at most",
     )
     run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
     listed = actions.add_parser(
@@ -181,6 +185,8 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     Secret Service and by the agent for keepassxc. A failure of a read itself or of the exec itself can still
     refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG,
     for example. Each `--file` value is in a file the command inherits at /dev/fd/<n> (`_values`)."""
+    if len(args.file) > FILES:
+        raise Refusal(f"refused: a run takes {FILES} --file bindings at most")
     project = config.load(root)
     bindings = [(name, {"entry": e, "field": f}) for name, e, f in args.env]
     bindings += [(name, {"entry": e, "field": f, "fd": True}) for name, e, f in args.file]
@@ -206,10 +212,12 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
     """The values of `request`'s reads, whose entries the caller checked against the prefix, after its one
     event (`_logged`): for keepassxc, the agent's, which it writes and reads for the caller's lane; else
     steward's, which it writes before it reads through Secret Service, the password alone. A read marked `fd`
-    gives the path `/dev/fd/<n>` instead, of a file of mode 600 in `<root>/local/secret/` that holds the value
-    and that no name on disk reaches (`_filed`), open on an inheritable descriptor above 0-2, so one of those
-    closed stays closed for the command. The agent makes it and sends it over the socket, so a caller in a
-    lane's sandbox, which may not write that folder, never does; with Secret Service steward makes it."""
+    gives the path `/dev/fd/<n>` instead, of a file of mode 600 that holds the value and that no name on disk
+    reaches (`_filed`), open on an inheritable descriptor above 0-2, so one of those closed stays closed for
+    the command. The agent makes it in `<root>/local/secret/` and sends it over the socket, so a caller in a
+    lane's sandbox, which may not write that folder, never does. With Secret Service steward makes it: there
+    for an owner-side run, which no lane may touch, and for a lane's own run in its temp dir, which its
+    sandbox lets it write."""
     lane, filed = _lane(root, environ), [bool(read.get("fd")) for read in request["reads"]]
     if project.secret_backend == "keepassxc":
         answer = _asked(root, {**request, "lane": lane}, filed.count(True))
@@ -220,7 +228,8 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
             if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
                 refused = Marked((f"refused: {backend.name} reads an entry's password only",))
                 raise Refusal(*refused.marked("The field", Written(read["field"])))
-        files = [_filed(root) for _ in range(filed.count(True))]
+        # An owner-side run's in local/secret/, a lane's in its temp dir, as $TMPDIR names it
+        files = [_filed(None if lane else _folder(root)) for _ in range(filed.count(True))]
         kind, data = _logged(request)
         events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
         values, made = [], iter(files)
@@ -236,12 +245,12 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
     return [f"/dev/fd/{fcntl.fcntl(next(sent), fcntl.F_DUPFD, 3)}" if fd else next(given) for fd in filed]
 
 
-def _filed(root: Path) -> BinaryIO:
-    """A new file of mode 600 in `<root>/local/secret/`, made before any read, that no name on disk reaches:
-    O_TMPFILE never names it, and where the filesystem or the system (macOS) lacks that, mkstemp's random
-    name, which a leftover or a reused PID never meets, is unlinked at once. It ends with the last process
-    holding it, whatever ends that, so nothing is left to remove (DESIGN §6.5)."""
-    return tempfile.TemporaryFile(dir=_folder(root))
+def _filed(folder: Path | None) -> BinaryIO:
+    """A new file of mode 600 in `folder`, else the caller's temp dir, made before any read, that no name on
+    disk reaches: O_TMPFILE never names it, and where the filesystem or the system (macOS) lacks that,
+    mkstemp's random name, which a leftover or a reused PID never meets, is unlinked at once. It ends with the
+    last process holding it, whatever ends that, so nothing is left to remove (DESIGN §6.5)."""
+    return tempfile.TemporaryFile(dir=folder)
 
 
 def _filled(file: BinaryIO, said: bytes) -> None:
@@ -672,9 +681,18 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     # Each file's descriptor goes with the answer's first bytes; the agent then closes its own
                     files = answer.pop("files", [])
                     said, fds = json.dumps(answer).encode(), [file.fileno() for file in files]
+                    connection.settimeout(WATCH)
+                    try:
+                        sent = socket.send_fds(connection, [said], fds) if fds else 0
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError):  # a peer that left
+                        sent = len(said)
+                    except OSError as error:  # none of the answer went: it refuses, by the system's reason
+                        why = errno.errorcode.get(error.errno, error.errno)
+                        refused = f"refused: the agent could not send the files ({why})"
+                        answer = {"refused": [(False, refused)]}
+                        said, sent = json.dumps(answer).encode(), 0
                     with contextlib.suppress(OSError):  # a peer that left
-                        connection.settimeout(WATCH)
-                        connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
+                        connection.sendall(said[sent:])
                     for file in files:
                         file.close()
                     if locking:
@@ -771,7 +789,7 @@ class KeePassXC:
         for read in data["reads"]:
             _allowed(self.prefix, read["entry"], "entry")
         filed = [read.get("fd") is True for read in request["reads"]]
-        files = [_filed(self.root) for _ in range(filed.count(True))]
+        files = [_filed(_folder(self.root)) for _ in range(filed.count(True))]
         events.append(self.root, kind, actor=lanes.actor(lane), data=data, environ=os.environ)
         values, made = [], iter(files)
         for read, fd in zip(data["reads"], filed, strict=True):

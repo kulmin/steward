@@ -43,9 +43,16 @@ def _config_file(environ: Mapping[str, str]) -> Path | None:
 
 
 def rest(
-    environ: Mapping[str, str], path: str, *, post: bool = False, timeout: float = TIMEOUT, **query: str
+    environ: Mapping[str, str],
+    path: str,
+    *,
+    post: bool = False,
+    timeout: float = TIMEOUT,
+    missing: bool = False,
+    **query: str,
 ) -> object:
-    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer). The API
+    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer, and with
+    `missing` for HTTP 404, as Syncthing answers for what it has no record of). The API
     key is read from config.xml for this call alone and sent only to a loopback address, never printed,
     logged or put in argv; a GUI that listens on any other address refuses, naming it. Unreachable for
     whatever stops the call, within `timeout`."""
@@ -87,6 +94,8 @@ def rest(
         raise Unreachable(*silent.marked("The system said", Written(str(error)))) from None
     finally:
         connection.close()
+    if missing and answer.status == 404:
+        return None
     if answer.status != 200:
         said = Written(body.decode(errors="replace").strip())
         raise Unreachable(
@@ -107,14 +116,12 @@ def synced(path: Path) -> bool:
     as synced, so a doubtful path is treated as one that may already have a `project.toml` on its way.
     """
     for folder in (path, *path.parents):
-        if (folder / ".stfolder").exists() and not ignores(folder, path.relative_to(folder).parts):
+        if (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts):
             return True
     return False
 
 
-def ignores(folder: Path, parts: tuple[str, ...]) -> bool:
-    """Whether the `.stignore` of the Syncthing folder at `folder` provably ignores the path of `parts` in
-    it, as `synced` reads it."""
+def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
         lines = events.contents(folder / ".stignore", follow=True).decode().splitlines()

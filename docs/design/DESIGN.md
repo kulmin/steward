@@ -2410,8 +2410,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 2. **Code.** Every checkout listed in `project.toml` that is cloned here, plus the tool repo, is clean (no
    change git has not committed, untracked files too) and origin holds its HEAD, a branch's or a detached
    one: HEAD is in the history of a branch that `git ls-remote` reads on origin then, never of a
-   remote-tracking ref, which a branch deleted or moved on origin since the last fetch leaves behind. A dirty
-   checkout, an unpushed head or an origin that cannot be asked refuses, named.
+   remote-tracking ref, which a branch deleted or moved on origin since the last fetch leaves behind. A tip
+   the checkout lacks is fetched first, with no ref written, so a checkout only behind origin passes. A dirty
+   checkout, a head no branch on origin holds or an origin that cannot be asked refuses, named.
 3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
    (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.
 4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's
@@ -2425,9 +2426,12 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 6. **Syncthing.** Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is
-   no receive-only or receive-encrypted one) and is not paused; its `.stignore` ignores neither `state/` nor
-   `vault/`; and the device `--to` names (by its name or ID), or with no `--to` at least one device that
-   shares the folder, is connected.
+   no receive-only or receive-encrypted one) and is not paused; Syncthing itself says it syncs the first
+   file of this host's log (else of `state/log/`), `state/blobs/`, `vault/` and `memory/`, else the
+   directory (`/rest/db/file`, neither `ignored` nor unknown to it), as only Syncthing's own matcher knows
+   what its patterns, their order, `#include` and the filesystem's case ignore; and the device `--to` names
+   (by its name or ID), or with no `--to` at least one device that shares the folder, is connected, and each
+   device the sync waits for shares the folder back (`/rest/db/completion`'s `remoteState` is `valid`).
 
 Only then does it act, each step safe to run again:
 7. **Monitors.** Every `steward watch` on this host, found by the lock it holds in `local/monitors/`, not by
@@ -2444,13 +2448,14 @@ Only then does it act, each step safe to run again:
 11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
     `handoff` event. `run.ended` and `handoff` are written once per epoch, with no lease (epoch 0) too: a
     run again writes neither while this host has logged nothing else since, but the release and the clock
-    floor its push reserves (`log.reserved`).
+    floor its push reserves (`log.reserved`); once this host released the lease, those it logged before the
+    release count, whatever it logged since (a `steward note` takes no lease).
 12. **Sync.** Steward asks Syncthing to scan the project (`/rest/db/scan`), so what handoff wrote is in its
     index, then waits, at most 600 s, until `/rest/db/completion` reports the folder in sync toward each
     device: 100% complete with no item and no deletion left (`needItems`, `needDeletes`), as Syncthing
     reports 100% once the peer has the bytes, before it applied them. It prints the summary. A failure after
-    the release (Syncthing gone, or the wait over) prints what is left; on the host whose own `handoff` is
-    its last word (the lease released by it, or no lease), a run again goes on with the sync alone.
+    the release (Syncthing gone, or the wait over) prints what is left; on the host whose own `handoff`
+    released the lease, or is its last word with no lease, a run again goes on with the sync alone.
 
 **Syncthing's REST API** is reached only through `syncthing.rest`. It reads the GUI address and API key from
 Syncthing's own `config.xml` (on Linux `$XDG_CONFIG_HOME/syncthing`, where an install before 1.27 keeps it,

@@ -28,6 +28,8 @@ from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# A fetch that writes no ref but those its refspecs name: no tag, no FETCH_HEAD, no submodule's
+FETCH = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
 # Environment the agent never inherits: Orca's (so a lane never acts as the Orca terminal it was
 # started from) and the agent markers `doctor` reads (so the lane detects its own agent, not the
 # coordinator's).
@@ -767,8 +769,7 @@ def _fetch(source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...]
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
     gets what its boundary needs."""
-    fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-    source_git(source, *fetch, url, ("+", *remote, ":", *ref), remote=url, writes=[ref], registrations=True)
+    source_git(source, *FETCH, url, ("+", *remote, ":", *ref), remote=url, writes=[ref], registrations=True)
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:

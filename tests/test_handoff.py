@@ -16,8 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from helpers import write_script
-from lanefixtures import build, git
+from helpers import ORCA_FAKES, write_script
+from lanefixtures import COORDINATOR, build, git
 from test_lease import OTHER, commit, host
 
 from steward import cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
@@ -27,14 +27,46 @@ ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
 KEY = "test-api-key"
 
 
+def record(name, ignored=False):
+    """What Syncthing (v2.1) answers `/rest/db/file` for a file in its index, `ignored` by its patterns or
+    not, as its local flag says: handoff reads `local.ignored`."""
+    info = {
+        "deleted": False,
+        "ignored": ignored,
+        "invalid": False,
+        "localFlags": 2 if ignored else 0,
+        "modified": "2026-11-07T10:00:00.000000000+01:00",
+        "modifiedBy": ME[:7],
+        "mustRescan": False,
+        "name": name,
+        "noPermissions": False,
+        "numBlocks": 1,
+        "permissions": "0644",
+        "platform": {},
+        "sequence": 42,
+        "size": 1024,
+        "type": "FILE_INFO_TYPE_FILE",
+        "version": [f"{ME[:7]}:1"],
+    }
+    return {
+        "availability": [] if ignored else [{"id": PEER, "fromTemporary": False}],
+        "global": info | {"ignored": False, "localFlags": 0},
+        "local": info,
+        "mtime": {"err": None, "value": {"real": info["modified"], "virtual": info["modified"]}},
+    }
+
+
 class FakeSyncthing:
     """Syncthing's REST API as handoff asks it, on 127.0.0.1: one folder holding the lab, shared with PEER.
-    It answers only a request that carries the API key, and records each one. `completion` is what each
-    look at the completion answers in turn, its percentage and the items left, the last one again."""
+    It answers only a request that carries the API key, and records each one. `files` names what its ignore
+    patterns ignore (`ignored`) or it has no record of (`unknown`), by path in the folder; each other file is
+    in its index. PEER shares the folder back as `remote` says (`remoteState`). `completion` is what each
+    look at the completion after a scan answers in turn, its percentage and the items left, the last one
+    again."""
 
     def __init__(self, home, folder):
-        self.requests, self.completion = [], [(100.0, 0)]
-        self.connected = True
+        self.requests, self.completion, self.files = [], [(100.0, 0)], {}
+        self.connected, self.remote = True, "valid"
         self.folders = [
             {
                 "id": "projects",
@@ -62,6 +94,12 @@ class FakeSyncthing:
                 fake.requests.append((self.command, path, dict(urllib.parse.parse_qsl(query))))
                 if self.headers.get("X-API-Key") != KEY:
                     return self.send(403, b"forbidden")
+                if path == "/rest/db/file":
+                    name = dict(urllib.parse.parse_qsl(query))["file"]
+                    if fake.files.get(name) == "unknown":
+                        return self.send(404, b"No such object in the index")
+                    body = record(name, ignored=fake.files.get(name) == "ignored")
+                    return self.send(200, json.dumps(body).encode())
                 body = {
                     "/rest/system/status": {"myID": ME},
                     "/rest/config/folders": fake.folders,
@@ -73,11 +111,17 @@ class FakeSyncthing:
                     "/rest/db/scan": None,
                     "/rest/db/completion": {
                         "completion": fake.completion[0][0],
-                        "needItems": fake.completion[0][1],
+                        "globalBytes": 4096,
+                        "globalItems": 4,
+                        "needBytes": 0,
                         "needDeletes": 0,
+                        "needItems": fake.completion[0][1],
+                        "remoteState": fake.remote,
+                        "sequence": 42,
                     },
                 }[path]
-                if path == "/rest/db/completion" and len(fake.completion) > 1:
+                scanned = fake.asked("/rest/db/scan")
+                if path == "/rest/db/completion" and scanned and len(fake.completion) > 1:
                     fake.completion.pop(0)
                 self.send(200, b"" if body is None else json.dumps(body).encode())
 
@@ -158,7 +202,12 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
     assert len(logged(lab, "run.ended")) == 1
     # It asked Syncthing to scan the project for what it wrote, then for the completion toward the peer
     assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}]
-    assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 3
+    # Before any change, whether the peer shares the folder back, then the completion toward it
+    assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 4
+    # And, before that, Syncthing's word on one file of each of what the next machine needs, else on its
+    # directory: the log, as this host has none yet, the blobs and the memory, with no vault yet
+    asked = [query["file"] for query in syncthing.asked("/rest/db/file")]
+    assert asked == [f"{lab.root.name}/{name}" for name in ("state/log", "state/blobs", "memory")]
 
 
 def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsys):
@@ -204,6 +253,20 @@ def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does
     assert unchanged(lab)
 
 
+def test_a_handoff_passes_a_checkout_only_behind_origin(lab, syncthing):
+    # Its branch merged on origin into a main this checkout has not fetched, and deleted there: origin's main
+    # holds the head, at a tip this checkout lacks
+    git("checkout", "--quiet", "-b", "topic", cwd=lab.source)
+    git("commit", "--quiet", "--allow-empty", "-m", "topic", cwd=lab.source)
+    git("push", "--quiet", "origin", "topic", cwd=lab.source)
+    tree = git("rev-parse", "topic^{tree}", cwd=lab.origin)
+    merge = git("commit-tree", "-p", "main", "-p", "topic", "-m", "merge", tree, cwd=lab.origin)
+    git("update-ref", "refs/heads/main", merge, cwd=lab.origin)
+    git("branch", "--quiet", "-D", "topic", cwd=lab.origin)
+    assert cli.main(["handoff", "--to", "peer"]) == 0
+    assert git("rev-parse", "origin/main", cwd=lab.source) != merge  # fetched with no ref written
+
+
 def test_a_handoff_refuses_until_the_inbox_is_drained_and_acknowledged(lab, syncthing, capsys):
     environ = dict(os.environ)
     lanes.append(
@@ -247,7 +310,7 @@ def test_a_handoff_stops_each_watcher_here_and_logs_its_final_cursor(lab, syncth
 
 
 def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_runs(
-    lab, syncthing, monkeypatch, capsys
+    lab, syncthing, fake_bin, monkeypatch, capsys
 ):
     sleeper = subprocess.Popen(["sleep", "60"])
     try:
@@ -260,30 +323,41 @@ def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_ru
         sleeper.kill()
         sleeper.wait()
     # An Orca lane's terminal that Orca still lists, as a retire with --agent-stopped leaves it: one listing
-    # asks Orca of every lane on record
+    # asks Orca of every lane on record, through the fake `orca-ide`, which lists its open dispatches' own
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    orca_state = lab.tmp / "orca"
+    for name, value in {
+        **COORDINATOR,
+        "ORCA_WORKTREE_ID": f"repo_root::{lab.root}",
+        "FAKE_ORCA_STATE": orca_state,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    orca_state.mkdir()
+    dispatches = {f"ctx_{n}": {"terminal": f"term_{n}", "worktree": str(lab.tmp)} for n in (3, 4)}
+    (orca_state / "state.json").write_text(json.dumps({"dispatches": dispatches}))
     for lane in ("lane_2", "lane_3"):
         record = {"backend": "orca", "retired": True, "terminal": f"term_{lane[-1]}"}
         lanes.write_record(lab.root, lane, record)
-    live, asked = {"term_3"}, []
-
-    def terminals(environ):
-        asked.append(environ)
-        if live is None:
-            raise orca.Unanswered("terminal list did not answer within 120 s")
-        return live
-
-    monkeypatch.setattr(handoff.orca, "terminals", terminals)
     said = refused(capsys)
     assert "lane lane_3's Orca terminal still runs; close it, then hand off" in said
-    assert said.endswith(". The terminal: term_3\n") and len(asked) == 1
-    live = None
+    assert said.endswith(". The terminal: term_3\n")
+    calls = [json.loads(line)["argv"] for line in (orca_state / "calls.jsonl").read_text().splitlines()]
+    assert [argv[:2] for argv in calls] == [["terminal", "list"]]
+    # A listing of only some of them is no answer for each
+    monkeypatch.setattr(orca, "LISTED", 1)
+    assert "terminal list: Orca lists more than 1 terminals, so not each one" in refused(capsys)
+    monkeypatch.setattr(orca, "LISTED", 10000)
+    monkeypatch.setenv("FAKE_ORCA_FAILS", "terminal list: Orca is not running")
     assert refused(capsys) == (
-        "steward handoff: steward cannot tell whether an Orca lane's terminal still runs, as terminal list "
-        "did not answer within 120 s; hand off at the coordinator's terminal while Orca runs; `steward "
-        "handoff` again is safe\n"
+        "steward handoff: steward cannot tell whether an Orca lane's terminal still runs: terminal list; "
+        "hand off at the coordinator's terminal while Orca runs; `steward handoff` again is safe. Orca said: "
+        "fake_failure: Orca is not running\n"
     )
     assert unchanged(lab)
-    live = set()
+    monkeypatch.delenv("FAKE_ORCA_FAILS")
+    for each in dispatches.values():
+        each["closed"] = True
+    (orca_state / "state.json").write_text(json.dumps({"dispatches": dispatches}))
     assert cli.main(["handoff"]) == 0
 
 
@@ -351,24 +425,47 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     assert unchanged(lab)
 
 
-@pytest.mark.parametrize("folder", ["receiveonly", "paused", "ignored"])
+@pytest.mark.parametrize("folder", ["receiveonly", "paused", "ignored", "unknown", "notSharing"])
 def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_the_state(
     lab, syncthing, capsys, folder
 ):
+    holds = f"the Syncthing folder that holds {lab.root}"
+    assert cli.main(["note", "a day file in this host's log"]) == 0
+    day = sorted((lab.root / "state" / "log" / host(lab.root)).glob("*.jsonl"))[0]
+    vault = lab.root / "vault" / "agents.kdbx"
+    vault.parent.mkdir(exist_ok=True)
+    vault.write_bytes(b"kdbx")
     if folder == "receiveonly":  # Syncthing sends none of this host's changes
         syncthing.folders[0]["type"] = "receiveonly"
     elif folder == "paused":
         syncthing.folders[0]["paused"] = True
-    else:
-        (lab.tmp / ".stignore").write_text(f"/{lab.root.name}/state\n")
+    elif folder == "ignored":  # by a pattern for the log's files, which only Syncthing's own matcher knows
+        syncthing.files[f"{lab.root.name}/state/log/{host(lab.root)}/{day.name}"] = "ignored"
+    elif folder == "unknown":  # ignored before Syncthing ever saw it, or not scanned yet
+        syncthing.files[f"{lab.root.name}/vault/agents.kdbx"] = "unknown"
+    else:  # connected, but it has not accepted the folder
+        syncthing.remote = "notSharing"
     said = refused(capsys, "--to", "peer")
-    holds = f"the Syncthing folder that holds {lab.root}"
+    unsynced = "which the next machine needs, as Syncthing ignores it or has not scanned it yet"
     assert {
         "receiveonly": f"{holds} sends none of this host's changes; make it send and receive, then hand off",
         "paused": f"{holds} is paused, so it syncs nothing; resume it, then hand off",
-        "ignored": f"the .stignore of {holds} ignores {lab.root / 'state'}, which the next machine needs",
+        "ignored": f"{holds} does not sync {day}, {unsynced}",
+        "unknown": f"{holds} does not sync {vault}, {unsynced}",
+        "notSharing": f"{holds}: peer does not share it back, so it would not receive the log; share it on "
+        "peer, then hand off",
     }[folder] in said
+    if folder == "notSharing":
+        assert said.endswith(". Its state: notSharing\n")
     assert unchanged(lab) and not syncthing.asked("/rest/db/scan")
+
+
+@pytest.mark.folding
+def test_a_handoff_finds_the_folder_that_syncthing_names_in_another_case(lab, folding, syncthing):
+    # As Syncthing keeps the path it was given, a case-insensitive filesystem names the folder otherwise
+    syncthing.folders[0]["path"] = str(lab.tmp.with_name(lab.tmp.name.swapcase()))
+    assert cli.main(["handoff", "--to", "peer"]) == 0
+    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}]
 
 
 @pytest.mark.parametrize("where", ["darwin", "state", "unspecified"])
@@ -410,6 +507,8 @@ def test_a_handoff_that_fails_after_the_release_says_what_is_left_and_runs_again
     assert "all but the sync is done; left: the sync, not done after 0.2 s;" in said
     assert said.endswith(". Behind: peer at 50% with 3 items left\n")
     assert "`steward handoff` with the same --to again waits for it" in said
+    # This host logs on at that epoch, as a note needs no lease, and that is no new work to hand off
+    assert cli.main(["note", "the peer was offline"]) == 0
     syncthing.completion = [(100.0, 0)]
     assert cli.main(["handoff", "--to", "peer"]) == 0
     out = capsys.readouterr().out

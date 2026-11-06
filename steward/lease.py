@@ -93,8 +93,7 @@ def read(source: Path, url: str) -> Lease | None:
         raise Refusal(f"LEASE: origin's {REF} names no commit: ", Written(sha))
     unlike = Refusal(f"LEASE: origin's {REF} is at {sha}, which is no lease commit steward wrote")
     if dispatch.source_git(source, "cat-file", "-t", sha, check=False) != "commit":
-        fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-        dispatch.source_git(source, *fetch, url, REF, remote=url, registrations=True)
+        dispatch.source_git(source, *dispatch.FETCH, url, REF, remote=url, registrations=True)
         if dispatch.source_git(source, "cat-file", "-t", sha) != "commit":  # a blob, a tree or a tag
             raise unlike
     lease = _commit(source, sha)

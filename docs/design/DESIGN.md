@@ -1962,7 +1962,11 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   `lease.stolen`) is *fenced* when another host took that lease: it was written by a host that had not yet
   seen it. An event of the host that took it is never fenced by it, as that host held the lease when it
   wrote it: its events written between its landed change and the read that logged it carry the epoch
-  before (`cache.UNDER`). Every event the
+  before (`cache.UNDER`). A host that reads on origin another host's lease whose epoch is above the one its
+  logs hold (a push refused after a lost take, steal or release, or any lease read but doctor's) writes a
+  `log.reserved` floor at that epoch, after the clock its commit records, before it writes another event.
+  So its later events carry that epoch and sort after that change, and a lease it has seen never fences
+  them, whether or not that change's own event has synced to it yet. Every event the
   taker has seen (origin's lease commit and the logs synced to it) sorts before the take, so is never
   fenced by it. An event of the old holder that the taker never saw is concurrent with the take, and its
   clock decides; fencing such an event is what a steal is for, by design: it is kept and shown fenced, never

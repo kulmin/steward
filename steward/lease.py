@@ -8,7 +8,8 @@ the cache's `lease` table is projected from; an event written under an older epo
 is fenced (`cache.FENCED`) unless its own host took that lease. Each commit records its event's clock, and the
 next change's event is above it, so a change is after the one it replaced in log order whatever the hosts'
 clocks say. Every read but doctor's logs the changes of this host's on origin's lease history that its log
-lacks, as their pushes would have (`current`). `hold` is the check of every command only the holder runs.
+lacks, as their pushes would have (`current`), and raises this host's epoch to that of another host's lease it
+finds there (`_seen`). `hold` is the check of every command only the holder runs.
 """
 
 from __future__ import annotations
@@ -137,7 +138,8 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
     reconcile (#336). Each unlogged change's kind is read from its parent, whoever made it. So a steady read
     is the ref's read, one `git log` that returns this host's newest change, and the day files of this host's
     log from that change's clock's day to the one that holds its event (`_logged`), however long the lease's
-    history and whoever made it."""
+    history and whoever made it. Then this host's epoch rises to the lease's, when another host's is above it
+    (`_seen`): one more read of each host's newest day file on a host that does not hold it."""
     lease = read(source, url)
     walked = []
     for change, parent in _own(source, lease, here) if lease else ():
@@ -151,7 +153,24 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
         else:
             kind = "lease.stolen" if prior and not prior.released_at else "lease.taken"
         _once(root, kind, change, environ)
+    _seen(root, lease, here, environ)
     return lease
+
+
+def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -> None:
+    """Raise this host's epoch to that of `lease`, read on origin, when another host's lease is above the
+    epoch the logs here hold (`events.latest`): with a `log.reserved` floor at that epoch and after the clock
+    its commit records (`events.append`'s `reserve`). So every event this host writes after it has seen
+    another host's change, by a read or by a push it lost to it, carries that change's epoch and sorts after
+    it, and is never fenced by it once its event syncs here (DESIGN §6.2). A lease of this host's own never
+    fences its events (`cache.UNDER`)."""
+    if lease is None or lease.host == here or lease.epoch <= events.latest(root)[1]:
+        return
+    after = Hlc.parse(lease.hlc) if lease.hlc else None
+    subject = f"lease:{lease.epoch}"
+    events.append(
+        root, "log.reserved", actor="root", subject=subject, environ=environ, after=after, reserve=lease.epoch
+    )
 
 
 def _once(root: Path, kind: str, change: Lease, environ: dict[str, str]) -> None:
@@ -331,7 +350,7 @@ def _act(
     after = Hlc.parse(lease.hlc) if lease else None
     reserved = _log(root, kind, new, environ, after=after, reserve=lease.epoch if lease else 0)
     new = dataclasses.replace(new, hlc=reserved["hlc"])
-    _push(source, url, new, lease, zone)
+    _push(root, source, url, new, lease, environ, zone)
     _once(root, kind, new, environ)
     return f"{'released' if new.released_at else 'took'} the lease: {new.line(zone)}"
 
@@ -365,11 +384,19 @@ def _log(
     )
 
 
-def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zoneinfo.ZoneInfo) -> None:
+def _push(
+    root: Path,
+    source: Path,
+    url: str,
+    new: Lease,
+    parent: Lease | None,
+    environ: dict[str, str],
+    zone: zoneinfo.ZoneInfo,
+) -> None:
     """Push `new` as a commit after `parent`, never forced; refuse with the LEASE line when another machine
-    changed the lease first, as origin then refuses this push. A push that fails once origin took it (the
-    connection dropped after the update) has won; any other way its event goes unwritten, the next read logs
-    it (`current`)."""
+    changed the lease first, as origin then refuses this push, once this host's epoch has risen to that
+    change's (`_seen`). A push that fails once origin took it (the connection dropped after the update) has
+    won; any other way its event goes unwritten, the next read logs it (`current`)."""
     message = new.message()
     scrub.check(message)  # origin keeps it
     tree = dispatch.source_git(source, "mktree")  # the empty tree
@@ -391,6 +418,7 @@ def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zonein
         dispatch.source_git(source, *push, url, f"{commit}:{REF}", remote=url)
     except dispatch.Failed:
         now = read(source, url)
+        _seen(root, now, new.host, environ)
         # Won also when another change is stacked on it already (a steal right after it landed)
         if (
             now is not None

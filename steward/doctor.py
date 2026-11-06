@@ -406,13 +406,16 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     every write of steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's
     `<lane>.log`, its agent's output. And each file a `secret get --to-file` of this host wrote that is still
     there, by the path its event names. A file is read again only once it or the scrub's patterns changed
-    since the last scan (SCANNED). A place that cannot be read is a WARN by its path."""
+    since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
+    read again. A place that cannot be read is a WARN by its path, and so is a blob that holds such a file's
+    path and cannot be read, which hides no other finding."""
     try:
         own = events.log_dir(root) / events.host_id(root, environ, create=False)
     except (events.EventError, OSError):  # no host id, so no event of this host's
         own = None
     local = events.local_dir(root)
-    memo = {entry["path"]: entry for entry in events.stored(local / SCANNED, [SCAN], top=local) or []}
+    entries = events.stored(local / SCANNED, [SCAN], top=local) or []
+    memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
     found, left, kept = [], {}, []
     # As `events.log_files` lists them, each unreadable directory a WARN
     hosts = [
@@ -435,8 +438,8 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
             key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
             entry = memo.get(str(path), {})
             if any(entry.get(name) != value for name, value in key.items()):
-                entry = {**key, **_scanned(root, events.contents(path), key["own"])}
-        except (OSError, blobs.BlobError) as error:
+                entry = {**key, **_scanned(events.contents(path), key["own"])}
+        except OSError as error:
             found.append(
                 ("WARN", f"{path} cannot be scanned for secrets: {getattr(error, 'strerror', None) or error}")
             )
@@ -445,7 +448,16 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         if entry.get("found"):
             rotate = "rotate that secret, and remove it there"
             found.append(("FAIL", f"{path} holds a secret-shaped string ({entry['found']}), {why}: {rotate}"))
-        left.update(dict.fromkeys(file for file in entry.get("files") or () if os.path.lexists(file)))
+        for file in entry.get("files") or ():
+            try:
+                named = os.fsdecode(blobs.get(root, file)) if file.startswith(blobs.PREFIX) else file
+            except (OSError, blobs.BlobError):
+                unread = f"{path} names a file `secret get --to-file` wrote by a blob doctor cannot read, so"
+                unread += " it cannot tell whether that file is left: check that blob"
+                found.append(("WARN", *Marked((unread,)).marked("The blob", Written(file))))
+                continue
+            if os.path.lexists(named):
+                left[named] = None
     with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
         events.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
@@ -454,23 +466,19 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 
 
-def _scanned(root: Path, content: bytes, own: bool) -> dict:
+def _scanned(content: bytes, own: bool) -> dict:
     """What the scan finds in a file's `content`: the first secret pattern, in its bytes or with each JSON
     escape read as a line break, and in a day file of this host's (`own`), the file each `secret get
-    --to-file` it logs wrote, whose path a blob holds when it was too long for the line (`events.append`)."""
+    --to-file` it logs wrote, as logged: a blob holds its path when it was too long for the line
+    (`events.append`), which `_scan` reads at each scan."""
     reads = (events.parsed(line) for line in content.splitlines() if own and b'"secret.read"' in line)
     data = [
         event.get("data") or {}
         for event in reads
         if events.fits(event, {"kind": str, "data": {"file": Path}}) and event.get("kind") == "secret.read"
     ]
-    files = [each["file"] for each in data if each.get("file")]
-    return {
-        "found": scrub.found(content) or scrub.found(ESCAPE.sub(b"\n", content)),
-        "files": [
-            os.fsdecode(blobs.get(root, file)) if file.startswith(blobs.PREFIX) else file for file in files
-        ],
-    }
+    found = scrub.found(content) or scrub.found(ESCAPE.sub(b"\n", content))
+    return {"found": found, "files": [each["file"] for each in data if each.get("file")]}
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

@@ -1352,16 +1352,45 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     assert clean(project)
 
 
-@pytest.mark.parametrize("case", ["a kind-less line", "a fan-out", "a host's log"])
-def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(vault, project, case):
-    # A line of this host's without a kind is no read's, though it is scanned; a directory doctor cannot read
-    # is a WARN by its path. Neither stops doctor.
+@pytest.mark.parametrize(
+    "case", ["a kind-less line", "a malformed memo", "an unreadable path blob", "a fan-out", "a host's log"]
+)
+def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(
+    vault, project, tmp_path, case
+):
+    # A line of this host's without a kind is no read's, though it is scanned; a memo entry without every key
+    # is dropped and its file read again; a blob that holds a `--to-file` path and cannot be read is one WARN,
+    # beside the file's other findings; a directory doctor cannot read is a WARN by its path. None stops
+    # doctor.
+    own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
+    own.parent.mkdir(parents=True, exist_ok=True)
+    why = "which no write of steward's makes: rotate that secret, and remove it there"
+    flagged = ("FAIL", f"{own} holds a secret-shaped string (GitHub token), {why}")
     if case == "a kind-less line":
-        own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
-        own.parent.mkdir(parents=True, exist_ok=True)
         own.write_text(json.dumps({"data": {"text": "secret.read", "file": TOKEN}}) + "\n")
-        why = "which no write of steward's makes: rotate that secret, and remove it there"
-        assert scanned(project) == [("FAIL", f"{own} holds a secret-shaped string (GitHub token), {why}")]
+        assert scanned(project) == [flagged]
+        return
+    if case == "a malformed memo":
+        own.write_text(json.dumps({"kind": "note", "data": {"text": TOKEN}}) + "\n")
+        assert scanned(project) == [flagged]
+        memo = project / "local" / doctor.SCANNED
+        [entry] = json.loads(memo.read_text())
+        memo.write_text(json.dumps([{}, {key: entry[key] for key in entry if key not in ("found", "files")}]))
+        assert scanned(project) == [flagged]
+        return
+    if case == "an unreadable path blob":
+        out, missing = tmp_path / "out", "blob:" + "0" * 64
+        out.write_text("")
+        lines = [{"kind": "secret.read", "data": {"file": file}} for file in (missing, str(out))]
+        lines.append({"kind": "note", "data": {"text": TOKEN}})
+        own.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        unread = f"{own} names a file `secret get --to-file` wrote by a blob doctor cannot read, so it cannot"
+        remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is"
+        assert scanned(project) == [
+            flagged,
+            ("WARN", f"{unread} tell whether that file is left: check that blob. The blob: {missing}"),
+            ("WARN", f"{remove} done. The file: {out}"),
+        ]
         return
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 directory")

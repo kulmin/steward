@@ -22,7 +22,7 @@ other flags. A question left only in your own output never reaches anyone.
 - When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
 - Finish with exactly one `steward lane done --outcome succeeded --body "<what you did, what you found, what
   is left>"`, or `--outcome failed` when the work is not done. Never encode a failure only in prose, and never
-  exit silently. The body names the PR and its head commit when there is one.
+  exit silently. The body names the PR and its head commit when there is one, and your report's id.
 
 ## Rules
 
@@ -55,8 +55,10 @@ Each rule carries its reason and, where there is one, the owner's words.
   subagent you start the same. Claude Code stops on a shell script it cannot check, such as one that runs
   rm, with a prompt that bypass mode does not skip, and no one watches your terminal, so the lane waits there
   until the coordinator finds it (#332).
-- **Bank evidence as you go.** Put commands, outputs and SHAs in the PR or your notes as you produce them, so
-  an interrupted lane still leaves its evidence.
+- **Bank evidence as you go.** Open your report with `steward report write --kind <kind> --title <t>`, which
+  prints its id, and add commands, outputs and SHAs to it as you produce them, each with
+  `steward report append <id>` (the section on stdin) or `steward report attach <id> <file>`, so an
+  interrupted lane still leaves its evidence.
 - **Revalidate, never overstate.** Recheck every finding you relay, and never report an outcome more definite
   than what you know: "CI green" means you read the latest run on the head you name.
 - **Fix the class, not the instance.** When you fix a defect, find and fix every other place with the same

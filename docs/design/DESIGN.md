@@ -1263,7 +1263,7 @@ scripts move to the project skill and plugins.
 | `sweep_orphan_processes.sh` | `steward sweep processes` (dry run by default; exact PIDs only) |
 | STATE.md head and log | `steward now`, `note`, `pin`, `decide`, `ask-owner`, `case` |
 | RECEIPTS.md | `steward release open\|receipt\|status\|rc\|tagged` |
-| reports/*.md written by lanes | `steward report write\|append\|attach` (lanes bank sections as they go) |
+| reports/*.md written by lanes | `steward report write\|append\|attach\|show\|list` (lanes bank sections as they go) |
 | SECRETS.md, `secret-tool` calls in scripts, the BWS token on stdin | `steward secret run\|set\|get\|list\|show` (§6.5) |
 | `prod_watch/pwlib.py` runner (ALERT/CLEAR/EVENT with state) | `steward watch checks <group>`: a generic check runner. The FreightClaims checks (health, api, signin, inbound, outbound, jobs, forms, takein, plus a new containers check) become project plugins declared in `project.toml`. |
 | `prod-legacy.sh`, `zitadel-mail.sh`, `prod_ro.sh`, `launch-oneshot-*` | Stay FreightClaims-only, in the project skill. The finished one-offs (`identity_watch`, `smtp_flush_watch`, `watch-runs`, `report_window_check`, `pr_watch`, `lane_watch`) are archived, not ported. |
@@ -1570,6 +1570,10 @@ merged. **So the database is never synced.**
      merged), for history. A new machine repopulates the mirror within one watcher cycle, as a rebuild,
      which empties the `prs` mirror, is refilled by the next tick of `watch github`.
   3. *Derived data* is cache-only: `now`, receipt status and search indexes.
+- **The cache is the events and the blobs present, whatever order they arrived in.** A blob syncs apart from
+  the event that names it, so a report section whose blob is not here when its event is projected waits in
+  `unindexed`, and each refresh indexes those whose blob has arrived since: from then on the cache holds what
+  a rebuild gives, without one.
 - **Schema change is free.** The logs are the contract, the cache is disposable, and readers ignore
   unknown event kinds.
 
@@ -1607,6 +1611,7 @@ findings(id PK, gate_id, severity, file, line, claim, scenario,
 reports(id PK, kind /*gate|acceptance|investigation|design|incident|support|release|record*/, title, repo_id,
         pr, issue, release, lane, sections JSON /*ordered blob refs*/, verdict, created_at, updated_at)
 attachments(id PK, report_id, name, mime, blob, bytes, caption)
+unindexed(report_id, section)  -- a report section whose blob was not here when its event was projected
 releases(version PK, milestone, state /*open|rc|tagged|deployed*/, prev_tag, rc_sha, tagged_sha, tagged_at,
          deployed_at, scope_note)
 receipts(release, repo_id, pr, merge_sha, what, gate_id, accepted_on, acceptance_report_id,
@@ -1622,7 +1627,7 @@ lease(epoch PK, host, taken_at, released_at, reason)
 secret_access(at, host, actor, lane, entry, op /*read|write|list|reveal*/, ok)
 events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` verbatim
 monitors(name PK, host, pid, started_at, last_beat, last_event, cursor JSON)   -- read from the machine-local monitor files (§2)
-search USING fts5(kind, ref, text)
+search USING fts5(kind, ref, text)   -- each text written and each query asked in one form, NFC (`cache.searchable`)
 ```
 
 **"Current state" (today's STATE.md head) is generated, never hand-edited.** `steward now` renders:
@@ -1678,8 +1683,13 @@ phase 1b; phase 1 skips every lease check, §2).
   of event, brief and snippet text is HTML-escaped, and a Content-Security-Policy admits only the viewer's
   own inline style and script.
 - A vendored `marked.min.js` renders report Markdown, falling back to `<pre>` (v1 shows `<pre>` only).
-- Pages refresh themselves when the cache changes, polling `/api/version`: the bytes of log the cache has
-  ingested and, for the pages that show them (Now and Monitors), the state of this host's watchers.
+- Pages refresh themselves when what they show changes, polling `/api/version`: the bytes of log the cache
+  has ingested, every text the page's render reads from a blob or a field (a blob syncs apart from its
+  event), and, for the pages that show them, the report sections still waiting for theirs (Reports), the
+  checks project.toml declares, which pick the failing checks shown (Now), and the state of this host's
+  watchers, each declared group's runner of checks among them (Now and Monitors). The version renders the
+  page and keeps what it read, so no list of a page's blobs can drift from the page, and no version walks
+  the blob store.
 
 **Pages:**
 - **Now:** the `steward now` content, with links.

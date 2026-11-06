@@ -11,6 +11,7 @@ expectations; the watchers, whether each runs, with their last beat; and root's 
 from __future__ import annotations
 
 import argparse
+import contextvars
 import datetime
 import os
 import sqlite3
@@ -25,6 +26,8 @@ from steward.lanes import as_text
 from steward.project import resolve
 
 LIVE = ("starting", "running", "asked")
+# While `steward view` renders a page: every text `text` returns, which that page's version is made of.
+SHOWN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("shown", default=None)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -117,11 +120,15 @@ def sections(
 
 
 def text(root: Path, value: object) -> str:
-    """A field's text, read from its blob when it was moved to one. `steward view` shows it too."""
+    """A field's text, read from its blob when it was moved to one. `steward view` shows it too, and adds it
+    to `SHOWN`."""
     try:
-        return plain.text_of(root, value)
+        found = plain.text_of(root, value)
     except (blobs.BlobError, OSError):  # a blob syncs apart from its event
-        return "(its text is in a blob not readable here yet)"
+        found = "(its text is in a blob not readable here yet)"
+    if (shown := SHOWN.get()) is not None:
+        shown.append(found)
+    return found
 
 
 def where(row: sqlite3.Row) -> str:

@@ -152,6 +152,7 @@ ONE_PER_COMMAND = [
     ["unpin", "x"],
     ["pr", "ready", "7"],
     ["gate", "show", "7"],
+    ["report", "list"],
     ["secret", "run", "--env", "A=x", "--", "x"],
     ["view"],
 ]

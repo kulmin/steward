@@ -15,8 +15,9 @@ import sqlite3
 import stat
 import sys
 import time
+import unicodedata
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from steward import events
@@ -25,8 +26,8 @@ from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
-# 6: the prs mirror
-SCHEMA_VERSION = 6
+# 6: the prs mirror; 7: reports and attachments projected
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -50,6 +51,14 @@ CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
 CREATE TABLE gates(id TEXT PRIMARY KEY, repo_id TEXT, pr INTEGER, head TEXT, scope TEXT, since_head TEXT,
     depth INTEGER, lane TEXT, model TEXT, verdict TEXT, body_blob TEXT, comment_url TEXT, report_id TEXT,
     round INTEGER, created_at TEXT);
+-- `sections` holds the blob refs of a report's sections, in their order.
+CREATE TABLE reports(id TEXT PRIMARY KEY, kind TEXT, title TEXT, repo_id TEXT, pr INTEGER, issue INTEGER,
+    release TEXT, lane TEXT, sections TEXT, verdict TEXT, created_at TEXT, updated_at TEXT);
+CREATE TABLE attachments(id TEXT PRIMARY KEY, report_id TEXT, name TEXT, mime TEXT, blob TEXT, bytes INTEGER,
+    caption TEXT);
+-- A report section whose blob was not here when its event was projected: each refresh indexes those whose
+-- blob has arrived since (`report.arrived`).
+CREATE TABLE unindexed(report_id TEXT, section TEXT);
 -- A mirror `steward watch github` writes on every tick, never projected from the logs (DESIGN §3): a rebuild
 -- empties it until the next tick. `checks` holds each check on the head as {name, source, state, started,
 -- at}, `gate` the last gate verdict line on the head by the account the watcher polls as. `stale_at`, two of
@@ -213,7 +222,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     which steward does not chase one by one."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
-    from steward import expect, lanes, now, pr  # noqa: F401
+    from steward import expect, lanes, now, pr, report  # noqa: F401
     from steward.lanecmd import recordable
     from steward.log import shown  # which imports this module
 
@@ -260,6 +269,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
                 if why:
                     raise Unusable(root, "holds a database steward cannot clear", why)
                 _ingest(connection, root, warnings)
+            report.arrived(connection)
             _read_monitors(connection, root)
             connection.execute("COMMIT")
         except BaseException:
@@ -331,11 +341,25 @@ def has_search(connection: sqlite3.Connection) -> bool:
     return connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'search'").fetchone() is not None
 
 
+def searchable(text: str) -> str:
+    """`text` in the one form `search` holds and is asked in, NFC, so text that is the same to a reader is the
+    same to search: unicode61 alone folds only some NFD letters (a Latin one with one diacritic)."""
+    return unicodedata.normalize("NFC", text)
+
+
+def index(connection: sqlite3.Connection, rows: Iterable[tuple[str, str, str]]) -> None:
+    """Add each (kind, ref, text) row to `search`, its text `searchable`; a SQLite without FTS5 has none."""
+    if has_search(connection):
+        connection.executemany(
+            "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
+            ((kind, ref, searchable(text)) for kind, ref, text in rows),
+        )
+
+
 def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str, ...]]) -> bool:
     """Read the bytes each file gained since the last refresh, adding a warning per line skipped, as a
     refusal's parts. False when a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
-    search = has_search(connection)
     log = events.log_dir(root)
     seen, new = set(), []
     for file in events.log_files(root):
@@ -363,11 +387,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
             more = f" and {skipped - 1} more" if skipped > 1 else ""
             where = f", line {first} after byte {offset}{more}"
             warnings.append(("steward: skipped an invalid line in ", Written(str(file)), where))
-        if search:
-            connection.executemany(
-                "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
-                [(row[7], row[0], row[9]) for row in rows if row[9]],
-            )
+        index(connection, ((row[7], row[0], row[9]) for row in rows if row[9]))
         connection.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (name, end, max(size, end)))
         new.extend(rows)
     if known.keys() - seen:

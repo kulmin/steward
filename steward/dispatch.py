@@ -964,24 +964,16 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
         if made:
             delete(registration)
         raise
-    # A lane pushes to origin over https, the transport its sandbox can use, by a key in its tree's own
-    # config (`config.worktree`, which `extensions.worktreeConfig` has each tree read; the owner's checkout
-    # has none): so `git push origin`, and a push by that URL, which git takes as origin's, move
-    # refs/remotes/origin/*, which `watch lanes` reads (#407).
-    shared, tree = Written(str(common / "config")), Written(str(registration / "config.worktree"))
-    git("config", "--file", shared, "extensions.worktreeConfig", "true", cwd=Path("/"))
-    https = target.url.replace("git@github.com:", "https://github.com/", 1)  # either of `origin_url`'s
-    git("config", "--file", tree, "remote.origin.pushurl", https, cwd=Path("/"))
     if target.branch:
         # `git push` from the lane updates origin's branch of the same name, whatever pushDefault says: in
         # the repository's own config, which the lane's git reads.
-        branch = Written(target.branch)
+        config, branch = Written(str(common / "config")), Written(target.branch)
         for key, value in (
             ("remote", "origin"),
             ("pushRemote", "origin"),
             ("merge", ("refs/heads/", branch)),
         ):
-            git("config", "--file", shared, ("branch.", branch, f".{key}"), value, cwd=Path("/"))
+            git("config", "--file", config, ("branch.", branch, f".{key}"), value, cwd=Path("/"))
 
 
 def remove_worktree(launch: dict) -> list[tuple[str, ...]]:

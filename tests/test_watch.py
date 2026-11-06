@@ -1058,7 +1058,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     written = []
     with contextlib.suppress(watch.Refused):  # a commit only the fake repo has, which steward never reads
         watch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data)
+            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data), set()
         )
     assert not marker.exists()
 
@@ -1084,7 +1084,7 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     written = []
     with pytest.raises(watch.Refused, match="holds a link"):
         watch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind)
+            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind), set()
         )
     assert ran == [] and written == []
 
@@ -1097,7 +1097,9 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     record, written = lanes.record(lab.root, lane), []
-    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text))
+    watch._unpushed(
+        lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text), set()
+    )
     assert len(written) == 1 and written[0].startswith("1 commits not pushed")
 
 
@@ -1150,33 +1152,27 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"]
 
 
-@pytest.mark.parametrize(
-    ("push", "said"),
-    [(("origin",), False), (("https://github.com/kulmin/app.git",), False), ((), True)],
-    ids=["to-origin", "by-its-url", "not-pushed"],
-)
-def test_a_lane_pushes_an_ssh_origin_over_https_so_its_pushed_commits_are_never_unpushed(plain, push, said):
-    # A lane cannot push over ssh where the owner's keys need a hardware token: its tree pushes origin over
-    # https, so a push to origin, or by that URL, moves its remote-tracking ref and UNPUSHED says only what it
-    # never pushed; the owner's checkout pushes and fetches as before (#407).
-    lab, ssh = plain, "git@github.com:kulmin/app.git"
-    git("remote", "set-url", "origin", ssh, cwd=lab.source)
-    # An ssh that fetches from origin and pushes nowhere, as one whose key the lane cannot reach.
-    ssh_command = (
-        f'for last; do :; done\n[ "${{last%% *}}" = git-upload-pack ] && exec git-upload-pack "{lab.origin}"'
-    )
-    git("config", "--global", "core.sshCommand", write_script(lab.bin / "ssh", ssh_command), cwd=lab.tmp)
-    git("config", "--global", "ssh.variant", "simple", cwd=lab.tmp)
-    lab.set_behaviour("git commit --quiet --allow-empty -m local")
+@pytest.mark.parametrize(("past", "said"), [(False, False), (True, True)], ids=["at-its-head", "past-it"])
+def test_a_lane_pushed_by_url_is_unpushed_only_past_the_head_of_an_open_pr_watch_github_mirrors(
+    plain, past, said
+):
+    # A push by a URL other than origin's moves no remote-tracking ref, and steward changes no git config to
+    # make it: a lane whose HEAD is the head of an open PR in `watch github`'s mirror is pushed, so never
+    # UNPUSHED, while one with a commit past that head still is (#407).
+    lab = plain
+    lab.set_behaviour("git commit --quiet --allow-empty -m pushed\ngit commit --quiet --allow-empty -m local")
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", "--branch", "steward/work", env=old)
     lab.wait_unlocked(lane, "lane.exited")
-    if push:
-        git("push", "--quiet", *push, "HEAD:steward/work", cwd=lanes.record(lab.root, lane)["worktree"])
+    worktree, pushed = lanes.record(lab.root, lane)["worktree"], "HEAD~1" if past else "HEAD"
+    git("push", "--quiet", f"file://{lab.origin}", f"{pushed}:refs/heads/steward/work", cwd=worktree)
+    assert git("for-each-ref", "refs/remotes/origin/steward", cwd=worktree) == ""
+    row = ("app", 8, "work", "OPEN", git("rev-parse", pushed, cwd=worktree), "[]", None, T0, T0)
+    with contextlib.closing(cache.refresh(lab.root)) as connection:
+        connection.execute("INSERT INTO prs VALUES (?,?,?,?,?,?,?,?,?)", row)
+        connection.commit()
     watch._tick_lanes(lab.root, {**os.environ, **LATER})
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"] * said
-    origin = git("config", "--get-regexp", r"^remote\.origin\.(push)?url$", cwd=lab.source)
-    assert origin == f"remote.origin.url {ssh}"
 
 
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):
@@ -1221,7 +1217,9 @@ def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project)
     # The lane's heartbeat takes no lock, so it may land between the tick's snapshot and its decision.
     report(project, "lane_beats", "lane.heartbeat", {"phase": "testing"}, clock=LATER["STEWARD_CLOCK"])
     for rows in snapshots.values():
-        watch._check_lane(project, environ, now, PlainBackend(project, environ), lanes.fold(rows), rows)
+        watch._check_lane(
+            project, environ, now, PlainBackend(project, environ), lanes.fold(rows), rows, set()
+        )
     stalls = [(event["subject"], event["data"]["text"]) for event in logged(project, "lane.stall")]
     assert stalls == [("lane:lane_quiet", "no heartbeat or phase change for 1h00m (phase working)")]
 
@@ -1372,7 +1370,7 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
         name="orca", alive=lambda lane: kind == "lane.stall", prompt=lambda lane: None
     )
     rows = lanes.history(project, "lane_1")
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert [event["data"]["text"] for event in logged(project, kind)] == [text] and CUT in text
     assert not any(store.iterdir())
 
@@ -1422,7 +1420,7 @@ def test_a_lane_running_in_the_snapshot_is_judged_dead_as_its_events_under_the_l
     assert lanes.fold(rows).status == "running"
     backend = types.SimpleNamespace(name="plain", alive=lambda lane: False, prompt=lambda lane: False)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert len(logged(project, "lane.dead")) == (event == "exit, nothing left")
 
 
@@ -1438,7 +1436,7 @@ def test_an_orca_lane_a_reply_wakes_before_the_lock_is_dead_once_its_worker_is_g
     assert lanes.fold(lanes.history(project, "lane_1")).status == "running"
     backend = types.SimpleNamespace(name="orca", alive=lambda lane: False, prompt=lambda lane: None)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert len(logged(project, "lane.dead")) == 1
 
 
@@ -1649,7 +1647,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
             report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
         else:
             rows = lanes.history(project, "lane_1")
-            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(preview))
     assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * said
     assert token not in text and "withheld" in text

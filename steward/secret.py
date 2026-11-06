@@ -35,7 +35,7 @@ import subprocess
 import sys
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NoReturn
 
@@ -211,7 +211,8 @@ def _logged(request: dict) -> tuple[str, dict]:
 def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Make the entry's password the value on stdin (`_given`), through the agent alone, which writes the
     `secret.write` event first: keepassxc-cli writes no other field, and writes through Secret Service are
-    unverified (DESIGN §6.5). Every refusal that needs no value comes before stdin is read."""
+    unverified (DESIGN §6.5). Every refusal that needs no value comes before stdin is read, a locked vault's
+    too; only the agent's own prefix check, of the prefix it was unlocked with, comes after."""
     project = config.load(root)
     _allowed(project.agent_prefix, args.entry, "entry")
     if project.secret_backend != "keepassxc":
@@ -222,6 +223,8 @@ def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if args.field.lower() != "password":
         refused = Marked((f"refused: {KeePassXC.name} writes an entry's password only",))
         raise Refusal(*refused.marked("The field", Written(args.field)))
+    with _connected(root):  # a locked vault refuses before the value is read
+        pass
     _asked(root, {"write": args.entry, "value": _given(), "lane": _lane(root, environ)})
     return 0
 
@@ -407,8 +410,9 @@ class NoAgent(Refusal):
     """No agent answers at the socket: the vault is locked."""
 
 
-def _asked(root: Path, request: dict) -> dict:
-    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt."""
+@contextlib.contextmanager
+def _connected(root: Path) -> Iterator[socket.socket]:
+    """A client connected to the agent's socket, waiting WAIT seconds at most; NoAgent when none answers."""
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(WAIT)
         try:
@@ -416,6 +420,12 @@ def _asked(root: Path, request: dict) -> dict:
                 client.connect(SOCKET)
         except (FileNotFoundError, ConnectionRefusedError):
             raise NoAgent(LOCKED) from None
+        yield client
+
+
+def _asked(root: Path, request: dict) -> dict:
+    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt."""
+    with _connected(root) as client:
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
             # A lock goes without it: an agent unlocked before #410 ends only on exactly this request

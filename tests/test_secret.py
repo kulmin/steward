@@ -1137,19 +1137,32 @@ MARKERS = ["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY"]
             SHAPED,
             "refused: keepassxc-cli writes an entry's password only. The field: notes",
         ),
+        ("keepassxc", ["agents/app/api"], SHAPED, LOCKED),
         ("keepassxc", ["agents/app/api"], "", ONE_LINE),
         ("keepassxc", ["agents/app/api"], f"{SHAPED}\nmore\n", ONE_LINE),
         ("keepassxc", ["agents/app/api"], "a" * 65537, ONE_LINE),
     ],
-    ids=["secret-service", "another field", "empty", "two lines", "too long"],
+    ids=["secret-service", "another field", "a locked vault", "empty", "two lines", "too long"],
 )
-def test_set_refuses_before_it_asks_the_agent(vault, project, backend, argv, stdin, refusal):
-    # With no agent, each refusal comes before the one a keepassxc write gets then: Secret Service, which
-    # steward does not write through; a field keepassxc-cli cannot write; a value it cannot take as one line.
+def test_set_refuses_before_it_asks_the_agent(vault, project, tmp_path, backend, argv, stdin, refusal):
+    # Secret Service, which steward does not write through; a field keepassxc-cli cannot write; a locked
+    # vault, each before stdin is read, so its offset is unmoved; and then, with the vault unlocked, a value
+    # keepassxc-cli cannot take as one line. None reaches the agent.
     configure(project, backend)
-    done = steward("secret", "set", *argv, cwd=project, stdin=stdin)
+    (tmp_path / "stdin").write_text(stdin)
+    agent = unlocked(project, tmp_path) if refusal == ONE_LINE else contextlib.nullcontext()
+    with agent, (tmp_path / "stdin").open("rb") as piped:
+        command = [CHECKOUT / "bin" / "steward", "secret", "set", *argv]
+        done = subprocess.run(
+            command, cwd=project, stdin=piped, capture_output=True, text=True, timeout=TIMEOUT
+        )
+        offset = os.lseek(piped.fileno(), 0, os.SEEK_CUR)
     assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret set: {refusal}\n")
-    assert not vault.exists() and not secret_events(project)
+    assert refusal == ONE_LINE or offset == 0, "stdin was read"
+    calls = vault.read_text() if vault.exists() else ""
+    assert calls == (keepassxc(project, "ls", "") if refusal == ONE_LINE else "") and not secret_events(
+        project
+    )
 
 
 @pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])

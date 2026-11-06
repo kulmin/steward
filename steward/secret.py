@@ -2,15 +2,15 @@
 (§6.5).
 
 A value passes only through a pipe into a steward process and on to the one place its command puts it: `run`'s
-command's environment, `get`'s new file, `show`'s terminal, or for `set` the agent and the tool's stdin. Never
-argv, steward's other output, the log or a refusal, which name an entry and never its value. Each tool is one
-found where the caller's PATH has no say (`located`). No steward process a lane starts asks for the vault's
-password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could fake the prompt. So
-`keepassxc-cli` runs only in the agent the owner starts at their own terminal (`unlock`), which holds the
-password, what it read of project.toml and its own environment, and answers each request on a socket only the
-owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so it runs
-as it would on its own: the same process, terminal and process group, every signal reaching it once, and its
-exit status steward's; but a script without a `#!` line refuses: Python's `os.execvpe`, unlike glibc's
+command's environment or a file only it holds, `get`'s new file, `show`'s terminal, or for `set` the agent and
+the tool's stdin. Never argv, steward's other output, the log or a refusal, which name an entry and never its
+value. Each tool is one found where the caller's PATH has no say (`located`). No steward process a lane starts
+asks for the vault's password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could
+fake the prompt. So `keepassxc-cli` runs only in the agent the owner starts at their own terminal (`unlock`),
+which holds the password, what it read of project.toml and its own environment, and answers each request on a
+socket only the owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so
+it runs as it would on its own: the same process, terminal and process group, every signal reaching it once,
+and its exit status steward's; but a script without a `#!` line refuses: Python's `os.execvpe`, unlike glibc's
 `execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
 """
 
@@ -21,6 +21,7 @@ import contextlib
 import csv
 import ctypes
 import errno
+import fcntl
 import getpass
 import io
 import json
@@ -30,14 +31,16 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NoReturn
+from typing import BinaryIO, NoReturn
 
 from steward import config, environment, events, lanes, lease, log, process
 from steward.config import Config, ConfigError
@@ -58,6 +61,9 @@ WAIT = 60  # seconds a caller waits for the agent or its lock, and a Secret Serv
 MARGIN = 5
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
 VALUE = 1 << 16  # bytes at most of a value `set` writes: its request, however JSON escapes it, is under LIMIT
+# `--file` bindings at most in one run: the descriptors of one answer, well below any system's limit for one
+# message (Linux's SCM_MAX_FD is 253; macOS's is unverified)
+FILES = 64
 SOCKET = "agent.sock"  # in <root>/local/secret/
 LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
@@ -73,10 +79,23 @@ def configure(parser: argparse.ArgumentParser) -> None:
     run = actions.add_parser(
         "run",
         parents=[global_options()],
-        help="run a command with vault entries in its environment",
-        description="Exec <cmd> with each entry's field (password unless named) in its environment.",
+        help="run a command with vault entries in its environment or in files it inherits",
+        description="Exec <cmd> with each entry's field (password unless named) in its environment, or for "
+        "--file in a file of mode 600 that no name on disk reaches, the path it reads it at in NAME.",
     )
-    run.add_argument("--env", action="append", required=True, type=_binding, metavar="NAME=<entry>[:field]")
+    run.add_argument("--env", action="append", default=[], type=_binding, metavar="NAME=<entry>[:field]")
+    run.add_argument(
+        "--file",
+        action="append",
+        default=[],
+        type=_binding,
+        metavar="NAME=<entry>[:field]",
+        help="the value in a file the command inherits, at /dev/fd/<n> in NAME: a program that closes the "
+        "descriptors it inherits, as ssh does, or hands the path to one that does not inherit them, finds "
+        "nothing there, so give ssh its key through ssh-agent; on macOS each open of the path shares the "
+        "descriptor's offset, so the value reads once per run: a second read starts where the first stopped; "
+        f"{FILES} at most",
+    )
     run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
     listed = actions.add_parser(
         "list", parents=[global_options()], help="list a group's entry names and modified times, no values"
@@ -118,6 +137,8 @@ class _Command(argparse.Action):
             parser.error("the command must follow --, which ends steward's options")
         if not values[1]:  # which no PATH and no file could exec
             parser.error("the command's name is empty")
+        if not (namespace.env or namespace.file):  # every option comes before the `--`
+            parser.error("the following arguments are required: --env or --file")
         setattr(namespace, self.dest, values[1:])
 
 
@@ -163,13 +184,17 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     included: so the run's one event, naming every entry, is written before the first read, by steward for
     Secret Service and by the agent for keepassxc. A failure of a read itself or of the exec itself can still
     refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG,
-    for example."""
+    for example. Each `--file` value is in a file the command inherits at /dev/fd/<n> (`_values`)."""
+    if len(args.file) > FILES:
+        raise Refusal(f"refused: a run takes {FILES} --file bindings at most")
     project = config.load(root)
-    for _, entry, _ in args.env:
-        _allowed(project.agent_prefix, entry, "entry")
-    values = _values(root, project, environ, {"reads": [{"entry": e, "field": f} for _, e, f in args.env]})
+    bindings = [(name, {"entry": e, "field": f}) for name, e, f in args.env]
+    bindings += [(name, {"entry": e, "field": f, "fd": True}) for name, e, f in args.file]
+    for _, read in bindings:
+        _allowed(project.agent_prefix, read["entry"], "entry")
+    values = _values(root, project, environ, {"reads": [read for _, read in bindings]})
     env = dict(environ)
-    for (name, _, _), value in zip(args.env, values, strict=True):
+    for (name, _), value in zip(bindings, values, strict=True):
         env[name] = value
     for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
         signal.signal(number, signal.SIG_DFL)
@@ -186,18 +211,55 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
 def _values(root: Path, project: Config, environ: dict[str, str], request: dict) -> list[str]:
     """The values of `request`'s reads, whose entries the caller checked against the prefix, after its one
     event (`_logged`): for keepassxc, the agent's, which it writes and reads for the caller's lane; else
-    steward's, which it writes before it reads through Secret Service, the password alone."""
-    lane = _lane(root, environ)
+    steward's, which it writes before it reads through Secret Service, the password alone. A read marked `fd`
+    gives the path `/dev/fd/<n>` instead, of a file of mode 600 that holds the value and that no name on disk
+    reaches (`_filed`), open on an inheritable descriptor above 0-2, so one of those closed stays closed for
+    the command. The agent makes it in `<root>/local/secret/` and sends it over the socket, so a caller in a
+    lane's sandbox, which may not write that folder, never does. With Secret Service steward makes it: there
+    for an owner-side run, which no lane may touch, and for a lane's own run in its temp dir, which its
+    sandbox lets it write: `$TMPDIR`, else /tmp."""
+    lane, filed = _lane(root, environ), [bool(read.get("fd")) for read in request["reads"]]
     if project.secret_backend == "keepassxc":
-        return _asked(root, {**request, "lane": lane})["values"]
-    backend = SecretService(project)
-    for read in request["reads"]:
-        if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
-            refused = Marked((f"refused: {backend.name} reads an entry's password only",))
-            raise Refusal(*refused.marked("The field", Written(read["field"])))
-    kind, data = _logged(request)
-    events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
-    return [os.fsdecode(backend.read(read["entry"])) for read in request["reads"]]
+        answer = _asked(root, {**request, "lane": lane}, filed.count(True))
+        values, fds = answer["values"], answer["files"]
+    else:
+        backend = SecretService(project)
+        for read in request["reads"]:
+            if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
+                refused = Marked((f"refused: {backend.name} reads an entry's password only",))
+                raise Refusal(*refused.marked("The field", Written(read["field"])))
+        files = []
+        if any(filed):  # only a read that files a value prepares a folder, an owner-side run's local/secret/
+            folder = Path(environ.get("TMPDIR") or "/tmp") if lane else _folder(root)
+            files = [_filed(folder) for _ in range(filed.count(True))]
+        kind, data = _logged(request)
+        events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
+        values, made = [], iter(files)
+        for read, fd in zip(request["reads"], filed, strict=True):
+            said = backend.read(read["entry"])
+            if fd:
+                _filled(next(made), said)
+            else:
+                values.append(os.fsdecode(said))
+        fds = [file.fileno() for file in files]
+    given, sent = iter(values), iter(fds)
+    # An inheritable copy, sharing the file's offset, above 0-2
+    return [f"/dev/fd/{fcntl.fcntl(next(sent), fcntl.F_DUPFD, 3)}" if fd else next(given) for fd in filed]
+
+
+def _filed(folder: Path) -> BinaryIO:
+    """A new file of mode 600 in `folder`, made before any read, that no name on disk reaches: O_TMPFILE
+    never names it, and where the filesystem or the system (macOS) lacks that, mkstemp's random name, which a
+    leftover or a reused PID never meets, is unlinked at once. The folder's links are resolved first, since
+    O_TMPFILE refuses a link (O_NOFOLLOW) and would leave the named way. It ends with the last process
+    holding it, whatever ends that, so nothing is left to remove (DESIGN §6.5)."""
+    return tempfile.TemporaryFile(dir=os.path.realpath(folder))
+
+
+def _filled(file: BinaryIO, said: bytes) -> None:
+    """`said` in `file`, rewound, so the command reads it from its start."""
+    file.write(said)
+    file.seek(0)  # which writes what the buffer holds
 
 
 def _logged(request: dict) -> tuple[str, dict]:
@@ -425,35 +487,72 @@ def _connected(root: Path) -> Iterator[socket.socket]:
         yield client
 
 
-def _asked(root: Path, request: dict) -> dict:
-    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt."""
+def _asked(root: Path, request: dict, files: int = 0) -> dict:
+    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt. Its
+    `files` holds the descriptors the agent sent with it, closed at exec, which must be `files` regular files
+    that no name on disk reaches: an agent unlocked before #377 sends none."""
     with _connected(root) as client:
+        fds = []
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
             # A lock goes without it: an agent unlocked before #410 ends only on exactly this request
             sent = request if request == {"lock": True} else {**request, "by": deadline}
             client.sendall(json.dumps(sent).encode())
             client.shutdown(socket.SHUT_WR)
-            said = _received(client, deadline)
+            said, fds = _received(client, deadline, files)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
             said = b""
+        except TimeoutError:  # it answers by `by`, unless it is stopped or was unlocked before #410
+            raise Refusal("refused: the agent gave no whole answer in time") from None
     if not said:
         raise Refusal("refused: the agent gave no answer")
-    answer = json.loads(said)
+    try:
+        answer = json.loads(said)
+    except ValueError:  # it ended, or its send timed out, between the descriptors' first bytes and the rest
+        raise Refusal("refused: the agent's answer ended before it was whole") from None
     if "refused" in answer:  # its parts, each marked as steward's or not
         raise Refusal(*(Written(text) if written else text for written, text in answer["refused"]))
-    return answer
+    held = [os.fstat(fd) for fd in fds]
+    if len(fds) != files or any(not stat.S_ISREG(each.st_mode) or each.st_nlink for each in held):
+        raise Refusal(
+            "refused: the agent's answer did not hold, for each --file, a file that no name on disk reaches; "
+            "one unlocked before #377 sends none, so lock and unlock again"
+        )
+    return {**answer, "files": fds}
 
 
-def _received(connection: socket.socket, deadline: float) -> bytes:
-    """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's)."""
-    said = b""
+def _received(connection: socket.socket, deadline: float, files: int = 0) -> tuple[bytes, list[int]]:
+    """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's), and the
+    descriptors that came with it, `files` at most, each closed at exec: the system drops any more, and any at
+    all where `files` is 0. Descriptors the system could not all hand over, as at the caller's open-file
+    limit, refuse by that reason, those that came closed: Linux delivers fewer and sets MSG_CTRUNC, macOS
+    fails the receive with EMSGSIZE (DESIGN §6.5)."""
+    said, fds = b"", []
     while True:
         if (left := deadline - time.monotonic()) <= 0:
             raise TimeoutError("no whole message came on the agent's socket in time")
         connection.settimeout(left)
-        if not (chunk := connection.recv(65536)):
-            return said
+        if files > len(fds):
+            try:
+                chunk, given, flags, _ = socket.recv_fds(connection, 65536, files - len(fds))
+            except OSError as error:  # macOS's way: it delivers none and fails the receive, never MSG_CTRUNC
+                if error.errno != errno.EMSGSIZE:
+                    raise
+                chunk, given, flags = b"", [], socket.MSG_CTRUNC
+            for fd in given:
+                os.set_inheritable(fd, False)
+            fds += given
+            if flags & socket.MSG_CTRUNC:
+                for fd in fds:
+                    os.close(fd)
+                raise Refusal(
+                    "refused: not every --file's descriptor reached steward, as at its open-file limit "
+                    "(`ulimit -n`); raise that limit or run with fewer descriptors open"
+                )
+        else:
+            chunk = connection.recv(65536)
+        if not chunk:
+            return said, fds
         said += chunk
         if len(said) > LIMIT:
             raise ValueError(f"over {LIMIT} bytes came on the agent's socket")
@@ -591,7 +690,7 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     accepted = time.monotonic()  # the system's clock, as the caller's deadline is
                     if _peer_uid(connection) != os.getuid():
                         continue
-                    request = json.loads(_received(connection, time.monotonic() + WATCH))
+                    request = json.loads(_received(connection, time.monotonic() + WATCH)[0])
                     # Never later than WAIT from the accept: min keeps its first against a NaN too. A request
                     # without a deadline, a lock or one sent before #410, has that bound alone
                     by = min(accepted + WAIT, float(request.pop("by", accepted + WAIT))) - MARGIN
@@ -601,9 +700,21 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     answer = {} if locking else _answer(vault, request, live, by)
                     if not live():  # or during a read, after which none more ran
                         break
+                    # Each file's descriptor goes with the answer's first bytes; the agent then closes its own
+                    files = answer.pop("files", [])
+                    said, fds = json.dumps(answer).encode(), [file.fileno() for file in files]
+                    connection.settimeout(WATCH)
+                    try:
+                        sent = socket.send_fds(connection, [said], fds) if fds else 0
+                    except OSError as error:  # none of it went: it refuses by the system's reason, if read
+                        why = errno.errorcode.get(error.errno, error.errno)
+                        refused = f"refused: the agent could not send the files ({why})"
+                        answer = {"refused": [(False, refused)]}
+                        said, sent = json.dumps(answer).encode(), 0
                     with contextlib.suppress(OSError):  # a peer that left
-                        connection.settimeout(WATCH)
-                        connection.sendall(json.dumps(answer).encode())
+                        connection.sendall(said[sent:])
+                    for file in files:
+                        file.close()
                     if locking:
                         break
                     if "refused" not in answer:
@@ -672,7 +783,9 @@ class KeePassXC:
         """A caller's request: the values of entries' fields, a group's names and modified times, or an
         entry's password written, each logged by name before the read or the write, with the lane the caller
         names, each call of it ended by the deadline `by`. No call starts once `live()` fails, as the agent's
-        session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none."""
+        session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none. A
+        read marked `fd` puts its value in a file the agent makes before the event (`_filed`), in a folder no
+        lane may write, and `_serve` sends its descriptor with the answer: its caller never writes there."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")
@@ -695,14 +808,20 @@ class KeePassXC:
         kind, data = _logged(request)
         for read in data["reads"]:
             _allowed(self.prefix, read["entry"], "entry")
+        filed = [read.get("fd") is True for read in request["reads"]]
+        files = [_filed(_folder(self.root)) for _ in range(filed.count(True))]
         events.append(self.root, kind, actor=lanes.actor(lane), data=data, environ=os.environ)
-        values = []
-        for read in data["reads"]:
+        values, made = [], iter(files)
+        for read, fd in zip(data["reads"], filed, strict=True):
             if not live():
                 break
             said = self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"], by)
-            values.append(os.fsdecode(said.removesuffix(b"\n")))  # its line break
-        return {"values": values}
+            said = said.removesuffix(b"\n")  # its line break
+            if fd:
+                _filled(next(made), said)
+            else:
+                values.append(os.fsdecode(said))
+        return {"values": values, "files": files}
 
     def _write(self, entry: str, value: str, live: Callable[[], bool], by: float) -> None:
         """Make `value` the entry's password: `edit -p` keeps the one it replaces in the entry's history; an

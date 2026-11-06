@@ -263,6 +263,10 @@ def test_a_change_that_landed_on_origin_but_was_never_logged_is_logged_once_at_t
     lab, monkeypatch, reader
 ):
     here = host(lab.root)
+    # The host's newest day file is a day before the change's clock, so its event goes into its clock's
+    assert (
+        steward("pin", "early", cwd=lab.root, env={"STEWARD_CLOCK": "2026-10-31T00:00:00Z"}).returncode == 0
+    )
     crashed(lab, monkeypatch)
     assert commit(lab.origin)[1][0] == f"steward lease: epoch 1, held by {here}"
     assert logged_leases(lab.root) == []
@@ -342,15 +346,25 @@ def test_a_change_reconciled_on_a_later_day_is_the_epoch_of_its_host_s_later_eve
     assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1), ("lease.taken", host(lab.root), 2)]
 
 
-def test_a_change_another_host_replaced_before_it_was_logged_is_never_logged_and_fences_nothing(
+def test_a_change_another_host_replaced_before_it_was_logged_is_logged_once_and_its_host_s_events_apply(
     lab, monkeypatch
 ):
-    other = machine(lab, OTHER)
-    crashed(lab, monkeypatch, second=1)
-    assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(2)).returncode == 0
-    assert steward("lease", "show", cwd=lab.root, env=at(3)).returncode == 0
+    here, other = host(lab.root), machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0  # neither has synced here
+    crashed(lab, monkeypatch, second=5)  # it reads epoch 1 released on origin and pushes epoch 2
+    assert steward("pin", "window", cwd=lab.root, env=at(6)).returncode == 0  # at its log's epoch, 0
+    assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(7)).returncode == 0
     sync(other, lab.root)
-    assert lab_log(lab.root) == [("lease.stolen", None, 0)]
+    for _ in range(2):
+        assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0
+    assert logged_leases(lab.root) == [
+        ("lease.taken", OTHER, 1),
+        ("lease.released", OTHER, 1),
+        ("lease.taken", here, 2),
+        ("lease.stolen", OTHER, 3),
+    ]
+    assert pins(lab.root) == ["window"]
 
 
 def test_a_logged_change_whose_line_lacks_only_its_newline_is_not_logged_again(lab):
@@ -408,13 +422,17 @@ def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is
     assert steward("pin", "stale", cwd=lab.root).returncode == 0
     sync(other, lab.root)
     assert steward("pin", "after", cwd=lab.root).returncode == 0
+    # The old holder's next take exempts its own events after that take alone: `stale` stays fenced
+    assert steward("lease", "release", cwd=other).returncode == 0
+    sync(other, lab.root)
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
 
     pins = steward("log", "--kind", "pin", "--json", cwd=lab.root).stdout.splitlines()
     epochs = {event["data"]["text"]: event["epoch"] for event in map(json.loads, pins)}
     assert epochs == {"before": 1, "stale": 1, "after": 2}
     shown = steward("now", cwd=lab.root).stdout
     lease_lines = shown.split("Lease\n")[1].split("Live lanes\n")[0].splitlines()
-    assert re.fullmatch(f"  held by {OTHER} since {SINCE} \\(epoch 2\\)", lease_lines[0])
+    assert re.fullmatch(f"  held by {lab_host} since {SINCE} \\(epoch 3\\)", lease_lines[0])
     fenced = f"  fenced: {SINCE}  {lab_host}  pin.added  pin:pin_\\w+: epoch 1, written under epoch 2, "
     assert len(lease_lines) == 2 and re.fullmatch(fenced + "never applied", lease_lines[1])
     assert [line.split()[1] for line in shown.split("Pins\n")[1].splitlines()] == ["before", "after"]

@@ -7,8 +7,8 @@ changes origin takes exactly one and the other refuses. Every take, steal and re
 the cache's `lease` table is projected from; an event written under an older epoch than the lease before it
 is fenced (`cache.FENCED`) unless its own host took that lease. Each commit records its event's clock, and the
 next change's event is above it, so a change is after the one it replaced in log order whatever the hosts'
-clocks say. Every read but doctor's logs the changes of this host's at origin's tip that its log lacks, as
-their pushes would have (`current`). `hold` is the check of every command only the holder runs.
+clocks say. Every read but doctor's logs the changes of this host's on origin's lease history that its log
+lacks, as their pushes would have (`current`). `hold` is the check of every command only the holder runs.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import re
 import sqlite3
 import sys
 import zoneinfo
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from steward import cache, clock, config, dispatch, events, lanes, log, scrub
@@ -120,26 +120,30 @@ class _Logged(Exception):
 
 
 def current(root: Path, source: Path, url: str, here: str, environ: dict[str, str]) -> Lease | None:
-    """The lease origin holds now (`read`), once each change at its tip that this host pushed and its log
-    lacks is logged, oldest first, as its push would have written it: at the epoch and clock its commit
-    records. So a change that landed on origin while its own event was never written (a read-back that
-    failed, a push that timed out, a signal or a crash after the push, a write that failed) is logged at the
-    next read, exactly once: only by the host it names, whose log is its own, and checked again under the
-    log's lock. The walk back from the tip stops at the first commit this host's log holds, or that names
-    another host or no `hlc`: as every push reads first, an unlogged change of this host only follows its
-    newest logged one, and one another host's change replaced is not logged, as that change's own event holds
-    the state that followed it. A commit with no `hlc`, which no steward push makes, is a hand-made state with
-    no event to reconcile (#336). So a steady read is the ref's read, its tip's message and the day files of
-    this host's log from the tip's clock's day to the one that holds its event (`_logged`): one when its push
-    logged it, the days to its reconcile when a later read did."""
+    """The lease origin holds now (`read`), once each change this host pushed and its log lacks is logged,
+    oldest first, as its push would have written it: at the epoch and clock its commit records, whether or not
+    another host's change replaced it since. So a change that landed on origin while its own event was never
+    written (a read-back that failed, a push that timed out, a signal or a crash after the push, a write that
+    failed) is logged at the next read, exactly once: only by the host it names, whose log is its own, and
+    checked again under the log's lock. Its host's events written while it held the change then stay under
+    it, as in the push world, and are applied. The walk back from the tip passes other hosts' changes and
+    stops at the first change of this host's that its log holds, or a commit with no `hlc`: as every push
+    reads first, an unlogged change of this host only follows its newest logged one. A commit with no `hlc`,
+    which no steward push makes, is a hand-made state with no event to reconcile (#336). So a read walks the
+    changes since this host's newest logged one, read 64 commits a `git log`, and a steady read of the holder
+    is the ref's read, its tip's message and the day files of this host's log from the tip's clock's day to
+    the one that holds its event (`_logged`): one when its push logged it, the days to its reconcile when a
+    later read did."""
     lease = read(source, url)
-    pending, stop = [], lease
-    while stop and stop.host == here and stop.hlc and not _logged(root, stop):
-        pending.append(stop)
-        listed = dispatch.source_git(source, "log", "-z", "-n", "2", "--format=%H%n%B", stop.commit)
-        sha, _, message = listed.split("\0")[1].strip("\n").partition("\n")  # "" for a first commit
-        stop = _parsed(sha, message)  # the change it followed
-    for prior, change in itertools.pairwise([stop, *reversed(pending)]):
+    walked, stop = [], None
+    for change in _history(source, lease) if lease else ():
+        if change is None or not change.hlc or (change.host == here and _logged(root, change)):
+            stop = change
+            break
+        walked.append(change)
+    for prior, change in itertools.pairwise([stop, *reversed(walked)]):
+        if change.host != here:
+            continue
         if change.released_at:
             kind = "lease.released"
         else:
@@ -152,6 +156,22 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
         with contextlib.suppress(_Logged):
             _log(root, kind, change, environ, None, unlogged)
     return lease
+
+
+def _history(source: Path, tip: Lease) -> Iterator[Lease | None]:
+    """`tip` and the commits before it on origin's lease ref, newest first, each as `_parsed` reads it, read
+    64 at a time and only as far back as the caller goes."""
+    yield tip
+    for skip in itertools.count(1, 64):
+        listed = dispatch.source_git(
+            source, "log", "-z", f"--skip={skip}", "-n", "64", "--format=%H%n%B", tip.commit
+        )
+        records = [record.strip("\n") for record in listed.split("\0") if record.strip("\n")]
+        for record in records:
+            sha, _, message = record.partition("\n")
+            yield _parsed(sha, message)
+        if len(records) < 64:
+            return
 
 
 def _logged(root: Path, change: Lease) -> bool:

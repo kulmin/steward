@@ -1555,11 +1555,13 @@ merged. **So the database is never synced.**
   exhausts or stalls a reader.
 - **Ordering.** Events sort by (hybrid logical clock, host, ulid). The clock is `<13-digit UTC ms>-<4-digit
   counter>`, so its text sorts as its value does. An appender takes it above the highest clock in every
-  host's logs (the last line of each host's newest day file, within its last 2 MiB), so a host whose wall clock is behind
-  still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
-  the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
-  UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
-  wall clock steps back. The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
+  host's logs (the last line with a clock in each host's newest day file, within its last 2 MiB, and the
+  lease events after it, §6.2), so a host whose wall clock is behind still orders its new events after the
+  ones it has read, and on `resume` the new host's clock starts above the highest clock it has seen; clock
+  skew between machines cannot reorder history. The day file is the UTC date of the event's clock, not of
+  its wall time, so a host's files follow its clock even when the wall clock steps back, with one exception:
+  a reconciled lease event keeps the clock its push chose and goes into the host's newest day file when that
+  is later than its clock's day (§6.2). The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
   Where that is missing, the first owner-side command makes it (`init`, an event the coordinator or a watcher
   appends, the coordinator's `doctor`): it writes and syncs the id to a new name, then links it in, as a link
   never replaces a name, so no command finds the file empty or partial, a create cut off before the link (a
@@ -1891,37 +1893,37 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
     same way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
   - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
     `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
-    Each change is logged exactly once, but for one another host's change replaced before it was logged
-    (below): the event passes every check (its size, secrets, its file) before
-    the push, and is written under the log's lock as the push lands. A push that errors after origin took
+    Each change steward pushed is logged exactly once, replaced since or not: the event passes every check
+    (its size, secrets, its file) before the push, and is written under the log's lock as the push lands. A push that errors after origin took
     it has won, also when another change is already stacked on it. However else a landed change's event
     goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
     write that fails), the next lease read reconciles it: `lease show`, `take` and `release`, and the
-    holder check before each dispatch, merge check and guarded watcher's tick, log each change at the tip
-    of origin's lease that names this host and that this host's log lacks, oldest first, as its push would
+    holder check before each dispatch, merge check and guarded watcher's tick, log each change on origin's
+    lease history that names this host and that this host's log lacks, oldest first, as its push would
     have written it: from its commit's own message, at the epoch and the clock (`hlc`) the commit records.
     So it sorts where the push's own event would have, and an event of the old holder's written after a
     reconciled steal is fenced as it would have been, while this host's own events written between its
     landed change and that read are applied, as they would have been (Fencing, below).
     - Whether a change is logged is read from the host's log itself, in its day files from the one of the
-      change's clock on to the first that holds it, counting a last line that lacks only its newline (the next append ends it in place), never from the
-      cache, which withholds that line. Only the host a change names logs it, and checks its log again
+      change's clock on to the first that holds it, counting a last line that lacks only its newline (the
+      next append ends it in place), never from the cache, which withholds that line. Only the host a change names logs it, and checks its log again
       under the lock first, so its own log is the one place the event can be and a lagging sync never makes
       a duplicate.
-    - The walk is bounded: it goes back from the tip only while each commit names this host, records an
-      `hlc` and is not logged. Every push reads first, so an unlogged change of this host only follows its
-      newest logged one, and the walk ends there or at origin's newest commit of another host, whichever is
-      later. A steady read is the ref's read, its tip's message and the day files of this host's log from
+    - The walk is bounded by this host's newest logged change: it goes back from the tip past other hosts'
+      changes, and stops at the first change of this host's that its log holds, or at a commit with no
+      `hlc`. Every push reads first, so an unlogged change of this host only follows its newest logged one,
+      and the walk reads only the changes since that one, of every host, 64 commits a `git log`: its cost
+      grows with the changes since this host last logged one, not with the lease's history before. A host
+      that never logged a change walks the whole history, as any change on it may be its own. A steady read is the ref's read, its tip's message and the day files of this host's log from
       the tip's clock's day to the one that holds its event, however long the lease's history: one file
       when its push logged it, and when a later read reconciled it, the files of the days in between, each
       one day's log.
     - A change that another host's change replaced before this host logged it (a take a steal followed, a
-      release another host's take followed) is never logged: the event of the change that replaced it
-      holds the state that followed, and the walk never reaches it. Only the history lacks it: a replaced
-      take's epoch has no row in the `lease` table, and a replaced release leaves its lease's row without
-      `released_at`. The events its host wrote while it held the change stay under the epoch before and are
-      applied, as they would have been, and those written after the replacing change are fenced. Logging
-      it instead would fence the events written while it held.
+      release another host's take followed) is logged too, at its commit's clock, so it sorts before the
+      change that replaced it. Its host's events written while it held the change are then under it and
+      applied, as in the push world, and those written after the replacing change are fenced. Left unlogged,
+      they would sort after the lease before it, which may be another host's whose epoch this host had not
+      synced, and be fenced for good.
     - A lease commit with no `hlc` was not made by steward (every steward push records one), so it has no
       event to reconcile. `doctor`, which writes nothing, only reads the ref.
     - A change's event has a clock above the clock the lease commit before it records, and above every

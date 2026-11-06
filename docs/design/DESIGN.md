@@ -1331,7 +1331,17 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, and `UNPUSHED` once per head when
-  its oldest commit no remote has is 30 minutes old. It prints `PROMPT` when the agent of a lane not settled,
+  its oldest commit that neither a remote-tracking ref nor a mirrored head holds is 30 minutes old. A
+  mirrored head is the head of an open PR of the lane's own repo in a fresh snapshot (`stale_at`) of `watch
+  github`'s `prs` mirror (§3): a lane that pushed by URL (its sandbox cannot use the owner's ssh) moves no
+  remote-tracking ref, and the mirror says GitHub has that head, all without a network call or a change to
+  any git config (#407). So a lane at a mirrored head is not `UNPUSHED`, and one past it counts and dates only
+  its commits past it. Only such a row counts; every other lane keeps the comparison with its remote-tracking
+  refs alone, so a lane pushed by URL reads as `UNPUSHED` until a fetch moves its ref when it has no PR yet,
+  when its PR has merged or closed, when the mirror is empty, stale or lags the push (a rebuild empties it
+  until `watch github`'s next tick, and nothing refreshes it while `watch github` does not run), when its
+  repo is not watched, or when the mirrored head is one this clone does not hold. A retire asks origin
+  itself, so it counts such a push as pushed. It prints `PROMPT` when the agent of a lane not settled,
   one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
   terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
   from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it

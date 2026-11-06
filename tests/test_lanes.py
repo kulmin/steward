@@ -1870,6 +1870,30 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
 
 
+@pytest.mark.parametrize(
+    ("kind", "added"),
+    [
+        ("gate", b""),
+        (
+            "author",
+            b'[branch "steward/work"]\n\tremote = origin\n\tpushRemote = origin\n'
+            b"\tmerge = refs/heads/steward/work\n",
+        ),
+    ],
+    ids=["gate", "author"],
+)
+def test_a_lane_start_leaves_the_owners_git_config_as_it_was_but_for_its_branchs_push_keys(lab, kind, added):
+    # Steward changes no git config of the owner's checkout to have a watcher read a push (#407): a gate's
+    # start leaves it byte for byte, an author's adds only its branch's keys, so the lane's `git push` updates
+    # origin's branch of its name.
+    config = lab.source / ".git" / "config"
+    before = config.read_bytes()
+    gate = ("--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed))
+    lane = lab.started("--kind", kind, *(gate if kind == "gate" else ("--branch", "steward/work")))
+    lab.wait_kind(lane, "lane.exited")
+    assert config.read_bytes() == before + added
+
+
 def test_a_fix_round_runs_no_build_file_a_lane_wrote_with_the_coordinators_environment(lab):
     # The PR's branch holds a build file a lane wrote, which the repo's setup runs: steward runs no setup, so
     # it never reads a variable only the coordinator has nor writes outside the worktree; the brief has the

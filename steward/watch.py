@@ -356,6 +356,9 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
     try:
         ids = [row["id"] for row in connection.execute("SELECT id FROM lanes WHERE status != 'retired'")]
         histories = {lane: cache.query(connection, subject=lanes.subject(lane)) for lane in ids}
+        # the heads of the open PRs `watch github` mirrors, of a snapshot still fresh (`stale_at`), by repo
+        fresh = "SELECT repo_id, head FROM prs WHERE state = 'OPEN' AND stale_at > ?"
+        pushed = {(row["repo_id"], row["head"]) for row in connection.execute(fresh, (clock.iso(now),))}
     finally:
         connection.close()
     backends: dict[str, dispatch.DispatchBackend] = {}  # one per tick, so Orca's worker list is read once
@@ -370,7 +373,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             name = record["backend"] if record else state.started.get("backend") or "plain"
             if name not in backends:
                 backends[name] = lanecmd.BACKENDS[name](root, environ)
-            _check_lane(root, environ, now.timestamp(), backends[name], state, rows)
+            _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
@@ -388,7 +391,9 @@ def say(subject: str, error: Exception, watcher: str = "lanes") -> None:
     print(log.shown(text), file=sys.stderr, flush=True)
 
 
-def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> None:
+def _check_lane(
+    root, environ, now: float, backend, state: Lane, rows: list, pushed: set[tuple[str, str]]
+) -> None:
     def write(kind: str, text: str, **data) -> None:
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
 
@@ -455,7 +460,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
         try:
-            _unpushed(root, now, record, rows, write)
+            _unpushed(root, now, record, rows, write, pushed)
         except Refused:
             if state.id in _UNCHECKED:
                 return
@@ -586,17 +591,27 @@ def _say_unstarted(state: Lane) -> None:
         say(state.id, Refused(error))  # as the lane's events hold it: `Written`
 
 
-def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
-    """UNPUSHED once per head: the lane's commits no remote has (`dispatch.unpushed`), the oldest past
-    UNPUSHED. Read from the remote-tracking refs, which a tick can afford: a lane that forges one, or points
-    its `commondir` at refs of its own (`lane_git`), hides only this alert, never work from a retire, which
-    asks origin, refuses a `commondir` that leads elsewhere and counts a ref planted in the git directory."""
+def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]]) -> None:
+    """UNPUSHED once per head: the lane's commits no remote has (`dispatch.unpushed`), nor a head of an open
+    PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), the oldest past UNPUSHED: a lane
+    that pushed by URL leaves its remote-tracking ref behind (#407). Read from those refs and the mirror,
+    which a tick can afford, never asking origin: a lane that forges a ref, or points its `commondir` at refs
+    of its own (`lane_git`), hides only this alert, never work from a retire, which asks origin, refuses a
+    `commondir` that leads elsewhere and counts a ref planted in the git directory."""
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
     # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
     revisions = [*dispatch.unpushed(record), "--not", "--remotes", "--"]
-    log = dispatch.lane_git(root / "src" / record["repo"], record, "log", "--format=%H %ct", *revisions)
+    # The mirrored heads go on stdin, each one revision; one this clone does not hold is left out
+    # (`--ignore-missing`), never fetched (`lane_git`), so its commits count as not pushed.
+    heads = "\n".join(f"^{head}" for repo, head in pushed if repo == record["repo"])
+    log = dispatch.lane_git(
+        root / "src" / record["repo"],
+        record,
+        *("log", "--format=%H %ct", "--ignore-missing", "--stdin", *revisions),
+        stdin=heads,
+    )
     commits = [line.split() for line in log.splitlines()]
     if not commits:
         return

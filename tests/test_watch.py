@@ -1058,7 +1058,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     written = []
     with contextlib.suppress(watch.Refused):  # a commit only the fake repo has, which steward never reads
         watch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data)
+            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data), set()
         )
     assert not marker.exists()
 
@@ -1084,7 +1084,7 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     written = []
     with pytest.raises(watch.Refused, match="holds a link"):
         watch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind)
+            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind), set()
         )
     assert ran == [] and written == []
 
@@ -1097,7 +1097,9 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     record, written = lanes.record(lab.root, lane), []
-    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text))
+    watch._unpushed(
+        lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text), set()
+    )
     assert len(written) == 1 and written[0].startswith("1 commits not pushed")
 
 
@@ -1150,6 +1152,54 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"]
 
 
+FRESH = "2026-10-16T11:02:00Z"  # a snapshot `watch github` took for LATER's tick, still fresh then
+OLD = ["2 commits not pushed, the oldest for 1h00m"]
+
+
+@pytest.mark.parametrize(
+    ("mirrored", "row", "fresh", "said"),
+    [
+        ("HEAD", {}, False, []),
+        ("HEAD~1", {}, False, ["1 commits not pushed, the oldest for 1h00m"]),
+        ("HEAD", {}, True, []),
+        ("HEAD", {"state": "MERGED"}, False, OLD),
+        ("HEAD", {"stale_at": T0}, False, OLD),
+        ("HEAD", {"repo_id": "other"}, False, OLD),
+        ("HEAD", {"head": "f" * 40}, False, OLD),
+    ],
+    ids=["at-its-head", "past-it", "a-fresh-commit-past-it", "closed", "stale", "another-repos", "not-held"],
+)
+def test_a_lane_pushed_by_url_counts_only_its_commits_past_a_fresh_open_pr_head_of_its_repo(
+    plain, monkeypatch, mirrored, row, fresh, said
+):
+    # A push by a URL other than origin's moves no remote-tracking ref, and steward changes no git config to
+    # make it: the head of an open PR of the lane's repo in a fresh snapshot of `watch github`'s mirror is
+    # pushed, so a lane at it is never UNPUSHED, and one past it counts and dates only the commits past it
+    # (#407). A closed PR's row, a stale one, another repo's or one at a head this clone does not hold leaves
+    # main's local count.
+    lab = plain
+    lab.set_behaviour("git commit --quiet --allow-empty -m pushed\ngit commit --quiet --allow-empty -m local")
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    lane = lab.started("--kind", "author", "--branch", "steward/work", env=old)
+    lab.wait_unlocked(lane, "lane.exited")
+    worktree = lanes.record(lab.root, lane)["worktree"]
+    git("push", "--quiet", f"file://{lab.origin}", f"{mirrored}:refs/heads/steward/work", cwd=worktree)
+    assert git("for-each-ref", "refs/remotes/origin/steward", cwd=worktree) == ""
+    head = git("rev-parse", mirrored, cwd=worktree)
+    columns = {"repo_id": "app", "state": "OPEN", "head": head, "stale_at": FRESH} | row
+    values = (columns["repo_id"], 8, "work", columns["state"], columns["head"])
+    with contextlib.closing(cache.refresh(lab.root)) as connection:
+        connection.execute(
+            "INSERT INTO prs VALUES (?,?,?,?,?,?,?,?,?)", (*values, "[]", None, T0, columns["stale_at"])
+        )
+        connection.commit()
+    if fresh:  # made at the tick's own time, so 0 s old
+        monkeypatch.setenv("GIT_COMMITTER_DATE", LATER["STEWARD_CLOCK"])
+        git("commit", "--quiet", "--allow-empty", "-m", "fresh", cwd=worktree)
+    watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    assert [event["data"]["text"] for event in logged(lab.root, "lane.unpushed")] == said
+
+
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):
     # A launch record main wrote may hold a NUL in its argv, which spawn refuses: each refused relaunch counts
     # toward the limit as one that died, so the lane is DEAD once it is reached, and each is said once.
@@ -1192,7 +1242,9 @@ def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project)
     # The lane's heartbeat takes no lock, so it may land between the tick's snapshot and its decision.
     report(project, "lane_beats", "lane.heartbeat", {"phase": "testing"}, clock=LATER["STEWARD_CLOCK"])
     for rows in snapshots.values():
-        watch._check_lane(project, environ, now, PlainBackend(project, environ), lanes.fold(rows), rows)
+        watch._check_lane(
+            project, environ, now, PlainBackend(project, environ), lanes.fold(rows), rows, set()
+        )
     stalls = [(event["subject"], event["data"]["text"]) for event in logged(project, "lane.stall")]
     assert stalls == [("lane:lane_quiet", "no heartbeat or phase change for 1h00m (phase working)")]
 
@@ -1343,7 +1395,7 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
         name="orca", alive=lambda lane: kind == "lane.stall", prompt=lambda lane: None
     )
     rows = lanes.history(project, "lane_1")
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert [event["data"]["text"] for event in logged(project, kind)] == [text] and CUT in text
     assert not any(store.iterdir())
 
@@ -1393,7 +1445,7 @@ def test_a_lane_running_in_the_snapshot_is_judged_dead_as_its_events_under_the_l
     assert lanes.fold(rows).status == "running"
     backend = types.SimpleNamespace(name="plain", alive=lambda lane: False, prompt=lambda lane: False)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert len(logged(project, "lane.dead")) == (event == "exit, nothing left")
 
 
@@ -1409,7 +1461,7 @@ def test_an_orca_lane_a_reply_wakes_before_the_lock_is_dead_once_its_worker_is_g
     assert lanes.fold(lanes.history(project, "lane_1")).status == "running"
     backend = types.SimpleNamespace(name="orca", alive=lambda lane: False, prompt=lambda lane: None)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert len(logged(project, "lane.dead")) == 1
 
 
@@ -1620,7 +1672,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
             report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
         else:
             rows = lanes.history(project, "lane_1")
-            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows)
+            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(preview))
     assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * said
     assert token not in text and "withheld" in text

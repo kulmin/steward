@@ -25,6 +25,7 @@ from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
 VALUE = "correct-horse-" + "battery-staple"
+OTHER = "staple-battery-" + "horse-correct"  # the value of the fake vault's second entry, agents/app/db/main
 PASSWORD = "tr0ub4dor-" + "and-three"  # the fake vault's, which the fake keepassxc-cli knows by its hex alone
 LOCKED = (
     "refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal"
@@ -66,7 +67,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
     keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
-    export, each entry's value VALUE or the one a row gives (`given`); it edits `agents/app/api` and adds
+    export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
+    whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; impostors of both first on PATH,
     which keep what they are given in `impostor` and must never run;
     and a password prompt that fails the row if steward asks in-process. A session bus is set, which says
@@ -85,7 +87,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         write_script(fake_bin / tool, f'cat > "{tmp_path / "impostor"}"; exit 1')
     write_script(
         trusted / "secret-tool",
-        f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && cat "{value}"',
+        f'echo "secret-tool $*" >> "{argv}"; case "$*" in\n"lookup Path /app/api") cat "{value}";;\n'
+        f'"lookup Path /app/db/main") printf %s {OTHER};; *) exit 1;; esac',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
     write_script(
@@ -95,6 +98,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         'for last; do :; done; case "$1 $last" in\n'
         f'"show agents/app/api"|"show agents/other/key") cat "{value}"; echo;;\n'
         f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; cat "{value}"; echo;;\n'
+        f'"show agents/app/db/main") echo {OTHER};;\n'
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
         f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
     )
@@ -462,7 +466,7 @@ def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, pr
         assert (locked.returncode, locked.stdout, locked.stderr) == (0, "", "")
     if ending == "killed":
         with unlocked(project, tmp_path):
-            assert secret._asked(project, READ) == {"values": [VALUE]}
+            assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
 
 
 @pytest.mark.parametrize(
@@ -481,7 +485,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
     with unlocked(project, tmp_path, **idle) as (session, running):
         if connections == "empty":
             assert pestered(project, running, 2)
-            assert secret._asked(project, READ) == {"values": [VALUE]}
+            assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
             assert pestered(project, running, 3), "an answered read did not renew the idle time"
             assert not pestered(project, running, TIMEOUT), "empty connections kept the agent"
         if connections == "trickled":
@@ -544,7 +548,7 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         running = pid, process.start_time(pid)
         with terminal(project, tmp_path, "secret", "unlock", prompt=False) as third:
             assert third.done() == (1, "", held)
-        assert secret._asked(project, READ) == {"values": [VALUE]}
+        assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
         assert cli.main(["secret", "lock"]) == 0
         assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
 
@@ -561,7 +565,7 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault,
 
         def old_agent():
             with listener.accept()[0] as connection:
-                request = json.loads(secret._received(connection, time.monotonic() + TIMEOUT))
+                request = json.loads(secret._received(connection, time.monotonic() + TIMEOUT)[0])
                 answer = {} if request == {"lock": True} else {"refused": [[False, "'lane'"]]}
                 connection.sendall(json.dumps(answer).encode())
 
@@ -580,7 +584,7 @@ def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, pr
         client.sendall(b"[" * 100000)
         client.shutdown(socket.SHUT_WR)
         assert answered(client) == b""
-        assert secret._asked(project, READ) == {"values": [VALUE]}
+        assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
         os.kill(running[0], signal.SIGTERM)
         assert soon(lambda: not process.alive(*running)), "the agent ignored a SIGTERM"
         assert not (project / "local" / "secret" / "agent.sock").exists()
@@ -617,7 +621,7 @@ def test_a_write_adds_no_entry_once_the_session_ended_while_edit_ran(vault, proj
 @pytest.mark.parametrize(
     "request_, answer",
     [
-        (READ, {"values": []}),
+        (READ, {"values": [], "files": []}),
         ({"list": "agents/app", "lane": None}, {"names": []}),
         ({"write": "agents/app/api", "value": VALUE, "lane": None}, {}),
     ],
@@ -783,45 +787,53 @@ def test_an_exec_failure_is_refused_in_steward_s_words(vault, project, tmp_path,
 
 
 def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
-    # Started with fd 1 closed, steward neither writes to it nor ends in a traceback: the command runs, and a
-    # `--file` value is on a descriptor of its own, never the free fd 1, so what the command writes to its
-    # stdout never lands in it. Only that effect is asserted: GitHub's runner hands the command a /dev/null
-    # on fd 1 that no other host does.
+    # Started with fds 0 and 1 closed, steward neither writes to them nor ends in a traceback: the command
+    # runs, and a `--file` value is on a descriptor of its own above 2, never a free fd 0 or 1, so what the
+    # command writes to its stdout never lands in it. Only that effect is asserted: GitHub's runner hands the
+    # command a /dev/null on a closed fd 1 that no other host does.
     got = tmp_path / "got"
     script = f'printf %s "$T" > "{got}"; echo stdout 2>/dev/null; cat "$F" >> "{got}"'
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
-    command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--file", "F=agents/app/api", "--"]
+    command = ["sh", "-c", 'exec "$@" <&- >&-', "sh", *steward_run, "--file", "F=agents/app/db/main", "--"]
     done = subprocess.run(
         [*command, "sh", "-c", script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
     )
     assert (done.returncode, done.stderr) == (0, "")
-    assert got.read_text() == 2 * VALUE
+    assert got.read_text() == VALUE + OTHER
 
 
-@pytest.mark.parametrize("o_tmpfile", [True, False], ids=["O_TMPFILE", "mkstemp and unlink, as on macOS"])
-def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(
-    vault, project, monkeypatch, capfd, o_tmpfile
-):
+@pytest.mark.parametrize(
+    "macos",
+    [False, True],
+    ids=["Linux", "macOS, faked: no O_TMPFILE, and an open of the path shares the offset"],
+)
+def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project, monkeypatch, capfd, macos):
     # Each `--file` value is in a file of mode 600 the command inherits on a descriptor above 0-2, read from
-    # its start and at the path in its NAME, as often as it likes, beside an `--env` value of the same entry.
-    # The file is in local/secret/, outside every root a Codex lane may write (test_lanes pins those), and no
-    # name reaches it while the command runs, so nothing is left once it ends. Without O_TMPFILE, as on macOS,
-    # mkstemp names it until the unlink that follows. A leftover of a dead run and a folder named for the
-    # run's PID stay as they were, and stop nothing. The exec is faked, so it runs in-process.
+    # its start, beside an `--env` value of another entry, each name with its own entry's value. The file is
+    # in local/secret/, outside every root a Codex lane may write (test_lanes pins those), and no name reaches
+    # it while the command runs, so nothing is left once it ends. On Linux the command reads it at the path in
+    # its NAME as often as it likes, as each open there opens the file anew. Without O_TMPFILE, as on macOS,
+    # mkstemp names it until the unlink that follows; and an open of /dev/fd/<n> there is a dup that shares
+    # the descriptor's offset, so the value reads once, as DESIGN states. A leftover of a dead run and a
+    # folder named for the run's PID stay as they were, and stop nothing. The exec is faked, so it runs
+    # in-process.
     folder = project / "local" / "secret"
     (folder / str(os.getpid())).mkdir(mode=0o700, parents=True)
     (folder / str(os.getpid()) / "0").write_text("a dead run's")
     (folder / "tmpdeadrun").write_text("a dead run's")
     left = sorted(path.relative_to(folder) for path in folder.rglob("*"))
-    monkeypatch.setattr(tempfile, "_O_TMPFILE_WORKS", o_tmpfile)
+    monkeypatch.setattr(tempfile, "_O_TMPFILE_WORKS", not macos)
     seen = {}
 
     def execed(file, argv, env):
         descriptor = int(env["K"].removeprefix("/dev/fd/"))
+
+        def opened():  # what an open of the path reads there
+            with open(os.dup(descriptor), "rb") if macos else open(env["K"], "rb") as file:
+                return file.read()
+
         seen["fd"], seen["inherited"] = descriptor, os.get_inheritable(descriptor)
-        seen["read"] = (
-            os.read(descriptor, 1 << 16) + Path(env["K"]).read_bytes() + Path(env["K"]).read_bytes()
-        )
+        seen["read"] = os.read(descriptor, 1 << 16) + opened() + opened()
         seen["T"], seen["mode"] = env["T"], stat.S_IMODE(os.stat(env["K"]).st_mode)
         seen["where"] = os.readlink(f"/proc/self/fd/{descriptor}")
         seen["named"] = sorted(path.relative_to(folder) for path in folder.rglob("*"))
@@ -829,7 +841,7 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(
         raise FileNotFoundError(errno.ENOENT, "faked")
 
     monkeypatch.setattr(os, "execvpe", execed)
-    bindings = ["--env", "T=agents/app/api", "--file", "K=agents/app/api"]
+    bindings = ["--env", "T=agents/app/api", "--file", "K=agents/app/db/main"]
     assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
     assert capfd.readouterr() == (
         "",
@@ -838,11 +850,84 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(
     assert seen.pop("fd") > 2 and seen.pop("inherited")
     where = Path(seen.pop("where"))
     assert where.parent == folder.resolve() and where.name.endswith(" (deleted)")
-    assert where.name.startswith("#" if o_tmpfile else "tmp")  # which of the two made it
-    assert seen == {"read": 3 * VALUE.encode(), "T": VALUE, "mode": 0o600, "named": left}
+    assert where.name.startswith("tmp" if macos else "#")  # which of the two made it
+    read = OTHER.encode() * (1 if macos else 3)
+    assert seen == {"read": read, "T": VALUE, "mode": 0o600, "named": left}
     assert sorted(path.relative_to(folder) for path in folder.rglob("*")) == left
     assert (folder / "tmpdeadrun").read_text() == "a dead run's"
-    assert VALUE.encode() not in logged(project)
+    assert VALUE.encode() not in logged(project) and OTHER.encode() not in logged(project)
+
+
+# A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
+# remove nothing anywhere (ABI 1's rights but those to run and to read), and read as before
+SANDBOXED = """
+import ctypes, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+rights = struct.pack("Q", 1 << 1 | sum(1 << bit for bit in range(4, 13)))
+ruleset = libc.syscall(444, rights, len(rights), 0)  # landlock_create_ruleset
+if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
+    raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+
+def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, project, tmp_path):
+    # A lane's sandbox may not write local/secret/, as a Codex lane's may not: the agent makes each `--file`'s
+    # file there and sends it over the socket, and the caller execs the command with it without writing the
+    # folder. The command reads the value, beside an `--env` value of another entry, each its own; nothing
+    # but the agent's socket and lock stays in the folder.
+    configure(project, "keepassxc")
+    folder = project / "local" / "secret"
+    script = f'(touch "{folder / "probe"}" 2>&-) || printf "unwritable "; printf "%s " "$T"; cat "$K"'
+    run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
+    sandboxed = [sys.executable, "-c", SANDBOXED, sys.executable, str(CHECKOUT / "bin" / "steward"), *run]
+    with unlocked(project, tmp_path):
+        done = subprocess.run(
+            [*sandboxed, script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
+        )
+        assert sorted(os.listdir(folder)) == ["agent.lock", "agent.sock"]
+    assert (done.returncode, done.stdout, done.stderr) == (0, f"unwritable {VALUE} {OTHER}", "")
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
+    assert read["data"] == {
+        "reads": [{"entry": e, "field": "password"} for e in ("agents/app/api", "agents/app/db/main")]
+    }
+
+
+@pytest.mark.parametrize("sent", ["a pipe", "a named file", "none"])
+def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
+    vault, project, tmp_path, capfd, sent
+):
+    # The command gets only, for each `--file`, a regular file that no name on disk reaches: never a pipe, nor
+    # a file another process could open by its name; and an agent unlocked before #377, which answers with
+    # the value and no file, is refused too.
+    named = tmp_path / "named"
+    named.write_text(VALUE)
+    configure(project, "keepassxc")
+    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
+        with secret._within(secret._folder(project)):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+        listener.settimeout(TIMEOUT)
+
+        def agent():
+            read, write = os.pipe()
+            with listener.accept()[0] as connection, open(named, "rb") as file:
+                secret._received(connection, time.monotonic() + TIMEOUT)
+                fds = {"a pipe": [read], "a named file": [file.fileno()], "none": []}[sent]
+                said = json.dumps({"values": [VALUE] if sent == "none" else []}).encode()
+                connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
+            os.close(read)
+            os.close(write)
+
+        served = pool.submit(agent)
+        # A command that cannot be exec'd, so no mutant can replace pytest
+        assert cli.main(["secret", "run", "--file", "K=agents/app/api", "--", str(tmp_path / "cmd")]) == 1
+        served.result()
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: the agent's answer did not hold, for each --file, a file that no name "
+        "on disk reaches; one unlocked before #377 sends none, so lock and unlock again\n",
+    )
 
 
 @pytest.mark.parametrize("during", ["the read", "the command"])

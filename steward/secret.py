@@ -31,6 +31,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -39,7 +40,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NoReturn
+from typing import BinaryIO, NoReturn
 
 from steward import config, environment, events, lanes, lease, log, process
 from steward.config import Config, ConfigError
@@ -88,7 +89,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         metavar="NAME=<entry>[:field]",
         help="the value in a file the command inherits, at /dev/fd/<n> in NAME: a program that closes the "
         "descriptors it inherits, as ssh does, or hands the path to one that does not inherit them, finds "
-        "nothing there, so give ssh its key through ssh-agent",
+        "nothing there, so give ssh its key through ssh-agent; on macOS each open of the path shares the "
+        "descriptor's offset, so the value reads once per run: a second read starts where the first stopped",
     )
     run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
     listed = actions.add_parser(
@@ -178,25 +180,16 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     included: so the run's one event, naming every entry, is written before the first read, by steward for
     Secret Service and by the agent for keepassxc. A failure of a read itself or of the exec itself can still
     refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG,
-    for example. Each `--file` value goes into a file of mode 600 in `<root>/local/secret/`, which no lane's
-    sandbox may write, made before any read and reached by no name on disk: O_TMPFILE never names it, and
-    where the filesystem or the system (macOS) lacks that, mkstemp's random name, which a leftover or a reused
-    PID never meets, is unlinked at once. The command inherits it at /dev/fd/<n>, so it ends with the last
-    process holding it, whatever ends that, and nothing is left to remove."""
+    for example. Each `--file` value is in a file the command inherits at /dev/fd/<n> (`_values`)."""
     project = config.load(root)
-    bindings = [*args.env, *args.file]
-    for _, entry, _ in bindings:
-        _allowed(project.agent_prefix, entry, "entry")
-    files = [tempfile.TemporaryFile(dir=_folder(root)) for _ in args.file]  # noqa: SIM115 - open to the exec
-    values = _values(root, project, environ, {"reads": [{"entry": e, "field": f} for _, e, f in bindings]})
+    bindings = [(name, {"entry": e, "field": f}) for name, e, f in args.env]
+    bindings += [(name, {"entry": e, "field": f, "fd": True}) for name, e, f in args.file]
+    for _, read in bindings:
+        _allowed(project.agent_prefix, read["entry"], "entry")
+    values = _values(root, project, environ, {"reads": [read for _, read in bindings]})
     env = dict(environ)
-    for (name, _, _), value in zip(args.env, values[: len(args.env)], strict=True):
+    for (name, _), value in zip(bindings, values, strict=True):
         env[name] = value
-    for (name, _, _), file, value in zip(args.file, files, values[len(args.env) :], strict=True):
-        file.write(os.fsencode(value))
-        file.seek(0)  # which writes what the buffer holds
-        # An inheritable copy, sharing that offset, above 0-2: one of those closed stays closed for <cmd>
-        env[name] = f"/dev/fd/{fcntl.fcntl(file.fileno(), fcntl.F_DUPFD, 3)}"
     for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
         signal.signal(number, signal.SIG_DFL)
     try:
@@ -212,18 +205,49 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
 def _values(root: Path, project: Config, environ: dict[str, str], request: dict) -> list[str]:
     """The values of `request`'s reads, whose entries the caller checked against the prefix, after its one
     event (`_logged`): for keepassxc, the agent's, which it writes and reads for the caller's lane; else
-    steward's, which it writes before it reads through Secret Service, the password alone."""
-    lane = _lane(root, environ)
+    steward's, which it writes before it reads through Secret Service, the password alone. A read marked `fd`
+    gives the path `/dev/fd/<n>` instead, of a file of mode 600 in `<root>/local/secret/` that holds the value
+    and that no name on disk reaches (`_filed`), open on an inheritable descriptor above 0-2, so one of those
+    closed stays closed for the command. The agent makes it and sends it over the socket, so a caller in a
+    lane's sandbox, which may not write that folder, never does; with Secret Service steward makes it."""
+    lane, filed = _lane(root, environ), [bool(read.get("fd")) for read in request["reads"]]
     if project.secret_backend == "keepassxc":
-        return _asked(root, {**request, "lane": lane})["values"]
-    backend = SecretService(project)
-    for read in request["reads"]:
-        if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
-            refused = Marked((f"refused: {backend.name} reads an entry's password only",))
-            raise Refusal(*refused.marked("The field", Written(read["field"])))
-    kind, data = _logged(request)
-    events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
-    return [os.fsdecode(backend.read(read["entry"])) for read in request["reads"]]
+        answer = _asked(root, {**request, "lane": lane}, filed.count(True))
+        values, fds = answer["values"], answer["files"]
+    else:
+        backend = SecretService(project)
+        for read in request["reads"]:
+            if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
+                refused = Marked((f"refused: {backend.name} reads an entry's password only",))
+                raise Refusal(*refused.marked("The field", Written(read["field"])))
+        files = [_filed(root) for _ in range(filed.count(True))]
+        kind, data = _logged(request)
+        events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
+        values, made = [], iter(files)
+        for read, fd in zip(request["reads"], filed, strict=True):
+            said = backend.read(read["entry"])
+            if fd:
+                _filled(next(made), said)
+            else:
+                values.append(os.fsdecode(said))
+        fds = [file.fileno() for file in files]
+    given, sent = iter(values), iter(fds)
+    # An inheritable copy, sharing the file's offset, above 0-2
+    return [f"/dev/fd/{fcntl.fcntl(next(sent), fcntl.F_DUPFD, 3)}" if fd else next(given) for fd in filed]
+
+
+def _filed(root: Path) -> BinaryIO:
+    """A new file of mode 600 in `<root>/local/secret/`, made before any read, that no name on disk reaches:
+    O_TMPFILE never names it, and where the filesystem or the system (macOS) lacks that, mkstemp's random
+    name, which a leftover or a reused PID never meets, is unlinked at once. It ends with the last process
+    holding it, whatever ends that, so nothing is left to remove (DESIGN §6.5)."""
+    return tempfile.TemporaryFile(dir=_folder(root))
+
+
+def _filled(file: BinaryIO, said: bytes) -> None:
+    """`said` in `file`, rewound, so the command reads it from its start."""
+    file.write(said)
+    file.seek(0)  # which writes what the buffer holds
 
 
 def _logged(request: dict) -> tuple[str, dict]:
@@ -451,16 +475,19 @@ def _connected(root: Path) -> Iterator[socket.socket]:
         yield client
 
 
-def _asked(root: Path, request: dict) -> dict:
-    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt."""
+def _asked(root: Path, request: dict, files: int = 0) -> dict:
+    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt. Its
+    `files` holds the descriptors the agent sent with it, closed at exec, which must be `files` regular files
+    that no name on disk reaches: an agent unlocked before #377 sends none."""
     with _connected(root) as client:
+        fds = []
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
             # A lock goes without it: an agent unlocked before #410 ends only on exactly this request
             sent = request if request == {"lock": True} else {**request, "by": deadline}
             client.sendall(json.dumps(sent).encode())
             client.shutdown(socket.SHUT_WR)
-            said = _received(client, deadline)
+            said, fds = _received(client, deadline, files)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
             said = b""
     if not said:
@@ -468,18 +495,33 @@ def _asked(root: Path, request: dict) -> dict:
     answer = json.loads(said)
     if "refused" in answer:  # its parts, each marked as steward's or not
         raise Refusal(*(Written(text) if written else text for written, text in answer["refused"]))
-    return answer
+    held = [os.fstat(fd) for fd in fds]
+    if len(fds) != files or any(not stat.S_ISREG(each.st_mode) or each.st_nlink for each in held):
+        raise Refusal(
+            "refused: the agent's answer did not hold, for each --file, a file that no name on disk reaches; "
+            "one unlocked before #377 sends none, so lock and unlock again"
+        )
+    return {**answer, "files": fds}
 
 
-def _received(connection: socket.socket, deadline: float) -> bytes:
-    """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's)."""
-    said = b""
+def _received(connection: socket.socket, deadline: float, files: int = 0) -> tuple[bytes, list[int]]:
+    """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's), and the
+    descriptors that came with it, `files` at most, each closed at exec: the system drops any more, and any at
+    all where `files` is 0."""
+    said, fds = b"", []
     while True:
         if (left := deadline - time.monotonic()) <= 0:
             raise TimeoutError("no whole message came on the agent's socket in time")
         connection.settimeout(left)
-        if not (chunk := connection.recv(65536)):
-            return said
+        if files > len(fds):
+            chunk, given, _, _ = socket.recv_fds(connection, 65536, files - len(fds))
+            for fd in given:
+                os.set_inheritable(fd, False)
+            fds += given
+        else:
+            chunk = connection.recv(65536)
+        if not chunk:
+            return said, fds
         said += chunk
         if len(said) > LIMIT:
             raise ValueError(f"over {LIMIT} bytes came on the agent's socket")
@@ -617,7 +659,7 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     accepted = time.monotonic()  # the system's clock, as the caller's deadline is
                     if _peer_uid(connection) != os.getuid():
                         continue
-                    request = json.loads(_received(connection, time.monotonic() + WATCH))
+                    request = json.loads(_received(connection, time.monotonic() + WATCH)[0])
                     # Never later than WAIT from the accept: min keeps its first against a NaN too. A request
                     # without a deadline, a lock or one sent before #410, has that bound alone
                     by = min(accepted + WAIT, float(request.pop("by", accepted + WAIT))) - MARGIN
@@ -627,9 +669,14 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     answer = {} if locking else _answer(vault, request, live, by)
                     if not live():  # or during a read, after which none more ran
                         break
+                    # Each file's descriptor goes with the answer's first bytes; the agent then closes its own
+                    files = answer.pop("files", [])
+                    said, fds = json.dumps(answer).encode(), [file.fileno() for file in files]
                     with contextlib.suppress(OSError):  # a peer that left
                         connection.settimeout(WATCH)
-                        connection.sendall(json.dumps(answer).encode())
+                        connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
+                    for file in files:
+                        file.close()
                     if locking:
                         break
                     if "refused" not in answer:
@@ -698,7 +745,9 @@ class KeePassXC:
         """A caller's request: the values of entries' fields, a group's names and modified times, or an
         entry's password written, each logged by name before the read or the write, with the lane the caller
         names, each call of it ended by the deadline `by`. No call starts once `live()` fails, as the agent's
-        session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none."""
+        session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none. A
+        read marked `fd` puts its value in a file the agent makes before the event (`_filed`), in a folder no
+        lane may write, and `_serve` sends its descriptor with the answer: its caller never writes there."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")
@@ -721,14 +770,20 @@ class KeePassXC:
         kind, data = _logged(request)
         for read in data["reads"]:
             _allowed(self.prefix, read["entry"], "entry")
+        filed = [read.get("fd") is True for read in request["reads"]]
+        files = [_filed(self.root) for _ in range(filed.count(True))]
         events.append(self.root, kind, actor=lanes.actor(lane), data=data, environ=os.environ)
-        values = []
-        for read in data["reads"]:
+        values, made = [], iter(files)
+        for read, fd in zip(data["reads"], filed, strict=True):
             if not live():
                 break
             said = self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"], by)
-            values.append(os.fsdecode(said.removesuffix(b"\n")))  # its line break
-        return {"values": values}
+            said = said.removesuffix(b"\n")  # its line break
+            if fd:
+                _filled(next(made), said)
+            else:
+                values.append(os.fsdecode(said))
+        return {"values": values, "files": files}
 
     def _write(self, entry: str, value: str, live: Callable[[], bool], by: float) -> None:
         """Make `value` the entry's password: `edit -p` keeps the one it replaces in the entry's history; an

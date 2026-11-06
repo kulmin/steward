@@ -302,7 +302,8 @@ def _fresh(root: Path) -> list[sqlite3.Row]:
 
 def _entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     return connection.execute(
-        f"SELECT * FROM events WHERE kind IN ({','.join('?' * len(ENTRY_KINDS))}) ORDER BY hlc, host, id",
+        f"SELECT * FROM events WHERE kind IN ({','.join('?' * len(ENTRY_KINDS))}) AND NOT {cache.FENCED}"
+        " ORDER BY hlc, host, id",
         ENTRY_KINDS,
     ).fetchall()
 
@@ -403,4 +404,5 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
     lambda *_: contextlib.closing(orca.Spare()),
+    leased=True,
 )

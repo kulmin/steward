@@ -46,7 +46,13 @@ def run(args: argparse.Namespace) -> int:
         since = parse_since(args.since, clock.now(os.environ), zone) if args.since else None
         connection = cache.refresh(root)
         rows = cache.query(
-            connection, kind=args.kind, subject=args.subject, host=args.host, actor=args.actor, since=since
+            connection,
+            kind=args.kind,
+            subject=args.subject,
+            host=args.host,
+            actor=args.actor,
+            since=since,
+            fenced=True,
         )
     except (ProjectError, ConfigError, ValueError, OSError, sqlite3.Error) as error:
         from steward.lanecmd import recordable  # which imports this module
@@ -62,9 +68,11 @@ def run(args: argparse.Namespace) -> int:
 
 
 def fields(row: sqlite3.Row, zone: zoneinfo.ZoneInfo) -> tuple[str, ...]:
-    """An event as `steward log` and `steward view` show it: local time, host, actor, kind, subject, text."""
+    """An event as `steward log` and `steward view` show it: local time, host, actor, kind (marked when the
+    event is fenced, `cache.FENCED`), subject, text."""
     summary = row["text"] or ("" if row["data"] == "{}" else row["data"])
-    values = (local(row["ts"], zone), row["host"], row["actor"], row["kind"], row["subject"] or "-", summary)
+    kind = f"{row['kind']} (fenced)" if row["fenced"] else row["kind"]
+    values = (local(row["ts"], zone), row["host"], row["actor"], kind, row["subject"] or "-", summary)
     return tuple(map(str, values))
 
 

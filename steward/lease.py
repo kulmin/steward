@@ -1,0 +1,266 @@
+"""`steward lease show|take|release`: one coordinating machine per project at a time (DESIGN §6.2).
+
+The arbiter is `refs/steward/lease` on origin of the project's ops repo, else of its primary repo. Each lease
+is a commit whose message records its host, epoch and reason, and a release a commit after it that records
+`released_at`. Each change pushes a commit whose parent is the current one, never forced, so of two racing
+changes origin takes exactly one and the other refuses. Every take, steal and release is also an event, which
+the cache's `lease` table is projected from; an event written under an older epoch than the lease before it
+is fenced (`cache.FENCED`). `hold` is the check of every command only the holder runs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import os
+import re
+import sqlite3
+import sys
+import zoneinfo
+from pathlib import Path
+
+from steward import cache, clock, config, dispatch, events, lanes, log, scrub
+from steward.dispatch import Refusal, Refused, Written, parts
+from steward.project import resolve
+
+REF = "refs/steward/lease"
+EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
+TAKE = "take it with `steward lease take`"
+
+
+@dataclasses.dataclass(frozen=True)
+class Lease:
+    """A lease commit on origin: `commit` is its SHA, empty for one not pushed yet."""
+
+    commit: str
+    host: str
+    epoch: int
+    reason: str
+    taken_at: str
+    released_at: str | None = None
+
+    def line(self, zone: zoneinfo.ZoneInfo) -> str:
+        if self.released_at:
+            return f"released by {self.host} at {log.local(self.released_at, zone)} (epoch {self.epoch})"
+        return f"held by {self.host} since {log.local(self.taken_at, zone)} (epoch {self.epoch})"
+
+    def message(self) -> str:
+        """The commit message, the record origin keeps of it: a title, then one `key: value` line each."""
+        state = f"released by {self.host}" if self.released_at else f"held by {self.host}"
+        fields = {
+            "host": self.host,
+            "epoch": self.epoch,
+            "reason": self.reason,
+            "taken_at": self.taken_at,
+            "released_at": self.released_at,
+        }
+        lines = (f"{key}: {value}" for key, value in fields.items() if value is not None)
+        return f"steward lease: epoch {self.epoch}, {state}\n\n" + "\n".join(lines) + "\n"
+
+
+def arbiter(project: config.Config) -> config.Repo | None:
+    """The repo whose origin holds the lease: the ops repo, else the primary one. A project with neither has
+    no lease, and its lease checks pass: it has nothing to dispatch, merge or poll on GitHub."""
+    for role in ("ops", "primary"):
+        if found := next((repo for repo in project.repos if repo.role == role), None):
+            return found
+    return None
+
+
+def origin(root: Path, repo: config.Repo) -> tuple[Path, str]:
+    """The repo's checkout and origin's URL, which is GitHub's repo of the slug (`dispatch.origin_url`)."""
+    source = root / "src" / repo.name
+    return source, dispatch.origin_url(dispatch.common_dir(source), repo.slug)
+
+
+def read(source: Path, url: str) -> Lease | None:
+    """The lease origin holds now, read by `git ls-remote` and, when the checkout lacks its commit, fetched
+    with no ref written; None when origin has no lease ref."""
+    listed = dispatch.source_git(source, "ls-remote", url, REF, remote=url)
+    sha = next((line.split("\t")[0] for line in listed.split("\n") if line.endswith(f"\t{REF}")), None)
+    if sha is None:
+        return None
+    if not dispatch.SHA.fullmatch(sha):
+        raise Refusal(f"LEASE: origin's {REF} names no commit: ", Written(sha))
+    if dispatch.source_git(source, "cat-file", "-t", sha, check=False) != "commit":
+        fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+        dispatch.source_git(source, *fetch, url, REF, remote=url, registrations=True)
+    message = dispatch.source_git(source, "cat-file", "commit", sha).partition("\n\n")[2]
+    fields = dict(line.split(": ", 1) for line in message.splitlines() if ": " in line)
+    host, epoch, taken = (fields.get(key, "") for key in ("host", "epoch", "taken_at"))
+    if not (events.HOST_ID.fullmatch(host) and EPOCH.fullmatch(epoch) and taken):
+        raise Refusal(f"LEASE: origin's {REF} is at {sha}, which is no lease commit steward wrote")
+    return Lease(sha, host, int(epoch), fields.get("reason", ""), taken, fields.get("released_at"))
+
+
+class Unheld(Refusal):
+    """The LEASE line of a command only the holder runs, on a host that does not hold the lease."""
+
+
+def refusal(lease: Lease | None, zone: zoneinfo.ZoneInfo) -> Unheld:
+    if lease is None:
+        return Unheld(f"LEASE: no machine holds it, as origin has no {REF}: {TAKE}")
+    if lease.released_at:
+        return Unheld(f"LEASE: {lease.line(zone)}: {TAKE}")
+    return Unheld(f"LEASE: {lease.line(zone)}")
+
+
+def hold(root: Path, environ: dict[str, str]) -> Lease | None:
+    """The lease this host holds, read from origin now, or None for a project with no arbiter; refused with
+    the LEASE line (Unheld) on any other host: before each dispatch and merge check, as `watch github` and
+    `watch inbox` start, and in the coordinator's `doctor`. `init` writes `project.toml` only into a root
+    that has none, so with no repo there and no lease, it needs no check; a command that writes it into a
+    root that has one must take this check."""
+    project = config.load(root)
+    repo = arbiter(project)
+    if repo is None:
+        return None
+    lease = read(*origin(root, repo))
+    if lease is None or lease.released_at or lease.host != events.host_id(root, environ, create=True):
+        raise refusal(lease, zoneinfo.ZoneInfo(project.timezone))
+    return lease
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+    actions.add_parser(
+        "show", parents=[global_options()], help="print who holds the lease, as origin has it now"
+    )
+    take = actions.add_parser(
+        "take",
+        parents=[global_options()],
+        help="take the lease for this machine; one held elsewhere only with --steal",
+    )
+    take.add_argument(
+        "--steal",
+        action="store_true",
+        help="take it from a machine that holds it, which needs the owner's explicit OK; needs --reason",
+    )
+    take.add_argument("--reason", default="", metavar="<why>", help="why, recorded with the lease")
+    actions.add_parser("release", parents=[global_options()], help="release the lease this machine holds")
+
+
+def run(args: argparse.Namespace) -> int:
+    from steward import lanecmd  # which imports this module
+
+    environ = dict(os.environ)
+    if args.action == "take" and args.steal and not args.reason.strip():
+        print("steward lease take: usage error: --steal needs --reason <why>", file=sys.stderr)
+        return 2
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        project = config.load(root)
+        repo = arbiter(project)
+        if repo is None:
+            raise Refused("the project has no lease: project.toml names no ops or primary repo")
+        line = _act(root, repo, args, environ, zoneinfo.ZoneInfo(project.timezone))
+    except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what git or origin said
+        print(log.inert(f"steward lease {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+        return 1
+    print(log.inert(line))
+    return 0
+
+
+def _act(
+    root: Path, repo: config.Repo, args: argparse.Namespace, environ: dict[str, str], zone: zoneinfo.ZoneInfo
+) -> str:
+    source, url = origin(root, repo)
+    lease, here = read(source, url), events.host_id(root, environ, create=True)
+    held = lease is not None and not lease.released_at
+    if args.action == "show":
+        return f"{lease.line(zone)}{', here' if lease.host == here else ''}" if lease else f"no lease: {TAKE}"
+    if args.action == "release":
+        if not held or lease.host != here:
+            raise refusal(lease, zone)
+        new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)))
+        kind = "lease.released"
+    elif held and lease.host == here:
+        return f"{lease.line(zone)}, here already"
+    elif held and not args.steal:
+        raise refusal(lease, zone)
+    else:  # each take is a new lease, one epoch above the last; a steal takes one held elsewhere
+        reason = " ".join(args.reason.split()) or "take"
+        epoch = lease.epoch + 1 if lease else 1
+        new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
+        kind = "lease.stolen" if held else "lease.taken"
+    new = dataclasses.replace(new, commit=_push(source, url, new, lease, zone))
+    data = {field.name: getattr(new, field.name) for field in dataclasses.fields(new)}
+    events.append(
+        root,
+        kind,
+        actor="root",
+        subject=f"lease:{new.epoch}",
+        data=data,
+        environ=environ,
+        inline=tuple(data),
+        epoch=new.epoch,
+    )
+    return f"{'released' if new.released_at else 'took'} the lease: {new.line(zone)}"
+
+
+def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zoneinfo.ZoneInfo) -> str:
+    """Push `new` as a commit after `parent`, never forced, and return its SHA; refuse with the LEASE line
+    when another machine changed the lease first, as origin then refuses this push."""
+    message = new.message()
+    scrub.check(message)  # origin keeps it
+    tree = dispatch.source_git(source, "mktree")  # the empty tree
+    identity = ("-c", "user.name=steward", "-c", f"user.email=steward@{new.host}")
+    after = ("-p", parent.commit) if parent else ()
+    commit = dispatch.source_git(
+        source, *identity, "commit-tree", "--no-gpg-sign", *after, tree, stdin=message
+    )
+    push = ("push", "--quiet", "--no-signed", "--recurse-submodules=no")
+    try:
+        dispatch.source_git(source, *push, url, f"{commit}:{REF}", remote=url)
+    except dispatch.Failed:
+        now = read(source, url)
+        if now is not None and now.commit != (parent.commit if parent else None):
+            raise refusal(now, zone) from None
+        raise
+    return commit
+
+
+# The `lease` table, projected from the events (DESIGN §3). A fenced event never reaches it (`cache._ingest`).
+def _project(connection: sqlite3.Connection, event: dict) -> None:
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    epoch, host = lanes.as_int(data.get("epoch")), lanes.as_text(data.get("host"))
+    if epoch is None or host is None:  # a synced line's: foreign input
+        return
+    if event["kind"] == "lease.released":
+        connection.execute(
+            "UPDATE lease SET released_at = ? WHERE epoch = ? AND host = ?",
+            (lanes.as_text(data.get("released_at")), epoch, host),
+        )
+    else:
+        connection.execute(
+            "INSERT OR REPLACE INTO lease VALUES (?, ?, ?, NULL, ?, ?)",
+            (
+                epoch,
+                host,
+                lanes.as_text(data.get("taken_at")),
+                lanes.as_text(data.get("reason")),
+                event["id"],
+            ),
+        )
+
+
+def view(connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
+    """`steward now`'s lines of the lease: the latest the log holds, then each fenced event."""
+    latest = connection.execute("SELECT * FROM lease ORDER BY epoch DESC LIMIT 1").fetchone()
+    if latest is None:
+        return []
+    lease = Lease("", *(latest[key] for key in ("host", "epoch", "reason", "taken_at", "released_at")))
+    fenced = connection.execute(
+        f"SELECT *, {cache.UNDER} AS under FROM events WHERE {cache.FENCED} ORDER BY hlc, host, id"
+    ).fetchall()
+    return [lease.line(zone)] + [
+        f"fenced: {log.local(row['ts'], zone)}  {row['host']}  {row['kind']}  {row['subject'] or '-'}: epoch "
+        f"{row['epoch']}, written under epoch {row['under']}, never applied"
+        for row in fenced
+    ]
+
+
+for _kind in ("lease.taken", "lease.stolen", "lease.released"):
+    cache.PROJECTIONS[_kind] = _project

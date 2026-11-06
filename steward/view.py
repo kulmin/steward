@@ -298,7 +298,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not rules:
             parts.append("<p class=muted>none</p>")
         parts.append("<h2>Events</h2>")
-        parts.append(self._events(cache.query(connection, subject=lanes.subject(lane))))
+        parts.append(self._events(cache.query(connection, subject=lanes.subject(lane), fenced=True)))
         return Html("".join(parts))
 
     def _reports(self, connection: sqlite3.Connection, terms: str) -> Html:
@@ -389,7 +389,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             filters["since"] = log.parse_since(
                 filters["since"], clock.now(self.server.environ), self.server.zone
             )
-        rows = cache.query(connection, **filters)
+        rows = cache.query(connection, **filters, fenced=True)
         shown = rows[: -LOG_ROWS - 1 : -1]  # the latest first
         note = f"{len(rows)} events, newest first" + (
             f"; the latest {LOG_ROWS} shown" if len(rows) > LOG_ROWS else ""

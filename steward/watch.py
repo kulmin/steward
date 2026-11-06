@@ -57,6 +57,7 @@ class Watcher:
     )
     interval: float = INTERVAL  # the default seconds between its ticks
     grouped: bool = False  # one runs per group project.toml declares: `steward watch <name> <group>`
+    leased: bool = False  # it acts on shared external state, so it starts only where the lease is held
 
 
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
@@ -116,6 +117,10 @@ def run(args: argparse.Namespace) -> int:
         return 2
     try:
         root = resolve(args.project, environ, Path.cwd()).root
+        if watcher.leased:
+            from steward import lease  # which imports the cache, which imports this module
+
+            lease.hold(root, environ)
         return _watch(root, args.watcher, args.group, args.interval or watcher.interval, environ)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(

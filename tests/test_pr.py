@@ -598,9 +598,13 @@ class Watched:
 
 
 @pytest.fixture
-def watched(project, fake_bin, tmp_path, monkeypatch):
+def watched(project, fake_bin, tmp_path, monkeypatch, made):
+    """The lab's project, its one repo watched: the watcher starts where the lab's lease is held."""
+    build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
     toml = project / "project.toml"
-    toml.write_text(toml.read_text() + '\n[[repos]]\nname = "app"\nslug = "kulmin/app"\nwatch = true\n')
+    toml.write_text(
+        toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n', 1)
+    )
     write_script(fake_bin / "gh", "").write_text(FAKE_GH)
     monkeypatch.setenv("FAKE_GH", str(tmp_path / "gh.json"))
     return Watched(project, tmp_path / "gh.json")

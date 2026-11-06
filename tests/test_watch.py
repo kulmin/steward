@@ -738,6 +738,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     now = steward("now", cwd=project, env=at)
     assert now.returncode == 0, now.stderr
     assert now.stdout == (
+        "Lease\n"
+        "  none\n"
         "Live lanes\n"
         "  lane_naive  author  starting  steward/x  -  -\n"
         "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id

@@ -29,6 +29,7 @@ from steward import (
     environment,
     events,
     lanes,
+    lease,
     log,
     orca,
     orcabackend,
@@ -340,6 +341,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         _check_names(source, repo, args, pr)
     except dispatch.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*_denied(source, error)) from None
+    # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
+    # changes or a Run is bound.
+    lease.hold(root, environ)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -1277,7 +1281,9 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     connection = cache.refresh(root)
     try:
         row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
-        history = [dict(event) for event in cache.query(connection, subject=lanes.subject(ident))]
+        history = [
+            dict(event) for event in cache.query(connection, subject=lanes.subject(ident), fenced=True)
+        ]
     finally:
         connection.close()
     if row is None and not history:

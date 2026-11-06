@@ -381,7 +381,7 @@ class OrcaBackend(DispatchBackend):
         subject = f"orca:{message.id}"
         connection = cache.refresh(self.root)
         try:
-            logged = bool(cache.query(connection, subject=subject))
+            logged = bool(cache.query(connection, subject=subject, fenced=True))  # logged at all
         finally:
             connection.close()
         if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile

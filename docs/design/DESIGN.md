@@ -1301,13 +1301,11 @@ and never repeats an unchanged state:
   (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
   lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
-- Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease.
-  **Phase 1 exception:** phase 1 has no lease, so every lease check is skipped until the lease lands in
-  phase 1b: dispatch, merge, `watch inbox`, and `doctor`'s "missing lease" flag. Phase 1 runs on one host
-  (`~/Projects` is not synced to a second machine before phase 4b), and Orca gives a Run's mailbox only to
-  the terminal that coordinates it. So until the lease (§6.2), only the lock refuses a second inbox watcher,
-  on this host; nothing stops another host's, as no host can tell a watcher another host's log shows
-  unstopped from one that runs there.
+- Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
+  (§6.2): each reads it from origin as it starts, and on a host that does not hold it refuses with the LEASE
+  line. **The phase 1 exception has ended (B9):** phase 1 had no lease and skipped every lease check, so only
+  the lock refused a second inbox watcher, on its own host. Now dispatch, the merge check, both watchers and
+  `doctor`'s lease flag check the lease, so a second host's watcher refuses too.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
@@ -1529,6 +1527,8 @@ merged. **So the database is never synced.**
   produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
+  `epoch` is the lease epoch current on the writing host: the highest the logs present there hold, read
+  from the same last lines as the clock (below), or a lease event's own (§6.2).
   Large text always goes to a blob, and so does any other field, of any type and from any source, that would
   still take a line past 4 KB (as its JSON), so lines stay small and no field's size can make a write fail.
   The Orca pull keeps only the shapes steward reads (a heartbeat's `phase` as text, a question's `options` as
@@ -1641,7 +1641,7 @@ decisions(id PK, at, source /*owner|root*/, scope /*generic|project*/, topic, qu
 owner_questions(id PK, asked_at, question, recommended, context, status /*open|answered|dropped*/, answer, answered_at)
 cases(id PK, customer, contact, opened_at, summary, status, next_step, issues JSON, prs JSON)
 pins(id PK, text, until)
-lease(epoch PK, host, taken_at, released_at, reason)
+lease(epoch PK, host, taken_at, released_at, reason, event /*the take's event, its place in log order*/)
 secret_access(at, host, actor, lane, entry, op /*read|write|list|reveal*/, ok)
 events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` verbatim
 monitors(name PK, host, pid, started_at, last_beat, last_event, cursor JSON)   -- read from the machine-local monitor files (§2)
@@ -1686,8 +1686,8 @@ prints a reply's first line as it is; both indent each line after the first.
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
 `steward doctor` on every wake. Doctor flags a dead watcher, a settled lane not yet retired, a stopped lane
 whose kept worktree needs a decision, an overdue
-expectation, a merged PR without a receipt, a log or memory conflict copy, and a missing lease (from
-phase 1b; phase 1 skips every lease check, §2).
+expectation, a merged PR without a receipt, a log or memory conflict copy, and a lease this host does
+not hold: missing, released or held elsewhere (§6.2).
 
 ## 4. Viewer
 
@@ -1863,23 +1863,50 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - change the lease;
   - write `project.toml` or the vault.
 
-  Phase 1 has no lease and skips every one of these checks (the §2 exception).
-
-  Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`. Read-only commands,
-  the viewer and `secret run` (reads) work everywhere.
+  Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
+  holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
+  Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
+  are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` as they start, `lease
+  take` without `--steal` and `lease release`; release and tag commands take the check when they land, and
+  #374's vault writes (`secret set`) take it in #374, which lands after B9. `init` is the only command that
+  writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
+  holds by construction; a later command that writes it into a root that has one must take the check.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
   brain. While sync is delayed, two online machines could each believe the lease is free. The lease is
-  `refs/steward/lease` in the project's ops repo, a commit whose message records host, epoch and reason.
-  - Taking it pushes a new lease commit whose parent is the current one, without force: the ref update
-    is atomic on GitHub and accepts only a fast-forward, so of two racing machines the second push is
-    rejected and exactly one wins. The first take creates the ref, and a racing create is rejected the same
-    way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
-  - Every take and release is also written to the log as an event.
+  `refs/steward/lease` on origin of the project's ops repo, or of its primary repo where it has no ops repo
+  (the first of that role in `project.toml`). A project with neither has no lease and no arbiter: its lease
+  checks pass, as it has nothing to dispatch, merge or poll on GitHub, and `doctor` says so in one line
+  (`no lease arbiter`).
+  - A lease is a commit, with the empty tree, whose message records host (the host id, §3), epoch, reason
+    and `taken_at`, one `key: value` line each; a release is a commit after it that records `released_at`
+    too. They are unsigned, as no key prompt may stop a take.
+  - Each take is a new lease, one epoch above the last; a first take creates the ref at epoch 1. Taking it
+    pushes the new commit with the current one as its parent, without force: the ref update is atomic on
+    GitHub and accepts only a fast-forward, so of two racing machines the second push is rejected and
+    exactly one wins, and the loser refuses with the winner's LEASE line. A racing create is rejected the
+    same way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
+  - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
+    `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
-    before each dispatch, merge or release.
+    before each dispatch and merge check, and as each guarded watcher starts.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill
-  requires the owner's explicit OK. It bumps the epoch, and events from the old epoch that arrive later
-  are shown as *fenced* in the viewer, never applied as current state.
+  requires the owner's explicit OK. It bumps the epoch like any take, and needs its reason.
+- **Fencing.** Every event carries the epoch current on its host when it was written (§3). An event whose
+  epoch is below the epoch of the latest lease taken before it in log order (`lease.taken` or
+  `lease.stolen`) is *fenced*: it was written by a host that had not yet seen that lease. It stays in the log
+  and in the cache's `events` table and its search rows, and `steward log`, `steward now` (under Lease) and
+  the viewer mark it, but it is never applied as current state. Every projection ignores it, which is each
+  table projected from events: `lanes` (`lane.started`, `.supervisor`, `.session`, `.dispatched`,
+  `.heartbeat`, `.ask`, `.reply`, `.resumed`, `.done`, `.exited`, `.stopped`, `.retired`, `.refused`),
+  `expectations` (`expect.added`, `.met`, `.overdue`, `.closed`), `pins` (`pin.added`, `.removed`), `gates`
+  (`gate.recorded`), `reports` and `attachments` with their search rows (`report.opened`, `.appended`,
+  `.attached`) and `lease` itself (`lease.taken`, `.stolen`, `.released`). So does every reader that folds
+  current state from the events themselves: a lane's state (its phase, asks, replies and reads, which `now`,
+  `lane check` and `watch lanes` read), the inbox's entries, deliveries and acknowledgements, the
+  expectations a `lane.done` meets, the github watcher's transitions and the failing checks of `watch
+  checks`. Only what shows the log as it is reads fenced events (`steward log`, `lane show`, the viewer's
+  Log and lane pages), and the Orca pull, which logs a message only once whatever its epoch. The mirrors
+  (`prs`, `monitors`) are not projected from events, so fencing does not touch them.
 - Taking the lease needs GitHub to be reachable, which dispatch and merge need anyway.
 
 ### 6.3 Syncthing rules
@@ -2564,8 +2591,9 @@ owner's ruling of 2026-10-19.
 1. **Name:** `steward` (`steward lane start`, `steward-gate`).
 2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`
    under its own project root (decision 22).
-3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, taken by CAS as a
-   fast-forward push, never forced (§6.2). Steward's own project keeps its lease ref in `kulmin/steward`.
+3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, or its primary repo where it
+   has no ops repo, taken by CAS as a fast-forward push, never forced (§6.2). Steward's own project keeps its
+   lease ref in `kulmin/steward`.
 4. **Attachments:** content-addressed blobs, synced, never inside a database.
 5. **Project facts:** Claude's auto-memory stays the store, moved into the project tree and symlinked, with
    an export for Codex. Owner rulings are also `decision` events.

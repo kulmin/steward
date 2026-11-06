@@ -229,7 +229,7 @@ def failing(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     order."""
     rows = connection.execute(
         f"SELECT subject, kind, ts, text FROM events WHERE actor = 'monitor:checks'"
-        f" AND kind IN ({','.join('?' * len(TAGS))}) ORDER BY hlc, host, id",
+        f" AND kind IN ({','.join('?' * len(TAGS))}) AND NOT {cache.FENCED} ORDER BY hlc, host, id",
         list(TAGS),
     )
     found: dict[str, sqlite3.Row] = {}

@@ -26,8 +26,8 @@ from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
-# 6: the prs mirror; 7: reports and attachments projected
-SCHEMA_VERSION = 7
+# 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -65,12 +65,24 @@ CREATE TABLE unindexed(report_id TEXT, section TEXT);
 -- the watcher's intervals after the snapshot (`updated_at`), is when its readers stop trusting it.
 CREATE TABLE prs(repo_id TEXT, number INTEGER, title TEXT, state TEXT, head TEXT, checks TEXT, gate TEXT,
     updated_at TEXT, stale_at TEXT, PRIMARY KEY(repo_id, number));
+-- One row per lease, from the event that took it (`event`), which places it in log order (`UNDER`).
+CREATE TABLE lease(epoch INTEGER PRIMARY KEY, host TEXT, taken_at TEXT, released_at TEXT, reason TEXT,
+    event TEXT);
 """
 SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for
 # a moment, waiting on neither the disk nor a reader of its stderr, so a lock held past this is stuck.
 WAIT = 30.0
 INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+# The lease epoch an event of `events` was written under: the highest of the leases taken before it in log
+# order. An event whose own epoch (0 for none steward writes) is below it is fenced (DESIGN §6.2): no
+# projection applied it (`_ingest`), no reader of current state reads it (`query`, and `NOT FENCED` in each
+# of their own statements), and `steward log`, `steward now` and the viewer mark it.
+UNDER = (
+    "(SELECT coalesce(max(lease.epoch), 0) FROM lease JOIN events AS taken ON taken.id = lease.event"
+    " WHERE (taken.hlc, taken.host, taken.id) < (events.hlc, events.host, events.id))"
+)
+FENCED = f"coalesce(CASE typeof(events.epoch) WHEN 'integer' THEN events.epoch END, 0) < {UNDER}"
 # What a watcher's file holds (`watch._save`), each field also None: the `monitors` row read from it.
 MONITOR = {
     "host": str,
@@ -222,7 +234,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     which steward does not chase one by one."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
-    from steward import expect, lanes, now, pr, report  # noqa: F401
+    from steward import expect, lanes, lease, now, pr, report  # noqa: F401
     from steward.lanecmd import recordable
     from steward.log import shown  # which imports this module
 
@@ -398,8 +410,13 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
     first = (projected[0][3], projected[0][4], projected[0][0]) if projected else None
     if first and first < _last_projected(connection, {row[0] for row in new}):
         return False  # a late event (another host's, just synced) lands before projected ones: replay all
+    under = connection.execute("SELECT coalesce(max(epoch), 0) FROM lease").fetchone()[0]
     for row in projected:
+        if (row[5] if isinstance(row[5], int) else 0) < under:  # fenced (`FENCED`): never current state
+            continue
         PROJECTIONS[row[7]](connection, json.loads(row[11]))
+        if row[7].startswith("lease."):
+            under = connection.execute("SELECT coalesce(max(epoch), 0) FROM lease").fetchone()[0]
     return True
 
 
@@ -455,9 +472,12 @@ def query(
     host: str | None = None,
     actor: str | None = None,
     since: str | None = None,
+    fenced: bool = False,
 ) -> list[sqlite3.Row]:
-    """Events matching every given filter, in log order: (hlc, host, id). `kind` also matches `<kind>.*`."""
-    clauses, values = [], []
+    """Events matching every given filter, in log order: (hlc, host, id), each with `fenced` (`FENCED`);
+    the fenced ones only with `fenced`, which shows them, as no reader of current state reads one. `kind`
+    also matches `<kind>.*`."""
+    clauses, values = [] if fenced else [f"NOT {FENCED}"], []
     if kind:
         clauses.append("(kind = ? OR substr(kind, 1, ?) = ?)")
         values += [kind, len(kind) + 1, kind + "."]
@@ -469,7 +489,9 @@ def query(
         clauses.append("ts >= ?")
         values.append(since)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    return connection.execute(f"SELECT * FROM events {where} ORDER BY hlc, host, id", values).fetchall()
+    return connection.execute(
+        f"SELECT *, {FENCED} AS fenced FROM events {where} ORDER BY hlc, host, id", values
+    ).fetchall()
 
 
 def configure(parser: argparse.ArgumentParser) -> None:

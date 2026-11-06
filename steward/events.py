@@ -26,6 +26,7 @@ from steward.project import registry_path
 
 VERSION = 1
 MAX_LINE = 4096  # bytes, newline included
+MAX_EPOCH = 2**63 - 1  # the highest lease epoch an event carries, as SQLite stores it
 LOG_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
 HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
@@ -154,8 +155,11 @@ def append(
     environ: Mapping[str, str],
     inline: tuple[str, ...] = (),
     contents: tuple[bytes, ...] = (),
+    epoch: int | None = None,
 ) -> dict:
-    """Append one event to this host's log and return it as written.
+    """Append one event to this host's log and return it as written, with the lease epoch current on this
+    host: the highest the logs here hold (`latest`), or `epoch`, a lease event's own, which the cache fences
+    an event under an older one by (DESIGN §6.2).
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
@@ -174,7 +178,7 @@ def append(
         "ts": clock.iso(wall),
         "hlc": str(Hlc(0, 0)),  # the real value has the same width; it is set under the lock
         "host": host,
-        "epoch": 0,  # no lease before phase 1b
+        "epoch": MAX_EPOCH,  # as wide as any: the real value is set under the lock
         "actor": actor,
         "kind": kind,
         "subject": subject,
@@ -188,7 +192,8 @@ def append(
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
-        hlc = latest_hlc(root)
+        hlc, known = latest(root)
+        event["epoch"] = known if epoch is None else epoch
         own = _newest(directory)
         end = _tail(root, own) if own is not None else None
         # Every clock and every file first, so a clock that cannot advance or a file that cannot be written
@@ -642,22 +647,25 @@ def _newest(directory: Path) -> Path | None:
     return None
 
 
-def latest_hlc(root: Path) -> Hlc | None:
-    """The highest clock in the logs of every host. Each host's clock only rises and its day files follow
-    it, so the highest is the last whole line of the host's newest file that has one (`_last_hlc`)."""
-    best = None
+def latest(root: Path) -> tuple[Hlc | None, int]:
+    """The highest clock and the highest lease epoch in the logs of every host. Each host's clock and epoch
+    only rise and its day files follow its clock, so the highest are on the last whole line of the host's
+    newest file that has a clock (`_last_hlc`)."""
+    best, epoch = None, 0
     for host in host_dirs(root):
         for name in reversed(_days(host)):
             found = _last_hlc(root, host / name)
             if found is not None:
-                best = max(best, found) if best else found
+                best = max(best, found[0]) if best else found[0]
+                epoch = max(epoch, found[1])
                 break
-    return best
+    return best, epoch
 
 
-def _last_hlc(root: Path, path: Path) -> Hlc | None:
-    """The clock of the file's last whole line that has one within its last 2 * MAX_READ bytes, which
-    hold a whole line of any length a reader takes: so no file's size, sparse or not, slows an append."""
+def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
+    """The clock and epoch (0 for none steward writes) of the file's last whole line that has a clock
+    within its last 2 * MAX_READ bytes, which hold a whole line of any length a reader takes: so no file's
+    size, sparse or not, slows an append."""
     with _opened(path, top=root) as file:
         size = file.seek(0, os.SEEK_END)
         start = file.seek(max(0, size - 2 * MAX_READ))
@@ -668,7 +676,8 @@ def _last_hlc(root: Path, path: Path) -> Hlc | None:
         event = parsed(line)
         found = Hlc.parse(event.get("hlc")) if isinstance(event, dict) else None
         if found is not None:
-            return found
+            epoch = event.get("epoch")
+            return found, epoch if type(epoch) is int and 0 <= epoch <= MAX_EPOCH else 0
     return None
 
 

@@ -92,19 +92,28 @@ def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(proj
 
 
 # Terminal control sequences an agent prints, whose final byte is a letter or digit: a CSI by ESC or by its C1
-# character, a character set's designation, a reset.
+# character, a character set's designation, a reset; and a progress line's redraw and a cursor move, after
+# which a terminal shows the token apart from the word before it. A hyperlink (OSC 8), ended by ST or BEL,
+# which a terminal shows as nothing, inside the token.
 ESC = chr(0x1B)
-SEQUENCES = [f"{ESC}[31m", f"{ESC}[38;5;196m", f"{chr(0x9B)}1m", f"{ESC}(B", f"{ESC}c"]
+SEQUENCES = [
+    *(f"here:{each}" for each in (f"{ESC}[31m", f"{ESC}[38;5;196m", f"{chr(0x9B)}1m", f"{ESC}(B", f"{ESC}c")),
+    f"Fetching packages 42{ESC}[2K{ESC}[1G",
+    f"42{ESC}[5;1H",
+]
+LINKS = [f"{ESC}]8;;https://example.com/x{ESC}\\", f"{ESC}]8;;https://example.com/x{chr(7)}"]
 
 
 @pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
 def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothing(project, secret):
     leaked = []
-    for sequence in SEQUENCES:
+    texts = {
+        **{each: each + secret for each in SEQUENCES},
+        **{each: secret[:6] + each + secret[6:] for each in LINKS},
+    }
+    for sequence, text in texts.items():
         try:
-            events.append(
-                project, "note", actor="root", data={"text": f"here:{sequence}{secret}"}, environ=os.environ
-            )
+            events.append(project, "note", actor="root", data={"text": text}, environ=os.environ)
         except scrub.SecretError:
             continue
         leaked.append(repr(sequence))

@@ -1284,17 +1284,29 @@ FOUND = [
     "a blob",
     "a lane log",
     "a colored lane log",
+    "a Codex lane log",
+    "a moved list's blob",
+    "a line cut short",
+    "a duplicate key",
     "an escaped color",
     "an escaped ESC",
     "an escaped C1",
     "a new pattern",
     "a new view",
+    "a new escape view",
     "a file left",
     "a long path",
 ]
 ESC = chr(0x1B)
 # What stands right before a token in a stored line, which JSON writes as an escape
 BEFORE = {"an escaped color": f"{ESC}[1m", "an escaped ESC": ESC, "an escaped C1": chr(0x9B)}
+# A day file's line whose token its JSON escape's letter guards, cut short or whole; one whose token a
+# duplicate key's later value hides from a parse
+STORED = {
+    "a line cut short": json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}})[:-2],
+    "a new escape view": json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}),
+    "a duplicate key": json.dumps({"kind": "note", "data": {"text": TOKEN}})[:-2] + ', "text": "x"}}',
+}
 
 
 def scanned(project):
@@ -1316,10 +1328,11 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
 ):
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
     # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
-    # to a file scanned before; one a lane's agent printed into its log, also right after a color; one right
-    # after a color, ESC or a C1 in a stored line, as the write path refuses it; one a pattern or a view added
-    # since a scan saw the file clean finds. And a file `get --to-file` of this host wrote while it is there,
-    # however long its path, not one another host's event names.
+    # to a file scanned before; one a lane's agent printed into its log, also right after a color or in a
+    # Codex lane's JSON lines; one in a moved list's blob, in a line cut short or behind a duplicate key; one
+    # right after a color, ESC or a C1 in a stored line, as the write path refuses it; one a pattern or a view
+    # added since a scan saw the file clean finds. And a file `get --to-file` of this host wrote while it is
+    # there, however long its path, not one another host's event names.
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":
@@ -1336,6 +1349,17 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"kind": "note", "data": data}) + "\n")
+    if found in STORED:
+        path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(STORED[found] + "\n")
+    if found == "a moved list's blob":  # as `events.append` would move it, which refuses it
+        items = ["x" * 5000, f"\n{TOKEN}"]
+        with pytest.raises(scrub.SecretError):
+            events.append(project, "note", actor="root", data={"items": items}, environ=os.environ)
+        path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(items, ensure_ascii=False, separators=(",", ":")))
     if found in ("a blob", "a new pattern", "a new view"):
         path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
         path.parent.mkdir(parents=True)
@@ -1348,11 +1372,19 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     if found == "a new view":
         assert clean(project)
         monkeypatch.setattr(scrub, "CONTROL", re.compile(rb"x"))
-    if found in ("a lane log", "a colored lane log"):
+    if found == "a new escape view":
+        with monkeypatch.context() as patched:
+            patched.setattr(doctor, "ESCAPE", re.compile(rb"(?!)"))
+            assert clean(project)
+    if found in ("a lane log", "a colored lane log", "a Codex lane log"):
         path = project / "local" / "worktrees" / "lane_x.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"KEY={TOKEN}\n" if found == "a lane log" else f"KEY={ESC}[31m{TOKEN}{ESC}[0m\n")
         why = "which its lane's agent printed"
+    if found == "a Codex lane log":  # `codex exec --json`
+        lanes.write_record(project, "lane_x", {"backend": "plain", "agent": "codex"})
+        printed = {"type": "item.completed", "item": {"aggregated_output": f"# deploy token\n{TOKEN}\n"}}
+        path.write_text(json.dumps(printed) + "\n")
     if found not in ("a file left", "a long path"):
         pattern = "new key" if found == "a new pattern" else "GitHub token"
         flagged = [("FAIL", f"{path} holds a secret-shaped string ({pattern}), {why}: {rotate}")]
@@ -1378,14 +1410,37 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     assert clean(project)
 
 
+def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, project):
+    # Quoted JSON in a Claude lane's log, and in a blob of text, is text, where `\n` is two characters: a
+    # token-shaped word after one is no finding, as its write passed. A blob is never removed, so a false FAIL
+    # there would stay.
+    quoted = '{"x":"a\\nsk-learn-compatible-estimators"}'
+    lanes.write_record(project, "lane_x", {"backend": "plain", "agent": "claude"})
+    log = project / "local" / "worktrees" / "lane_x.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(quoted + "\n")
+    assert steward("blob", "put", stdin=f"run: {quoted}\n", cwd=project).returncode == 0
+    assert clean(project)
+
+
 @pytest.mark.parametrize(
-    "case", ["a kind-less line", "a malformed memo", "an unreadable path blob", "a fan-out", "a host's log"]
+    "case",
+    [
+        "a kind-less line",
+        "a deep line",
+        "a lone surrogate",
+        "a malformed memo",
+        "an unreadable path blob",
+        "a fan-out",
+        "a host's log",
+    ],
 )
 def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(
     vault, project, tmp_path, case
 ):
-    # A line of this host's without a kind is no read's, though it is scanned; a memo entry without every key
-    # is dropped and its file read again; a blob that holds a `--to-file` path and cannot be read is one WARN,
+    # A line of this host's without a kind is no read's, though it is scanned; one nested deeper than Python
+    # recurses, or with a lone surrogate's escape, is scanned past; a memo entry without every key is dropped
+    # and its file read again; a blob that holds a `--to-file` path and cannot be read is one WARN,
     # beside the file's other findings; a directory doctor cannot read is a WARN by its path. None stops
     # doctor.
     own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
@@ -1394,6 +1449,11 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
     flagged = ("FAIL", f"{own} holds a secret-shaped string (GitHub token), {why}")
     if case == "a kind-less line":
         own.write_text(json.dumps({"data": {"text": "secret.read", "file": TOKEN}}) + "\n")
+        assert scanned(project) == [flagged]
+        return
+    if case in ("a deep line", "a lone surrogate"):
+        line = "[" * 1500 + '"secret.read"' + "]" * 1500 if case == "a deep line" else json.dumps(chr(0xD800))
+        own.write_text(line + "\n" + json.dumps({"kind": "note", "data": {"text": TOKEN}}) + "\n")
         assert scanned(project) == [flagged]
         return
     if case == "a malformed memo":

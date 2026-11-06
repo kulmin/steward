@@ -54,6 +54,9 @@ SCAN = {
     "found": str,
     "files": [Path],
 }
+# A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
+# the character it stands for
+ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -136,7 +139,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     if config:
         check("secret", *_secret(config))
-        for status, *detail in _scan(config.root, environ):
+        for status, *detail in _scan(config.root, environ, launches):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
@@ -397,7 +400,7 @@ def _secret(config: Config) -> tuple[str, ...]:
     return "FAIL", named + missing
 
 
-def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
+def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> list[tuple[str, ...]]:
     """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
@@ -425,17 +428,28 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         for blob in _entries(fan_out, found)
     ]
     printed = [tee for tee in _entries(dispatch.worktrees_dir(root), found) if tee.name.endswith(".log")]
-    patterns = [(name, each.pattern, each.flags) for name, each in [*scrub.PATTERNS, ("", scrub.CONTROL)]]
+    views = [*scrub.PATTERNS, ("", scrub.CONTROL), ("", ESCAPE)]
+    patterns = [(name, each.pattern, each.flags) for name, each in views]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
-    for path, why in [*((path, made) for path in [*logs, *stored]), *((tee, agents) for tee in printed)]:
+    # Whether each file's text is JSON (`_scanned`): a day file's and a Codex lane's log are by construction,
+    # and a blob's when it parses as a JSON array or object, as a moved field's that is no text does
+    codex = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") == "codex"}
+    files = [
+        *((day, made, True) for day in logs),
+        *((blob, made, None) for blob in stored),
+        *((tee, agents, tee.name in codex) for tee in printed),
+    ]
+    for path, why, decoded in files:
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
             key = {"path": str(path), "own": path.parent == own, "size": status.st_size}
             key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
             entry = memo.get(str(path), {})
             if any(entry.get(name) != value for name, value in key.items()):
-                entry = {**key, **_scanned(events.contents(path), path in logs, key["own"])}
+                content = events.contents(path)
+                decoded = isinstance(events.parsed(content), list | dict) if decoded is None else decoded
+                entry = {**key, **_scanned(content, decoded, key["own"])}
         except OSError as error:
             found.append(
                 ("WARN", f"{path} cannot be scanned for secrets: {getattr(error, 'strerror', None) or error}")
@@ -463,26 +477,25 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 
 
-def _scanned(content: bytes, day: bool, own: bool) -> dict:
-    """What the scan finds in a file's `content`: the first secret pattern as its writer's scrub found it
-    (`scrub.found`), in a day file (`day`) over each line that parses as `events.append` checks it, its
-    event's keys and strings joined, where a JSON escape is the character it stands for, and over each other
-    line, blob and lane log as it is; and in a day file of this host's (`own`), the file each `secret get
-    --to-file` it logs wrote, as logged: a blob holds its path when it was too long for the line
-    (`events.append`), which `_scan` reads at each scan."""
-    lines = [(line, events.parsed(line)) for line in content.splitlines()] if day else [(content, None)]
-    texts = (
-        line if event is None else "\n".join(events.strings(event)).encode(errors="surrogatepass")
-        for line, event in lines
-    )
+def _scanned(content: bytes, decoded: bool, own: bool) -> dict:
+    """What the scan finds in a file's `content`: the first secret pattern that any view of it shows, through
+    the write path's `scrub.found`: the text as stored, and in JSON text (`decoded`) the text with each JSON
+    escape read as the character it stands for, as its writer's scrub read its strings. That view also reads
+    a line cut short and every value of a duplicate key, and walks no parse, so no depth stops it. And in a
+    day file of this host's (`own`), the file each `secret get --to-file` it logs wrote, as logged: a blob
+    holds its path when it was too long for the line (`events.append`), which `_scan` reads at each scan."""
+    views = [content]
+    if decoded:  # a lone surrogate's escape stands for no UTF-8 character, so its bytes stay its own
+        views.append(
+            ESCAPE.sub(lambda each: json.loads(b'"%s"' % each[0]).encode(errors="surrogatepass"), content)
+        )
+    reads = (events.parsed(line) for line in content.splitlines() if own and b'"secret.read"' in line)
     data = [
         event.get("data") or {}
-        for _, event in lines
-        if own
-        and events.fits(event, {"kind": str, "data": {"file": Path}})
-        and event.get("kind") == "secret.read"
+        for event in reads
+        if events.fits(event, {"kind": str, "data": {"file": Path}}) and event.get("kind") == "secret.read"
     ]
-    found = next(filter(None, map(scrub.found, texts)), None)
+    found = next(filter(None, map(scrub.found, views)), None)
     return {"found": found, "files": [each["file"] for each in data if each.get("file")]}
 
 

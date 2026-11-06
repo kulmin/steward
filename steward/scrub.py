@@ -28,12 +28,18 @@ PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
 )
 
 
-# A terminal control sequence (ECMA-48: a CSI, by ESC [ or its C1 character, else ESC with its intermediates
-# and final byte), which a terminal shows as nothing. The scrub reads each text as it is, where ESC or a C1
-# right before a token guards it from no pattern, and with these removed, as its reader sees it: a color's
-# final letter right before a token hides it from no left guard, and a color inside a word still reads as
-# that one word. A token glued to a word character right before a color stays unmatched, as without the color.
-CONTROL = re.compile(rb"(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]")
+# A terminal control sequence (ECMA-48), as a terminal shows it. First (group 1), what it shows as nothing: a
+# color (SGR, a CSI by ESC [ or its C1 character, ending in `m`), with the erase to its right that grep prints
+# after one (`CSI K`), and an OSC string up to its BEL or ST, a hyperlink (OSC 8) included. Then any other CSI
+# or ESC sequence, which moves the cursor, erases or resets, read as a line break. The scrub reads each text
+# as it is, where ESC or a C1 right before a token guards it from no pattern, and as its reader sees it: a
+# color's final letter right before a token hides it from no left guard, a color or a link inside a word
+# still reads as that one word, and text a cursor move set apart reads apart. A token glued to a word
+# character right before a color stays unmatched, as without the color.
+CONTROL = re.compile(
+    rb"((?:\x1b\[|\xc2\x9b)(?:[0-?]*m|0?K)|(?:\x1b\]|\xc2\x9d)[^\x07\x1b\n]*?(?:\x07|\x1b\\|\xc2\x9c))"
+    rb"|(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]"
+)
 
 
 class SecretError(ValueError):
@@ -42,10 +48,10 @@ class SecretError(ValueError):
 
 def found(content: bytes | str) -> str | None:
     """The name of the first pattern that matches `content`, as it is or as a terminal shows it (each CONTROL
-    removed), or None when it holds no secret-shaped string. A str that is not UTF-8 (a surrogate) raises, as
-    every write of it would, so a check refuses it first."""
+    removed or read as a line break), or None when it holds no secret-shaped string. A str that is not UTF-8
+    (a surrogate) raises, as every write of it would, so a check refuses it first."""
     data = content.encode() if isinstance(content, str) else content
-    shown = CONTROL.sub(b"", data)
+    shown = CONTROL.sub(lambda control: b"" if control.lastindex else b"\n", data)
     views = (data,) if shown == data else (data, shown)
     return next((name for name, pattern in PATTERNS for view in views if pattern.search(view)), None)
 

@@ -2231,14 +2231,23 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file` paths,
   on its `secret.scan` line. It FAILs for each day file of the event log, any host's, each blob and each
   lane's `<lane>.log` (its agent's output, where a command that prints a value leaves it) that holds a
-  secret-shaped string, naming the file and the pattern, never the string. It checks each stored record as its
-  writer checked it, through the same `scrub.found`, so the scan and the scrub cannot drift: each line of a
-  day file that parses as `events.append` checks its event, the keys and strings joined, where a JSON escape
-  is the character it stands for; each other line, each blob and each lane log as it is. `scrub.found` reads a
-  text as it is and again with each terminal control sequence removed, as a terminal shows it: a color's final
-  letter right before a token hides it from no left guard, a color inside a word still reads as that word, and
-  a backslash is just a backslash. One gap stays: a token glued to a word character right before a color
-  change is not matched, as it is not without the color. It WARNs for each file a `secret get --to-file` of
+  secret-shaped string, naming the file and the pattern, never the string. A file holds one when any view of
+  it shows one, each through the write path's `scrub.found`, so the scan and the scrub cannot drift: the text
+  as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
+  writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
+  and walks no parse, so no depth stops doctor. JSON text is a day file's, a Codex lane's log (`codex exec
+  --json`, by its launch record) and a blob that parses as a JSON array or object, as a moved field's that is
+  no text does; a Claude lane's log and every other blob are text, where a backslash is just a backslash. No
+  byte tells a moved list's blob from a text blob that is itself such JSON, so a token-shaped word right after
+  an escape in that text FAILs though its write passed: a FAIL asks the owner to look, the cheaper error than
+  a token unseen. `scrub.found` reads a text as it is and again as a terminal shows it: a color (SGR), the
+  erase to its right that grep prints after one and an OSC string, a hyperlink's included, as nothing, so a
+  color's final letter right before a token hides it from no left guard, and a color or a link inside a word
+  still reads as that word; any other control sequence, a cursor move, a line erase or a reset, as a line
+  break, so text a terminal shows apart reads apart. Two gaps stay: a token glued to a word character right
+  before a color change is not matched, as it is not without the color; and a token-shaped part of a word that
+  another sequence splits off (a character set's `ESC ( B`, say) reads as a word of its own, so its write is
+  refused. It WARNs for each file a `secret get --to-file` of
   this host wrote, by its event, while that file is still there, also when the event's path was too long for
   its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other
   findings; and for each file or directory it cannot read, by its path. What it found in each file it keeps in

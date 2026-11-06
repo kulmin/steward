@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
-import itertools
 import os
 import re
 import sqlite3
@@ -97,10 +96,15 @@ def read(source: Path, url: str) -> Lease | None:
         dispatch.source_git(source, *fetch, url, REF, remote=url, registrations=True)
         if dispatch.source_git(source, "cat-file", "-t", sha) != "commit":  # a blob, a tree or a tag
             raise unlike
-    lease = _parsed(sha, dispatch.source_git(source, "cat-file", "commit", sha).partition("\n\n")[2])
+    lease = _commit(source, sha)
     if lease is None:
         raise unlike
     return lease
+
+
+def _commit(source: Path, sha: str) -> Lease | None:
+    """The commit `sha` of the checkout, as `_parsed` reads it."""
+    return _parsed(sha, dispatch.source_git(source, "cat-file", "commit", sha).partition("\n\n")[2])
 
 
 def _parsed(sha: str, message: str) -> Lease | None:
@@ -126,24 +130,22 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
     written (a read-back that failed, a push that timed out, a signal or a crash after the push, a write that
     failed) is logged at the next read, exactly once: only by the host it names, whose log is its own, and
     checked again under the log's lock. Its host's events written while it held the change then stay under
-    it, as in the push world, and are applied. The walk back from the tip passes other hosts' changes and
-    stops at the first change of this host's that its log holds, or a commit with no `hlc`: as every push
-    reads first, an unlogged change of this host only follows its newest logged one. A commit with no `hlc`,
-    which no steward push makes, is a hand-made state with no event to reconcile (#336). So a read walks the
-    changes since this host's newest logged one, read 64 commits a `git log`, and a steady read of the holder
-    is the ref's read, its tip's message and the day files of this host's log from the tip's clock's day to
-    the one that holds its event (`_logged`): one when its push logged it, the days to its reconcile when a
-    later read did."""
+    it, as in the push world, and are applied. The walk back from the tip reads this host's changes alone
+    (`_own`), and stops at the first one its log holds, or one with no `hlc`: as every push reads first, an
+    unlogged change of this host only follows its newest logged one, and other hosts' changes are never this
+    host's to log. A commit with no `hlc`, which no steward push makes, is a hand-made state with no event to
+    reconcile (#336). Each unlogged change's kind is read from its parent, whoever made it. So a steady read
+    is the ref's read, one `git log` that returns this host's newest change, and the day files of this host's
+    log from that change's clock's day to the one that holds its event (`_logged`), however long the lease's
+    history and whoever made it."""
     lease = read(source, url)
-    walked, stop = [], None
-    for change in _history(source, lease) if lease else ():
-        if change is None or not change.hlc or (change.host == here and _logged(root, change)):
-            stop = change
+    walked = []
+    for change, parent in _own(source, lease, here) if lease else ():
+        if change is None or not change.hlc or _logged(root, change):
             break
-        walked.append(change)
-    for prior, change in itertools.pairwise([stop, *reversed(walked)]):
-        if change.host != here:
-            continue
+        walked.append((change, parent))
+    for change, parent in reversed(walked):
+        prior = _commit(source, parent) if parent else None
         if change.released_at:
             kind = "lease.released"
         else:
@@ -158,20 +160,31 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
     return lease
 
 
-def _history(source: Path, tip: Lease) -> Iterator[Lease | None]:
-    """`tip` and the commits before it on origin's lease ref, newest first, each as `_parsed` reads it, read
-    64 at a time and only as far back as the caller goes."""
-    yield tip
-    for skip in itertools.count(1, 64):
+def _own(source: Path, tip: Lease, here: str) -> Iterator[tuple[Lease | None, str]]:
+    """The commits of origin's lease ref from `tip` back whose message names the host `here`, newest first,
+    each as `_parsed` reads it with its first parent's SHA (empty for none): found by git's own filter, so no
+    other host's commit reaches Python, and read in pages of 1, 2, 4 and on, only as far back as the caller
+    goes, so a steady read reads one."""
+    skip, count = 0, 1
+    while True:
         listed = dispatch.source_git(
-            source, "log", "-z", f"--skip={skip}", "-n", "64", "--format=%H%n%B", tip.commit
+            source,
+            "log",
+            "-z",
+            f"--grep=^host: {here}$",
+            f"--skip={skip}",
+            "-n",
+            str(count),
+            "--format=%H%n%P%n%B",
+            tip.commit,
         )
         records = [record.strip("\n") for record in listed.split("\0") if record.strip("\n")]
         for record in records:
-            sha, _, message = record.partition("\n")
-            yield _parsed(sha, message)
-        if len(records) < 64:
+            sha, parents, message = record.split("\n", 2)
+            yield _parsed(sha, message), parents.partition(" ")[0]
+        if len(records) < count:
             return
+        skip, count = skip + count, count * 2
 
 
 def _logged(root: Path, change: Lease) -> bool:

@@ -1546,7 +1546,9 @@ merged. **So the database is never synced.**
   An appender that finds such a line while holding the lock knows its writer died: it ends the fragment in
   place with a newline, so readers skip it as one invalid line (or read it, a whole event that lacked only
   its newline, whose clock the appender counts), and logs a `log.fragment` event naming the file and the
-  byte it ends at before its own. It reads only the file's last byte for this, and it never
+  byte it ends at before its own, at the highest epoch the logs there hold, even before a reconciled lease
+  event at an older one (§6.2), so the host's newest file never says an epoch below one its log already
+  wrote. It reads only the file's last byte for this, and it never
   cuts a file or moves a fragment to a blob: it opens every file it writes first, so a refused append
   changes nothing, and it only appends, so a write that fails part-way leaves a fragment the next append
   ends in turn, and no file shrinks below what a reader has passed. A line past 1 MiB, far above any steward
@@ -1909,15 +1911,18 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
       next append ends it in place), never from the cache, which withholds that line. Only the host a change names logs it, and checks its log again
       under the lock first, so its own log is the one place the event can be and a lagging sync never makes
       a duplicate.
-    - The walk is bounded by this host's newest logged change: it goes back from the tip past other hosts'
-      changes, and stops at the first change of this host's that its log holds, or at a commit with no
-      `hlc`. Every push reads first, so an unlogged change of this host only follows its newest logged one,
-      and the walk reads only the changes since that one, of every host, 64 commits a `git log`: its cost
-      grows with the changes since this host last logged one, not with the lease's history before. A host
-      that never logged a change walks the whole history, as any change on it may be its own. A steady read is the ref's read, its tip's message and the day files of this host's log from
-      the tip's clock's day to the one that holds its event, however long the lease's history: one file
-      when its push logged it, and when a later read reconciled it, the files of the days in between, each
-      one day's log.
+    - The walk reads this host's changes alone: git's own filter (`git log --grep '^host: <id>$'`) goes back
+      from the tip, so no other host's commit reaches steward, and the walk stops at the first change of
+      this host's that its log holds, or at one with no `hlc`. Every push reads first, so an unlogged change
+      of this host only follows its newest logged one. Each unlogged change's kind is read from its parent's
+      message, whoever made it. The changes come in pages of 1, 2, 4 and on, so a read parses this host's
+      changes since its newest logged one, that one and each unlogged one's parent, never another host's
+      change: only git's own walk, inside git, passes other hosts' commits, so a read's cost barely grows
+      with them, and not with this host's changes before its newest logged one. A host that never logged a
+      change parses its own changes only. A steady read is the ref's read, one `git log` that returns this host's
+      newest change and the day files of this host's log from that change's clock's day to the one that
+      holds its event, however long the lease's history and whoever made it: one file when its push logged
+      it, and when a later read reconciled it, the files of the days in between, each one day's log.
     - A change that another host's change replaced before this host logged it (a take a steal followed, a
       release another host's take followed) is logged too, at its commit's clock, so it sorts before the
       change that replaced it. Its host's events written while it held the change are then under it and

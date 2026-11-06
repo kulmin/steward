@@ -367,6 +367,28 @@ def test_a_change_another_host_replaced_before_it_was_logged_is_logged_once_and_
     assert pins(lab.root) == ["window"]
 
 
+def test_after_a_reconcile_past_a_dead_writer_s_line_this_host_s_log_still_says_its_highest_epoch(
+    lab, monkeypatch
+):
+    here, other = host(lab.root), machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    crashed(lab, monkeypatch, second=5)  # epoch 2, replaced by the steal before it is logged
+    assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(7)).returncode == 0
+    sync(other, lab.root)
+    assert steward("pin", "mine", cwd=lab.root, env=at(8)).returncode == 0  # under epoch 3
+    newest = max(day for day in events.log_files(lab.root) if day.parent.name == here)
+    with newest.open("ab") as day:
+        day.write(b'{"v":1')  # a writer that died
+    assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0  # logs epoch 2 after the line
+
+    third = machine(lab, "third-0000")  # it has synced this host's log, not the other host's yet
+    shutil.rmtree(third / "state" / "log" / OTHER)
+    assert steward("pin", "third", cwd=third, env=at(10)).returncode == 0
+    sync(other, third)
+    assert pins(third) == ["mine", "third"]
+
+
 def test_a_logged_change_whose_line_lacks_only_its_newline_is_not_logged_again(lab):
     assert steward("lease", "take", cwd=lab.root).returncode == 0
     (day,) = [day for day in events.log_files(lab.root) if b"lease.taken" in day.read_bytes()]
@@ -409,7 +431,50 @@ def test_a_steady_read_of_the_lease_reads_its_tip_alone_however_many_changes_cam
     first = messages_read(lab, monkeypatch)
     for action in ("release", "take") * 3:
         assert steward("lease", action, cwd=lab.root).returncode == 0
-    assert (first, messages_read(lab, monkeypatch)) == (1, 1)  # after 1 change, and after 7
+    # The ref's read and this host's newest change, the tip: after 1 change, and after 7
+    assert (first, messages_read(lab, monkeypatch)) == (2, 2)
+
+
+def stack(origin, changes):
+    """`changes` (Leases) stacked on origin's lease ref by hand, oldest first, with no event."""
+    tip = subprocess.run(["git", "rev-parse", "-q", "--verify", lease.REF], cwd=origin, capture_output=True)
+    stream = b"".join(
+        b"commit refs/steward/lease\ncommitter steward <steward@lab> 0 +0000\n"
+        + b"data %d\n%s\n" % (len(message), message)
+        + (b"from %s" % tip.stdout if n == 0 and tip.stdout else b"")
+        for n, message in enumerate(change.message().encode() for change in changes)
+    )
+    subprocess.run(
+        ["git", "fast-import", "--quiet"], cwd=origin, input=stream, check=True, capture_output=True
+    )
+
+
+def test_a_host_that_never_logged_a_change_reads_its_own_alone_however_many_other_hosts_made(
+    lab, monkeypatch
+):
+    here, other = host(lab.root), machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    crashed(lab, monkeypatch, second=5)  # epoch 2, after the release it read: its log holds no change
+    stack(
+        lab.origin,
+        [lease.Lease("", OTHER, 2 + n, "lab", T0, None, f"{1793491210000 + n}-0000") for n in range(1, 201)],
+    )
+    # The ref's read, this host's change and its parent's; then the ref's read and this host's change
+    assert [messages_read(lab, monkeypatch) for _ in range(2)] == [3, 2]
+    assert logged_leases(lab.root) == [("lease.taken", here, 2)]
+
+
+def test_every_change_of_this_host_s_its_log_lacks_is_logged_once_however_many(lab):
+    here = host(lab.root)
+    taken, released = (
+        lease.Lease("", here, 1, "lab", T0, *end)
+        for end in ((None, "1793491201000-0000"), (T0, "1793491202000-0000"))
+    )
+    stack(lab.origin, [taken, released])  # as if both pushes had stopped before their events
+    for _ in range(2):
+        assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert logged_leases(lab.root) == [("lease.taken", here, 1), ("lease.released", here, 1)]
 
 
 def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is_fenced(lab):

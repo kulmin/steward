@@ -223,9 +223,12 @@ def append(
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
+                # At the highest epoch known here, never a reconciled lease change's older one: so the host's
+                # newest file, which `latest` reads, never says an epoch below one its log already wrote
                 pending.append(
                     {
                         **event,
+                        "epoch": max(known, event["epoch"]),
                         "id": ulid(clock.millis(wall)),
                         "kind": "log.fragment",
                         "subject": f"log:{name}",

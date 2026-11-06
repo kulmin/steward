@@ -217,12 +217,17 @@ def test_a_lease_change_whose_event_would_refuse_never_reaches_origin(lab):
     assert logged_leases(other) == []
 
 
-def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once(lab, monkeypatch, capsys):
+@pytest.mark.parametrize("stacked", [False, True])
+def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once(
+    lab, monkeypatch, capsys, stacked
+):
     real = dispatch.source_git
 
     def dropped(source, *args, **options):  # the connection drops once origin has updated the ref
         done = real(source, *args, **options)
         if args[0] == "push":
+            if stacked:  # and another machine steals before the read-back
+                hold(lab.origin, OTHER, epoch=2, parent=git("rev-parse", lease.REF, cwd=lab.origin))
             raise dispatch.Failed("git push failed")
         return done
 
@@ -232,6 +237,43 @@ def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once
     assert lease.run(action) == 0, capsys.readouterr().err
     assert capsys.readouterr().out.startswith("took the lease: held by ")
     assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
+class Stopped(BaseException):
+    """A signal or a crash: what no `except` of steward's catches."""
+
+
+@pytest.mark.parametrize("reader", ["show", "take", "release", "hold"])
+def test_a_change_that_landed_on_origin_but_was_never_logged_is_logged_once_at_the_next_read(
+    lab, monkeypatch, reader
+):
+    here = host(lab.root)
+
+    def stop(*_):
+        raise Stopped
+
+    with monkeypatch.context() as patch:  # the process stops once the push has landed, before the event
+        patch.setattr(events, "_write", stop)
+        patch.chdir(lab.root)
+        with pytest.raises(Stopped):
+            lease.run(argparse.Namespace(action="take", steal=False, reason="", project=None))
+    assert commit(lab.origin)[1][0] == f"steward lease: epoch 1, held by {here}"
+    assert logged_leases(lab.root) == []
+
+    other = machine(lab, OTHER)  # only the host the change names logs it
+    assert steward("lease", "show", cwd=other).returncode == 0
+    assert logged_leases(other) == []
+
+    if reader == "hold":  # each dispatch and merge check, and each leased watcher's start and tick
+        assert lease.hold(lab.root, dict(os.environ)).host == here
+    else:
+        done = steward("lease", reader, cwd=lab.root)
+        assert done.returncode == 0, done.stderr
+    logged = logged_leases(lab.root)
+    assert logged[0] == ("lease.taken", here, 1)
+    assert logged[1:] == ([("lease.released", here, 1)] if reader == "release" else [])
+    assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert logged_leases(lab.root) == logged
 
 
 def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is_fenced(lab):

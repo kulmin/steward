@@ -1892,10 +1892,19 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
     `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
     Each change is logged exactly once: the event passes every check (its size, secrets, its file) before
-    the push, and is written under the log's lock as the push lands, so no change lands on origin without
-    its event; a push that errors after origin took it has won. Its clock is above the clock the lease
-    commit before it records, and above every clock in the logs, so a change sorts after the one it
-    replaced and after every event its host has seen, whatever the hosts' clocks say.
+    the push, and is written under the log's lock as the push lands. A push that errors after origin took
+    it has won, also when another change is already stacked on it. However else a landed change's event
+    goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
+    write that fails), the next lease read reconciles it: `lease show`, `take` and `release`, and the
+    holder check before each dispatch, merge check and guarded watcher's tick, walk the history of origin's
+    lease, and log each change on it that names this host and that this host's log lacks (by host, epoch,
+    `taken_at` and `released_at`), from its commit's own message, oldest first. Only the host a change
+    names logs it, and checks its log again under the lock first, so its own log is the one place the
+    event can be and a lagging sync never makes a duplicate. A lease commit with no `hlc` was not made by
+    steward (every steward push records one), so it has no event to reconcile. `doctor`, which writes
+    nothing, only reads the ref. A change's event has a clock above the clock the lease commit before it
+    records, and above every clock in the logs, so a change sorts after the one it replaced and after every
+    event its host has seen, whatever the hosts' clocks say.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
     before each dispatch and merge check, and before each tick of a guarded watcher.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill

@@ -641,6 +641,7 @@ HOLDER_ONLY = {
     "watch inbox": ("watch", "inbox"),
     "lease take": ("lease", "take"),
     "lease release": ("lease", "release"),
+    "secret set": ("secret", "set", "agents/app/api"),
 }
 
 
@@ -648,6 +649,11 @@ HOLDER_ONLY = {
 def test_a_holder_only_command_refuses_with_the_lease_line_where_origin_says_another_holds_it(lab, command):
     assert steward("lease", "take", cwd=lab.root).returncode == 0
     hold(lab.origin, OTHER, epoch=2)  # moved on origin alone: the check reads origin, never the log
+    # An entry `secret set`'s own refusals pass. No agent runs, so a check after the agent's, which comes
+    # before stdin is read, would refuse as a locked vault
+    if command == "secret set":
+        toml = lab.root / "project.toml"
+        toml.write_text(toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"', 1))
     refused = steward(*HOLDER_ONLY[command], cwd=lab.root, stdin="Do the thing.", timeout=20)
     assert refused.returncode == 1
     held = f"steward {command}: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n"

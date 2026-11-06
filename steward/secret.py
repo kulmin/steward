@@ -39,7 +39,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NoReturn
 
-from steward import config, environment, events, lanes, log, process
+from steward import config, environment, events, lanes, lease, log, process
 from steward.config import Config, ConfigError
 from steward.dispatch import SCRUBBED_NAMES, SCRUBBED_PREFIXES, Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
@@ -211,8 +211,9 @@ def _logged(request: dict) -> tuple[str, dict]:
 def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Make the entry's password the value on stdin (`_given`), through the agent alone, which writes the
     `secret.write` event first: keepassxc-cli writes no other field, and writes through Secret Service are
-    unverified (DESIGN §6.5). Every refusal that needs no value comes before stdin is read, a locked vault's
-    too; only the agent's own prefix check, of the prefix it was unlocked with, comes after."""
+    unverified (DESIGN §6.5). Every refusal that needs no value comes before stdin is read, a host's that
+    does not hold the lease (§6.2) and a locked vault's too; only the agent's own prefix check, of the prefix
+    it was unlocked with, comes after."""
     project = config.load(root)
     _allowed(project.agent_prefix, args.entry, "entry")
     if project.secret_backend != "keepassxc":
@@ -223,6 +224,7 @@ def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if args.field.lower() != "password":
         refused = Marked((f"refused: {KeePassXC.name} writes an entry's password only",))
         raise Refusal(*refused.marked("The field", Written(args.field)))
+    lease.hold(root, environ)  # only the holder writes the vault: re-read from origin each time
     with _connected(root):  # a locked vault refuses before the value is read
         pass
     _asked(root, {"write": args.entry, "value": _given(), "lane": _lane(root, environ)})

@@ -283,7 +283,9 @@ def _asked(root: Path, request: dict) -> dict:
             raise NoAgent(LOCKED) from None
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
-            client.sendall(json.dumps({**request, "by": deadline}).encode())
+            # A lock goes without it: an agent unlocked before #410 ends only on exactly this request
+            sent = request if request == {"lock": True} else {**request, "by": deadline}
+            client.sendall(json.dumps(sent).encode())
             client.shutdown(socket.SHUT_WR)
             said = _received(client, deadline)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
@@ -445,8 +447,9 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     if _peer_uid(connection) != os.getuid():
                         continue
                     request = json.loads(_received(connection, time.monotonic() + WATCH))
-                    # Never later than WAIT from the accept: min keeps its first against a NaN too
-                    by = min(accepted + WAIT, float(request.pop("by"))) - MARGIN
+                    # Never later than WAIT from the accept: min keeps its first against a NaN too. A request
+                    # without a deadline, a lock or one sent before #410, has that bound alone
+                    by = min(accepted + WAIT, float(request.pop("by", accepted + WAIT))) - MARGIN
                     if not live():  # its session or idle time ended while the request came
                         break
                     locking = request == {"lock": True}

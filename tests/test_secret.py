@@ -525,6 +525,28 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
 
 
+def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault, project, capfd):
+    # An agent keeps running the code it was unlocked with when steward's checkout is updated: one from
+    # before #410, whose parser this stands in for, ends only on a request that is exactly {"lock": true}
+    # and answers any other as a read, refused for want of a lane. So `lock` sends exactly that.
+    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
+        with secret._within(secret._folder(project)):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+        listener.settimeout(TIMEOUT)
+
+        def old_agent():
+            with listener.accept()[0] as connection:
+                request = json.loads(secret._received(connection, time.monotonic() + TIMEOUT))
+                answer = {} if request == {"lock": True} else {"refused": [[False, "'lane'"]]}
+                connection.sendall(json.dumps(answer).encode())
+
+        served = pool.submit(old_agent)
+        assert cli.main(["secret", "lock"]) == 0
+        served.result()
+    assert capfd.readouterr() == ("", "")
+
+
 def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, project, tmp_path):
     # One request's failure, such as JSON nested past Python's recursion limit, drops that request alone; a
     # SIGTERM ends the agent through its one exit, which removes its socket.
@@ -870,10 +892,11 @@ def test_a_keepassxc_read_that_never_answers_reaches_the_caller_as_the_agent_s_r
 def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_in_time(
     vault, project, tmp_path, monkeypatch
 ):
-    # The agent serves one request at a time, each to the deadline its caller sent less MARGIN: so a caller
-    # queued behind a read that never answers (`held`, which nothing writes) still gets the agent's refusal
-    # by name while it waits, as the first caller does; and a request taken up once its caller's time is all
-    # but up is refused with no event and no read.
+    # The agent serves one request at a time, each to the deadline its caller sent less MARGIN, never later
+    # than WAIT from its accept: so a caller queued behind a read that never answers (`held`, which nothing
+    # writes) still gets the agent's refusal by name while it waits, as the first caller does, though that
+    # one sent a deadline far ahead; and a request taken up once its caller's time is all but up is refused
+    # with no event and no read.
     configure(project, "keepassxc")
     monkeypatch.setattr(secret, "WAIT", 6)
     os.mkfifo(tmp_path / "held")
@@ -883,8 +906,10 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
         "refused: keepassxc-cli gave no answer in time; it may be locked or waiting on a prompt. The entry: "
         "agents/app/held"
     )
-    with unlocked(project, tmp_path, wait=secret.WAIT, margin=2), ThreadPoolExecutor() as pool:
-        first = pool.submit(secret._asked, project, held)
+    with unlocked(project, tmp_path, wait=secret.WAIT, margin=2):
+        first = connected(project)  # a caller that would lengthen the agent's time
+        first.sendall(json.dumps({**held, "by": time.monotonic() + 1000}).encode())
+        first.shutdown(socket.SHUT_WR)
         assert soon(lambda: vault.read_text().endswith(shown)), "the first read did not start"
         late = connected(project)  # a caller whose time is up
         late.sendall(json.dumps({**held, "by": time.monotonic()}).encode())
@@ -893,7 +918,7 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
         with pytest.raises(Refusal) as second:
             secret._asked(project, held)
         assert str(second.value) == timed_out
-        assert str(first.exception()) == timed_out
+    assert "".join(text for _, text in json.loads(answered(first))["refused"]) == timed_out
     assert json.loads(answered(late)) == {
         "refused": [
             [

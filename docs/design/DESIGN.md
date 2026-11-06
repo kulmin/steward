@@ -2092,7 +2092,9 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     failure (too long, malformed, nested past the recursion limit) drops or refuses that request alone.
     A caller waits 60 seconds for the answer from just before it sends its request, and sends that deadline
     (on the system's monotonic clock, which the agent shares) with it. The agent works to that deadline less
-    5 seconds, and never later than 55 seconds after its accept, so a caller cannot lengthen it (#410): a
+    5 seconds, and never later than 55 seconds after its accept, so a caller cannot lengthen it (#410); a
+    request without a deadline has that bound alone. `lock` sends none: its request is exactly
+    `{"lock": true}`, the one an agent unlocked before #410, still running after an update, ends on. A
     `keepassxc-cli` call still unanswered then is ended with its whole process group, none starts after it,
     and the caller gets the agent's refusal while it still waits, naming `keepassxc-cli` and the entry or
     group and saying that it may be locked or waiting on a prompt. A request queued behind others until

@@ -1,21 +1,24 @@
 # ruff: noqa
-"""Temporary #416 diagnostic: each Python process appends its own CPU seconds and argv head at exit."""
+"""Temporary #416 diagnostic: profiles each steward process and dumps it at exit, by subcommand."""
 
 import atexit
+import cProfile
 import os
 import sys
 
+_profile = cProfile.Profile()
+_profile.enable()
 
-def _record():
+
+def _dump():
     try:
-        times = os.times()
-        head = " ".join(str(part).replace("\t", " ").replace("\n", " ") for part in sys.argv[:4])
-        line = f"{times.user + times.system:.4f}\t{os.getpid()}\t{head}\n".encode()
-        fd = os.open("/tmp/pyacct.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
-        os.write(fd, line)
-        os.close(fd)
+        _profile.disable()
+        if sys.argv and sys.argv[0].endswith("/steward"):
+            words = [word for word in sys.argv[1:3] if not word.startswith("-")]
+            name = "_".join(words) or "none"
+            _profile.dump_stats(f"/tmp/prof416/{name}.{os.getpid()}.prof")
     except BaseException:
         pass
 
 
-atexit.register(_record)
+atexit.register(_dump)

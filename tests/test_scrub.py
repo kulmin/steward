@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 import pytest
 from helpers import steward
@@ -93,15 +94,20 @@ def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(proj
 
 # Terminal control sequences an agent prints, whose final byte is a letter or digit: a CSI by ESC or by its C1
 # character, a character set's designation, a reset; and a progress line's redraw and a cursor move, after
-# which a terminal shows the token apart from the word before it. A hyperlink (OSC 8), ended by ST or BEL,
-# which a terminal shows as nothing, inside the token.
+# which a terminal shows the token apart from the word before it. Inside the token, every character of which
+# is stored: a hyperlink (OSC 8), ended by ST or BEL, `tput sgr0`'s reset, a character set's designation, a
+# mode a progress bar or a shell sets, a keypad mode and a cursor move.
 ESC = chr(0x1B)
 SEQUENCES = [
     *(f"here:{each}" for each in (f"{ESC}[31m", f"{ESC}[38;5;196m", f"{chr(0x9B)}1m", f"{ESC}(B", f"{ESC}c")),
     f"Fetching packages 42{ESC}[2K{ESC}[1G",
     f"42{ESC}[5;1H",
 ]
-LINKS = [f"{ESC}]8;;https://example.com/x{ESC}\\", f"{ESC}]8;;https://example.com/x{chr(7)}"]
+SPLITS = [
+    f"{ESC}]8;;https://example.com/x{ESC}\\",
+    f"{ESC}]8;;https://example.com/x{chr(7)}",
+    *(f"{ESC}(B{ESC}[m", f"{ESC}(B", f"{ESC}[?25l", f"{ESC}[?2004h", f"{ESC}=", f"{ESC}[1C"),
+]
 
 
 @pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
@@ -109,7 +115,7 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
     leaked = []
     texts = {
         **{each: each + secret for each in SEQUENCES},
-        **{each: secret[:6] + each + secret[6:] for each in LINKS},
+        **{each: secret[:6] + each + secret[6:] for each in SPLITS},
     }
     for sequence, text in texts.items():
         try:
@@ -119,3 +125,14 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
         leaked.append(repr(sequence))
     assert leaked == []
     assert events.log_files(project) == []
+
+
+def test_a_long_line_of_mojibake_scrubs_in_linear_time():
+    # A closing quote's UTF-8 read as Latin-1 holds U+009D, a C1 OSC opener nothing ends: 1 MiB of it on one
+    # line, where an OSC payload read to the line's end from each opener took some minutes
+    quote = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
+    line = f"she said {quote}the release is ready{quote} and left " * 20000
+    assert len(line.encode()) > 2**20
+    start = time.monotonic()
+    assert scrub.found(line) is None
+    assert time.monotonic() - start < 5

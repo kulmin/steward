@@ -1,14 +1,15 @@
 """`steward handoff [--to <device>]`: the lease holder gives up the lease and leaves nothing behind that the
 next machine needs (DESIGN §6.6).
 
-Every check runs first, in DESIGN's order, and refuses at the first that fails, with its reason and remedy,
-before anything is changed: the lanes, the code, the inbox, what is left of each lane on this host, the vault
-and Syncthing. Only then does handoff act: it stops this host's watchers, locks the vault's agent, records the
-coordinator's run as ended, fsyncs the log, writes its `handoff` event and releases the lease at that event's
-epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder complete. Each
-step is safe to run again: an event already logged at the lease's epoch is not written twice, and a run on a
-host whose own handoff released the lease goes on with the sync alone. Any other host refuses with the LEASE
-line, so nothing runs on a non-holder.
+Every check runs first, in DESIGN's order, against the truth at that moment (origin, Orca, Syncthing, each
+asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
+lanes, the code, the inbox, what is left of each lane on this host, the vault and Syncthing. Only then does
+handoff act: it stops this host's watchers, locks the vault's agent, records the coordinator's run as ended,
+writes its `handoff` event, fsyncs the log and releases the lease at that event's epoch (`lease.release`),
+and last waits, bounded, for Syncthing to report the project's folder in sync. Each step is safe to run
+again: an event already logged at the epoch is not written twice, with a lease or none (`_done`), and a run
+on a host whose own handoff is its last word goes on with the sync alone. Any other host refuses with the
+LEASE line, so nothing runs on a non-holder.
 """
 
 from __future__ import annotations
@@ -45,9 +46,12 @@ from steward.project import resolve
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
 SCAN_WAIT = 120.0  # seconds Syncthing has to scan the project for what handoff wrote
-SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be complete toward the devices
+SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
 POLL = 1.0  # seconds between its looks at the completion
 PARK = "--park is B12's and not built yet; settle and retire every lane, then hand off"
+SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
+CARRIED = ("state", "vault")  # what of the root the next machine needs from this one: the log, the vault
+OWN = ("run.ended", "handoff")  # the events handoff writes, once per epoch
 
 
 class Left(Refusal):
@@ -91,41 +95,44 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
     if repo is not None:
         source, url = lease.origin(root, repo)
         held = lease.current(root, source, url, here, environ)
-        mine = held is not None and held.host == here
-        if not (mine and (not held.released_at or _logged(root, "handoff", here, held.epoch))):
-            raise lease.refusal(held, zone)
-    if held is None or not held.released_at:  # else this host's handoff released it: only the sync is left
-        folder, devices = _checked(root, project, to, environ)
+    epoch = held.epoch if held else events.latest(root)[1]
+    done = _done(root, here, epoch)
+    if repo is not None and not (
+        held is not None and held.host == here and (not held.released_at or "handoff" in done)
+    ):
+        raise lease.refusal(held, zone)
+    # This host's handoff is its last word, the lease released by it or none: only the sync is left
+    if "handoff" in done and (held is None or held.released_at):
+        folder, sub, devices = _syncing(root, to, environ)
+    else:
+        folder, sub, devices = _checked(root, project, to, environ)
         cursors = _stop_watchers(root)
         _inbox(root)  # again: a watcher may have delivered an entry before it stopped
         secret._lock(root, argparse.Namespace(), environ)
         _say("vault: no conflict copy, and no agent holds it unlocked")
-        epoch = held.epoch if held else events.latest(root)[1]
-        if held is None or not _logged(root, "run.ended", here, epoch):
+        if "run.ended" not in done:
             runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
             data = {"run": runs[-1] if runs else None}
             events.append(root, "run.ended", actor="root", data=data, environ=environ, epoch=epoch)
         _say("inbox: drained and acknowledged; the coordinator's run is recorded as ended")
-        _fsync(root, here)
-        if held is None or not _logged(root, "handoff", here, epoch):
+        if "handoff" not in done:
             data = {"epoch": epoch, "to": to, "cursors": cursors}
             events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
-        _say(f"log: fsynced, and the handoff is logged at epoch {epoch}")
+        _fsync(root, here)  # before the release, so no power loss after it loses the event
+        _say(f"log: the handoff is logged at epoch {epoch} and fsynced")
         if held is not None:
             _say(lease.release(root, source, url, held, environ, zone))
         else:
             _say("lease: none, as project.toml names no ops or primary repo")
-    else:
-        folder, devices = _syncing(root, to, environ)
-    _synced(root, folder, devices, to, environ)
+    _synced(folder, sub, devices, to, environ)
     _say("handed off: the next machine takes over with `steward resume`")
 
 
 def _checked(
     root: Path, project: config.Config, to: str | None, environ: dict[str, str]
-) -> tuple[dict, dict[str, str]]:
+) -> tuple[str, str, dict[str, str]]:
     """Every check, in DESIGN §6.6's order, before anything changes: each refuses at once, naming what fails
-    and the remedy. Returns the Syncthing folder and the devices the sync waits for."""
+    and the remedy. Returns what `_syncing` does."""
     _lanes(root)
     _code(root, project)
     _inbox(root)
@@ -160,27 +167,47 @@ def _lanes(root: Path) -> None:
 
 
 def _code(root: Path, project: config.Config) -> None:
-    """Every `[[repos]]` checkout here, and the tool's own, is clean, and its HEAD is on a remote branch."""
-    # A checkout lanes share is read through steward's own git directory for it (`source_git`)
+    """Every `[[repos]]` checkout cloned here, and the tool's own, is clean, and origin holds its HEAD now:
+    HEAD is in the history of a branch `git ls-remote` reads on origin, never of a remote-tracking ref, which
+    a branch deleted or moved on origin since the last fetch leaves behind. A checkout whose origin cannot be
+    asked refuses."""
+    # A checkout lanes share is read through steward's own git directory for it (`source_git`), and asked of
+    # GitHub at its slug's URL (`origin_url`); the tool's own, unless it is one of them, at its origin's URL
     checkouts = [
-        *(
-            (root / "src" / repo.name, functools.partial(dispatch.source_git, root / "src" / repo.name))
-            for repo in project.repos
-        ),
-        (dispatch.CHECKOUT, functools.partial(dispatch.git, cwd=dispatch.CHECKOUT)),
+        (
+            root / "src" / repo.name,
+            functools.partial(dispatch.source_git, root / "src" / repo.name),
+            repo.slug,
+        )
+        for repo in project.repos
     ]
-    for path, git in checkouts:
+    if not any(events.same(dispatch.CHECKOUT, path) for path, _, _ in checkouts):
+        checkouts.append((dispatch.CHECKOUT, functools.partial(dispatch.git, cwd=dispatch.CHECKOUT), None))
+    for path, git, slug in checkouts:
         if not path.is_dir():  # not cloned here: nothing here to lose
             continue
         if git("status", "--porcelain", "-z", "--untracked-files=normal"):
             raise Refused(f"{path} has changes git has not committed; commit and push them, then hand off")
         if not git("rev-parse", "--verify", "--quiet", "HEAD", check=False):
             continue  # no commit yet
-        if not git("for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)", "refs/remotes/"):
+        try:
+            if slug:
+                url = dispatch.origin_url(dispatch.common_dir(path), slug)
+            else:
+                url = git("config", "--get", "remote.origin.url")
+            listed = git("ls-remote", url, "refs/heads/*", remote=url)
+        except Refusal as error:
+            cannot = Marked((f"steward cannot ask origin whether it holds the head of {path}: ",))
+            raise Refusal(*cannot.then(*parts(error)).then("; reach origin, then hand off")) from None
+        # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
+        # checkout lacks holds none of it.
+        tips = [line.split("\t")[0] for line in listed.split("\n") if line]
+        unheld = "\n".join(["HEAD", *(f"^{tip}" for tip in tips)])
+        if git("rev-list", "--count", "--ignore-missing", "--stdin", stdin=unheld) != "0":
             branch = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-            unpushed = Marked((f"no remote holds the head of {path}; push it, then hand off",))
+            unpushed = Marked((f"no branch on origin holds the head of {path}; push it, then hand off",))
             raise Refusal(*unpushed.marked("Its branch", *([Written(branch)] if branch else [])))
-    _say("code: every checkout is clean and its head pushed")
+    _say("code: every checkout is clean and origin holds its head")
 
 
 def _inbox(root: Path) -> None:
@@ -202,18 +229,27 @@ def _inbox(root: Path) -> None:
 
 def _resources(root: Path, environ: dict[str, str]) -> None:
     """Nothing steward records of a lane still runs on this host: a plain lane's supervisor, an Orca lane's
-    terminal (DESIGN §6.6 names what B12 and `heavy` add)."""
-    for lane, launch in lanes.records(root).items():
+    terminal, which one `terminal list` shows, however many lanes are on record (DESIGN §6.6 names what B12
+    and `heavy` add)."""
+    records = lanes.records(root)
+    for lane, launch in records.items():
         if launch["backend"] == "plain" and plain.running(launch):
             pid = (launch.get("supervisor") or {}).get("pid")
             raise Refused(f"lane {lane}'s supervisor (pid {pid}) still runs; end it, then hand off")
-        if launch["backend"] == "orca" and (terminal := launch.get("terminal")):
-            try:
-                gone = orca.terminal_worktree(environ, terminal) is None
-            except orca.OrcaError as error:
-                cannot = f"Orca cannot say whether lane {lane}'s terminal still runs: "
-                raise Refusal(cannot, *said(error)) from None
-            if not gone:
+    terminals = {
+        lane: terminal
+        for lane, launch in records.items()
+        if launch["backend"] == "orca" and (terminal := launch.get("terminal"))
+    }
+    if terminals:
+        try:
+            live = orca.terminals(environ)
+        except orca.OrcaError as error:
+            cannot = Marked(("steward cannot tell whether an Orca lane's terminal still runs, as ",))
+            remedy = "; hand off at the coordinator's terminal while Orca runs"
+            raise Refusal(*cannot.then(*said(error)).then(remedy)) from None
+        for lane, terminal in sorted(terminals.items()):
+            if terminal in live:
                 kept = Marked((f"lane {lane}'s Orca terminal still runs; close it, then hand off",))
                 raise Refusal(*kept.marked("The terminal", Written(terminal)))
     _say("local resources: no lane's process or terminal runs here")
@@ -230,11 +266,38 @@ def _vault(root: Path) -> None:
         raise Refusal(*Marked((step,)).marked("The copy", Written(str(copies[0]))))
 
 
-def _syncing(root: Path, to: str | None, environ: dict[str, str]) -> tuple[dict, dict[str, str]]:
-    """The Syncthing folder that holds the root and the devices the sync waits for, ID → name: `to`, by its
-    name or ID, or every connected one; refused when none shares the folder or is connected."""
-    folder = syncthing.folder(environ, root)
+def _syncing(root: Path, to: str | None, environ: dict[str, str]) -> tuple[str, str, dict[str, str]]:
+    """The ID of the Syncthing folder that holds the root, the deepest of them, matched by identity
+    (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise; the root's path in
+    it, for the scan; and the devices the sync waits for, ID → name: `to`, by its name or ID, or every
+    connected one. Refused, before anything changes, unless Syncthing can carry what handoff writes: a folder
+    that sends this host's changes and is not paused, whose `.stignore` ignores none of `CARRIED`, shared with
+    a connected device."""
+    at = Path(events.real(root))
+    holds = f"the Syncthing folder that holds {root}"
     try:
+        holding = []
+        for each in syncthing.rest(environ, "/rest/config/folders"):
+            top = Path(each["path"]).expanduser() if each.get("path") else None
+            up = next((up for up in (at, *at.parents) if top and events.same(up, top)), None)
+            if up is not None:
+                holding.append((len(up.parts), up, each))
+        if not holding:
+            raise Refused(f"no Syncthing folder holds {root}; share it with the next machine, then hand off")
+        _, up, folder = max(holding, key=lambda held: held[0])
+        if folder.get("type") not in SENDS:
+            only = Marked(
+                (f"{holds} sends none of this host's changes; make it send and receive, then hand off",)
+            )
+            raise Refusal(*only.marked("Its type", Written(str(folder.get("type")))))
+        if folder.get("paused"):
+            raise Refused(f"{holds} is paused, so it syncs nothing; resume it, then hand off")
+        sub = at.relative_to(up)
+        if ignored := [name for name in CARRIED if syncthing.ignores(up, (*sub.parts, name))]:
+            raise Refused(
+                f"the .stignore of {holds} ignores {root / ignored[0]}, which the next machine needs; remove "
+                "that pattern, then hand off"
+            )
         me = syncthing.rest(environ, "/rest/system/status")["myID"]
         names = {
             device["deviceID"]: str(device.get("name") or device["deviceID"])
@@ -243,29 +306,31 @@ def _syncing(root: Path, to: str | None, environ: dict[str, str]) -> tuple[dict,
         listed = syncthing.rest(environ, "/rest/system/connections")["connections"]
         connected = {device for device, state in listed.items() if state.get("connected")}
         shared = [device["deviceID"] for device in folder["devices"] if device["deviceID"] != me]
+        folder_id = str(folder["id"])
     except (KeyError, TypeError, AttributeError):
         raise syncthing.Unreachable("Syncthing answers in a shape steward does not read") from None
     if to is not None:
         shared = [device for device in shared if to in (device, names.get(device))]
         if not shared:
-            unknown = Marked((f"no device of that name or ID shares the Syncthing folder that holds {root}",))
+            unknown = Marked((f"no device of that name or ID shares {holds}",))
             raise Refusal(*unknown.marked("The device", Written(to)))
     devices = {device: names.get(device, device) for device in shared if device in connected}
     if not devices:
         whom = "the device" if to else "no device that shares it"
         raise Refused(
-            f"the Syncthing folder that holds {root}: {whom} is not connected, so nothing would receive the "
-            "log; connect it, then hand off"
+            f"{holds}: {whom} is not connected, so nothing would receive the log; connect it, then hand off"
         )
-    return folder, devices
+    return folder_id, sub.as_posix(), devices
 
 
 def _stop_watchers(root: Path) -> dict[str, str | None]:
-    """Stop each `steward watch` running on this host, as a Monitor's stop does (SIGTERM, on which it logs
-    its final cursor), and wait until its lock is free; returns each one's final cursor."""
-    cursors = {}
-    for name in watch.instances(root):
-        if not watch.running(root, name):
+    """Stop each `steward watch` running on this host, found by the lock it holds, as project.toml may no
+    longer name its group, as a Monitor's stop does (SIGTERM, on which it logs its final cursor), and wait
+    until its lock is free; returns each one's final cursor."""
+    cursors, kinds = {}, watch.names()
+    for lock in sorted(cache.monitors_dir(root).glob("*.lock")):
+        name = lock.stem  # `checks <group>` too
+        if name.partition(" ")[0] not in kinds or not watch.running(root, name):
             continue
         file = cache.monitors_dir(root) / f"{name}.json"
         pid = (events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}).get("pid")
@@ -284,12 +349,19 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
     return cursors
 
 
-def _logged(root: Path, kind: str, here: str, epoch: int) -> bool:
-    """Whether this host logged a `kind` event at `epoch`: a run again after a failure writes none twice."""
+def _done(root: Path, here: str, epoch: int) -> set[str]:
+    """Which of handoff's own events (`OWN`) this host logged at `epoch` since it last did anything else
+    there, so a run again writes none twice, with a lease or with none (epoch 0): any later event of this
+    host's at that epoch but the lease's release (and the floor its push reserves first,
+    `log.reserved`) is new work, which a handoff then hands off anew."""
     connection = cache.refresh(root)
     try:
-        query = "SELECT 1 FROM events WHERE kind = ? AND host = ? AND epoch = ? LIMIT 1"
-        return connection.execute(query, (kind, here, epoch)).fetchone() is not None
+        query = (
+            "SELECT DISTINCT kind FROM events WHERE host = ?1 AND epoch = ?2 AND hlc > coalesce(("
+            "SELECT max(hlc) FROM events WHERE host = ?1 AND epoch = ?2"
+            " AND kind NOT IN (?3, ?4, 'log.reserved', 'lease.released')), '')"
+        )
+        return {row["kind"] for row in connection.execute(query, (here, epoch, *OWN))} & set(OWN)
     finally:
         connection.close()
 
@@ -305,27 +377,28 @@ def _fsync(root: Path, here: str) -> None:
             os.close(descriptor)
 
 
-def _synced(
-    root: Path, folder: dict, devices: dict[str, str], to: str | None, environ: dict[str, str]
-) -> None:
-    """Have Syncthing scan the project for what handoff wrote, then wait, at most SYNC_WAIT, until the folder
-    is 100% complete toward each device. Left, naming what is left, when it is not, or Syncthing fails: by
-    then the lease is released."""
+def _synced(folder: str, sub: str, devices: dict[str, str], to: str | None, environ: dict[str, str]) -> None:
+    """Have Syncthing scan the project (`sub` of `folder`) for what handoff wrote, then wait, at most
+    SYNC_WAIT, until the folder is in sync toward each device: 100% complete, and no item or deletion left,
+    as Syncthing counts 100% once the peer has the bytes, before it has applied them. Left, naming what is
+    left, when it is not, or Syncthing fails: by then the lease is released."""
     again = f"`steward handoff`{' with the same --to' if to else ''} again waits for it"
     names = ", ".join(sorted(devices.values()))
-    behind: dict[str, float] = {}
+    behind: dict[str, str] = {}
     try:
-        top = Path(folder["path"]).expanduser()
-        sub = Path(events.real(root)).relative_to(events.real(top)).as_posix()
-        scan = {"folder": folder["id"], **({"sub": sub} if sub != "." else {})}
+        scan = {"folder": folder, **({"sub": sub} if sub != "." else {})}
         syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
         deadline = time.monotonic() + SYNC_WAIT
         while True:
             behind = {}
             for device, name in devices.items():
-                shown = syncthing.rest(environ, "/rest/db/completion", folder=folder["id"], device=device)
-                if float(shown["completion"]) < 100:
-                    behind[name] = float(shown["completion"])
+                shown = syncthing.rest(environ, "/rest/db/completion", folder=folder, device=device)
+                completion, items = (
+                    float(shown["completion"]),
+                    int(shown["needItems"]) + int(shown["needDeletes"]),
+                )
+                if completion < 100 or items:
+                    behind[name] = f"{name} at {completion:g}% with {items} items left"
             if not behind or time.monotonic() >= deadline:
                 break
             time.sleep(POLL)
@@ -333,9 +406,6 @@ def _synced(
         failed = Marked(("all but the sync is done; left: the sync, as ",)).then(*parts(error), f"; {again}")
         raise Left(*failed.marked("The devices", Written(names))) from None
     if behind:
-        now = ", ".join(f"{name} at {completion:g}%" for name, completion in sorted(behind.items()))
-        late = Marked(
-            (f"all but the sync is done; left: the sync, not complete after {SYNC_WAIT:g} s; {again}",)
-        )
-        raise Left(*late.marked("Behind", Written(now)))
-    _say(f"sync: the Syncthing folder that holds the project is 100% complete toward {names}")
+        late = Marked((f"all but the sync is done; left: the sync, not done after {SYNC_WAIT:g} s; {again}",))
+        raise Left(*late.marked("Behind", Written(", ".join(text for _, text in sorted(behind.items())))))
+    _say(f"sync: the Syncthing folder that holds the project is in sync toward {names}")

@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -19,7 +20,8 @@ from helpers import write_script
 from lanefixtures import build, git
 from test_lease import OTHER, commit, host
 
-from steward import cli, dispatch, events, handoff, lanes, lease, process, secret, watch
+from steward import cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
+from steward.syncthing import rest
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
 KEY = "test-api-key"
@@ -27,16 +29,19 @@ KEY = "test-api-key"
 
 class FakeSyncthing:
     """Syncthing's REST API as handoff asks it, on 127.0.0.1: one folder holding the lab, shared with PEER.
-    It answers only a request that carries the API key, and records each one."""
+    It answers only a request that carries the API key, and records each one. `completion` is what each
+    look at the completion answers in turn, its percentage and the items left, the last one again."""
 
     def __init__(self, home, folder):
-        self.requests, self.completion = [], [100.0]
+        self.requests, self.completion = [], [(100.0, 0)]
         self.connected = True
         self.folders = [
             {
                 "id": "projects",
                 "label": "Projects",
                 "path": str(folder),
+                "type": "sendreceive",
+                "paused": False,
                 "devices": [{"deviceID": ME}, {"deviceID": PEER}],
             }
         ]
@@ -66,7 +71,11 @@ class FakeSyncthing:
                     ],
                     "/rest/system/connections": {"connections": {PEER: {"connected": fake.connected}}},
                     "/rest/db/scan": None,
-                    "/rest/db/completion": {"completion": fake.completion[0], "needItems": 1},
+                    "/rest/db/completion": {
+                        "completion": fake.completion[0][0],
+                        "needItems": fake.completion[0][1],
+                        "needDeletes": 0,
+                    },
                 }[path]
                 if path == "/rest/db/completion" and len(fake.completion) > 1:
                     fake.completion.pop(0)
@@ -131,12 +140,13 @@ def refused(capsys, *args):
 def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_the_sync(
     lab, syncthing, capsys
 ):
-    syncthing.completion = [40.0, 100.0]
+    # At 100% while the peer still applies an item, the folder is not in sync yet
+    syncthing.completion = [(40.0, 2), (100.0, 1), (100.0, 0)]
     assert cli.main(["handoff", "--to", "peer"]) == 0
     out = capsys.readouterr().out
     assert "released the lease: released by" in out and "(epoch 1)" in out
     assert out.endswith(
-        "sync: the Syncthing folder that holds the project is 100% complete toward peer\n"
+        "sync: the Syncthing folder that holds the project is in sync toward peer\n"
         "handed off: the next machine takes over with `steward resume`\n"
     )
     assert any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
@@ -148,7 +158,7 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
     assert len(logged(lab, "run.ended")) == 1
     # It asked Syncthing to scan the project for what it wrote, then for the completion toward the peer
     assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}]
-    assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 2
+    assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 3
 
 
 def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsys):
@@ -156,25 +166,39 @@ def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsy
     for lane, last in (("lane_1", "lane.stopped"), ("lane_2", "lane.retired")):
         lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "plain"}, environ, by="root")
         lanes.append(lab.root, lane, last, {}, environ, by="root")
+    lanes.write_record(lab.root, "lane_3", {"backend": "plain"})  # retired in no log, nor on this host
     said = refused(capsys, "--to", "peer")
-    assert said.endswith("then hand off; `steward handoff` again is safe. The lanes: lane_1 (stopped)\n")
+    assert said.endswith(
+        "then hand off; `steward handoff` again is safe. The lanes: lane_1 (stopped), lane_3 (not retired on "
+        "this host)\n"
+    )
     assert unchanged(lab) and not syncthing.requests
 
 
-@pytest.mark.parametrize("left", ["dirty", "unpushed", "tool"])
-def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_no_remote_holds(
+@pytest.mark.parametrize("left", ["dirty", "unpushed", "deleted", "unasked", "tool"])
+def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does_not_hold_now(
     lab, syncthing, capsys, left
 ):
     if left == "dirty":
         (lab.source / "new").write_text("work\n")
     elif left == "unpushed":
         git("commit", "--quiet", "--allow-empty", "-m", "local", cwd=lab.source)
+    elif left == "deleted":  # pushed, then deleted on origin: its remote-tracking ref still holds the head
+        git("checkout", "--quiet", "-b", "topic", cwd=lab.source)
+        git("commit", "--quiet", "--allow-empty", "-m", "topic", cwd=lab.source)
+        git("push", "--quiet", "origin", "topic", cwd=lab.source)
+        git("branch", "--quiet", "-D", "topic", cwd=lab.origin)
+    elif left == "unasked":  # the tool's origin cannot be asked
+        git("remote", "set-url", "origin", str(lab.tmp / "gone.git"), cwd=lab.seed)
     else:
         (lab.seed / "README").write_text("changed\n")
     said = refused(capsys, "--to", "peer")
-    if left == "unpushed":
-        assert f"no remote holds the head of {lab.source}; push it, then hand off" in said
-        assert said.endswith(". Its branch: main\n")
+    if left in ("unpushed", "deleted"):
+        assert f"no branch on origin holds the head of {lab.source}; push it, then hand off" in said
+        assert said.endswith(f". Its branch: {'main' if left == 'unpushed' else 'topic'}\n")
+    elif left == "unasked":
+        assert f"steward cannot ask origin whether it holds the head of {lab.seed}: git ls-remote " in said
+        assert "; reach origin, then hand off; `steward handoff` again is safe. Git said: " in said
     else:
         assert f"{lab.seed if left == 'tool' else lab.source} has changes git has not committed" in said
     assert unchanged(lab)
@@ -195,20 +219,31 @@ def test_a_handoff_refuses_until_the_inbox_is_drained_and_acknowledged(lab, sync
     assert f"the inbox: deliveries not acknowledged: {delivery};" in refused(capsys)
     assert unchanged(lab)
     assert cli.main(["inbox", "drain", "--ack", delivery]) == 0
+    inbox.keep(lab.root, "run_1", True)  # a retire keeps a Run that may still hold a message
+    said = refused(capsys)
+    assert "the inbox: kept Orca Runs may hold messages; drain it" in said and said.endswith(
+        ". The Runs: run_1\n"
+    )
+    inbox.keep(lab.root, "run_1", False)
     assert cli.main(["handoff"]) == 0
     assert len(logged(lab, "run.ended")) == 1
 
 
 def test_a_handoff_stops_each_watcher_here_and_logs_its_final_cursor(lab, syncthing, watching, capsys):
-    watcher = watching("lanes", lab.root)
-    assert watcher.line().startswith("START lanes")
+    # One of them runs the checks of a group project.toml no longer declares: it runs on all the same
+    toml = (lab.root / "project.toml").read_text()
+    check = '\n[[checks]]\nname = "old"\ngroup = "old"\ncommand = ["true"]\ninterval = 60\ntimeout = 5\n'
+    (lab.root / "project.toml").write_text(toml + check)
+    watchers = [watching(name, lab.root) for name in ("lanes", "checks old")]
+    assert [watcher.line().split()[:2] for watcher in watchers] == [["START", "lanes"], ["START", "checks"]]
+    (lab.root / "project.toml").write_text(toml)
     assert cli.main(["handoff"]) == 0
-    assert watcher.process.wait(timeout=10) == 0
-    assert not watch.running(lab.root, "lanes")
-    (stopped,) = logged(lab, "monitor.stopped")
+    assert [watcher.process.wait(timeout=10) for watcher in watchers] == [0, 0]
+    assert not watch.running(lab.root, "lanes") and not watch.running(lab.root, "checks old")
+    stopped = {event["data"]["watcher"]: event["data"]["cursor"] for event in logged(lab, "monitor.stopped")}
     (event,) = logged(lab, "handoff")
-    assert event["data"]["cursors"] == {"lanes": stopped["data"]["cursor"]}
-    assert "monitor: stopped `steward watch lanes`" in capsys.readouterr().out
+    assert event["data"]["cursors"] == stopped and set(stopped) == {"lanes", "checks old"}
+    assert "monitor: stopped `steward watch checks old`" in capsys.readouterr().out
 
 
 def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_runs(
@@ -224,15 +259,31 @@ def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_ru
     finally:
         sleeper.kill()
         sleeper.wait()
-    # An Orca lane's terminal that Orca still shows running, as a retire with --agent-stopped leaves it
-    lanes.write_record(lab.root, "lane_2", {"backend": "orca", "retired": True, "terminal": "term_2"})
-    shown = {"term_2": str(lab.root)}
-    monkeypatch.setattr(handoff.orca, "terminal_worktree", lambda environ, terminal: shown.get(terminal))
+    # An Orca lane's terminal that Orca still lists, as a retire with --agent-stopped leaves it: one listing
+    # asks Orca of every lane on record
+    for lane in ("lane_2", "lane_3"):
+        record = {"backend": "orca", "retired": True, "terminal": f"term_{lane[-1]}"}
+        lanes.write_record(lab.root, lane, record)
+    live, asked = {"term_3"}, []
+
+    def terminals(environ):
+        asked.append(environ)
+        if live is None:
+            raise orca.Unanswered("terminal list did not answer within 120 s")
+        return live
+
+    monkeypatch.setattr(handoff.orca, "terminals", terminals)
     said = refused(capsys)
-    assert "lane lane_2's Orca terminal still runs; close it, then hand off" in said
-    assert said.endswith(". The terminal: term_2\n")
+    assert "lane lane_3's Orca terminal still runs; close it, then hand off" in said
+    assert said.endswith(". The terminal: term_3\n") and len(asked) == 1
+    live = None
+    assert refused(capsys) == (
+        "steward handoff: steward cannot tell whether an Orca lane's terminal still runs, as terminal list "
+        "did not answer within 120 s; hand off at the coordinator's terminal while Orca runs; `steward "
+        "handoff` again is safe\n"
+    )
     assert unchanged(lab)
-    shown.clear()
+    live = set()
     assert cli.main(["handoff"]) == 0
 
 
@@ -268,15 +319,19 @@ def test_a_handoff_refuses_on_a_conflict_copy_of_the_vault_and_locks_the_agent(l
     assert asked == [{"lock": True}]
 
 
-def test_a_handoff_fsyncs_the_log_before_its_event(lab, syncthing, monkeypatch, capsys):
+def test_a_handoff_fsyncs_its_event_before_the_release(lab, syncthing, monkeypatch, capsys):
     flushed, real = [], os.fsync
+    directory = lab.root / "state" / "log" / host(lab.root)
 
-    def fsync(fd):
-        flushed.append(os.fstat(fd).st_ino)
+    def fsync(fd):  # what was flushed, once the event is written and while the lease is still held
+        lines = [line for day in directory.glob("*.jsonl") for line in day.read_text().splitlines()]
+        logged = any(json.loads(line)["kind"] == "handoff" for line in lines)
+        released = any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
+        if logged and not released:
+            flushed.append(os.fstat(fd).st_ino)
         real(fd)
 
     monkeypatch.setattr(os, "fsync", fsync)
-    directory = lab.root / "state" / "log" / host(lab.root)
     assert cli.main(["handoff"]) == 0
     (event,) = logged(lab, "handoff")
     day = directory / f"{event['ts'][:10]}.jsonl"
@@ -296,6 +351,45 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     assert unchanged(lab)
 
 
+@pytest.mark.parametrize("folder", ["receiveonly", "paused", "ignored"])
+def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_the_state(
+    lab, syncthing, capsys, folder
+):
+    if folder == "receiveonly":  # Syncthing sends none of this host's changes
+        syncthing.folders[0]["type"] = "receiveonly"
+    elif folder == "paused":
+        syncthing.folders[0]["paused"] = True
+    else:
+        (lab.tmp / ".stignore").write_text(f"/{lab.root.name}/state\n")
+    said = refused(capsys, "--to", "peer")
+    holds = f"the Syncthing folder that holds {lab.root}"
+    assert {
+        "receiveonly": f"{holds} sends none of this host's changes; make it send and receive, then hand off",
+        "paused": f"{holds} is paused, so it syncs nothing; resume it, then hand off",
+        "ignored": f"the .stignore of {holds} ignores {lab.root / 'state'}, which the next machine needs",
+    }[folder] in said
+    assert unchanged(lab) and not syncthing.asked("/rest/db/scan")
+
+
+@pytest.mark.parametrize("where", ["darwin", "state", "unspecified"])
+def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_address(
+    lab, syncthing, isolated_env, monkeypatch, where
+):
+    config = isolated_env / ".config" / "syncthing" / "config.xml"
+    if where == "unspecified":  # a GUI on every address, as on a headless host, is asked at 127.0.0.1
+        syncthing.configure(isolated_env, f"0.0.0.0:{syncthing.server.server_address[1]}")
+    else:
+        if where == "darwin":
+            monkeypatch.setattr(sys, "platform", "darwin")
+            moved = isolated_env / "Library" / "Application Support" / "Syncthing"
+        else:  # where Syncthing 1.27 and later keeps it on Linux
+            monkeypatch.setenv("XDG_STATE_HOME", str(isolated_env / "state"))
+            moved = isolated_env / "state" / "syncthing"
+        moved.mkdir(parents=True)
+        config.rename(moved / "config.xml")
+    assert rest(dict(os.environ), "/rest/system/status") == {"myID": ME}
+
+
 def test_syncthing_is_sent_its_api_key_only_on_a_loopback_address(lab, syncthing, isolated_env, capsys):
     # Each other address refuses, naming it, before any request: one of TEST-NET-1 would never answer.
     syncthing.configure(isolated_env, "192.0.2.1:8384")
@@ -311,17 +405,30 @@ def test_a_handoff_that_fails_after_the_release_says_what_is_left_and_runs_again
     lab, syncthing, monkeypatch, capsys
 ):
     monkeypatch.setattr(handoff, "SYNC_WAIT", 0.2)
-    syncthing.completion = [50.0]
+    syncthing.completion = [(50.0, 3)]
     said = refused(capsys, "--to", "peer")
-    assert "all but the sync is done; left: the sync, not complete after 0.2 s;" in said
-    assert said.endswith(". Behind: peer at 50%\n")
+    assert "all but the sync is done; left: the sync, not done after 0.2 s;" in said
+    assert said.endswith(". Behind: peer at 50% with 3 items left\n")
     assert "`steward handoff` with the same --to again waits for it" in said
-    syncthing.completion = [100.0]
+    syncthing.completion = [(100.0, 0)]
     assert cli.main(["handoff", "--to", "peer"]) == 0
     out = capsys.readouterr().out
     assert out.endswith("handed off: the next machine takes over with `steward resume`\n")
     assert "released the lease" not in out  # only the sync was left
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
+
+
+def test_a_handoff_with_no_lease_runs_again_with_the_sync_alone_writing_each_event_once(
+    lab, syncthing, monkeypatch, capsys
+):
+    monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
+    monkeypatch.setattr(handoff, "SYNC_WAIT", 0.2)
+    syncthing.completion = [(50.0, 1)]
+    assert "all but the sync is done; left: the sync" in refused(capsys)
+    syncthing.completion = [(100.0, 0)]
+    assert cli.main(["handoff"]) == 0
+    assert "vault:" not in capsys.readouterr().out  # only the sync was left
+    assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended")] == [1, 1]
 
 
 def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, syncthing, capsys):

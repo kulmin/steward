@@ -27,7 +27,7 @@ class Unreachable(Refusal):
     address, or it does not answer as its REST API does."""
 
 
-def config_file(environ: Mapping[str, str]) -> Path | None:
+def _config_file(environ: Mapping[str, str]) -> Path | None:
     """Syncthing's own config.xml, where Syncthing keeps it by default: on macOS in Application Support, on
     Linux in `$XDG_CONFIG_HOME/syncthing` (where an install before 1.27 keeps it), else in
     `$XDG_STATE_HOME`'s."""
@@ -49,7 +49,7 @@ def rest(
     key is read from config.xml for this call alone and sent only to a loopback address, never printed,
     logged or put in argv; a GUI that listens on any other address refuses, naming it. Unreachable for
     whatever stops the call, within `timeout`."""
-    file = config_file(environ)
+    file = _config_file(environ)
     if file is None:
         raise Unreachable("Syncthing's config.xml is not found, so steward cannot ask Syncthing")
     try:
@@ -98,24 +98,6 @@ def rest(
         raise Unreachable(f"Syncthing answered {called} with no JSON") from None
 
 
-def folder(environ: Mapping[str, str], root: Path) -> dict:
-    """The Syncthing folder that holds `root`, the deepest of them, as `/rest/config/folders` gives it."""
-    folders = rest(environ, "/rest/config/folders")
-    try:
-        holding = [
-            each
-            for each in folders
-            if each.get("path") and events.within(root, Path(each["path"]).expanduser())
-        ]
-    except (TypeError, AttributeError):
-        raise Unreachable(
-            "Syncthing answered GET /rest/config/folders in a shape steward does not read"
-        ) from None
-    if not holding:
-        raise Unreachable(f"no Syncthing folder holds {root}")
-    return max(holding, key=lambda each: len(Path(each["path"]).expanduser().parts))
-
-
 def synced(path: Path) -> bool:
     """True unless every Syncthing folder holding `path` provably ignores it.
 
@@ -125,12 +107,14 @@ def synced(path: Path) -> bool:
     as synced, so a doubtful path is treated as one that may already have a `project.toml` on its way.
     """
     for folder in (path, *path.parents):
-        if (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts):
+        if (folder / ".stfolder").exists() and not ignores(folder, path.relative_to(folder).parts):
             return True
     return False
 
 
-def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
+def ignores(folder: Path, parts: tuple[str, ...]) -> bool:
+    """Whether the `.stignore` of the Syncthing folder at `folder` provably ignores the path of `parts` in
+    it, as `synced` reads it."""
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
         lines = events.contents(folder / ".stignore", follow=True).decode().splitlines()

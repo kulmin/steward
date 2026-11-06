@@ -24,6 +24,7 @@ from steward.dispatch import Marked, Parted, Written
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
+LISTED = 10000  # terminals a `terminal list` asks for at most, as Orca's own callers ask
 # Milliseconds Orca may take to make a worker ready, below CALL_TIMEOUT: past it Orca still answers, with the
 # dispatch it made, so steward can fence that dispatch instead of losing track of a starting agent.
 START_TIMEOUT_MS = 90_000
@@ -568,6 +569,19 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
     if (shown := _running_terminal(environ, terminal)) is None:
         return None
     return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
+
+
+def terminals(environ: Mapping[str, str]) -> set[str]:
+    """The handle of every terminal Orca lists live (`terminal list`, read as Orca's CLI prints it: no answer
+    of it is recorded), in one call, however many lanes are on record. ContractError when it lists only some
+    of them (`truncated`)."""
+    listed = call(environ, "terminal", "list", "--limit", str(LISTED))
+    if _get(listed, "truncated", bool, "terminal list"):
+        raise ContractError(f"terminal list: Orca lists more than {LISTED} terminals, so not each one")
+    return {
+        _get(each, "handle", str, "terminal list")
+        for each in _get(listed, "terminals", list, "terminal list")
+    }
 
 
 def terminal_prompt(

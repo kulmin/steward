@@ -11,12 +11,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
 
 from steward import cli, config, doctor, events, lanes, process, secret
+from steward.dispatch import Refusal
 from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
@@ -198,15 +200,17 @@ with open(f"{folder}/exit.tmp", "w") as file:  # renamed whole, so no row reads 
 os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
-# `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, another uid for the agent's
-# own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or closed
-# descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+# `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
+# the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or
+# closed descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
 sys.path.insert(0, settings["checkout"])
 from steward import cli, secret
 secret.IDLE = settings.get("idle", secret.IDLE)
+secret.WAIT = settings.get("wait", secret.WAIT)
+secret.MARGIN = settings.get("margin", secret.MARGIN)
 if "uid" in settings:
     os.getuid = lambda: settings["uid"]
 if not settings.get("prompt", True):
@@ -460,7 +464,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             assert not pestered(project, running, TIMEOUT, fed=b" "), "a trickled request kept the agent"
         if connections == "open at the logout":
             client = connected(project)
-            client.sendall(json.dumps(READ).encode())
+            client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT}).encode())
             session.leader.kill()
             session.leader.wait()
             client.shutdown(socket.SHUT_WR)
@@ -473,7 +477,9 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             entries = ["agents/app/held", *(["agents/app/api"] if connections.endswith("first read") else [])]
             client = connected(project)
             reads = [{"entry": entry, "field": "password"} for entry in entries]
-            client.sendall(json.dumps({**READ, "reads": reads}).encode())
+            client.sendall(
+                json.dumps({**READ, "reads": reads, "by": time.monotonic() + secret.WAIT}).encode()
+            )
             client.shutdown(socket.SHUT_WR)
             assert soon(lambda: vault.read_text().endswith(held)), "the read did not start"
             session.leader.kill()
@@ -492,7 +498,6 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
     # any prompt (OWNER's raises). `lock` succeeds only once no agent holds it, so it fails while an unlock
     # prompts.
     configure(project, "keepassxc")
-    monkeypatch.setattr(secret, "WAIT", 1)
     held = (
         "steward secret unlock: refused: an agent holds the vault already, or another unlock is at its "
         "prompt; `steward secret lock` ends the agent\n"
@@ -501,7 +506,9 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         first.asked()
         with terminal(project, tmp_path, "secret", "unlock", prompt=False) as second:
             assert second.done() == (1, "", held)
-        assert cli.main(["secret", "lock"]) == 1
+        with monkeypatch.context() as patched:  # the lock's wait, not the agent's for a read
+            patched.setattr(secret, "WAIT", 1)
+            assert cli.main(["secret", "lock"]) == 1
         assert capfd.readouterr() == (
             "",
             "steward secret lock: refused: the agent did not end, or an unlock is still at its prompt; "
@@ -516,6 +523,28 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         assert secret._asked(project, READ) == {"values": [VALUE]}
         assert cli.main(["secret", "lock"]) == 0
         assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
+
+
+def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault, project, capfd):
+    # An agent keeps running the code it was unlocked with when steward's checkout is updated: one from
+    # before #410, whose parser this stands in for, ends only on a request that is exactly {"lock": true}
+    # and answers any other as a read, refused for want of a lane. So `lock` sends exactly that.
+    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
+        with secret._within(secret._folder(project)):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+        listener.settimeout(TIMEOUT)
+
+        def old_agent():
+            with listener.accept()[0] as connection:
+                request = json.loads(secret._received(connection, time.monotonic() + TIMEOUT))
+                answer = {} if request == {"lock": True} else {"refused": [[False, "'lane'"]]}
+                connection.sendall(json.dumps(answer).encode())
+
+        served = pool.submit(old_agent)
+        assert cli.main(["secret", "lock"]) == 0
+        served.result()
+    assert capfd.readouterr() == ("", "")
 
 
 def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, project, tmp_path):
@@ -546,7 +575,7 @@ def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, 
     # refuses, and nothing is read, the export neither.
     configure(project, "keepassxc")
     with pytest.raises(SecretError):
-        secret.KeePassXC(config.load(project)).answer(request_, lambda: True)
+        secret.KeePassXC(config.load(project)).answer(request_, lambda: True, time.monotonic() + secret.WAIT)
     assert not vault.exists()
 
 
@@ -555,7 +584,9 @@ def test_the_agent_reads_nothing_once_its_session_or_idle_hour_ended(vault, proj
     # Once `live()` fails, as after the session's end or the idle hour, no keepassxc-cli call starts for a
     # request, the list's export neither.
     configure(project, "keepassxc")
-    answer = secret.KeePassXC(config.load(project)).answer(request_, lambda: False)
+    answer = secret.KeePassXC(config.load(project)).answer(
+        request_, lambda: False, time.monotonic() + secret.WAIT
+    )
     assert answer == ({"names": []} if "list" in request_ else {"values": []})
     assert not vault.exists()
 
@@ -816,6 +847,103 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
     assert not (tmp_path / "ran").exists()
     [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
     assert read["data"] == {"reads": [{"entry": "agents/app/gone", "field": "password"}]}
+
+
+def test_a_lookup_that_never_answers_is_stopped_and_refused(vault, project, tmp_path, monkeypatch, capfd):
+    # A lookup that matches a locked item waits on the provider's prompt: this one, after part of a value,
+    # waits with a member of its group that outlives `soon`'s window. At WAIT seconds the whole group is
+    # ended, and the run refuses naming the tool and the entry, before any exec, with nothing the tool
+    # printed in any output or the log.
+    monkeypatch.setattr(secret, "WAIT", 2)
+    pids = tmp_path / "pids"
+    write_script(
+        tmp_path / "trusted" / "secret-tool",
+        f'sleep {3 * TIMEOUT} & echo "$$ $!" > "{pids}"; printf %s "{VALUE}"; wait',
+    )
+    # A command that cannot be exec'd, so no mutant can replace pytest
+    assert cli.main(["secret", "run", "--env", "T=agents/app/api", "--", str(tmp_path / "cmd")]) == 1
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: secret-tool gave no answer in time; it may be locked "
+        "or waiting on a prompt. The entry: agents/app/api\n",
+    )
+    assert soon(lambda: all(process.start_time(int(pid)) is None for pid in pids.read_text().split()))
+    assert VALUE.encode() not in logged(project)
+
+
+def test_a_keepassxc_read_that_never_answers_reaches_the_caller_as_the_agent_s_refusal(
+    vault, project, tmp_path, monkeypatch, capfd
+):
+    # The agent and its caller wait alike, but the agent ends a request's keepassxc-cli calls MARGIN seconds
+    # before the caller's wait ends: so a read that never answers (`held`, which nothing writes) reaches the
+    # caller as the agent's refusal, naming the tool and the entry, not as a socket that went quiet.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "WAIT", secret.MARGIN + 1)
+    os.mkfifo(tmp_path / "held")
+    with unlocked(project, tmp_path, wait=secret.WAIT):
+        assert cli.main(["secret", "run", "--env", "T=agents/app/held", "--", str(tmp_path / "cmd")]) == 1
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: keepassxc-cli gave no answer in time; it may be "
+        "locked or waiting on a prompt. The entry: agents/app/held\n",
+    )
+
+
+def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_in_time(
+    vault, project, tmp_path, monkeypatch
+):
+    # The agent serves one request at a time, each to the deadline its caller sent less MARGIN, never later
+    # than WAIT from its accept: so a caller queued behind a read that never answers (`held`, which nothing
+    # writes) still gets the agent's refusal by name while it waits, as the first caller does, though that
+    # one sent a deadline far ahead; and a request taken up once its caller's time is all but up is refused
+    # with no event and no read.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "WAIT", 6)
+    os.mkfifo(tmp_path / "held")
+    held = {**READ, "reads": [{"entry": "agents/app/held", "field": "password"}]}
+    shown = keepassxc(project, "show", "-s", "-a", "password", "agents/app/held")
+    timed_out = (
+        "refused: keepassxc-cli gave no answer in time; it may be locked or waiting on a prompt. The entry: "
+        "agents/app/held"
+    )
+    with unlocked(project, tmp_path, wait=secret.WAIT, margin=2):
+        first = connected(project)  # a caller that would lengthen the agent's time
+        first.sendall(json.dumps({**held, "by": time.monotonic() + 1000}).encode())
+        first.shutdown(socket.SHUT_WR)
+        assert soon(lambda: vault.read_text().endswith(shown)), "the first read did not start"
+        late = connected(project)  # a caller whose time is up
+        late.sendall(json.dumps({**held, "by": time.monotonic()}).encode())
+        late.shutdown(socket.SHUT_WR)
+        time.sleep(1)
+        with pytest.raises(Refusal) as second:
+            secret._asked(project, held)
+        assert str(second.value) == timed_out
+    assert "".join(text for _, text in json.loads(answered(first))["refused"]) == timed_out
+    assert json.loads(answered(late)) == {
+        "refused": [
+            [
+                False,
+                "refused: keepassxc-cli was busy with an earlier request until this one's time ran out; it "
+                "may be locked or waiting on a prompt",
+            ]
+        ]
+    }
+    assert vault.read_text().count(shown) == 2
+    assert [event["kind"] for event in kinds(project)].count("secret.read") == 2
+
+
+def test_a_request_s_reads_share_its_deadline(vault, project, tmp_path):
+    # Every keepassxc-cli call of one request ends by the deadline it was given, so a read after one that
+    # answered (`held`, which nothing writes, after `api`) is refused at that deadline, not later.
+    configure(project, "keepassxc")
+    os.mkfifo(tmp_path / "held")
+    agent = secret.KeePassXC(config.load(project))
+    agent.password = PASSWORD.encode() + b"\n"
+    reads = [{"entry": entry, "field": "password"} for entry in ("agents/app/api", "agents/app/held")]
+    start = time.monotonic()
+    with pytest.raises(Refusal, match="gave no answer in time"):
+        agent.answer({**READ, "reads": reads}, lambda: True, start + 1)
+    assert time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize("where", ["project.toml", "the system path", "nowhere", "a wrong project.toml"])

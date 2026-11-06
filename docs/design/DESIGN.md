@@ -2148,7 +2148,10 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     refusal cannot say "locked". A database that names no exposed group, such as the personal vault, gives
     no collection, and a lookup then does not fail but blocks: with only such a database open, the spike's
     three lookups and one search were killed at its 20 s bound. KeePassXC with no database open was not
-    probed. Steward's provider calls have no time bound today; #410 adds one.
+    probed. Each lookup is bounded at 60 seconds, as the agent's `keepassxc-cli` calls are (#410): one still
+    unanswered then is ended with its whole process group, and `secret run` refuses, naming `secret-tool` and
+    the entry and saying that it may be locked or waiting on a prompt; nothing the lookup printed reaches any
+    output, the log or an event.
 - **Headless fallback: `keepassxc-cli`, read only by the agent that `steward secret unlock` starts (#373).**
   - **No steward process a lane starts ever asks for the vault's password.** A lane chooses that process's
     PATH, so which `python3` runs `bin/steward` (`#!/usr/bin/env python3`), and its `LD_PRELOAD`: a prompt
@@ -2174,18 +2177,32 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS); it drops any other. It serves one request at a time
     in a select loop, and each request must arrive whole within 2 seconds, or it is dropped. One request's
     failure (too long, malformed, nested past the recursion limit) drops or refuses that request alone.
-    For each request it runs `keepassxc-cli` itself, at the path it holds, in its own environment (the
-    owner's, at unlock), never the caller's. The password goes on the tool's **stdin**, never in argv:
+    A caller waits 60 seconds for the answer from just before it sends its request, and sends that deadline
+    (on the system's monotonic clock, which the agent shares) with it. The agent works to that deadline less
+    5 seconds, and never later than 55 seconds after its accept, so a caller cannot lengthen it (#410); a
+    request without a deadline has that bound alone. `lock` sends none: its request is exactly
+    `{"lock": true}`, the one an agent unlocked before #410, still running after an update, ends on. A
+    `keepassxc-cli` call still unanswered then is ended with its whole process group, none starts after it,
+    and the caller gets the agent's refusal while it still waits, naming `keepassxc-cli` and the entry or
+    group and saying that it may be locked or waiting on a prompt. A request queued behind others until
+    then, so that each caller ahead of it had its own whole time, is refused at once in words that name
+    `keepassxc-cli`, say it was busy with an earlier request and that it may be locked or waiting on a
+    prompt: it gets no event and no read, and its caller, too, has that refusal while it waits. For each
+    request it runs `keepassxc-cli` itself, at the path it holds, in its own environment (the owner's, at
+    unlock), never the caller's. The password goes on the tool's **stdin**, never in argv:
     `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks `agent_prefix`
     itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
     lane the caller names (§2's role rule, from the caller's environment and cwd, so no stronger than the
-    caller). It returns the values of allowed entries alone, never the password or the key file.
+    caller), and only for a request it takes up before that deadline: an event names reads the agent
+    attempted within its caller's deadline, not only those it delivered, and a read it names that the
+    deadline cut off, during its call or before its start, was refused with the whole request. It returns
+    the values of allowed entries alone, never the password or the key file.
   - **It ends** on `steward secret lock`, after an hour without an answered request, and when the session it
     was unlocked in ends. It watches that session's leader, the terminal's shell, so closing the terminal or
     logging out ends it. It checks both at least every 2 seconds while it waits, a connection open too, and
     again before it reads for a request, before each `keepassxc-cli` call for it, and before it answers: after
     the session's end, or the hour, no further call starts and no request is answered. A call already running
-    is not cut short: it ends within its 60-second bound, so the agent may outlive the session or the hour by
+    is not cut short: it ends by its request's bound, so the agent may outlive the session or the hour by
     that one call. Only an answered request renews the hour; a connection that sends nothing, or a request a
     byte at a time, does not. The hour counts suspended time: `CLOCK_BOOTTIME` on Linux, the wall clock on
     macOS. Every end, a SIGINT, SIGTERM or SIGHUP's too, goes through one exit, which removes the socket the

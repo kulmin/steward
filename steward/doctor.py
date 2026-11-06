@@ -14,6 +14,7 @@ import resource
 import shlex
 import shutil
 import subprocess
+import zoneinfo
 from pathlib import Path
 
 from steward import (
@@ -153,6 +154,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # an owner-side command, so it makes the host id where it is missing
         for status, *detail in _host_id(config.root, environ):
             check("host-id", status, *detail)
+    if coordinator:  # what the coordinator's dispatch, merge checks and watchers need (DESIGN §6.2)
+        check("lease", *_lease(config, environ))
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
@@ -376,6 +379,22 @@ def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
             )
         )
     return found
+
+
+def _lease(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
+    """Whether this host holds the lease, as origin has it now: FAIL when it is missing, released or held
+    elsewhere, as the holder-only commands then refuse."""
+    from steward import lease  # which imports the cache, which imports what imports this module
+
+    try:
+        held = lease.hold(config.root, environ, reconcile=False)
+    except lease.Unheld as error:
+        return "FAIL", *error.args
+    except watch.ERRORS as error:  # origin unread, or the host id the host-id line names
+        return "WARN", "steward cannot read the lease: ", *dispatch.parts(error)
+    if held is None:
+        return "WARN", "no lease arbiter: no ops or primary repo, so no lease check refuses"
+    return "OK", f"{held.line(zoneinfo.ZoneInfo(config.timezone))}, here"
 
 
 def _secret(config: Config) -> tuple[str, ...]:

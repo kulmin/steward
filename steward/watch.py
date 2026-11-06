@@ -57,6 +57,7 @@ class Watcher:
     )
     interval: float = INTERVAL  # the default seconds between its ticks
     grouped: bool = False  # one runs per group project.toml declares: `steward watch <name> <group>`
+    leased: bool = False  # it acts on shared external state, so it starts only where the lease is held
 
 
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
@@ -116,6 +117,10 @@ def run(args: argparse.Namespace) -> int:
         return 2
     try:
         root = resolve(args.project, environ, Path.cwd()).root
+        if watcher.leased:
+            from steward import lease  # which imports the cache, which imports this module
+
+            lease.hold(root, environ)
         return _watch(root, args.watcher, args.group, args.interval or watcher.interval, environ)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
@@ -257,18 +262,22 @@ def _watch(root: Path, kind: str, group: str | None, interval: float, environ: d
         process.catch(stop, signal.SIGTERM, signal.SIGINT)
         try:
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
+            holds = True  # `run` read the lease before the start
             while not stops:
                 started = time.monotonic()
-                _attempt(
-                    name,
-                    lambda: watcher.tick(root, environ, interval, owned),
-                    lambda: _emit(root, watcher, actor, group, monitor, file),
-                )
+                if holds:
+                    _attempt(
+                        name,
+                        lambda: watcher.tick(root, environ, interval, owned),
+                        lambda: _emit(root, watcher, actor, group, monitor, file),
+                    )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
                 deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
                 while not stops and time.monotonic() < deadline:
                     time.sleep(min(0.1, interval))
+                if watcher.leased and not stops:
+                    holds = _holds(root, name, environ)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
@@ -285,6 +294,25 @@ def _watch(root: Path, kind: str, group: str | None, interval: float, environ: d
                 ),
             )
         return 0
+
+
+def _holds(root: Path, name: str, environ: dict[str, str]) -> bool:
+    """Whether this host still holds the lease, read from origin again before each tick of a leased watcher:
+    one whose host released it, or lost it to a steal, stops with the LEASE line (`lease.Unheld`), so it
+    never polls beside the new holder's (DESIGN §6.2); a read that fails skips the tick, unchecked."""
+    from steward import lease  # which imports the cache, which imports this module
+
+    try:
+        lease.hold(root, environ)
+    except lease.Unheld:
+        raise
+    except process.Cancelled:  # the watcher stops
+        return False
+    except ERRORS as error:
+        failure = lanecmd.recordable(*dispatch.parts(error))
+        print(log.shown(f"steward watch {name}: skipped a tick: {failure}"), file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def _cursor(monitor: dict) -> str | None:

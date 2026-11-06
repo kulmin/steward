@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
+from lanefixtures import build
 
 from steward import cli, config, doctor, events, lanes, process, scrub, secret
 from steward.dispatch import Refusal
@@ -943,6 +944,44 @@ def test_a_keepassxc_read_that_never_answers_reaches_the_caller_as_the_agent_s_r
         "steward secret run: refused: keepassxc-cli gave no answer in time; it may be "
         "locked or waiting on a prompt. The entry: agents/app/held\n",
     )
+
+
+def test_a_keepassxc_read_while_a_lease_push_is_in_flight_still_reaches_the_caller_as_the_agent_s_refusal(
+    vault, project, tmp_path, fake_bin, monkeypatch, made, capfd
+):
+    # No writer holds the log's lock across a network call: so the agent logs a read at once while this host's
+    # lease release waits in origin (`entered`, until the row writes `go`), and a read that never answers
+    # (`held`) still reaches the caller as the agent's refusal, naming the tool and the entry, not as a socket
+    # that went quiet. The release lands once, after it.
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")  # its host holds the lease
+    configure(project, "keepassxc")
+    entered, go = tmp_path / "entered", tmp_path / "go"
+    write_script(
+        lab.origin / "hooks" / "pre-receive",
+        f'touch "{entered}"\nfor _ in $(seq 600); do [ -e "{go}" ] && exit 0; sleep 0.05; done; exit 1',
+    )
+    monkeypatch.setattr(secret, "WAIT", secret.MARGIN + 1)
+    os.mkfifo(tmp_path / "held")
+    release = [CHECKOUT / "bin" / "steward", "lease", "release"]
+    with (
+        unlocked(project, tmp_path, wait=secret.WAIT),
+        subprocess.Popen(release, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as released,
+    ):
+        try:
+            assert soon(entered.exists), "the release's push did not reach origin"
+            code = cli.main(["secret", "run", "--env", "T=agents/app/held", "--", str(tmp_path / "cmd")])
+        finally:
+            go.touch()
+        assert released.wait(timeout=TIMEOUT) == 0, released.communicate()
+    assert (code, capfd.readouterr()) == (
+        1,
+        (
+            "",
+            "steward secret run: refused: keepassxc-cli gave no answer in time; it may be locked or waiting "
+            "on a prompt. The entry: agents/app/held\n",
+        ),
+    )
+    assert [event["kind"] for event in kinds(project)].count("lease.released") == 1
 
 
 def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_in_time(

@@ -90,7 +90,7 @@ def sections(
         for lane, record in lanes.records(root).items()
         if lane not in started and not record.get("retired")
     ]
-    from steward import checks, pr  # which import this module
+    from steward import checks, lease, pr  # which import this module
 
     watchers = []
     # Every one, as doctor names them: one that never ran here has no file (#174).
@@ -100,6 +100,7 @@ def sections(
         state = "running" if watch.running(root, name) else "stopped"
         watchers.append(f"{name}  {state}  last beat {beat}  pid {pid}")
     found = {
+        "Lease": lease.view(connection, zone),
         "Live lanes": live,
         "Exited before done": exited,
         "Settled, not retired": settled,

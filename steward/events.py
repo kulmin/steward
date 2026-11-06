@@ -16,7 +16,7 @@ import re
 import secrets
 import socket
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -26,6 +26,7 @@ from steward.project import registry_path
 
 VERSION = 1
 MAX_LINE = 4096  # bytes, newline included
+MAX_EPOCH = 2**63 - 1  # the highest lease epoch an event carries, as SQLite stores it
 LOG_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
 HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
@@ -154,8 +155,30 @@ def append(
     environ: Mapping[str, str],
     inline: tuple[str, ...] = (),
     contents: tuple[bytes, ...] = (),
+    epoch: int | None = None,
+    after: Hlc | None = None,
+    at: Hlc | None = None,
+    before: Callable[[dict], None] | None = None,
+    reserve: int | None = None,
 ) -> dict:
-    """Append one event to this host's log and return it as written.
+    """Append one event to this host's log and return it as written, with the lease epoch current on this
+    host: the highest the logs here hold (`latest`), or `epoch`, a lease event's own, which the cache fences
+    an event under an older one by (DESIGN §6.2). Its clock is above every one in the logs and `after`, a
+    clock the caller saw elsewhere (the lease commit before a lease event's), unless it takes `at` as its own:
+    a lease change's that origin holds already, whose commit records its clock (`lease.current`), so it sorts
+    where its push would have written it, written into the host's newest day file (its clock's, when newer),
+    so `latest` reads its epoch. `before` is called with the event as it will be written, under the
+    lock, once every check has passed and before anything is written: one that raises writes nothing (a lease
+    change's, which checks it is not logged yet). With `reserve`, a lease change's before its push, the event
+    passes every check and takes its clock, but is not written: in its place, a `log.reserved` event at that
+    clock is, at the epoch the logs hold or `reserve`, the one of the lease on origin the change follows, when
+    higher. So every later event of this host's is above the change once it is logged at that clock (`at`),
+    whether its push is in flight or its process died, and the floor sorts after the lease it follows and
+    before the change after it, whose clock is above it: so neither fences it. A read that finds another
+    host's lease on origin above the epoch here takes the same floor, at that lease's epoch and after its
+    commit's clock (`lease._seen`), so this host's later events are under it. The lock is held for local
+    work alone, never across a network call, so a writer bound by a deadline (the secret agent's) waits on
+    it only that long.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
@@ -174,7 +197,7 @@ def append(
         "ts": clock.iso(wall),
         "hlc": str(Hlc(0, 0)),  # the real value has the same width; it is set under the lock
         "host": host,
-        "epoch": 0,  # no lease before phase 1b
+        "epoch": MAX_EPOCH,  # as wide as any: the real value is set under the lock
         "actor": actor,
         "kind": kind,
         "subject": subject,
@@ -188,15 +211,19 @@ def append(
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
-        hlc = latest_hlc(root)
+        hlc, known = latest(root)
+        event["epoch"] = known if epoch is None else epoch
         own = _newest(directory)
         end = _tail(root, own) if own is not None else None
         # Every clock and every file first, so a clock that cannot advance or a file that cannot be written
         # refuses before any write changes anything.
+        hlc = max(filter(None, (hlc, after)), default=None)
         clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
         if end is not None:
             clocks.append(clocks[0].tick(physical))
         files = [directory / f"{hlc.date()}.jsonl" for hlc in clocks]
+        if at is not None:  # into the newest file, so `latest` reads its epoch, or its clock's when newer
+            clocks[-1], files[-1] = at, max(filter(None, (own, directory / f"{at.date()}.jsonl")))
         descriptors = {}
         try:
             for file in {*files, *([own] if end is not None else [])}:
@@ -206,9 +233,12 @@ def append(
             pending, writes = [], []
             if end is not None:
                 name = f"{own.parent.name}/{own.name}"
+                # At the highest epoch known here, never a reconciled lease change's older one: so the host's
+                # newest file, which `latest` reads, never says an epoch below one its log already wrote
                 pending.append(
                     {
                         **event,
+                        "epoch": max(known, event["epoch"]),
                         "id": ulid(clock.millis(wall)),
                         "kind": "log.fragment",
                         "subject": f"log:{name}",
@@ -219,9 +249,14 @@ def append(
             pending.append(event)
             for entry, hlc in zip(pending, clocks, strict=True):
                 entry["hlc"] = str(hlc)
+            if reserve is not None:
+                floor = {"epoch": max(known, reserve), "id": ulid(clock.millis(wall)), "kind": "log.reserved"}
+                pending[-1] = {**event, **floor, "data": {}}
             writes += [
                 (descriptors[file], _encode(entry)) for file, entry in zip(files, pending, strict=True)
             ]
+            if before is not None:
+                before(event)
             # After every clock and file check, so no refusal leaves a blob that nothing names (#379)
             for content in contents:
                 blobs.put(root, content)
@@ -642,34 +677,44 @@ def _newest(directory: Path) -> Path | None:
     return None
 
 
-def latest_hlc(root: Path) -> Hlc | None:
-    """The highest clock in the logs of every host. Each host's clock only rises and its day files follow
-    it, so the highest is the last whole line of the host's newest file that has one (`_last_hlc`)."""
-    best = None
+def latest(root: Path) -> tuple[Hlc | None, int]:
+    """The highest clock and the highest lease epoch in the logs of every host. Each host's clock and epoch
+    only rise and its day files follow its clock, but for a lease change logged at its commit's clock (`at`),
+    which goes into the newest one: so the highest are on the last whole lines of the host's newest file that
+    has a clock (`_last_hlc`)."""
+    best, epoch = None, 0
     for host in host_dirs(root):
         for name in reversed(_days(host)):
             found = _last_hlc(root, host / name)
             if found is not None:
-                best = max(best, found) if best else found
+                best = max(best, found[0]) if best else found[0]
+                epoch = max(epoch, found[1])
                 break
-    return best
+    return best, epoch
 
 
-def _last_hlc(root: Path, path: Path) -> Hlc | None:
-    """The clock of the file's last whole line that has one within its last 2 * MAX_READ bytes, which
-    hold a whole line of any length a reader takes: so no file's size, sparse or not, slows an append."""
+def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
+    """The highest clock and epoch (0 for none steward writes) of the file's last whole line that has a
+    clock and of the lease events after it, within its last 2 * MAX_READ bytes, which hold a whole line of
+    any length a reader takes: so no file's size, sparse or not, slows an append. Only a lease event comes
+    after a higher clock, logged at its commit's own (`at`)."""
     with _opened(path, top=root) as file:
         size = file.seek(0, os.SEEK_END)
         start = file.seek(max(0, size - 2 * MAX_READ))
         lines = file.read(size - start).split(b"\n")
     # The first piece, cut, is no line. The last follows the last newline, and counts once it is whole: a
     # dead writer's event that lacks only its newline is ended in place (`append`), and so read.
+    best = None
     for line in reversed(lines[1 if start else 0 :]):
         event = parsed(line)
         found = Hlc.parse(event.get("hlc")) if isinstance(event, dict) else None
         if found is not None:
-            return found
-    return None
+            epoch = event.get("epoch")
+            epoch = epoch if type(epoch) is int and 0 <= epoch <= MAX_EPOCH else 0
+            best = (max(best[0], found), max(best[1], epoch)) if best else (found, epoch)
+            if not str(event.get("kind")).startswith("lease."):
+                break
+    return best
 
 
 def host_dirs(root: Path) -> list[Path]:
@@ -701,12 +746,15 @@ def log_files(root: Path) -> list[Path]:
     return [host / name for host in host_dirs(root) for name in _days(host)]
 
 
-def complete_lines(root: Path, path: Path, offset: int) -> Iterator[tuple[bytes | None, int]]:
+def complete_lines(
+    root: Path, path: Path, offset: int, *, last: bool = False
+) -> Iterator[tuple[bytes | None, int]]:
     """Each complete line from byte `offset` on, with the offset just past it: read in blocks, and None for a
     line past MAX_READ, which no writer of steward's makes, passing its holes unread. A last line without a
     newline is withheld (a write in progress), unless it is past MAX_READ already: then it is one such None
     ending at the end of the file, since no writer of steward's completes it, and its host's next append ends
-    it there (`append`), so a reader resumes on a line boundary. Read to the end: the cache projects in clock
+    it there (`append`), so a reader resumes on a line boundary; with `last`, it is yielded too, as an event
+    there that lacks only its newline is whole (`_last_hlc`). Read to the end: the cache projects in clock
     order, so a bounded read would leave lines another host's later ones pass."""
     # Unbuffered, so the file's position is the descriptor's, which the skip below moves.
     with os.fdopen(regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=root), "rb", buffering=0) as file:
@@ -733,3 +781,5 @@ def complete_lines(root: Path, path: Path, offset: int) -> Iterator[tuple[bytes 
             length += there - here
         if length > MAX_READ:
             yield None, end + length
+        elif last and length:
+            yield b"".join(parts), end + length

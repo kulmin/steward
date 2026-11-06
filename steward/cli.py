@@ -149,6 +149,12 @@ COMMANDS: list[Command] = [
     Command(
         "view", "serve the Now, Lanes, Reports, Log and Monitors pages on 127.0.0.1, read-only", "view", READ
     ),
+    Command(  # show is WRITE too: it fetches the lease commit into the arbiter repo's checkout
+        "lease",
+        "show, take or release the project lease, which one machine at a time holds to coordinate",
+        "lease",
+        dict.fromkeys(("show", "take", "release"), WRITE),
+    ),
 ]
 # The hint of every refusal of a lane: a scratch project runs apart from the lane's own.
 SCRATCH = (

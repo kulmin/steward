@@ -15,14 +15,18 @@ judgement. It never does a lane's work itself.
 2. `steward now`: the lanes, open questions, expectations, watchers and pins. **Never rebuild state from a
    compaction summary:** this is the state you work from, and you read the log span (`steward log --since
    <when>`) before you replace what you believed.
-3. **Arm the watchers,** each as a Monitor (never a background shell) that wakes you on every line:
+3. **The lease, before you arm a watcher or bind the run** (your first `steward lane start` binds it):
+   doctor's `lease` line must be OK, `held by <this host> ... here`. When no machine holds it, take it with
+   `steward lease take`. When another machine holds it, stop: this host coordinates nothing, and only the
+   owner's explicit OK allows a steal (`steward-portability`).
+4. **Arm the watchers,** each as a Monitor (never a background shell) that wakes you on every line:
    `steward watch inbox`, `steward watch expectations`, `steward watch lanes` and `steward watch github`,
    the one GitHub poller, for every repo project.toml marks `watch = true`, and `steward watch checks
    <group>` for each group of `[[checks]]` project.toml declares (doctor's `watchers` line names each one
    not running). Each prints a `START`
    line first; a watcher that has not printed it is not armed. "the background shell make a monitor please
    not a background shell"
-4. Re-arm a watcher when its Monitor ends, or when doctor's `watchers` line or `steward now` says it is
+5. Re-arm a watcher when its Monitor ends, or when doctor's `watchers` line or `steward now` says it is
    stopped (they read the lock a running watcher holds, however it ended). The watcher resumes after the
    last line it printed, so a re-arm repeats at most one line, with the same subject; skip a subject you
    already handled.

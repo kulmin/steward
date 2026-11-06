@@ -36,6 +36,7 @@ from steward import (
     events,
     lanecmd,
     lanes,
+    lease,
     log,
     now,
     plain,
@@ -157,6 +158,7 @@ def run(args: argparse.Namespace) -> int:
             outcome, line = _wait(root, repo, args.number, args.head, args.timeout)
             print(log.inert(lanecmd.recordable(*line)))
             return WAITED[outcome]
+        lease.hold(root, dict(os.environ))  # the merge check: re-read from origin each time
         lines = ready(root, repo, args.number)
     except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
         print(log.inert(f"steward pr {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
@@ -646,7 +648,7 @@ def _history(connection: sqlite3.Connection) -> dict[tuple[str, int], dict]:
     history: dict[tuple[str, int], dict] = {}
     rows = connection.execute(
         "SELECT kind, data FROM events WHERE actor = 'monitor:github'"
-        f" AND kind IN ({','.join('?' * len(GITHUB))}) ORDER BY hlc, host, id",
+        f" AND kind IN ({','.join('?' * len(GITHUB))}) AND NOT {cache.FENCED} ORDER BY hlc, host, id",
         GITHUB,
     )
     for row in rows:
@@ -827,6 +829,7 @@ watch.WATCHERS["github"] = watch.Watcher(
     },
     _tick,
     interval=60.0,
+    leased=True,
 )
 
 

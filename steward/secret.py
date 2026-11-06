@@ -51,8 +51,8 @@ LOCKED = (
 IDLE = 3600  # seconds without an answered request after which the agent ends, suspended time included
 WATCH = 2.0  # seconds at most between the agent's looks at its session and its idle time, and for a request
 WAIT = 60  # seconds a caller waits for the agent or its lock, and a Secret Service lookup or unlock's check
-# Seconds before its caller's WAIT ends by which the agent ends a request's keepassxc-cli calls, so their
-# refusal reaches a caller still waiting: more than a killed group's reap (process.REAP_WAIT) and the send
+# Seconds before the deadline its caller sends by which the agent ends a request's keepassxc-cli calls, so
+# their refusal reaches a caller still waiting: more than a killed group's reap (process.REAP_WAIT) and a send
 MARGIN = 5
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
 SOCKET = "agent.sock"  # in <root>/local/secret/
@@ -252,19 +252,15 @@ class SecretService:
 def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: float) -> bytes:
     """What `argv` printed, `given` on its stdin, never in argv, by the deadline `by` (time.monotonic's): a
     call that has not answered by then, as a locked item's prompt keeps it, is ended, its whole process group
-    SIGKILLed as `process.group` leaves it. A failure or a timeout names `tool` and the `what` called `name`,
-    never what the tool said, part of a value included."""
-    with process.group(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-    ) as child:
-        try:
-            said, _ = child.communicate(given, timeout=by - time.monotonic())
-        except subprocess.TimeoutExpired:
-            said = None
+    SIGKILLed as `process.group` leaves it, and none starts once it has passed. A failure or a timeout names
+    `tool` and the `what` called `name`, never what the tool said, part of a value included."""
+    said = None
+    if (left := by - time.monotonic()) > 0:
+        pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+        with process.group(argv, **pipes) as child, contextlib.suppress(subprocess.TimeoutExpired):
+            said, _ = child.communicate(given, timeout=left)
     if said is None:
-        failed = (
-            f"refused: {tool} gave no answer in time and was stopped; it may be locked or waiting on a prompt"
-        )
+        failed = f"refused: {tool} gave no answer in time; it may be locked or waiting on a prompt"
     elif child.returncode:
         failed = f"refused: {tool} could not read it (exit {child.returncode})"
     else:
@@ -286,9 +282,10 @@ def _asked(root: Path, request: dict) -> dict:
         except (FileNotFoundError, ConnectionRefusedError):
             raise NoAgent(LOCKED) from None
         try:
-            client.sendall(json.dumps(request).encode())
+            deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
+            client.sendall(json.dumps({**request, "by": deadline}).encode())
             client.shutdown(socket.SHUT_WR)
-            said = _received(client, time.monotonic() + WAIT)
+            said = _received(client, deadline)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
             said = b""
     if not said:
@@ -420,10 +417,11 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
     request, or the end of the session it was unlocked in, whose leader it watches (a closed terminal or a
     logout ends it). Each request has WATCH seconds to arrive whole, and those bounds are looked at again
     before it is read, before each keepassxc-cli read for it, and before it is answered. Its keepassxc-cli
-    calls end MARGIN seconds before the caller's WAIT, which starts once the caller has sent it, so their
-    refusal reaches the caller. One request's failure drops it; any other end, a signal's included, goes
-    through one exit, which removes the socket it bound, never one put in its place, and takes the password
-    with the process."""
+    calls end MARGIN seconds before the deadline its caller sends with it, WAIT after the send, or after the
+    accept if that is sooner, so their refusal reaches the caller; a request queued behind others until then
+    is refused with no event and no read. One request's failure drops it; any other end, a signal's
+    included, goes through one exit, which removes the socket it bound, never one put in its place, and takes
+    the password with the process."""
     try:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, signal.default_int_handler)
@@ -443,10 +441,12 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                 continue
             try:
                 with listener.accept()[0] as connection:
-                    by = time.monotonic() + WAIT - MARGIN
+                    accepted = time.monotonic()  # the system's clock, as the caller's deadline is
                     if _peer_uid(connection) != os.getuid():
                         continue
                     request = json.loads(_received(connection, time.monotonic() + WATCH))
+                    # Never later than WAIT from the accept: min keeps its first against a NaN too
+                    by = min(accepted + WAIT, float(request.pop("by"))) - MARGIN
                     if not live():  # its session or idle time ended while the request came
                         break
                     locking = request == {"lock": True}
@@ -472,6 +472,11 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
 def _answer(vault: KeePassXC, request: object, live: Callable[[], bool], by: float) -> dict:
     """The vault's answer to `request`, or its refusal; any other error drops the request (`_serve`)."""
     try:
+        if time.monotonic() >= by:  # all but its caller's whole wait went on requests it was queued behind
+            raise Refusal(
+                f"refused: {vault.name} was busy with an earlier request until this one's time ran out; it "
+                "may be locked or waiting on a prompt"
+            )
         return vault.answer(request, live, by)
     except (
         Refused,

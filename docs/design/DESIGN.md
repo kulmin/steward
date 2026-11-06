@@ -2090,17 +2090,24 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS); it drops any other. It serves one request at a time
     in a select loop, and each request must arrive whole within 2 seconds, or it is dropped. One request's
     failure (too long, malformed, nested past the recursion limit) drops or refuses that request alone.
-    A caller waits 60 seconds for the answer once it has sent its request, and the agent ends that request's
-    `keepassxc-cli` calls 5 seconds before then, counted from its accept (#410): a call still unanswered is
-    ended with its whole process group, and the caller gets the agent's refusal, naming `keepassxc-cli` and
-    the entry or group and saying that it may be locked or waiting on a prompt, while it still waits. A
-    request queued behind another the agent is serving still waits from its own send, so it can reach the
-    end of its wait first. For each request it runs `keepassxc-cli` itself, at the path it holds, in its own
-    environment (the owner's, at unlock), never the caller's. The password goes on the tool's **stdin**,
-    never in argv: `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks
-    `agent_prefix` itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
+    A caller waits 60 seconds for the answer from just before it sends its request, and sends that deadline
+    (on the system's monotonic clock, which the agent shares) with it. The agent works to that deadline less
+    5 seconds, and never later than 55 seconds after its accept, so a caller cannot lengthen it (#410): a
+    `keepassxc-cli` call still unanswered then is ended with its whole process group, none starts after it,
+    and the caller gets the agent's refusal while it still waits, naming `keepassxc-cli` and the entry or
+    group and saying that it may be locked or waiting on a prompt. A request queued behind others until
+    then, so that each caller ahead of it had its own whole time, is refused at once in words that name
+    `keepassxc-cli`, say it was busy with an earlier request and that it may be locked or waiting on a
+    prompt: it gets no event and no read, and its caller, too, has that refusal while it waits. For each
+    request it runs `keepassxc-cli` itself, at the path it holds, in its own environment (the owner's, at
+    unlock), never the caller's. The password goes on the tool's **stdin**, never in argv:
+    `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks `agent_prefix`
+    itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
     lane the caller names (§2's role rule, from the caller's environment and cwd, so no stronger than the
-    caller). It returns the values of allowed entries alone, never the password or the key file.
+    caller), and only for a request it takes up before that deadline: an event names reads the agent
+    attempted within its caller's deadline, not only those it delivered, and a read it names that the
+    deadline cut off, during its call or before its start, was refused with the whole request. It returns
+    the values of allowed entries alone, never the password or the key file.
   - **It ends** on `steward secret lock`, after an hour without an answered request, and when the session it
     was unlocked in ends. It watches that session's leader, the terminal's shell, so closing the terminal or
     logging out ends it. It checks both at least every 2 seconds while it waits, a connection open too, and

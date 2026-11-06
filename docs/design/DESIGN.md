@@ -1999,26 +1999,18 @@ CLI are installed on this host. The current Secret Service provider is still `gn
   gate's review on #409 hold the evidence; a claim below that neither observed says so. As on gnome-keyring,
   matching is exact and case-sensitive in key and value, and a subset of an item's attributes matches it.
   No lookup or search returns an entry outside the exposed group.
-  - **KeePassXC alone owns `org.freedesktop.secrets`.** Only one provider can own that name, so while
-    gnome-keyring owns it, or takes it when KeePassXC is down, lookups reach gnome-keyring's items. Phase 4b
-    holds this property, not a list of what starts gnome-keyring: after the switch, KeePassXC alone owns
-    `org.freedesktop.secrets` on the owner's session bus, after a fresh login and after a reboot, and nothing
-    else takes it while KeePassXC is down. The check: after a re-login, and again after a reboot,
-    `busctl --user status org.freedesktop.secrets` names KeePassXC's PID; with KeePassXC quit, a lookup
-    fails and the same command then finds no owner. Neither check has been run.
-
-    What can start gnome-keyring's secrets component is examples to look at, not a complete list: each
-    review so far found more. Read from the packaged files and not run, these are D-Bus activation by three
-    system service files, `org.freedesktop.secrets.service`, `org.freedesktop.impl.portal.Secret.service` and
-    `org.gnome.keyring.service`; greetd's PAM session, which loads `pam_gnome_keyring` with `auto_start`; the
-    systemd user unit `gnome-keyring-daemon.service` (`--components=pkcs11,secrets`, wanted by
-    `default.target`, its enabled state not read) and its `.socket` (`WantedBy=sockets.target`, enabled for
-    every user by a link in the system's user `sockets.target.wants`), through which a connect to
-    `%t/keyring/control`, as `auto_start` makes, starts the service; the XDG autostart entry
-    `gnome-keyring-secrets.desktop`, shown only in GNOME, Unity, MATE and Cinnamon; and the owner's own user
-    unit `keyring-recovery.service`, wanted by `graphical-session.target`, whose script was not read. By the
-    dbus docs a user service file overrides the system's of the same name, and that name alone; that is
-    untested.
+  - **KeePassXC alone serves Secret Service.** Only one provider can own `org.freedesktop.secrets`, so
+    while gnome-keyring owns it, or takes it when KeePassXC is down, lookups reach gnome-keyring's items.
+    Phase 4b must hold this property: KeePassXC alone serves Secret Service for the owner's session, and
+    nothing else starts or owns `org.freedesktop.secrets`. The spike tested no switch, so phase 4b designs
+    and verifies its own, starting from the start paths seen so far, which are examples, not a complete
+    list. Read from the system's files and not run: D-Bus activation by three system service files,
+    `org.freedesktop.secrets.service`, `org.freedesktop.impl.portal.Secret.service` and
+    `org.gnome.keyring.service`; greetd's PAM session, which loads `pam_gnome_keyring` with `auto_start`;
+    the systemd user unit `gnome-keyring-daemon.service` (`--components=pkcs11,secrets`) and its `.socket`,
+    enabled for every user; and the XDG autostart entry `gnome-keyring-secrets.desktop`, shown only in
+    GNOME, Unity, MATE and Cinnamon. A review also flagged the owner's own user unit
+    `keyring-recovery.service`, which was not read.
   - **Where other apps' secrets go: open, for the owner.** With only `agents` exposed, the `default` alias
     is the agents collection. The gate's probe saw `secret-tool store` exit 0 with no dialog and save the
     item into agents.kdbx, where any lookup reads it. So after the switch any desktop app that stores a

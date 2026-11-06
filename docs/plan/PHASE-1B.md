@@ -44,7 +44,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | Spike (DESIGN §9) | State | What is left |
 | --- | --- | --- |
 | Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
-| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Phase 4b's steps in §6.5: KeePassXC's settings, KeePassXC alone owning `org.freedesktop.secrets` after a fresh login and a reboot, one item per attribute set and path. The time bound is #410. Where desktop apps' secrets go waits on the owner (Open questions). |
+| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Phase 4b (DESIGN §6.5): KeePassXC's settings, one item per attribute set and path, and the property that KeePassXC alone serves Secret Service for the owner's session and nothing else starts or owns it, through a switch phase 4b designs and verifies. The time bound is #410. Where desktop apps' secrets go waits on the owner (Open questions). |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
 | `--strict-mcp-config` against claude.ai connectors | Open | B3. |
 | Orca dispatch into a pre-launched agent terminal | Open | B3. |

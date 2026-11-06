@@ -24,11 +24,4 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from steward.cli import main
 
-sys.path.insert(0, os.path.join(sys.path[0], ".diag"))
-import time as _diag_time
-
-import diag416
-
-diag416.install(0.0, _diag_time.process_time())
-
 sys.exit(main())

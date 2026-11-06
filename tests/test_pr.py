@@ -10,7 +10,7 @@ import shutil
 import sys
 
 import pytest
-from helpers import GITHUB_TOKEN, WITHHELD, steward, write_script
+from helpers import GITHUB_TOKEN, WITHHELD, old_host_id, steward, write_script
 from lanefixtures import build, git
 
 from steward import blobs, cache, config, events, lanes, pr, watch
@@ -366,6 +366,17 @@ def test_recorded_verdicts_count_in_the_logs_order_whatever_the_wall_clock_says(
     assert result.stdout.startswith(f"READY: PR #7 at {lab.head}, gated CLEAN by `steward gate record`, ")
     shown = steward("gate", "show", "7", cwd=lab.root).stdout.splitlines()
     assert [line.split()[-1] for line in shown] == [f"{lab.head}:", "clean", "changes-requested"]
+
+
+def test_a_gate_lane_records_as_itself_and_makes_no_host_id(lab):
+    # The actor decides whether a write may make the host id (#400), so a lane's verdict logged as root would.
+    host_id = lab.root / "local" / "host-id"
+    host_id.unlink()
+    old_host_id()
+    assert record(lab, "clean", lane=gate_lane(lab)).returncode == 0
+    with contextlib.closing(cache.refresh(lab.root)) as connection:
+        [recorded] = cache.query(connection, kind="gate.recorded")
+    assert (recorded["actor"], host_id.exists()) == ("lane:lane_gate_7", False)
 
 
 def test_a_verdict_recorded_on_an_earlier_head_does_not_count(lab):

@@ -5,6 +5,8 @@ import sys
 import threading
 from pathlib import Path
 
+from steward.project import registry_path
+
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 FIXTURES = CHECKOUT / "tests" / "fixtures"
@@ -79,6 +81,14 @@ def on_host(root, name):
         yield
     finally:
         path.write_text(own)
+
+
+def old_host_id():
+    """The host id where steward kept it before #392, beside the registry."""
+    old = registry_path(os.environ).with_name("host-id")
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("host-0123abcd\n")
+    return old
 
 
 @contextlib.contextmanager

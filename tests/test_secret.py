@@ -14,9 +14,9 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, steward, write_script
+from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
 
-from steward import cli, config, doctor, events, process, secret
+from steward import cli, config, doctor, events, lanes, process, secret
 from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
@@ -624,6 +624,26 @@ def test_secret_list_prints_names_and_times_only(vault, project, tmp_path):
     assert vault.read_text() == keepassxc(project, "ls", "") + keepassxc(project, "export", "-f", "csv", "")
     [listed] = [event for event in kinds(project) if event["kind"] == "secret.list"]
     assert (listed["data"], listed["actor"]) == ({"group": "agents/app"}, "root")
+
+
+@pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])
+def test_a_lane_s_reads_are_logged_as_the_lane_and_make_no_host_id(vault, project, tmp_path, backend):
+    # The actor decides whether a write may make the host id (#400): steward logs a Secret Service read as
+    # its caller, and the agent each keepassxc read and list as the lane its caller names.
+    configure(project, backend)
+    lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
+    commands = [["run", "--env", "T=agents/app/api", "--", "true"]]  # Secret Service has no list
+    commands += [["list", "agents/app/"]] if backend == "keepassxc" else []
+    host_id = project / "local" / "host-id"
+    with unlocked(project, tmp_path) if backend == "keepassxc" else contextlib.nullcontext():
+        host_id.unlink()  # after `unlock`, which runs as root
+        old_host_id()
+        for argv in commands:
+            done = steward("secret", *argv, cwd=project, env={"STEWARD_LANE": "lane_a"})
+            assert done.returncode == 0, done.stderr
+        assert not host_id.exists()
+    logged = [event["actor"] for event in kinds(project) if event["kind"] in ("secret.read", "secret.list")]
+    assert logged == ["lane:lane_a"] * len(commands)
 
 
 def test_only_the_owner_s_uid_reaches_the_agent(vault, project, tmp_path):

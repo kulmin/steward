@@ -502,9 +502,14 @@ def _asked(root: Path, request: dict, files: int = 0) -> dict:
             said, fds = _received(client, deadline, files)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
             said = b""
+        except TimeoutError:  # it answers by `by`, unless it is stopped or was unlocked before #410
+            raise Refusal("refused: the agent gave no whole answer in time") from None
     if not said:
         raise Refusal("refused: the agent gave no answer")
-    answer = json.loads(said)
+    try:
+        answer = json.loads(said)
+    except ValueError:  # it ended, or its send timed out, between the descriptors' first bytes and the rest
+        raise Refusal("refused: the agent's answer ended before it was whole") from None
     if "refused" in answer:  # its parts, each marked as steward's or not
         raise Refusal(*(Written(text) if written else text for written, text in answer["refused"]))
     held = [os.fstat(fd) for fd in fds]
@@ -701,9 +706,7 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                     connection.settimeout(WATCH)
                     try:
                         sent = socket.send_fds(connection, [said], fds) if fds else 0
-                    except (BrokenPipeError, ConnectionResetError, TimeoutError):  # a peer that left
-                        sent = len(said)
-                    except OSError as error:  # none of the answer went: it refuses, by the system's reason
+                    except OSError as error:  # none of it went: it refuses by the system's reason, if read
                         why = errno.errorcode.get(error.errno, error.errno)
                         refused = f"refused: the agent could not send the files ({why})"
                         answer = {"refused": [(False, refused)]}

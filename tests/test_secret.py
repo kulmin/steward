@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -451,16 +452,21 @@ def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
 
-@pytest.mark.parametrize("ending", ["lock", "logout", "idle", "killed"])
+@pytest.mark.parametrize("ending", ["lock", "a lock its caller left", "logout", "idle", "killed"])
 def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, project, tmp_path, ending):
     # `steward secret lock`, the end of the session the owner unlocked in (its leader ended), and IDLE
     # seconds without a request each end the agent and remove its socket: a read refuses again, as locked.
-    # A killed agent leaves its socket, which refuses every connection, so the vault is locked then too, and
-    # the next unlock removes it and starts.
+    # A lock whose caller left before its answer, as at a Ctrl-C, ends it too, though that answer's send
+    # fails (EPIPE). A killed agent leaves its socket, which refuses every connection, so the vault is locked
+    # then too, and the next unlock removes it and starts.
     configure(project, "keepassxc")
     with unlocked(project, tmp_path, **({"idle": 1} if ending == "idle" else {})) as (session, running):
         if ending == "lock":
             assert steward("secret", "lock", cwd=project).returncode == 0
+        if ending == "a lock its caller left":
+            client = connected(project)
+            client.sendall(json.dumps({"lock": True}).encode())
+            client.close()  # before the agent reads to its end, so it answers no one
         if ending == "logout":
             session.leader.kill()
             session.leader.wait()
@@ -1042,18 +1048,42 @@ def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
     )
 
 
-@pytest.mark.parametrize("sent", ["a removed directory", "a named file", "none", "one of two"])
-def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
-    vault, project, tmp_path, capfd, sent
+UNHELD = (
+    "the agent's answer did not hold, for each --file, a file that no name on disk reaches; one unlocked "
+    "before #377 sends none, so lock and unlock again"
+)
+
+
+@pytest.mark.parametrize(
+    "sent, refusal",
+    [
+        ("a removed directory", UNHELD),
+        ("a named file", UNHELD),
+        ("none", UNHELD),
+        ("one of two", UNHELD),
+        ("cut off", "the agent's answer ended before it was whole"),
+        ("closed unread", "the agent gave no answer"),
+        ("silent", "the agent gave no whole answer in time"),
+    ],
+    ids=["a removed directory", "a named file", "none", "one of two", "cut off", "closed unread", "silent"],
+)
+def test_the_caller_refuses_by_its_cause_an_answer_but_a_whole_one_with_files_no_name_reaches(
+    vault, project, tmp_path, monkeypatch, capfd, sent, refusal
 ):
     # The command gets only, for each `--file`, a regular file that no name on disk reaches: never another
     # kind of file, as a removed directory, which no name reaches either; nor a file another process could
     # open by its name; and an agent unlocked before #377, which answers with the value and no file, is
     # refused too, as is an answer whose control message holds fewer descriptors than the run has `--file`s.
+    # An agent that ends after its answer's first bytes and descriptor, one that closes with the request
+    # unread (as for another uid: the receive fails with ECONNRESET), and one that never answers each refuse
+    # by that cause, never as the parser's text, the open-file limit or Python's `timed out`.
     named, removed = tmp_path / "named", tmp_path / "removed"
     named.write_text(VALUE)
     removed.mkdir()
     configure(project, "keepassxc")
+    if sent == "silent":
+        monkeypatch.setattr(secret, "WAIT", 0.5)
+    gone = threading.Event()  # set once the caller refused
     with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
         with secret._within(secret._folder(project)):
             listener.bind(secret.SOCKET)
@@ -1068,27 +1098,32 @@ def test_the_caller_refuses_what_the_agent_sends_but_a_file_no_name_reaches(
                 open(named, "rb") as file,
                 tempfile.TemporaryFile() as unnamed,
             ):
-                secret._received(connection, time.monotonic() + TIMEOUT)
-                fds = {
-                    "a removed directory": [directory],
-                    "a named file": [file.fileno()],
-                    "none": [],
-                    "one of two": [unnamed.fileno()],
-                }[sent]
-                said = json.dumps({"values": [VALUE] if sent == "none" else []}).encode()
-                connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
+                if sent == "closed unread":
+                    connection.recv(1, socket.MSG_PEEK)  # once it came, so the close leaves it unread
+                else:
+                    secret._received(connection, time.monotonic() + TIMEOUT)
+                if sent == "silent":
+                    gone.wait(TIMEOUT)
+                elif sent == "cut off":
+                    socket.send_fds(connection, [b'{"values": '], [unnamed.fileno()])
+                elif sent != "closed unread":
+                    fds = {
+                        "a removed directory": [directory],
+                        "a named file": [file.fileno()],
+                        "none": [],
+                        "one of two": [unnamed.fileno()],
+                    }[sent]
+                    said = json.dumps({"values": [VALUE] if sent == "none" else []}).encode()
+                    connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
             os.close(directory)
 
         served = pool.submit(agent)
         # A command that cannot be exec'd, so no mutant can replace pytest
         bindings = ["--file", "K=agents/app/api"] * (2 if sent == "one of two" else 1)
         assert cli.main(["secret", "run", *bindings, "--", str(tmp_path / "cmd")]) == 1
+        gone.set()
         served.result()
-    assert capfd.readouterr() == (
-        "",
-        "steward secret run: refused: the agent's answer did not hold, for each --file, a file that no name "
-        "on disk reaches; one unlocked before #377 sends none, so lock and unlock again\n",
-    )
+    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
 
 
 @pytest.mark.parametrize("during", ["the read", "the command"])

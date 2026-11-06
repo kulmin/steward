@@ -387,16 +387,16 @@ def test_this_host_s_event_after_its_change_took_its_clock_sorts_after_the_chang
     assert "fenced" not in steward("now", cwd=lab.root).stdout
 
 
-@pytest.mark.parametrize("seen", ["lost take", "lost steal", "release a steal beat", "read"])
+@pytest.mark.parametrize("seen", ["lost take", "lost steal", "release a steal beat", "read", "won stacked"])
 def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_are_applied_before_any_sync(
     lab, monkeypatch, seen
 ):
-    # This host sees another host's change on origin, by losing a race to it or by a read, before that host's
-    # log syncs here. Its events from then on carry the change's epoch and sort after it, so once the log
-    # syncs, none of them is fenced.
+    # This host sees another host's change on origin, by losing a race to it, by reading it back after its own
+    # won push errored, or by a read, before that host's log syncs here. Its events from then on carry the
+    # change's epoch and sort after it, so once the log syncs, none of them is fenced.
     other, third = machine(lab, OTHER), machine(lab, "third-0000")
     winner = third if seen == "lost steal" else other
-    if seen != "read":
+    if seen not in ("read", "won stacked"):
         assert (
             steward(
                 "lease", "take", cwd=lab.root if seen.startswith("release") else other, env=at(1)
@@ -412,9 +412,14 @@ def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_a
         real, raced = dispatch.source_git, []
         stealing = () if seen == "lost take" else ("--steal", "--reason", "x")
 
-        def race(source, *args, **options):  # the winner's change lands first
-            if args[0] == "push" and not raced:
-                raced.append(steward("lease", "take", *stealing, cwd=winner, env=at(5)))
+        def race(source, *args, **options):  # the winner's change lands first, or right after this host's
+            if args[0] != "push" or raced:
+                return real(source, *args, **options)
+            if seen == "won stacked":  # whose push then errors
+                real(source, *args, **options)
+            raced.append(steward("lease", "take", *stealing, cwd=winner, env=at(5)))
+            if seen == "won stacked":
+                raise dispatch.Failed("git push failed")
             return real(source, *args, **options)
 
         action = argparse.Namespace(
@@ -427,7 +432,7 @@ def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_a
             patch.setattr(dispatch, "source_git", race)
             patch.setenv("STEWARD_CLOCK", "2026-11-01T00:00:05Z")
             patch.chdir(lab.root)
-            assert lease.run(action) == 1
+            assert lease.run(action) == (0 if seen == "won stacked" else 1)
         assert raced[0].returncode == 0, raced[0].stderr
     assert steward("pin", "after", cwd=lab.root, env=at(6)).returncode == 0
     assert steward("lease", "show", cwd=lab.root, env=at(7)).returncode == 0

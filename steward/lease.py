@@ -166,7 +166,7 @@ def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -
     fences its events (`cache.UNDER`)."""
     if lease is None or lease.host == here or lease.epoch <= events.latest(root)[1]:
         return
-    after = Hlc.parse(lease.hlc) if lease.hlc else None
+    after = Hlc.parse(lease.hlc)
     subject = f"lease:{lease.epoch}"
     events.append(
         root, "log.reserved", actor="root", subject=subject, environ=environ, after=after, reserve=lease.epoch
@@ -378,7 +378,7 @@ def _log(
         inline=tuple(data),
         epoch=change.epoch,
         after=after,
-        at=Hlc.parse(change.hlc) if change.hlc else None,
+        at=Hlc.parse(change.hlc),
         before=before,
         reserve=reserve,
     )

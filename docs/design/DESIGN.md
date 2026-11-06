@@ -2228,21 +2228,24 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
   (`file`); for `reveal`, one per `show`, data as a read's; for `write`, data the entry; for `list`, data the
   group. For `keepassxc` the agent writes them. A refusal
   names the entry and the tool's exit code, never what the tool said. The viewer has a Secrets-access page.
-- `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
-  paths, on its `secret.scan` line. It FAILs for each day file of the event log, any host's, each blob and
-  each lane's `<lane>.log` (its agent's output, where a command that prints a value leaves it) that holds a
-  secret-shaped string, naming the file and the pattern, never the string. It reads each file as every write
-  path's scrub reads its text (`scrub.found`), as it is and again with each terminal control sequence and each
-  JSON escape read as a line break, so neither a color's final letter, raw or JSON-escaped, nor the letter of
-  a `\n`, nor an escape that is not one hides a token from a pattern's left guard: one view, so the scan and
-  the scrub cannot drift. It WARNs for each file a `secret get --to-file` of this host wrote, by its event,
-  while that file is still there, also when the event's path was too long for its line and a blob holds it;
-  for each such blob it cannot read, which hides none of that day file's other findings; and for each file or
-  directory it cannot read, by its path. What it found in each file it keeps in `local/secret-scan.json`,
-  whose entries it reads as untrusted, dropping one without every key and reading its file again, and it
-  reads a file again only once its size, mtime or inode changed, or the scrub's patterns did: a whole scan of
-  some tens of MiB takes seconds, and doctor runs at every wake of the coordinator. Every event and report
-  write path scrubs secret-shaped strings and refuses when it finds one.
+- `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file` paths,
+  on its `secret.scan` line. It FAILs for each day file of the event log, any host's, each blob and each
+  lane's `<lane>.log` (its agent's output, where a command that prints a value leaves it) that holds a
+  secret-shaped string, naming the file and the pattern, never the string. It checks each stored record as its
+  writer checked it, through the same `scrub.found`, so the scan and the scrub cannot drift: each line of a
+  day file that parses as `events.append` checks its event, the keys and strings joined, where a JSON escape
+  is the character it stands for; each other line, each blob and each lane log as it is. `scrub.found` reads a
+  text as it is and again with each terminal control sequence removed, as a terminal shows it: a color's final
+  letter right before a token hides it from no left guard, a color inside a word still reads as that word, and
+  a backslash is just a backslash. One gap stays: a token glued to a word character right before a color
+  change is not matched, as it is not without the color. It WARNs for each file a `secret get --to-file` of
+  this host wrote, by its event, while that file is still there, also when the event's path was too long for
+  its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other
+  findings; and for each file or directory it cannot read, by its path. What it found in each file it keeps in
+  `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading
+  its file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's
+  patterns or view did: a whole scan of some tens of MiB takes seconds, and doctor runs at every wake of the
+  coordinator. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
   withhold. `doctor`'s remedy for the root repository's remote is words only, never a command: git writes a

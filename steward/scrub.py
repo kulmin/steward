@@ -28,17 +28,12 @@ PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
 )
 
 
-# What the scrub also reads as a line break, so that no left guard stands right before a token there: a
-# terminal control sequence (ECMA-48: a CSI, by ESC [ or its C1, else ESC with its intermediates and final
-# byte), whose final byte is often a letter, raw or with its introducer a JSON escape; and any other JSON
-# escape, whose last letter or digit would guard (`\n`, `A`). An agent's output holds the first, a
-# JSON line both. Every write path and doctor's secret scan read through this one view, so they cannot drift.
-BREAK = re.compile(
-    rb"(?:\x1b\[|\xc2\x9b|\\u001[bB]\[|\\u009[bB])[0-?]*[ -/]*[@-~]"
-    rb"|(?:\x1b|\\u001[bB])[ -/]*[0-~]"
-    rb"|\\(?:u[0-9A-Fa-f]{4}|.)",
-    re.DOTALL,
-)
+# A terminal control sequence (ECMA-48: a CSI, by ESC [ or its C1 character, else ESC with its intermediates
+# and final byte), which a terminal shows as nothing. The scrub reads each text as it is, where ESC or a C1
+# right before a token guards it from no pattern, and with these removed, as its reader sees it: a color's
+# final letter right before a token hides it from no left guard, and a color inside a word still reads as
+# that one word. A token glued to a word character right before a color stays unmatched, as without the color.
+CONTROL = re.compile(rb"(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]")
 
 
 class SecretError(ValueError):
@@ -46,12 +41,12 @@ class SecretError(ValueError):
 
 
 def found(content: bytes | str) -> str | None:
-    """The name of the first pattern that matches `content`, as it is or with each BREAK read as a line break,
-    or None when it holds no secret-shaped string. A str that is not UTF-8 (a surrogate) raises, as every
-    write of it would, so a check refuses it first."""
+    """The name of the first pattern that matches `content`, as it is or as a terminal shows it (each CONTROL
+    removed), or None when it holds no secret-shaped string. A str that is not UTF-8 (a surrogate) raises, as
+    every write of it would, so a check refuses it first."""
     data = content.encode() if isinstance(content, str) else content
-    broken = BREAK.sub(b"\n", data)
-    views = (data,) if broken == data else (data, broken)
+    shown = CONTROL.sub(b"", data)
+    views = (data,) if shown == data else (data, shown)
     return next((name for name, pattern in PATTERNS for view in views if pattern.search(view)), None)
 
 

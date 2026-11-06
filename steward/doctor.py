@@ -398,10 +398,10 @@ def _secret(config: Config) -> tuple[str, ...]:
 
 
 def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
-    """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as every
-    write path's scrub reads it (`scrub.found`): each day file of the event log and each blob, which
-    every write of steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's
-    `<lane>.log`, its agent's output. And each file a `secret get --to-file` of this host wrote that is still
+    """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
+    writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
+    steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
+    its agent's output. And each file a `secret get --to-file` of this host wrote that is still
     there, by the path its event names. A file is read again only once it or the scrub's patterns changed
     since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
     read again. A place that cannot be read is a WARN by its path, and so is a blob that holds such a file's
@@ -425,7 +425,7 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         for blob in _entries(fan_out, found)
     ]
     printed = [tee for tee in _entries(dispatch.worktrees_dir(root), found) if tee.name.endswith(".log")]
-    patterns = [(name, each.pattern, each.flags) for name, each in [*scrub.PATTERNS, ("", scrub.BREAK)]]
+    patterns = [(name, each.pattern, each.flags) for name, each in [*scrub.PATTERNS, ("", scrub.CONTROL)]]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
     for path, why in [*((path, made) for path in [*logs, *stored]), *((tee, agents) for tee in printed)]:
@@ -435,7 +435,7 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
             key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
             entry = memo.get(str(path), {})
             if any(entry.get(name) != value for name, value in key.items()):
-                entry = {**key, **_scanned(events.contents(path), key["own"])}
+                entry = {**key, **_scanned(events.contents(path), path in logs, key["own"])}
         except OSError as error:
             found.append(
                 ("WARN", f"{path} cannot be scanned for secrets: {getattr(error, 'strerror', None) or error}")
@@ -463,17 +463,27 @@ def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 
 
-def _scanned(content: bytes, own: bool) -> dict:
-    """What the scan finds in a file's `content`: the first secret pattern (`scrub.found`), and in a day file
-    of this host's (`own`), the file each `secret get --to-file` it logs wrote, as logged: a blob holds its
-    path when it was too long for the line (`events.append`), which `_scan` reads at each scan."""
-    reads = (events.parsed(line) for line in content.splitlines() if own and b'"secret.read"' in line)
+def _scanned(content: bytes, day: bool, own: bool) -> dict:
+    """What the scan finds in a file's `content`: the first secret pattern as its writer's scrub found it
+    (`scrub.found`), in a day file (`day`) over each line that parses as `events.append` checks it, its
+    event's keys and strings joined, where a JSON escape is the character it stands for, and over each other
+    line, blob and lane log as it is; and in a day file of this host's (`own`), the file each `secret get
+    --to-file` it logs wrote, as logged: a blob holds its path when it was too long for the line
+    (`events.append`), which `_scan` reads at each scan."""
+    lines = [(line, events.parsed(line)) for line in content.splitlines()] if day else [(content, None)]
+    texts = (
+        line if event is None else "\n".join(events.strings(event)).encode(errors="surrogatepass")
+        for line, event in lines
+    )
     data = [
         event.get("data") or {}
-        for event in reads
-        if events.fits(event, {"kind": str, "data": {"file": Path}}) and event.get("kind") == "secret.read"
+        for _, event in lines
+        if own
+        and events.fits(event, {"kind": str, "data": {"file": Path}})
+        and event.get("kind") == "secret.read"
     ]
-    return {"found": scrub.found(content), "files": [each["file"] for each in data if each.get("file")]}
+    found = next(filter(None, map(scrub.found, texts)), None)
+    return {"found": found, "files": [each["file"] for each in data if each.get("file")]}
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

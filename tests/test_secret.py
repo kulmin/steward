@@ -1282,15 +1282,19 @@ def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tm
 FOUND = [
     "a day file",
     "a blob",
-    "an escape",
     "a lane log",
     "a colored lane log",
     "an escaped color",
+    "an escaped ESC",
+    "an escaped C1",
     "a new pattern",
+    "a new view",
     "a file left",
     "a long path",
 ]
 ESC = chr(0x1B)
+# What stands right before a token in a stored line, which JSON writes as an escape
+BEFORE = {"an escaped color": f"{ESC}[1m", "an escaped ESC": ESC, "an escaped C1": chr(0x9B)}
 
 
 def scanned(project):
@@ -1311,11 +1315,11 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     vault, project, tmp_path, monkeypatch, found
 ):
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
-    # it or what reads as an escape hides its first letter, by the file and the pattern alone, at every scan,
-    # also once the file is read no more; one appended to a file scanned before; one a lane's agent printed
-    # into its log, also right after a color, raw or as JSON escapes it; one of a pattern added since a scan
-    # saw the file clean. And a file `get --to-file` of this host wrote while it is there, however long its
-    # path, not one another host's event names.
+    # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
+    # to a file scanned before; one a lane's agent printed into its log, also right after a color; one right
+    # after a color, ESC or a C1 in a stored line, as the write path refuses it; one a pattern or a view added
+    # since a scan saw the file clean finds. And a file `get --to-file` of this host wrote while it is there,
+    # however long its path, not one another host's event names.
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":
@@ -1325,19 +1329,25 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         assert clean(project)
         with path.open("a") as day:
             day.write(json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}) + "\n")
-    if found == "an escaped color":
+    if found in BEFORE:
+        data = {"text": BEFORE[found] + TOKEN}
+        with pytest.raises(scrub.SecretError):
+            events.append(project, "note", actor="root", data=data, environ=os.environ)
         path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"kind": "note", "data": {"text": f"{ESC}[1m{TOKEN}"}}) + "\n")
-    if found in ("a blob", "an escape", "a new pattern"):
+        path.write_text(json.dumps({"kind": "note", "data": data}) + "\n")
+    if found in ("a blob", "a new pattern", "a new view"):
         path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
         path.parent.mkdir(parents=True)
         path.write_text(
-            {"a blob": f"KEY={TOKEN}\n", "an escape": f"KEY=\\{TOKEN}\n"}.get(found, "KEY=new-shape\n")
+            {"a blob": f"KEY={TOKEN}\n", "a new view": f"KEY=x{TOKEN}\n"}.get(found, "KEY=new-shape\n")
         )
     if found == "a new pattern":
         assert clean(project)
         monkeypatch.setattr(scrub, "PATTERNS", (*scrub.PATTERNS, ("new key", re.compile(rb"new-shape"))))
+    if found == "a new view":
+        assert clean(project)
+        monkeypatch.setattr(scrub, "CONTROL", re.compile(rb"x"))
     if found in ("a lane log", "a colored lane log"):
         path = project / "local" / "worktrees" / "lane_x.log"
         path.parent.mkdir(parents=True, exist_ok=True)

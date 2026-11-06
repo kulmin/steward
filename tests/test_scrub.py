@@ -35,6 +35,11 @@ HARMLESS = [
     "sk-12",
     "AKIA lowercase akiaiosfodnn7example",
     "release 0.1.0 and uuid 48c78342-1635-48a6-accd-afbe01336365",
+    # As a terminal shows them: one word that `grep --color` colors from its `sk-`, and a backslash that is
+    # just a backslash, in a path and in quoted code
+    f"the ri{chr(0x1B)}[01;31m{chr(0x1B)}[Ksk-assessment-for-the-quarterly-report is due",
+    "C:\\ask-the-coordinator-before-merging",
+    "print('a\\nsk-learn-compatible-estimators')",
 ]
 
 

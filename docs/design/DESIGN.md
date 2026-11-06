@@ -116,12 +116,15 @@ minutes, or Codex uses the native no-waiter loop proven on 2026-10-09. The parit
 
 ## 2. Tooling: one CLI
 
-**Language: Python 3.11 or later, standard library only** (`sqlite3`, `tomllib`, `http.server`, `urllib`,
+**Language: Python 3.11.5 or later, standard library only** (`sqlite3`, `tomllib`, `http.server`, `urllib`,
 `subprocess`, `fcntl`). Every working script today is already Python or bash. The owner's
 `codex-monitors` helper is stdlib Python 3.11. SQLite and an HTTP server ship in the standard library, so
-a Linux or macOS machine with Python 3.11 or later has **nothing else to install**, and agents read and patch
-Python easily. Steward must support macOS (owner, 2026-11-03), whose bundled `python3` (Apple's Command Line
-Tools) may be older than 3.11, so a Mac may need a newer Python first; `install` refuses an older one by name.
+a Linux or macOS machine with Python 3.11.5 or later has **nothing else to install**, and agents read and
+patch Python easily. Steward must support macOS (owner, 2026-11-03), whose bundled `python3` (Apple's Command
+Line Tools) may be older than 3.11, so a Mac may need a newer Python first; `install` and the launcher refuse
+an older one by name. The floor is 3.11.5, the first 3.11 whose possessive repeats (the scrub's, §6.5) match
+right: 3.11.0 to 3.11.4 misread a string ended by C1 ST, so a token it splits went unseen. Debian 12's
+`python3` is 3.11.2, so a Debian 12 host needs a newer Python first, as an older Mac does.
 Node was rejected because `node:sqlite` is newer and less settled than Python's and npm dependencies
 creep. Go and Rust were rejected because they need a build per platform and slow iteration; they are
 worth revisiting only if startup time matters. External tools it calls: `git`, `gh` (only for its auth
@@ -1431,7 +1434,7 @@ and never repeats an unchanged state:
   since), `6` merged, `7` closed, `8` the timeout passed. A head the events never named is the watcher's to
   see yet, so it is waited for. It refuses (`1`) for a repo not watched and while no `watch github` runs on
   this host. None of these reuses another code of steward's: `1` is every refusal, the launcher's under a
-  Python older than 3.11 and a traceback's, `2` a usage error, `3` `lane ask`'s no reply.
+  Python older than 3.11.5 and a traceback's, `2` a usage error, `3` `lane ask`'s no reply.
 - It runs on macOS as on Linux: it needs `gh`, `flock` and nothing of `/proc`.
 
 **The check runner (phase 1b, #397).**
@@ -1807,7 +1810,7 @@ change is ON HOLD):
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
       drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in vault/agents.kdbx (§6.5)
-      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), the agent's socket (secret/agent.sock, mode 600 in a mode-700 folder, §6.5), dumps (legacy-prod-dump, mode 700), scratch
+      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), the agent's socket (secret/agent.sock, mode 600 in a mode-700 folder, §6.5), what doctor's secret scan found in each file (secret-scan.json, §6.5), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
 - **Worktrees.** Every lane worktree, Orca's too, is under `<root>/local/worktrees/`, machine-local and
@@ -1876,8 +1879,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
   are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` (before each tick), `lease
-  take` without `--steal`, `lease release` and `handoff`; release and tag commands take the check when they land, and
-  #374's vault writes (`secret set`) take it in #374, which lands after B9. `init` is the only command that
+  take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault write), before it
+  reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
@@ -2260,6 +2263,13 @@ CLI are installed on this host. The current Secret Service provider is still `gn
       (the folder's mode, the socket's owner or inode) a lane of the same uid can satisfy with a folder and
       socket of its own, and a forged value gives that lane nothing it lacks. Ending the session the agent was
       unlocked in, or killing the agent, is the owner's sure stop.
+    - A lane can send the agent a `write` itself, on `agent.sock`, past `secret set`'s WRITE access: the agent
+      takes a request from any process of the owner's uid, so the lane overwrites any entry under the prefix,
+      and the `secret.write` event names whatever lane the request gives, the root for none. No check outside
+      the agent can be a boundary here, the lease's (B9) neither.
+    - `show --reveal`'s marker and terminal checks are a guard like `unlock`'s, not a boundary: a lane that
+      clears the markers (`env -i`) and opens a pseudo-terminal of its own passes them. That gains it nothing
+      `get` and `run`, LANE commands, do not already give it.
   - **Unverified on macOS**, since CI runs Linux only: `LOCAL_PEERCRED`, the session's leader read through
     `ps` (a failing `ps` ends the agent), the wall-clock idle time, `flock` on the lock file, and the core
     limit there. macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
@@ -2294,22 +2304,25 @@ that key gives when it names no executable.
 
 **The `secret` command group.** Every command reads through the backend `secrets.backend` names. Values pass
 only through pipes into steward's own process, for `keepassxc` the agent's and on over its socket.
-`run --env` (#372), `list`, `unlock` and `lock` (#373) are built; `run --file` is #377, and `set`, `get` and
-`show` are #374.
+`run --env` (#372), `list`, `unlock` and `lock` (#373), and `set`, `get` and `show` (#374) are built; `run --file`
+is #377. An agent unlocked before #374 still runs its old code: it refuses a `set` (`'reads'`), and logs a
+`get` without its path and a `show` as a plain read, so the owner locks and unlocks again after the update.
 
 | Command | Behaviour |
 | --- | --- |
 | `steward secret run --env NAME=<entry>[:field] … [--file NAME=<entry>[:field]] -- <cmd>` | **The default way agents use secrets.** `<cmd>` follows the `--` that ends steward's options; a usage error requires that `--`, a non-empty command name and at least one `--env`. `<cmd>` reaches the command unchanged, its own `--` included. Nothing is read until every refusal that needs no read and no exec has passed (its usage, the prefix, the field, the backend, the tool and the log's own checks; for `keepassxc`, an agent that answers and the agent's own prefix check): its one `secret.read` event, naming every entry, is written before the first read, by the agent for `keepassxc`. A failure of a read itself, or of the exec itself, can still refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG, for example. Resolves the entries and execs `<cmd>` with them added to **its environment only**. `<cmd>` then runs as it would on its own: the same PID, terminal and process group, so ssh and sudo prompts work and every signal reaches it once; SIGPIPE and SIGXFSZ at their defaults, which CPython ignores; its exit status is steward's. Its environment is steward's as given plus the entries, with one difference: whenever `LC_ALL` is unset or empty and the C locale is in effect for `LC_CTYPE` at startup (as with no locale variable, `LANG=C`, `LC_CTYPE=C`, `LC_ALL=`, a locale the host does not have, or `LC_CTYPE=UTF-8` on Linux), CPython's PEP 538 coercion sets `LC_CTYPE` to its coercion target (`C.UTF-8` on Linux) before steward's first line runs, replacing any the caller gave, and the command gets that too. Steward cannot undo it: only the kernel's copy of the original environment still holds the caller's value. Steward execs it with Python's `os.execvpe`, which, unlike glibc's `execvp` and `execvpe`, never hands a file to `/bin/sh`: a script without a `#!` line, which a shell or `env` runs with `sh`, refuses with `(ENOEXEC)`; give it one, or run `sh <script>`. An exec that fails refuses in steward's words, naming the command and never the path it tried, which a binding of `PATH` would hold. `--file` (#377) writes a mode-600 file, passes its path in `NAME`, and deletes it once `<cmd>` exits. The value never appears in argv, steward's stdout or the transcript. |
-| `steward secret set <entry> [--field password]` | The value comes **only from stdin** (a no-echo prompt on a TTY, or a pipe). `--field` names the password or a protected custom field, never another: on the desktop path every other field is published as an item attribute (§6.5). The vault's entry history keeps the previous value. Lease holder only. |
-| `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value. The calling command must remove it, and steward logs the path so `doctor` can flag a file left behind. Prefer `secret run --file`. |
+| `steward secret set <entry> [--field password]` | The value comes **only from stdin**: a no-echo prompt on a TTY, or a pipe, whose one line break at the end is dropped. A value given as an argument is a usage error, which repeats no argument it did not take. The value must be one line of 1 to 65536 bytes, in UTF-8, without a NUL: `keepassxc-cli` reads it as one line, and takes an empty one as an empty password. `--field` names the password, never another field: on the desktop path every other field but a protected custom one is published as an item attribute (§6.5), and `keepassxc-cli` 2.8 writes no custom field, so any other refuses by name. `keepassxc` only, through the agent: it checks its prefix, writes the `secret.write` event (data the entry) and then gives the value to `keepassxc-cli edit -p` on stdin, after the vault's password. `edit` keeps the previous value in the entry's history; an entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist. On `secret-service` it refuses by name: B6 checked lookups, and its gate saw `secret-tool store` save a new item, but how KeePassXC's Secret Service store treats an existing entry's title, group and history was not observed, so writes through it are unverified. Every refusal that needs no value comes before stdin is read: the backend, the entry's prefix, the field, the lease (§6.2: a host that does not hold it refuses with the LEASE line, as origin says now), and a locked vault, as `set` connects to the agent first. Only the agent's own prefix check, of the prefix it was unlocked with, comes after. |
+| `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value alone, no line break added. O_EXCL refuses a file or a link already at the path, a dangling one too, before any event and any read. Its `secret.read` event names the entry and the absolute path (`file`), so `doctor` can flag a file left behind on this host; a read that refuses removes the file it made. The calling command must remove it. Prefer `secret run --file`. |
 | `steward secret list <group>` | Entry names and modified times, one line each, through `lanecmd.recordable`. Never values. The agent reads them from `keepassxc-cli export -f csv`, values too, into its own process alone, and hands back names and times. `keepassxc` only, since Secret Service has no search by group: on `secret-service` it refuses. |
 | `steward secret unlock` | Run by the owner at their own terminal, from the root: asks once for the vault's password and starts the agent that holds it (the headless fallback above). Refuses under agent markers or without a terminal on stdin, before any prompt. |
 | `steward secret lock` | Ends the agent. With none, it does nothing and succeeds. |
-| `steward secret show <entry> --reveal` | Prints a value only with the explicit flag **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment (`CLAUDECODE`, Codex thread variables, `ORCA_*` pane variables). This exists for the owner at a terminal. |
+| `steward secret show <entry> --reveal` | Prints the password only with the explicit flag, which it requires, **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment, those `unlock` refuses under (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, any `ORCA_*`). Both refusals come before any event and any read. Its `secret.reveal` event names the entry and field as a read's does (`reads`). This exists for the owner at a terminal. |
 
 **Guardrails:**
 - **Values are never in argv.** No subcommand accepts a value argument, and `keepassxc-cli` gets its
-  password on stdin, from the agent alone.
+  password on stdin, from the agent alone. No usage error repeats an argument a command did not take, as one
+  may be a value, and every other one prints through `lanecmd.recordable`, which withholds a secret-shaped
+  argument it quotes.
 - **Agents see only the agent vault.** An allowlist of entry prefixes per project in `project.toml`
   (`[secrets] agent_prefix = "agents/freightclaims/"`, a group path under `agents/` ending in `/`, since
   under Secret Service an entry outside the exposed group would read another entry than the one it names) is
@@ -2319,11 +2332,58 @@ only through pipes into steward's own process, for `keepassxc` the agent's and o
   limits), so its `Bash` can still call `secret-tool` itself, and only a personal vault that Secret Service
   does not expose on an agent machine keeps that out of reach.
 - **Every access is logged by name only:** a `secret.read|write|list|reveal` event with host, actor, lane
-  (the one §2's role rule names) and time, written before the read, so no read goes unlogged: for `read`,
-  one per run, data every entry and field it reads (`reads`); for `list`, data the group. For `keepassxc` the agent writes them. A refusal
+  (the one §2's role rule names) and time, written before the read or the write, so none goes unlogged: for
+  `read`, one per `run` or `get`, data every entry and field it reads (`reads`), and for `get` the file's path
+  (`file`); for `reveal`, one per `show`, data as a read's; for `write`, data the entry; for `list`, data the
+  group. For `keepassxc` the agent writes them. A refusal
   names the entry and the tool's exit code, never what the tool said. The viewer has a Secrets-access page.
-- `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
-  paths. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
+- `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file` paths,
+  on its `secret.scan` line. It FAILs for each day file of the event log, any host's, each blob and each
+  lane's `<lane>.log` (its agent's output, where a command that prints a value leaves it) that holds a
+  secret-shaped string, naming the file and the pattern, never the string. A file holds one when any view of
+  it shows one, each through the write path's `scrub.found`, so the scan and the scrub cannot drift: the text
+  as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
+  writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
+  and walks no parse, so no depth stops doctor. JSON text is a day file's, a Codex lane's log (`codex exec
+  --json`, by its launch record) and a blob whose first byte past JSON whitespace is `[` or `{`, as a moved
+  field's that is no text does, told without building a parse; a Claude lane's log and every other blob are
+  text, where a backslash is just a backslash. No byte tells a moved list's blob from a text blob that is
+  itself such JSON or only starts like it (JSON lines, a TOML table's `[name]`), so a token-shaped word right
+  after an escape in that text FAILs though its write passed, and stays a FAIL, as a blob is never removed: a
+  FAIL asks the owner to look, the cheaper error than a token unseen. `scrub.found` reads a text in three
+  views, and finds a token any of them shows: as it is; as a terminal shows it, a color (SGR), the erase to
+  its right that grep prints after one and an OSC (a hyperlink's included) as nothing, so a color's final
+  letter right before a token hides it from no left guard, and a color or a link inside a word still reads as
+  that word, every other string (a DCS, an SOS, a PM or an APC) as its payload between line breaks, so the
+  letter or `_` that ends its opener hides no token at the payload's start, and any other control sequence, a
+  cursor move, a line erase or a reset, as a line break, so text a terminal shows apart reads apart; and with
+  every control sequence removed, so a token that a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode
+  (`ESC [ ? 25 l`), a cursor move or a string splits reads whole, as every character of it is stored. Each
+  sequence is read by ESC or by its C1 character. A string's payload runs past no ESC, no C1 character and no
+  line break, but a DCS's, an SOS's, a PM's or an APC's reads on past a doubled ESC, the one a tmux
+  passthrough (`DCS tmux;`) wraps, and the second view reads that payload again, so a color or a string tmux
+  wraps reads as one, and a token after it reads apart; an OSC ends at a doubled ESC, as a terminal ends it.
+  No string starts right after an ESC or inside a payload, so the scrub reads each payload at most twice.
+  Every repeated group of the scrub is possessive or one character class, so the scrub stays linear in its
+  input. Each view is built in one buffer, never from a list of its pieces, and is no longer than the text, so
+  the scrub holds at most two copies of it: its traced peak is 0.2 to 2.25 bytes for each byte read on every
+  shape measured, where a piece for each match took 9 bytes on a colored `git log -p` and 45 on sequences back
+  to back. Doctor's scan of a file holds at most one more copy beside its text, its decoded view, built the
+  same way: it reads a day file's lines one at a time, and only in this host's, and tells a blob's kind by its
+  first byte, so it peaks at 2 to 3.1 bytes for each byte read on every shape measured, and above that only by
+  the paths its `secret.read` events name (4.1 on a file of nothing else), where a list of a file's lines took
+  14.5 bytes on 2-byte lines and a parse to tell a blob's kind 17 to 25. A row holds each worst shape under 4.
+  Two gaps stay: a token glued to a word character right before a color change is not matched, as it is not
+  without the color; and a token-shaped part of a word that another sequence than a color or an OSC splits off
+  (a character set's `ESC ( B`, say) reads as a word of its own in the second view, so its write is refused.
+  It WARNs for each file a `secret get --to-file` of
+  this host wrote, by its event, while that file is still there, also when the event's path was too long for
+  its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other
+  findings; and for each file or directory it cannot read, by its path. What it found in each file it keeps in
+  `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading
+  its file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's
+  patterns or view did: a whole scan of some tens of MiB takes seconds, and doctor runs at every wake of the
+  coordinator. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
   withhold. `doctor`'s remedy for the root repository's remote is words only, never a command: git writes a

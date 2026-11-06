@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from steward import __version__, environment, lanes, log, process
-from steward.dispatch import Refused, parts
+from steward.dispatch import Refused, Written, parts
 from steward.project import ProjectError, resolve, stored
 
 READ, WRITE, LANE = "read", "write", "lane"
@@ -132,11 +132,13 @@ COMMANDS: list[Command] = [
         configure="configure_gate",
         run="run_gate",
     ),
-    Command(  # LANE: each read is logged; WRITE: the owner unlocks at the root; READ: a lock writes nothing
+    # LANE: each read is logged; WRITE: the owner writes and unlocks at the root; READ: a lock writes nothing
+    Command(
         "secret",
-        "run a command with vault entries in its environment, list them, or unlock or lock the vault",
+        "run a command with vault entries in its environment, read, write or list them, or unlock or lock the"
+        " vault",
         "secret",
-        {"run": LANE, "list": LANE, "unlock": WRITE, "lock": READ},
+        {**dict.fromkeys(("run", "get", "show", "list"), LANE), "set": WRITE, "unlock": WRITE, "lock": READ},
     ),
     Command(  # LANE: a lane writes its own reports, root any
         "report",
@@ -183,7 +185,9 @@ def global_options() -> argparse.ArgumentParser:
 
 class Dispatched(argparse.ArgumentParser):
     """A subcommand's parser, which its command loads only once it is dispatched; the parsers of a command's
-    actions, made from it, have no command of their own."""
+    actions, made from it, have no command of their own. Each of steward's parsers is one, the root's too, so
+    a usage error, which quotes what it was given, prints as every refusal does (`lanecmd.recordable`): an
+    argument that holds a secret, as a value given to `secret set` would, is withheld."""
 
     command: Command | None = None
 
@@ -192,9 +196,15 @@ class Dispatched(argparse.ArgumentParser):
             self.command.load(self)
         return super().parse_known_args(args, namespace)
 
+    def error(self, message):
+        from steward.lanecmd import recordable  # only to refuse: it imports every backend
+
+        self.print_usage(sys.stderr)
+        self.exit(2, log.inert(f"{self.prog}: error: {recordable(Written(message))}") + "\n")
+
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = Dispatched(
         prog="steward",
         description="Run software projects with AI agents: lanes, watchers and per-project work state.",
     )
@@ -216,7 +226,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     # However steward is ended (a Ctrl-C, a `kill`, its terminal closed), no process group it started
     # outlives it; a signal the caller ignores, as nohup ignores SIGHUP, stays ignored.
     process.catch(process.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:  # never quoted: one may be a secret given where none is taken, as a value to `secret set` is
+        parser.error(
+            f"unrecognized arguments ({len(unknown)}), which steward does not repeat: one may be a secret"
+        )
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))
     access = args.access if isinstance(args.access, str) else args.access[action]

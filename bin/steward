@@ -6,8 +6,9 @@ import locale
 import os
 import sys
 
-if sys.version_info < (3, 11):  # noqa: UP036 - the guard is for an older python3 on PATH
-    sys.exit("steward needs Python 3.11 or later; python3 is {}.{}".format(*sys.version_info[:2]))
+# The first 3.11 whose possessive repeats, which the scrub uses, match right (DESIGN §2)
+if sys.version_info < (3, 11, 5):
+    sys.exit("steward needs Python 3.11.5 or later; python3 is {}.{}.{}".format(*sys.version_info[:3]))
 
 # Paths, argv, stdio, files and every child's argv are UTF-8 under any locale (DESIGN §2): under one that is
 # not UTF-8, steward runs again in Python's UTF-8 mode, before it reads an argument or a file. The exec keeps

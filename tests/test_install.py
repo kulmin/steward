@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,3 +68,17 @@ def test_install_reports_a_refused_init_and_exits_with_doctor_failing(isolated_e
     assert "git working tree" in result.stderr
     assert "FAIL  project" in result.stdout
     assert os.readlink(isolated_env / ".local" / "bin" / "steward") == str(LAUNCHER)
+
+
+@pytest.mark.parametrize("script", [CHECKOUT / "install", LAUNCHER], ids=["install", "launcher"])
+def test_a_python_older_than_3_11_5_is_refused_by_name(isolated_env, script):
+    # 3.11.0 to 3.11.4 misread the scrub's possessive repeats, so a token went unseen (DESIGN §2)
+    older = "import runpy, sys; sys.version_info = (3, 11, 4, 'final', 0); "
+    older += "runpy.run_path(sys.argv[1], run_name='__main__')"
+    result = subprocess.run(
+        [sys.executable, "-c", older, script, "--version"], capture_output=True, text=True, timeout=TIMEOUT
+    )
+    assert (result.returncode, result.stderr) == (
+        1,
+        "steward needs Python 3.11.5 or later; python3 is 3.11.4\n",
+    )

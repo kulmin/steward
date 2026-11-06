@@ -1,12 +1,14 @@
-"""`steward secret`: the read paths agents use for vault entries, and the agent that holds the vault (§6.5).
+"""`steward secret`: the paths agents and the owner use for vault entries, and the agent that holds the vault
+(§6.5).
 
-A value passes only through a tool's pipe into a steward process and on into the command's environment: never
-argv, steward's output, the log or a refusal, which name an entry and never its value. Each tool is one found
-where the caller's PATH has no say (`located`). No steward process a lane starts asks for the vault's
+A value passes only through a pipe into a steward process and on to the one place its command puts it: `run`'s
+command's environment, `get`'s new file, `show`'s terminal, or for `set` the agent and the tool's stdin. Never
+argv, steward's other output, the log or a refusal, which name an entry and never its value. Each tool is one
+found where the caller's PATH has no say (`located`). No steward process a lane starts asks for the vault's
 password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could fake the prompt. So
 `keepassxc-cli` runs only in the agent the owner starts at their own terminal (`unlock`), which holds the
-password, what it read of project.toml and its own environment, and answers each `run` and `list` on a socket
-only the owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so it runs
+password, what it read of project.toml and its own environment, and answers each request on a socket only the
+owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so it runs
 as it would on its own: the same process, terminal and process group, every signal reaching it once, and its
 exit status steward's; but a script without a `#!` line refuses: Python's `os.execvpe`, unlike glibc's
 `execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
@@ -33,11 +35,11 @@ import subprocess
 import sys
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NoReturn
 
-from steward import config, environment, events, lanes, log, process
+from steward import config, environment, events, lanes, lease, log, process
 from steward.config import Config, ConfigError
 from steward.dispatch import SCRUBBED_NAMES, SCRUBBED_PREFIXES, Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
@@ -55,6 +57,7 @@ WAIT = 60  # seconds a caller waits for the agent or its lock, and a Secret Serv
 # their refusal reaches a caller still waiting: more than a killed group's reap (process.REAP_WAIT) and a send
 MARGIN = 5
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
+VALUE = 1 << 16  # bytes at most of a value `set` writes: its request, however JSON escapes it, is under LIMIT
 SOCKET = "agent.sock"  # in <root>/local/secret/
 LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
@@ -79,6 +82,24 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "list", parents=[global_options()], help="list a group's entry names and modified times, no values"
     )
     listed.add_argument("group", metavar="<group>")
+    written = actions.add_parser(
+        "set",
+        parents=[global_options()],
+        help="write an entry's password, read from stdin alone",
+        description="Write <entry>'s password from stdin: typed without echo at a terminal, or piped.",
+    )
+    written.add_argument("entry", type=_entry, metavar="<entry>")
+    written.add_argument("--field", default="password", metavar="<field>", help="password, the one it writes")
+    got = actions.add_parser(
+        "get", parents=[global_options()], help="write an entry's password into a new file of mode 600"
+    )
+    got.add_argument("entry", type=_entry, metavar="<entry>")
+    got.add_argument("--to-file", required=True, metavar="<path>", help="the new file, its command removes")
+    shown = actions.add_parser(
+        "show", parents=[global_options()], help="print an entry's password, for the owner at their terminal"
+    )
+    shown.add_argument("entry", type=_entry, metavar="<entry>")
+    shown.add_argument("--reveal", action="store_true", required=True, help="print the password itself")
     actions.add_parser(
         "unlock",
         parents=[global_options()],
@@ -100,6 +121,15 @@ class _Command(argparse.Action):
         setattr(namespace, self.dest, values[1:])
 
 
+def _entry(text: str) -> str:
+    """An entry's name, in UTF-8: no vault names one otherwise, and no event can hold it."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise argparse.ArgumentTypeError("takes an <entry> in UTF-8") from None
+    return text
+
+
 def _binding(text: str) -> tuple[str, str, str]:
     """`NAME=<entry>[:field]` as the variable, the entry and its field: the password unless named."""
     name, equals, spec = text.partition("=")
@@ -119,7 +149,8 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         if args.action == "run":
             _run(root, args, environ)
-        return {"list": _list, "unlock": _unlock, "lock": _lock}[args.action](root, args, environ)
+        actions = {"set": _set, "get": _get, "show": _show, "list": _list, "unlock": _unlock, "lock": _lock}
+        return actions[args.action](root, args, environ)
     except (Refused, ProjectError, ConfigError, EventError, SecretError, OSError, ValueError) as error:
         from steward.lanecmd import recordable  # which imports every backend
 
@@ -136,18 +167,7 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     project = config.load(root)
     for _, entry, _ in args.env:
         _allowed(project.agent_prefix, entry, "entry")
-    reads = [{"entry": entry, "field": field} for _, entry, field in args.env]
-    if project.secret_backend == "keepassxc":
-        values = _asked(root, {"reads": reads, "lane": _lane(root, environ)})["values"]
-    else:
-        backend = SecretService(project)
-        for _, _, field in args.env:
-            if field.lower() != "password":  # all that `secret-tool lookup` reads
-                refused = Marked((f"refused: {backend.name} reads an entry's password only",))
-                raise Refusal(*refused.marked("The field", Written(field)))
-        actor = lanes.actor(_lane(root, environ))
-        events.append(root, "secret.read", actor=actor, data={"reads": reads}, environ=environ)
-        values = [os.fsdecode(backend.read(entry)) for _, entry, _ in args.env]
+    values = _values(root, project, environ, {"reads": [{"entry": e, "field": f} for _, e, f in args.env]})
     env = dict(environ)
     for (name, _, _), value in zip(args.env, values, strict=True):
         env[name] = value
@@ -161,6 +181,126 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
             why = errno.errorcode.get(error.errno, error.errno)
             failed = f"refused: the command could not be exec'd ({why})"
         raise Refusal(*Marked((failed,)).marked("The command", Written(args.argv[0]))) from None
+
+
+def _values(root: Path, project: Config, environ: dict[str, str], request: dict) -> list[str]:
+    """The values of `request`'s reads, whose entries the caller checked against the prefix, after its one
+    event (`_logged`): for keepassxc, the agent's, which it writes and reads for the caller's lane; else
+    steward's, which it writes before it reads through Secret Service, the password alone."""
+    lane = _lane(root, environ)
+    if project.secret_backend == "keepassxc":
+        return _asked(root, {**request, "lane": lane})["values"]
+    backend = SecretService(project)
+    for read in request["reads"]:
+        if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
+            refused = Marked((f"refused: {backend.name} reads an entry's password only",))
+            raise Refusal(*refused.marked("The field", Written(read["field"])))
+    kind, data = _logged(request)
+    events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
+    return [os.fsdecode(backend.read(read["entry"])) for read in request["reads"]]
+
+
+def _logged(request: dict) -> tuple[str, dict]:
+    """The kind and data of the event of a request's reads, each name checked as text, as the agent takes it
+    from a caller: `secret.reveal` for `show`, else `secret.read`, with the path of the file `get` writes."""
+    reads = [{"entry": _text(read["entry"]), "field": _text(read["field"])} for read in request["reads"]]
+    data = {"reads": reads, **({"file": _text(request["file"])} if "file" in request else {})}
+    return ("secret.reveal" if request.get("reveal") is True else "secret.read"), data
+
+
+def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Make the entry's password the value on stdin (`_given`), through the agent alone, which writes the
+    `secret.write` event first: keepassxc-cli writes no other field, and writes through Secret Service are
+    unverified (DESIGN §6.5). Every refusal that needs no value comes before stdin is read, a host's that
+    does not hold the lease (§6.2) and a locked vault's too; only the agent's own prefix check, of the prefix
+    it was unlocked with, comes after."""
+    project = config.load(root)
+    _allowed(project.agent_prefix, args.entry, "entry")
+    if project.secret_backend != "keepassxc":
+        raise Refusal(
+            "refused: `steward secret set` writes through keepassxc-cli; writes through Secret Service are "
+            "unverified"
+        )
+    if args.field.lower() != "password":
+        refused = Marked((f"refused: {KeePassXC.name} writes an entry's password only",))
+        raise Refusal(*refused.marked("The field", Written(args.field)))
+    lease.hold(root, environ)  # only the holder writes the vault: re-read from origin each time
+    with _connected(root):  # a locked vault refuses before the value is read
+        pass
+    _asked(root, {"write": args.entry, "value": _given(), "lane": _lane(root, environ)})
+    return 0
+
+
+def _given() -> str:
+    """The value on stdin, never quoted: typed without echo at a terminal, else piped, its one line break at
+    the end dropped. keepassxc-cli reads it as one line, so a value that is empty, holds a line break or a
+    NUL, is not UTF-8 or is over VALUE bytes refuses."""
+    if os.isatty(0):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)  # its fallback reads with echo on
+            try:
+                value = getpass.getpass("Value: ")
+            except (getpass.GetPassWarning, EOFError):
+                raise Refusal("refused: no value was typed without echo at the terminal") from None
+    else:
+        with open(0, "rb", closefd=False) as stdin:
+            value = stdin.read(VALUE + 2).decode(errors="surrogateescape").removesuffix("\n")
+    try:
+        size = len(value.encode())
+    except UnicodeEncodeError:
+        raise Refusal("refused: the value is not UTF-8") from None
+    if not value or size > VALUE or any(character in value for character in "\n\r\0"):
+        raise Refusal(f"refused: the value must be one line of 1 to {VALUE} bytes, without a NUL")
+    return value
+
+
+def _get(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Write the entry's password into a new file at `--to-file`, mode 600, whose path its `secret.read` event
+    names, so `doctor` flags the file while it is left. The file is made after the prefix check and before
+    any read, never at a name that is taken (O_EXCL, a link's too), and removed again when a read refuses."""
+    project = config.load(root)
+    _allowed(project.agent_prefix, args.entry, "entry")
+    path = os.path.abspath(args.to_file)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        refused = Marked(("refused: the file exists already; `--to-file` makes a new one",))
+        raise Refusal(*refused.marked("The file", Written(path))) from None
+    with open(descriptor, "wb") as file:
+        try:
+            request = {"reads": [{"entry": args.entry, "field": "password"}], "file": path}
+            [value] = _values(root, project, environ, request)
+            file.write(os.fsencode(value))
+            file.flush()  # here, so a write that fails removes the file
+        except BaseException:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(os.fstat(descriptor), os.lstat(path)):  # never one put in its place
+                    os.unlink(path)
+            raise
+    return 0
+
+
+def _show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Print the entry's password, for the owner at a terminal of their own: refused under an agent's markers
+    and unless stdin and stdout are both a terminal, before any read. The `secret.reveal` event is first."""
+    owners = "refused: the owner reveals a value at a terminal of their own, outside Orca and any agent"
+    _unmarked(environ, owners)
+    if not (os.isatty(0) and os.isatty(1)):
+        raise Refusal(f"{owners}, and stdin and stdout are not both a terminal")
+    project = config.load(root)
+    _allowed(project.agent_prefix, args.entry, "entry")
+    request = {"reads": [{"entry": args.entry, "field": "password"}], "reveal": True}
+    [value] = _values(root, project, environ, request)
+    sys.stdout.buffer.write(os.fsencode(value) + b"\n")
+    sys.stdout.flush()
+    return 0
+
+
+def _unmarked(environ: dict[str, str], owners: str) -> None:
+    """Refuse with `owners`, naming them, when an agent's or Orca's markers are in `environ`."""
+    markers = sorted(name for name in environ if name in SCRUBBED_NAMES or name.startswith(SCRUBBED_PREFIXES))
+    if markers:
+        raise Refusal(*Marked((owners,)).marked("Agent markers", Written(", ".join(markers))))
 
 
 def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -244,16 +384,16 @@ class SecretService:
     def read(self, entry: str) -> bytes:
         """The entry's password, as `secret-tool lookup` printed it, from its pipe (`_called`)."""
         path = "/" + entry.removeprefix(config.SECRET_GROUP)
-        return _called(
-            self.name, [self.path, "lookup", "Path", path], b"", "entry", entry, time.monotonic() + WAIT
-        )
+        argv, by = [self.path, "lookup", "Path", path], time.monotonic() + WAIT
+        return _called(self.name, argv, b"", "entry", entry, by, "read")
 
 
-def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: float) -> bytes:
-    """What `argv` printed, `given` on its stdin, never in argv, by the deadline `by` (time.monotonic's): a
-    call that has not answered by then, as a locked item's prompt keeps it, is ended, its whole process group
-    SIGKILLed as `process.group` leaves it, and none starts once it has passed. A failure or a timeout names
-    `tool` and the `what` called `name`, never what the tool said, part of a value included."""
+def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: float, verb: str) -> bytes:
+    """What `argv`, which would `verb` it, printed, `given` on its stdin, never in argv, by the deadline `by`
+    (time.monotonic's): a call that has not answered by then, as a locked item's prompt keeps it, is ended,
+    its whole process group SIGKILLed as `process.group` leaves it, and none starts once it has passed. A
+    failure or a timeout names `tool` and the `what` called `name`, never what the tool said, part of a value
+    included."""
     said = None
     if (left := by - time.monotonic()) > 0:
         pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
@@ -262,7 +402,7 @@ def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: 
     if said is None:
         failed = f"refused: {tool} gave no answer in time; it may be locked or waiting on a prompt"
     elif child.returncode:
-        failed = f"refused: {tool} could not read it (exit {child.returncode})"
+        failed = f"refused: {tool} could not {verb} it (exit {child.returncode})"
     else:
         return said
     raise Refusal(*Marked((failed,)).marked(f"The {what}", Written(name)))
@@ -272,8 +412,9 @@ class NoAgent(Refusal):
     """No agent answers at the socket: the vault is locked."""
 
 
-def _asked(root: Path, request: dict) -> dict:
-    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt."""
+@contextlib.contextmanager
+def _connected(root: Path) -> Iterator[socket.socket]:
+    """A client connected to the agent's socket, waiting WAIT seconds at most; NoAgent when none answers."""
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(WAIT)
         try:
@@ -281,6 +422,12 @@ def _asked(root: Path, request: dict) -> dict:
                 client.connect(SOCKET)
         except (FileNotFoundError, ConnectionRefusedError):
             raise NoAgent(LOCKED) from None
+        yield client
+
+
+def _asked(root: Path, request: dict) -> dict:
+    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt."""
+    with _connected(root) as client:
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
             # A lock goes without it: an agent unlocked before #410 ends only on exactly this request
@@ -335,10 +482,8 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     never leaves the block it was forked in."""
     from steward import watch  # which imports every backend
 
-    markers = sorted(name for name in environ if name in SCRUBBED_NAMES or name.startswith(SCRUBBED_PREFIXES))
     owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
-    if markers:
-        raise Refusal(*Marked((owners,)).marked("Agent markers", Written(", ".join(markers))))
+    _unmarked(environ, owners)
     if not os.isatty(0):
         raise Refusal(f"{owners}, and stdin is no terminal")
     if os.getsid(0) == os.getpid():  # as `ssh -t host steward secret unlock` runs it
@@ -524,10 +669,10 @@ class KeePassXC:
         self.password = b""
 
     def answer(self, request: dict, live: Callable[[], bool], by: float) -> dict:
-        """A caller's request: the values of entries' fields, or a group's names and modified times, each
-        logged by name before the read, with the lane the caller names, each call of it ended by the deadline
-        `by`. No read starts once `live()` fails, as the agent's session or idle hour ended, the export
-        neither: the answer then holds fewer values or no names, and `_serve` sends none."""
+        """A caller's request: the values of entries' fields, a group's names and modified times, or an
+        entry's password written, each logged by name before the read or the write, with the lane the caller
+        names, each call of it ended by the deadline `by`. No call starts once `live()` fails, as the agent's
+        session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")
@@ -538,19 +683,38 @@ class KeePassXC:
                 self.root, "secret.list", actor=lanes.actor(lane), data={"group": group}, environ=os.environ
             )
             return {"names": self._names(group, by) if live() else []}
-        reads = [{"entry": _text(read["entry"]), "field": _text(read["field"])} for read in request["reads"]]
-        for read in reads:
+        if "write" in request:
+            entry, value = _text(request["write"]), _text(request["value"])
+            _allowed(self.prefix, entry, "entry")
+            events.append(
+                self.root, "secret.write", actor=lanes.actor(lane), data={"entry": entry}, environ=os.environ
+            )
+            if live():
+                self._write(entry, value, live, by)
+            return {}
+        kind, data = _logged(request)
+        for read in data["reads"]:
             _allowed(self.prefix, read["entry"], "entry")
-        events.append(
-            self.root, "secret.read", actor=lanes.actor(lane), data={"reads": reads}, environ=os.environ
-        )
+        events.append(self.root, kind, actor=lanes.actor(lane), data=data, environ=os.environ)
         values = []
-        for read in reads:
+        for read in data["reads"]:
             if not live():
                 break
             said = self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"], by)
             values.append(os.fsdecode(said.removesuffix(b"\n")))  # its line break
         return {"values": values}
+
+    def _write(self, entry: str, value: str, live: Callable[[], bool], by: float) -> None:
+        """Make `value` the entry's password: `edit -p` keeps the one it replaces in the entry's history; an
+        entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist, and
+        refuses where one is already. Each reads the value as the line after the vault's password: `add`
+        starts only while `live()` holds, as `edit` does (`answer`)."""
+        line = value.encode() + b"\n"
+        try:
+            self.call(["edit", "-p"], [entry], "entry", entry, by, line)
+        except Refusal:
+            if live():  # its session or idle hour may have ended while `edit` ran
+                self.call(["add", "-p"], [entry], "entry", entry, by, line)
 
     def _names(self, group: str, by: float) -> list[tuple[str, str]]:
         """Each entry under `group` with its modified time. `show` and `ls` print no time, so this reads the
@@ -578,8 +742,11 @@ class KeePassXC:
         )
         return [(modified, path) for modified, path in paths if path.startswith(f"{group}/")]
 
-    def call(self, command: list[str], after: list[str], what: str, name: str, by: float) -> bytes:
+    def call(
+        self, command: list[str], after: list[str], what: str, name: str, by: float, entered: bytes = b""
+    ) -> bytes:
         """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed by `by`, the password on
-        its stdin (`_called`)."""
+        its stdin and then what is `entered`, the value `edit` and `add` write (`_called`)."""
         argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
-        return _called(self.name, argv, self.password, what, name, by)
+        verb = "write" if command[0] in ("edit", "add") else "read"
+        return _called(self.name, argv, self.password + entered, what, name, by, verb)

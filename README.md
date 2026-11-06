@@ -6,7 +6,7 @@ Status: phase 1 (the core loop). The accepted design is `docs/design/DESIGN.md`;
 
 ## Install
 
-Steward needs Python 3.11 or later and nothing else at runtime.
+Steward needs Python 3.11.5 or later and nothing else at runtime.
 
 ```sh
 git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Projects/steward/src/steward/install

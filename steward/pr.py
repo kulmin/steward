@@ -56,7 +56,7 @@ LIMITED = re.compile(r"rate limit", re.IGNORECASE)  # gh's words for GitHub's pr
 BACKOFF = 3600.0  # the most seconds the watcher waits after a rate-limited answer
 POLL = 1.0  # seconds between `pr wait`'s reads of the cache
 # `pr wait`'s outcomes and their exit codes, none of which another steward command exits with: 1 refuses (and
-# is the launcher's under a Python older than 3.11, and a traceback's), 2 is a usage error, 3 `lane ask`'s.
+# is the launcher's under a Python older than 3.11.5, and a traceback's), 2 is a usage error, 3 `lane ask`'s.
 WAITED = {"passed": 0, "failed": 4, "moved": 5, "merged": 6, "closed": 7, "timeout": 8}
 GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.closed")
 # What the watcher reads of each check on a head and of each review on a PR, of each PR in one request for

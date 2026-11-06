@@ -5,8 +5,9 @@ import os
 import subprocess
 import sys
 
-if sys.version_info < (3, 11):  # noqa: UP036 - the guard is for an older python3 on PATH
-    sys.exit("steward needs Python 3.11 or later; python3 is {}.{}".format(*sys.version_info[:2]))
+# The first 3.11 whose possessive repeats, which the scrub uses, match right (DESIGN §2)
+if sys.version_info < (3, 11, 5):
+    sys.exit("steward needs Python 3.11.5 or later; python3 is {}.{}.{}".format(*sys.version_info[:3]))
 
 CHECKOUT = os.path.dirname(os.path.realpath(__file__))
 

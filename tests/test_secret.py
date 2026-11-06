@@ -1,8 +1,11 @@
 import contextlib
+import ctypes
+import errno
 import getpass
 import json
 import os
 import re
+import resource
 import select
 import signal
 import socket
@@ -10,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,6 +28,7 @@ from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
 VALUE = "correct-horse-" + "battery-staple"
+OTHER = "staple-battery-" + "horse-correct"  # the value of the fake vault's second entry, agents/app/db/main
 PASSWORD = "tr0ub4dor-" + "and-three"  # the fake vault's, which the fake keepassxc-cli knows by its hex alone
 LOCKED = (
     "refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal"
@@ -65,7 +70,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
     keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
-    export, each entry's value VALUE or the one a row gives (`given`); it edits `agents/app/api` and adds
+    export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
+    whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; impostors of both first on PATH,
     which keep what they are given in `impostor` and must never run;
     and a password prompt that fails the row if steward asks in-process. A session bus is set, which says
@@ -84,7 +90,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         write_script(fake_bin / tool, f'cat > "{tmp_path / "impostor"}"; exit 1')
     write_script(
         trusted / "secret-tool",
-        f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && cat "{value}"',
+        f'echo "secret-tool $*" >> "{argv}"; case "$*" in\n"lookup Path /app/api") cat "{value}";;\n'
+        f'"lookup Path /app/db/main") printf %s {OTHER};; *) exit 1;; esac',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
     write_script(
@@ -94,6 +101,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         'for last; do :; done; case "$1 $last" in\n'
         f'"show agents/app/api"|"show agents/other/key") cat "{value}"; echo;;\n'
         f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; cat "{value}"; echo;;\n'
+        f'"show agents/app/db/main") echo {OTHER};;\n'
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
         f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
     )
@@ -219,8 +227,9 @@ os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
-# the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or
-# closed descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+# the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
+# closed descriptors, or a send of descriptors that the system refuses with the errno given. Its argv holds
+# the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -239,6 +248,11 @@ if settings.get("lead"):
     os.setsid()
 for fd in settings.get("closed", []):
     os.close(fd)
+if "unsent" in settings:
+    import socket
+    def unsent(*args):
+        raise OSError(settings["unsent"], os.strerror(settings["unsent"]))
+    socket.send_fds = unsent
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -438,16 +452,21 @@ def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
 
-@pytest.mark.parametrize("ending", ["lock", "logout", "idle", "killed"])
+@pytest.mark.parametrize("ending", ["lock", "a lock its caller left", "logout", "idle", "killed"])
 def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, project, tmp_path, ending):
     # `steward secret lock`, the end of the session the owner unlocked in (its leader ended), and IDLE
     # seconds without a request each end the agent and remove its socket: a read refuses again, as locked.
-    # A killed agent leaves its socket, which refuses every connection, so the vault is locked then too, and
-    # the next unlock removes it and starts.
+    # A lock whose caller left before its answer, as at a Ctrl-C, ends it too, though that answer's send
+    # fails (EPIPE). A killed agent leaves its socket, which refuses every connection, so the vault is locked
+    # then too, and the next unlock removes it and starts.
     configure(project, "keepassxc")
     with unlocked(project, tmp_path, **({"idle": 1} if ending == "idle" else {})) as (session, running):
         if ending == "lock":
             assert steward("secret", "lock", cwd=project).returncode == 0
+        if ending == "a lock its caller left":
+            client = connected(project)
+            client.sendall(json.dumps({"lock": True}).encode())
+            client.close()  # before the agent reads to its end, so it answers no one
         if ending == "logout":
             session.leader.kill()
             session.leader.wait()
@@ -461,7 +480,7 @@ def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, pr
         assert (locked.returncode, locked.stdout, locked.stderr) == (0, "", "")
     if ending == "killed":
         with unlocked(project, tmp_path):
-            assert secret._asked(project, READ) == {"values": [VALUE]}
+            assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
 
 
 @pytest.mark.parametrize(
@@ -480,7 +499,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
     with unlocked(project, tmp_path, **idle) as (session, running):
         if connections == "empty":
             assert pestered(project, running, 2)
-            assert secret._asked(project, READ) == {"values": [VALUE]}
+            assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
             assert pestered(project, running, 3), "an answered read did not renew the idle time"
             assert not pestered(project, running, TIMEOUT), "empty connections kept the agent"
         if connections == "trickled":
@@ -543,7 +562,7 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         running = pid, process.start_time(pid)
         with terminal(project, tmp_path, "secret", "unlock", prompt=False) as third:
             assert third.done() == (1, "", held)
-        assert secret._asked(project, READ) == {"values": [VALUE]}
+        assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
         assert cli.main(["secret", "lock"]) == 0
         assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
 
@@ -560,7 +579,7 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault,
 
         def old_agent():
             with listener.accept()[0] as connection:
-                request = json.loads(secret._received(connection, time.monotonic() + TIMEOUT))
+                request = json.loads(secret._received(connection, time.monotonic() + TIMEOUT)[0])
                 answer = {} if request == {"lock": True} else {"refused": [[False, "'lane'"]]}
                 connection.sendall(json.dumps(answer).encode())
 
@@ -579,7 +598,7 @@ def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, pr
         client.sendall(b"[" * 100000)
         client.shutdown(socket.SHUT_WR)
         assert answered(client) == b""
-        assert secret._asked(project, READ) == {"values": [VALUE]}
+        assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
         os.kill(running[0], signal.SIGTERM)
         assert soon(lambda: not process.alive(*running)), "the agent ignored a SIGTERM"
         assert not (project / "local" / "secret" / "agent.sock").exists()
@@ -616,7 +635,7 @@ def test_a_write_adds_no_entry_once_the_session_ended_while_edit_ran(vault, proj
 @pytest.mark.parametrize(
     "request_, answer",
     [
-        (READ, {"values": []}),
+        (READ, {"values": [], "files": []}),
         ({"list": "agents/app", "lane": None}, {"names": []}),
         ({"write": "agents/app/api", "value": VALUE, "lane": None}, {}),
     ],
@@ -782,13 +801,359 @@ def test_an_exec_failure_is_refused_in_steward_s_words(vault, project, tmp_path,
 
 
 def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
-    # Started with fd 1 closed, steward neither writes to it nor ends in a traceback: the command runs.
-    script = f'printf %s "$T" > "{tmp_path / "got"}"'
+    # Started with fds 0 and 1 closed, steward neither writes to them nor ends in a traceback: the command
+    # runs, and a `--file` value is on a descriptor of its own above 2, never a free fd 0 or 1, so what the
+    # command writes to its stdout never lands in it. Only that effect is asserted: GitHub's runner hands the
+    # command a /dev/null on a closed fd 1 that no other host does.
+    got = tmp_path / "got"
+    script = f'printf %s "$T" > "{got}"; echo stdout 2>/dev/null; cat "$F" >> "{got}"'
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
-    command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--", "sh", "-c", script]
-    done = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)
+    command = ["sh", "-c", 'exec "$@" <&- >&-', "sh", *steward_run, "--file", "F=agents/app/db/main", "--"]
+    done = subprocess.run(
+        [*command, "sh", "-c", script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
+    )
     assert (done.returncode, done.stderr) == (0, "")
-    assert (tmp_path / "got").read_text() == VALUE
+    assert got.read_text() == VALUE + OTHER
+
+
+@pytest.mark.parametrize(
+    "macos",
+    [False, True],
+    ids=["Linux", "macOS, faked: no O_TMPFILE, and an open of the path shares the offset"],
+)
+def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project, monkeypatch, capfd, macos):
+    # Each `--file` value is in a file of mode 600 the command inherits on a descriptor above 0-2, read from
+    # its start, beside an `--env` value of another entry, each name with its own entry's value. The file is
+    # in local/secret/, outside every root a Codex lane may write (test_lanes pins those), and no name reaches
+    # it while the command runs, so nothing is left once it ends. On Linux the command reads it at the path in
+    # its NAME as often as it likes, as each open there opens the file anew. Without O_TMPFILE, as on macOS,
+    # mkstemp names it until the unlink that follows; and an open of /dev/fd/<n> there is a dup that shares
+    # the descriptor's offset, so the value reads once, as DESIGN states. A leftover of a dead run and a
+    # folder named for the run's PID stay as they were, and stop nothing. The exec is faked, so it runs
+    # in-process.
+    folder = project / "local" / "secret"
+    (folder / str(os.getpid())).mkdir(mode=0o700, parents=True)
+    (folder / str(os.getpid()) / "0").write_text("a dead run's")
+    (folder / "tmpdeadrun").write_text("a dead run's")
+    left = sorted(path.relative_to(folder) for path in folder.rglob("*"))
+    monkeypatch.setattr(tempfile, "_O_TMPFILE_WORKS", not macos)
+    seen = {}
+
+    def execed(file, argv, env):
+        descriptor = int(env["K"].removeprefix("/dev/fd/"))
+
+        def opened():  # what an open of the path reads there
+            with open(os.dup(descriptor), "rb") if macos else open(env["K"], "rb") as file:
+                return file.read()
+
+        seen["fd"], seen["inherited"] = descriptor, os.get_inheritable(descriptor)
+        seen["read"] = os.read(descriptor, 1 << 16) + opened() + opened()
+        seen["T"], seen["mode"] = env["T"], stat.S_IMODE(os.stat(env["K"]).st_mode)
+        seen["where"] = os.readlink(f"/proc/self/fd/{descriptor}")
+        seen["named"] = sorted(path.relative_to(folder) for path in folder.rglob("*"))
+        os.close(descriptor)
+        raise FileNotFoundError(errno.ENOENT, "faked")
+
+    monkeypatch.setattr(os, "execvpe", execed)
+    bindings = ["--env", "T=agents/app/api", "--file", "K=agents/app/db/main"]
+    assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: the command could not be exec'd (ENOENT). The command: cmd\n",
+    )
+    assert seen.pop("fd") > 2 and seen.pop("inherited")
+    where = Path(seen.pop("where"))
+    assert where.parent == folder.resolve() and where.name.endswith(" (deleted)")
+    assert where.name.startswith("tmp" if macos else "#")  # which of the two made it
+    read = OTHER.encode() * (1 if macos else 3)
+    assert seen == {"read": read, "T": VALUE, "mode": 0o600, "named": left}
+    assert sorted(path.relative_to(folder) for path in folder.rglob("*")) == left
+    assert (folder / "tmpdeadrun").read_text() == "a dead run's"
+    assert VALUE.encode() not in logged(project) and OTHER.encode() not in logged(project)
+
+
+# A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
+# remove nothing (ABI 1's rights but those to run and to read) but beneath the folders its first argument
+# names, joined by os.pathsep, and write /dev/null, as Codex's sandbox lets them; and read as before
+SANDBOXED = """
+import ctypes, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+rights = 1 << 1 | sum(1 << bit for bit in range(4, 13))
+ruleset = libc.syscall(444, struct.pack("Q", rights), 8, 0)  # landlock_create_ruleset
+for folder in ["/dev/null", *filter(None, sys.argv[1].split(os.pathsep))]:  # landlock_add_rule, PATH_BENEATH
+    granted = rights if os.path.isdir(folder) else 1 << 1  # a file's: to write it
+    beneath = struct.pack("=Qi", granted, os.open(folder, os.O_PATH))
+    if ruleset < 0 or libc.syscall(445, ruleset, 1, beneath, 0):
+        raise OSError(ctypes.get_errno(), "Landlock refused a folder")
+if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
+    raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+def sandboxed(*writable):
+    """`steward` in that sandbox, which lets it write beneath the folders `writable` and /dev/null alone."""
+    folders = os.pathsep.join(str(folder) for folder in writable)
+    return [sys.executable, "-c", SANDBOXED, folders, sys.executable, str(CHECKOUT / "bin" / "steward")]
+
+
+def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, project, tmp_path):
+    # A lane's sandbox may not write local/secret/, as a Codex lane's may not: the agent makes each `--file`'s
+    # file there and sends it over the socket, and the caller execs the command with it without writing the
+    # folder. The command reads the value, beside an `--env` value of another entry, each its own; nothing
+    # but the agent's socket and lock stays in the folder.
+    configure(project, "keepassxc")
+    folder = project / "local" / "secret"
+    script = f'(: > "{folder / "probe"}") 2>&- || printf "unwritable "; printf "%s " "$T"; cat "$K"'
+    run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
+    with unlocked(project, tmp_path):
+        done = subprocess.run(
+            [*sandboxed(), *run, script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
+        )
+        assert sorted(os.listdir(folder)) == ["agent.lock", "agent.sock"]
+    assert (done.returncode, done.stdout, done.stderr) == (0, f"unwritable {VALUE} {OTHER}", "")
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
+    assert read["data"] == {
+        "reads": [{"entry": e, "field": "password"} for e in ("agents/app/api", "agents/app/db/main")]
+    }
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["a folder", "a link to a folder"])
+def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_path, linked):
+    # With no agent between, as on Secret Service, a lane's run makes its `--file`'s file in the lane's own
+    # temp dir, as $TMPDIR names it, never in local/secret/, which a Codex lane's sandbox may not write and
+    # which holds an owner-side run's files: under a sandbox that lets it write only that dir and what a Codex
+    # lane may (state/, local/cache/), the command reads each value, its own. No name is made in the dir at
+    # any point, so no end of the run can leave one, even where $TMPDIR is a link (inotify sees each name).
+    lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
+    temp, cache = tmp_path / "lane-tmp", project / "local" / "cache"
+    temp.mkdir()
+    cache.mkdir(exist_ok=True)
+    named = tmp_path / "linked-tmp" if linked else temp
+    if linked:
+        named.symlink_to(temp)
+    libc = ctypes.CDLL(None, use_errno=True)
+    watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    assert (
+        watch >= 0 and libc.inotify_add_watch(watch, os.fsencode(temp), 0x100 | 0x80) >= 0
+    )  # CREATE, MOVED_TO
+    run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
+    try:
+        done = subprocess.run(
+            [*sandboxed(temp, project / "state", cache), *run, 'printf "%s " "$T"; cat "$K"'],
+            cwd=project,
+            env={**os.environ, "STEWARD_LANE": "lane_a", "TMPDIR": str(named)},
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+        made = select.select([watch], [], [], 0)[0]
+    finally:
+        os.close(watch)
+    assert (done.returncode, done.stdout, done.stderr) == (0, f"{VALUE} {OTHER}", "")
+    assert not made, "a name was made in the temp dir"
+    assert not list(temp.iterdir())
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
+    assert read["actor"] == "lane:lane_a"
+
+
+@pytest.mark.parametrize(
+    "count, cap, unsent, refusal",
+    [
+        (secret.FILES, secret.FILES, None, "the command could not be exec'd (ENOENT). The command: cmd"),
+        (secret.FILES + 1, secret.FILES, None, f"a run takes {secret.FILES} --file bindings at most"),
+        (254, 254, None, "the agent could not send the files (EINVAL)"),
+        (2, secret.FILES, errno.EMSGSIZE, "the agent could not send the files (EMSGSIZE)"),
+    ],
+    ids=[
+        "the stated maximum",
+        "one more",
+        "more than one message carries, the maximum raised",
+        "a send macOS refuses, faked",
+    ],
+)
+def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_it_cannot_send(
+    vault, project, tmp_path, monkeypatch, capfd, count, cap, unsent, refusal
+):
+    # The agent sends every `--file`'s descriptor with its answer, which carries no more than the system's
+    # limit for one message (Linux's SCM_MAX_FD, 253). A run takes a stated maximum, well below it: one more
+    # is refused before any event and any read. An answer the agent cannot send, as one past that limit or
+    # one macOS refuses (EMSGSIZE where it exceeds the socket's buffer, faked), is refused by the system's
+    # reason, never left as no answer. The exec is faked, so it runs in-process.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "FILES", cap)
+    seen = []
+
+    def execed(file, argv, env):
+        for n in range(count):
+            seen.append(Path(env[f"K{n}"]).read_text())
+            os.close(int(env[f"K{n}"].removeprefix("/dev/fd/")))
+        raise FileNotFoundError(errno.ENOENT, "faked")
+
+    monkeypatch.setattr(os, "execvpe", execed)
+    bindings = [part for n in range(count) for part in ("--file", f"K{n}=agents/app/api")]
+    with unlocked(project, tmp_path, **({"unsent": unsent} if unsent else {})):
+        assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
+    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
+    assert seen == ([VALUE] * count if refusal.startswith("the command") else [])
+    assert len([event for event in kinds(project) if event["kind"] == "secret.read"]) == (count <= cap)
+    assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
+
+
+@pytest.mark.parametrize("macos", [False, True], ids=["Linux", "macOS, faked"])
+def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
+    vault, project, tmp_path, monkeypatch, capfd, macos
+):
+    # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
+    # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
+    # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS (XNU's
+    # unp_externalize) closes them all and fails the receive with EMSGSIZE, which is faked here. Every
+    # descriptor below `top` is taken, and the limit leaves room above it for the socket and one file of the
+    # two. The exec is never reached, so it runs in-process.
+    configure(project, "keepassxc")
+    if macos:
+        received = socket.recv_fds
+
+        def refused(*args):
+            for fd in received(*args)[1]:
+                os.close(fd)
+            raise OSError(errno.EMSGSIZE, os.strerror(errno.EMSGSIZE))
+
+        monkeypatch.setattr(socket, "recv_fds", refused)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    with unlocked(project, tmp_path):
+        top, held = max(map(int, os.listdir("/dev/fd"))) + 1, []
+        while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
+            held.append(fd)
+        os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
+        try:
+            ran = cli.main(
+                ["secret", "run", "--file", "K=agents/app/api", "--file", "J=agents/app/api", "--", "x"]
+            )
+            still = []
+            for fd in (top, top + 1):
+                with contextlib.suppress(OSError):
+                    os.fstat(fd)
+                    still.append(fd)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+            for fd in held:
+                os.close(fd)
+    assert (ran, still) == (1, [])
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: not every --file's descriptor reached steward, as at its open-file "
+        "limit (`ulimit -n`); raise that limit or run with fewer descriptors open\n",
+    )
+
+
+UNHELD = (
+    "the agent's answer did not hold, for each --file, a file that no name on disk reaches; one unlocked "
+    "before #377 sends none, so lock and unlock again"
+)
+
+
+@pytest.mark.parametrize(
+    "sent, refusal",
+    [
+        ("a removed directory", UNHELD),
+        ("a named file", UNHELD),
+        ("none", UNHELD),
+        ("one of two", UNHELD),
+        ("cut off", "the agent's answer ended before it was whole"),
+        ("closed unread", "the agent gave no answer"),
+        ("silent", "the agent gave no whole answer in time"),
+    ],
+    ids=["a removed directory", "a named file", "none", "one of two", "cut off", "closed unread", "silent"],
+)
+def test_the_caller_refuses_by_its_cause_an_answer_but_a_whole_one_with_files_no_name_reaches(
+    vault, project, tmp_path, monkeypatch, capfd, sent, refusal
+):
+    # The command gets only, for each `--file`, a regular file that no name on disk reaches: never another
+    # kind of file, as a removed directory, which no name reaches either; nor a file another process could
+    # open by its name; and an agent unlocked before #377, which answers with the value and no file, is
+    # refused too, as is an answer whose control message holds fewer descriptors than the run has `--file`s.
+    # An agent that ends after its answer's first bytes and descriptor, one that closes with the request
+    # unread (as for another uid: the receive fails with ECONNRESET), and one that never answers each refuse
+    # by that cause, never as the parser's text, the open-file limit or Python's `timed out`.
+    named, removed = tmp_path / "named", tmp_path / "removed"
+    named.write_text(VALUE)
+    removed.mkdir()
+    configure(project, "keepassxc")
+    if sent == "silent":
+        monkeypatch.setattr(secret, "WAIT", 0.5)
+    gone = threading.Event()  # set once the caller refused
+    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
+        with secret._within(secret._folder(project)):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+        listener.settimeout(TIMEOUT)
+
+        def agent():
+            directory = os.open(removed, os.O_RDONLY | os.O_DIRECTORY)
+            removed.rmdir()
+            with (
+                listener.accept()[0] as connection,
+                open(named, "rb") as file,
+                tempfile.TemporaryFile() as unnamed,
+            ):
+                if sent == "closed unread":
+                    connection.recv(1, socket.MSG_PEEK)  # once it came, so the close leaves it unread
+                else:
+                    secret._received(connection, time.monotonic() + TIMEOUT)
+                if sent == "silent":
+                    gone.wait(TIMEOUT)
+                elif sent == "cut off":
+                    socket.send_fds(connection, [b'{"values": '], [unnamed.fileno()])
+                elif sent != "closed unread":
+                    fds = {
+                        "a removed directory": [directory],
+                        "a named file": [file.fileno()],
+                        "none": [],
+                        "one of two": [unnamed.fileno()],
+                    }[sent]
+                    said = json.dumps({"values": [VALUE] if sent == "none" else []}).encode()
+                    connection.sendall(said[socket.send_fds(connection, [said], fds) if fds else 0 :])
+            os.close(directory)
+
+        served = pool.submit(agent)
+        # A command that cannot be exec'd, so no mutant can replace pytest
+        bindings = ["--file", "K=agents/app/api"] * (2 if sent == "one of two" else 1)
+        assert cli.main(["secret", "run", *bindings, "--", str(tmp_path / "cmd")]) == 1
+        gone.set()
+        served.result()
+    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
+
+
+@pytest.mark.parametrize("during", ["the read", "the command"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL], ids=["TERM", "KILL"])
+def test_no_end_of_a_run_leaves_its_file(vault, project, tmp_path, during, number):
+    # The command reads the value from the descriptor it inherits and at its path. A SIGTERM or a SIGKILL of
+    # steward during the read, when its file is made, or of the command steward became, leaves no file in
+    # local/secret/, and no value anywhere but the command.
+    pid, ready, got = tmp_path / "pid", tmp_path / "ready", tmp_path / "got"
+    if during == "the read":
+        write_script(
+            tmp_path / "trusted" / "secret-tool", f'echo $$ > "{pid}"; touch "{ready}"; exec sleep 60'
+        )
+    script = f'cat <&"${{K#/dev/fd/}}" > "{got}"; cat "$K" >> "{got}"; touch "{ready}"; '
+    script += "while :; do sleep 0.05; done"
+    command = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--file", "K=agents/app/api", "--"]
+    pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    with subprocess.Popen([*command, "sh", "-c", script], cwd=project, env=os.environ, **pipes) as child:
+        soon(lambda: ready.exists() or child.poll() is not None)  # a run that refuses ends at once
+        assert ready.exists(), "the run did not reach its read or its command"
+        child.send_signal(number)
+        out, err = child.communicate(timeout=TIMEOUT)
+    if during == "the read":
+        with contextlib.suppress(ProcessLookupError):  # the lookup SIGKILLed steward leaves
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+    else:
+        assert got.read_bytes() == 2 * VALUE.encode()
+    assert child.returncode == -number
+    assert not list((project / "local" / "secret").iterdir())
+    assert VALUE.encode() not in out + err + logged(project)
 
 
 @pytest.mark.parametrize(
@@ -796,6 +1161,12 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
     [
         (
             ["run", "--env", "A=agents/app/api", "--env", "B=personal/bank"],
+            "agents/app/",
+            "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
+            "secrets.agent_prefix: agents/app/",
+        ),
+        (
+            ["run", "--env", "A=agents/app/api", "--file", "B=personal/bank"],
             "agents/app/",
             "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
             "secrets.agent_prefix: agents/app/",
@@ -832,6 +1203,7 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
     ],
     ids=[
         "run",
+        "run --file",
         "run with none set",
         "a prefix outside agents/",
         "run whose event the log refuses",
@@ -868,7 +1240,7 @@ def test_secret_service_refuses_a_field_but_the_password(vault, project, tmp_pat
 def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
     # argparse drops the first `--` of a plain positional's values, which would run `git log -- p` as
     # `git log p`: so a command must follow the `--` that ends steward's options, and gets every argument.
-    # A usage error, as an entry no event can hold, an empty command name or no `--env`, comes before any
+    # A usage error, as an entry no event can hold, an empty command name or no binding, comes before any
     # event and any read.
     write_script(tmp_path / "show", f'printf "%s\\n" "$@" > "{tmp_path / "got"}"')
     command = [str(tmp_path / "show"), "log", "--", "p"]
@@ -882,7 +1254,7 @@ def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
             "argument --env: takes an <entry>[:field] in UTF-8",
         ),
         ([*bound, "--", ""], "the command's name is empty"),
-        (["--", *command], "the following arguments are required: --env"),
+        (["--", *command], "the following arguments are required: --env or --file"),
     ]:
         done = steward("secret", "run", *argv, cwd=project)
         assert (done.returncode, done.stdout) == (2, "")
@@ -1316,6 +1688,21 @@ def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tm
         {"reads": [{"entry": "agents/app/api", "field": "password"}]},
     )
     assert SHAPED.encode() not in logged(project)
+
+
+@pytest.mark.parametrize("read", ["run --env", "get --to-file", "show"])
+def test_an_owner_side_read_that_files_nothing_leaves_local_secret_alone(vault, project, read):
+    # Only a read that files a value prepares local/secret/: an owner-side Secret Service read without a
+    # `--file` never makes or changes it, so it runs where that name is a regular file.
+    held = project / "local" / "secret"
+    held.write_text("kept")
+    if read == "show":
+        status, _, err = revealed(project)
+    else:
+        argv = {"run --env": ["run", "--env", "T=agents/app/api", "--", "true"]}.get(read)
+        done = steward("secret", *(argv or ["get", "agents/app/api", "--to-file", "out"]), cwd=project)
+        status, err = done.returncode, done.stderr
+    assert (status, err, held.read_text()) == (0, "", "kept")
 
 
 FOUND = [

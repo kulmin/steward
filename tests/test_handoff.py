@@ -334,6 +334,23 @@ def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, caps
     assert unchanged(lab)
 
 
+@pytest.mark.parametrize("copy", ["tool", "elsewhere", "repo"])
+def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthing, capsys, monkeypatch, copy):
+    # An archive copy of the tool, at its project's src/ or at none, or a `[[repos]]` checkout without .git,
+    # the arbiter's, whose lease is read first
+    if copy == "elsewhere":
+        monkeypatch.setattr(dispatch, "CHECKOUT", lab.tmp / "copy")
+        dispatch.CHECKOUT.mkdir()
+    checkout = lab.source if copy == "repo" else dispatch.CHECKOUT
+    if copy != "elsewhere":
+        shutil.rmtree(checkout / ".git")
+    assert refused(capsys) == (
+        f"steward handoff: {checkout} has no .git, so it is no checkout of a git repository; replace it with "
+        "a clone of its repository; `steward handoff` again is safe\n"
+    )
+    assert unchanged(lab)
+
+
 def test_a_handoff_refuses_until_the_inbox_is_drained_and_acknowledged(lab, syncthing, capsys):
     environ = dict(os.environ)
     lanes.append(

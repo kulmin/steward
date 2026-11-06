@@ -184,19 +184,19 @@ def _code(root: Path, project: config.Config) -> None:
     # may write the config of the repository it shares, and asked of GitHub at its slug's URL (`origin_url`)
     checkouts = [(root / "src" / repo.name, repo.slug) for repo in project.repos]
     if not any(events.same(dispatch.CHECKOUT, path) for path, _ in checkouts):
-        if not os.path.lexists(dispatch.CHECKOUT / ".git"):  # steward runs from no checkout: git refuses
-            dispatch.git("status", cwd=dispatch.CHECKOUT)
+        dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
         checkouts.append(_tool())
     for path, slug in checkouts:
         if not path.is_dir():  # not cloned here: nothing here to lose
             continue
+        common = dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
         git = functools.partial(dispatch.source_git, path, registrations=True)
         if git("status", "--porcelain", "-z", "--untracked-files=normal"):
             raise Refused(f"{path} has changes git has not committed; commit and push them, then hand off")
         if not git("rev-parse", "--verify", "--quiet", "HEAD", check=False):
             continue  # no commit yet
         try:
-            url = dispatch.origin_url(dispatch.common_dir(path), slug)
+            url = dispatch.origin_url(common, slug)
             listed = git("ls-remote", url, "refs/heads/*", remote=url)
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only

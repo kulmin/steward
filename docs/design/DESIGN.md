@@ -2421,7 +2421,15 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    one: HEAD is in the history of a branch that `git ls-remote` reads on origin then, never of a
    remote-tracking ref, which a branch deleted or moved on origin since the last fetch leaves behind. A tip
    the checkout lacks is fetched first, with no ref written, so a checkout only behind origin passes. A dirty
-   checkout, a head no branch on origin holds or an origin that cannot be asked refuses, named.
+   checkout, a head no branch on origin holds or an origin that cannot be asked refuses, named. Each, the
+   tool repo too, is read through steward's own git directory for it and asked of GitHub at its slug, never
+   by what its own config, which a lane may write, names: the tool repo at the slug of the project that
+   lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`. A tool checkout
+   anywhere else, or one its project does not list, refuses, named, with that layout as the remedy. A
+   checkout with no git repository (no `.git`, as an archive copy has), the tool's in or out of that layout
+   or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone, so git never reads the
+   repository of a directory above it; the ops or primary repo's checkout the lease check, which reads it
+   first, refuses so.
 3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
    (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.
 4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's

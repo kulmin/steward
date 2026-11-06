@@ -449,12 +449,23 @@ def common_dir(source: Path) -> Path:
     """The git common directory of the checkout `source`: its `.git`, or the directory a `.git` file names
     (`--separate-git-dir`). Read by a git that runs nothing (`git`) and reads the repository's config, as no
     other git of steward's on a lane's repository does (`own_common`), and never through a link a lane made
-    (`planted`)."""
+    (`planted`). A checkout with no repository refuses, named (`repository`)."""
+    repository(source)
     if cause := planted(source):
         raise Refusal(*cause)
     return Path(
         git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source, errors="surrogateescape")
     )
+
+
+def repository(checkout: Path) -> None:
+    """Refuses, naming it and the remedy, a checkout with no `.git`: git there reads no repository, or that of
+    a directory above it."""
+    if not os.path.lexists(checkout / ".git"):
+        raise Refused(
+            f"{checkout} has no .git, so it is no checkout of a git repository; replace it with a clone of "
+            "its repository"
+        )
 
 
 def own_common(source: Path) -> Path:

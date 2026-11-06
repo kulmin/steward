@@ -5,7 +5,7 @@ page can write. Pages are rendered on the server with one inline stylesheet and 
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
 reloads itself when its `/api/version` changes: the bytes of log the cache has ingested, every text its
 render reads through `now.text`, and, for the pages that show them, the report sections still waiting for
-their blob and its watchers' state.
+their blob, the checks project.toml declares and its watchers' state.
 """
 
 from __future__ import annotations
@@ -177,18 +177,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The page at `path`: its status, title, body and version, which changes whenever what it shows does.
         The version is the bytes of log ingested; every text the render read through `now.text`, as read,
         since a blob syncs apart from its event; on the Reports page, the sections waiting for their blob,
-        which a refresh indexes without a byte of log (`report.arrived`); and, if it shows them, this host's
-        watcher files and whether each watcher runs (every watcher tick saves a new beat, so another page
-        would reload on each; one that ended beats no more). All but the texts are read before the render,
-        so a change during it reloads the page."""
+        which a refresh indexes without a byte of log (`report.arrived`); on the Now page, the checks
+        project.toml declares, of which it lists those failing; and, if it shows them, this host's watcher
+        files, a group's runner's for each group project.toml declares, and whether each watcher runs (every
+        watcher tick saves a new beat, so another page would reload on each; one that ended beats no more).
+        All but the texts are read before the render, so a change during it reloads the page."""
         offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
+        root = self.server.root
         shown: list[object] = []
         if path == "/reports":
             shown.append(connection.execute("SELECT count(*) FROM unindexed").fetchone()[0])
+        if path == "/":
+            shown.append([check.name for check in config.load(root).checks])
         if path in WATCHER_PAGES:
             rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
             shown.append(
-                [(name, rows.get(name), watch.running(self.server.root, name)) for name in watch.names()]
+                [(name, rows.get(name), watch.running(root, name)) for name in watch.instances(root)]
             )
         texts: list[str] = []
         token = now.SHOWN.set(texts)
@@ -415,7 +419,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     row.get("last_event") or "-",
                 )
                 # Every one, as doctor names them: one that never ran here has no file (#174).
-                for name in watch.names()
+                for name in watch.instances(self.server.root)
                 for row in [known.get(name, {})]
             ),
         )

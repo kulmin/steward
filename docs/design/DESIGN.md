@@ -1424,6 +1424,80 @@ and never repeats an unchanged state:
   Python older than 3.11 and a traceback's, `2` a usage error, `3` `lane ask`'s no reply.
 - It runs on macOS as on Linux: it needs `gh`, `flock` and nothing of `/proc`.
 
+**The check runner (phase 1b, #397).**
+- A project declares its own health checks in `project.toml`, one `[[checks]]` entry each: `name` (unique
+  among the checks), `group`, `command` (an argv, never run through a shell), `interval` (seconds from one
+  start to the next, 60 by default) and `timeout` (seconds a run may take, 30 by default). A duplicate name,
+  two groups that differ in case alone (one runner's files on a case-folding filesystem, as macOS's) or a bad
+  value refuses, and an unknown key warns in doctor, as in every other table.
+- `steward watch checks <group>` runs the checks of one group, one runner per group per project on this
+  host: its lock, monitor file and `START` line are named `checks <group>`, which is also how doctor, `now`
+  and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every
+  second by default) looks at each run in flight without waiting on it, so a slow or hung check never delays
+  another, writes the transition of each run that ended, and then starts each check whose interval has
+  passed since its last start. A run starts in the project root, its stdin closed, as the leader of a
+  process group of its own (`process.group`), with the limits and signal dispositions of the runner's parent
+  (`SIGPIPE` and `SIGXFSZ` at their defaults, as for every child of Python's) and nothing of steward's: no
+  limit, no file and no signal disposition of the runner's narrows what a check may do. Its stdout and
+  stderr go to one pipe, which a reader thread of the run's own reads from the run's start to its end,
+  whatever the runner does meanwhile, keeping the first 4 KB and dropping the rest; it never touches the
+  cache. Past its timeout the whole group is killed (`os.killpg`), and so is whatever a run that exited left
+  in it. The group is signalled only while its leader is unreaped, so its number is still its group's, never
+  another's: the runner learns of a leader's exit from the kernel's own exit notice, which reaps nothing
+  (`waitid` with `WNOHANG|WNOWAIT` on Linux, a kqueue's `NOTE_EXIT` on macOS), signals the group, and only
+  then reaps it. It never takes a run for exited unless the kernel says so: when it cannot tell (no
+  descriptor for a kqueue, a call that fails), the run still runs, with no kill and no verdict, and its
+  timeout still governs; nothing about telling ends a tick or the runner. `/proc` and `ps` are not asked,
+  as they cannot tell an exit from a read that failed (no descriptor left, a leader `hidepid` hides) or from
+  a leader thread that ended while the others run.
+- A check's verdict depends on the check alone, but for the unheard-kill gap below. A run that exited is
+  judged by its exit status, however late the runner looks: nothing the runner does between two looks (a
+  wait of up to 30 s on the cache's lock, the refresh of an emit, a tick longer than the interval) reaches a
+  run, as its reader drains its output meanwhile. A run is timed out only when the runner takes it for its
+  own kill: the kernel had not said it exited just before the runner's kill at a look past its timeout, and
+  its status is SIGKILL's. So a late look gives a run more time, never less, and a run that exited unheard
+  (a Mac with no kqueue to be had) is judged by its status unless that status is SIGKILL's (the unheard-kill
+  gap). Exit 0 is ok. Any other exit, a timeout or a command that cannot start is
+  failing: every failure to start (no such program, a NUL byte in its argv, no pipe, process or thread to be
+  had) is the check's, recorded `cannot run: <why>`, and never ends the runner. The summary is the first
+  line of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else
+  steward's words (`exited with status <n>`, `cannot run: <why>`). Steward keeps only the first 4 KB of a
+  run's output, for that line, so a check that floods its output costs the runner no more memory than that,
+  and no disk. A line is what `str.splitlines` splits, for that bound as for the summary. No bound cuts a
+  secret: what steward kept is scrubbed whole before the line is taken from it, and withheld whole when it
+  holds a secret-shaped string anywhere; a last line the 4 KB bound cut short of its line break is not read,
+  so a first line longer than that leaves steward's words, while one whose line break is the bound's last
+  byte is whole. The summary is recorded as every outside text is (`plain.fitted`): withheld when it holds a
+  secret-shaped string, and cut to fit one event, with no blob.
+- It prints `ALERT <check> <summary>` when a check goes from ok, or never run, to failing, and
+  `CLEAR <check>` when it recovers; a failure that repeats prints nothing. Each is an event of
+  `monitor:checks` (`check.alert`, `check.clear`, subject `check:<name>`, its `group` in its data, which
+  the runner of that group alone prints, every other runner's cursor moving past it unprinted, so a tick
+  reads only the lines logged since the last). What a check last was is read from those events, folded in the
+  log's order, so a restart writes no transition twice.
+- Every run that ends on its own is recorded exactly once, but for the three gaps below. An outcome the
+  runner cannot write yet (a busy cache) is kept, and the ticks start no check until it is written. As the
+  runner ends, it asks the kernel once more whether each run in flight has exited, kills it, then reaps it
+  and judges it by its status. A run the kernel had not said exited, with a status of SIGKILL's (or none),
+  is taken for the runner's own kill, never judged; one that had exited is judged by its status, its own
+  SIGKILL (the OOM killer's) included, as a tick judges it. Every outcome kept is written, with the cache's
+  usual wait. The gaps:
+  - The stop gap: after a stop (`process.cancel`, which kills every group) a status of SIGKILL's (or none)
+    is not judged, as the stop's kill and the run's own cannot be told apart; any other status is the
+    run's own end, judged.
+  - The unheard-kill gap: where the runner cannot tell a leader's exit (a Mac whose kqueue look fails), a
+    run that SIGKILLs itself (the OOM killer, jetsam) cannot be told from the runner's own kill, so it is
+    judged timed out at its timeout and goes unrecorded at the runner's end.
+  - The busy-cache gap: when another process holds the cache's lock past that wait (30 s) at the runner's
+    end, the runner names each outcome it leaves unwritten on stderr, and those are lost.
+- `steward now` lists, under `Failing checks`, each declared check that is failing now, with its summary
+  and since when, from the events alone, so with no runner running. Doctor's `watchers` line names each
+  declared group whose runner does not run, beside the other watchers.
+- It runs on macOS as on Linux: process groups end through `os.killpg`, a run's output is read through
+  `poll` and FIONREAD, and a leader's exit is heard through `os.waitid` where Python has it (Linux) and
+  through `select.kqueue` where it does not (macOS, whose Python lacks `waitid`). Its rows run on both: a
+  row that needs `waitid` is skipped without it, and off macOS the kqueue route runs on a stand-in.
+
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 
 The owner's requirement is to keep the work state portable through a Syncthing sync of `~/Projects`.
@@ -1619,9 +1693,11 @@ phase 1b; phase 1 skips every lease check, §2).
 - A vendored `marked.min.js` renders report Markdown, falling back to `<pre>` (v1 shows `<pre>` only).
 - Pages refresh themselves when what they show changes, polling `/api/version`: the bytes of log the cache
   has ingested, every text the page's render reads from a blob or a field (a blob syncs apart from its
-  event), and, for the pages that show them, the report sections still waiting for theirs (Reports) and the
-  state of this host's watchers (Now and Monitors). The version renders the page and keeps what it read, so
-  no list of a page's blobs can drift from the page, and no version walks the blob store.
+  event), and, for the pages that show them, the report sections still waiting for theirs (Reports), the
+  checks project.toml declares, which pick the failing checks shown (Now), and the state of this host's
+  watchers, each declared group's runner of checks among them (Now and Monitors). The version renders the
+  page and keeps what it read, so no list of a page's blobs can drift from the page, and no version walks
+  the blob store.
 
 **Pages:**
 - **Now:** the `steward now` content, with links.

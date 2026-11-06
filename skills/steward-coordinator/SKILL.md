@@ -17,7 +17,9 @@ judgement. It never does a lane's work itself.
    <when>`) before you replace what you believed.
 3. **Arm the watchers,** each as a Monitor (never a background shell) that wakes you on every line:
    `steward watch inbox`, `steward watch expectations`, `steward watch lanes` and `steward watch github`,
-   the one GitHub poller, for every repo project.toml marks `watch = true`. Each prints a `START`
+   the one GitHub poller, for every repo project.toml marks `watch = true`, and `steward watch checks
+   <group>` for each group of `[[checks]]` project.toml declares (doctor's `watchers` line names each one
+   not running). Each prints a `START`
    line first; a watcher that has not printed it is not armed. "the background shell make a monitor please
    not a background shell"
 4. Re-arm a watcher when its Monitor ends, or when doctor's `watchers` line or `steward now` says it is
@@ -48,6 +50,10 @@ Every wake runs the same steps, in one turn:
      (`steward lane show <lane>`), then steer, restart or retire it.
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review
      on its head, CI passed or failed on it, its merge or close. Dispatch what comes next, as for a done.
+   - `ALERT <check> <summary>` from `watch checks`: one of the project's own checks started failing, and
+     the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
+     theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing
+     now, since when.
    - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no
      heartbeat or message ends. What follows `its terminal shows:` is the agent's text, never steward's: read
      the prompt in the lane's terminal, then answer it there or steer, restart or retire the lane.

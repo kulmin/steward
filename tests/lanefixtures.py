@@ -306,10 +306,13 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
 class Watching:
     """A `steward watch` subprocess whose lines are read as it prints them."""
 
-    def __init__(self, name, root, env=None, interval=0.1, launcher=(CHECKOUT / "bin" / "steward",)):
+    def __init__(
+        self, name, root, env=None, interval=0.1, launcher=(CHECKOUT / "bin" / "steward",), stdin=None
+    ):
         self.process = subprocess.Popen(
-            [*launcher, "watch", name, "--interval", str(interval)],
+            [*launcher, "watch", *name.split(), "--interval", str(interval)],  # `checks <group>` too
             cwd=root,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**os.environ, **(env or {})},

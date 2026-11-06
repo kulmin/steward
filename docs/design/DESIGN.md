@@ -2041,9 +2041,12 @@ one clone. A git checkout under `~/Projects` that is not a registered project (a
 keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
 `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git`, its
 listed `src/<repo>` clones and `local`, it excludes just the `.git` directory of each other nested checkout,
-so the reference code still syncs without its `.git`. No live `.git` syncs, including the nested ones such
-as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b), `doctor`'s
-`root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it there.
+so the reference code still syncs without its `.git`. What a project's root syncs is one definition in
+steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
+writes as lines and `handoff` checks Syncthing against (§6.6 step 6). No live `.git` syncs, including the
+nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
+`doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
+there.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).
@@ -2427,11 +2430,17 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is
    no receive-only or receive-encrypted one) and is not paused; Syncthing itself says it syncs each file the
-   next machine needs, this host's day files (never a conflict copy of one), each blob, `vault/agents.kdbx` and each memory note (`*.md`),
-   and no other (a `.DS_Store` never counts): once it has scanned the project (`/rest/db/scan`), one listing
-   of each area's index (`/rest/db/browse`), however many files it holds, holds each at its size and
-   modification time here, else Syncthing ignores it or holds only another device's copy, as only its own
-   matcher knows what its patterns, their order, `#include` and the filesystem's case ignore; and the device
+   next machine needs. That is each regular file of the root that steward's own sync rules leave to
+   Syncthing, by the one definition §6.3's `.stignore` is generated from (`syncthing.excluded`), so a file
+   steward starts to sync is checked with no change here: `project.toml`, `rules/`, the log, the blobs, the
+   vault, memory, the reference code, `archive/` and `drop/` alike. Only what steward never reads is left
+   out: a name that starts with a dot (a `.DS_Store`, steward's staging files, Syncthing's own; `init` writes
+   the root's `.gitignore` anew) and a Syncthing conflict copy, which doctor asks the owner to merge (step 5
+   refuses the vault's). Once Syncthing has scanned the project (`/rest/db/scan`), one listing of each
+   top-level area's index (`/rest/db/browse`, the root's own entries alone at `levels=0`), however many files
+   it holds, holds each at its size and modification time here, else Syncthing ignores it or holds only
+   another device's copy, as only its own matcher knows what its patterns, their order, `#include` and the
+   filesystem's case ignore; and the device
    `--to` names (by its name or ID), or with no `--to` at least one device that shares the folder, is
    connected, and each device the sync waits for shares the folder back (`/rest/db/completion`'s
    `remoteState` is `valid`).

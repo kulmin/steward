@@ -72,8 +72,9 @@ class FakeSyncthing:
                 if self.headers.get("X-API-Key") != KEY:
                     return self.send(403, b"forbidden")
                 if path == "/rest/db/browse":
-                    prefix = dict(urllib.parse.parse_qsl(query))["prefix"]
-                    return self.send(200, json.dumps(fake.tree(prefix)).encode())
+                    asked = dict(urllib.parse.parse_qsl(query))
+                    tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
+                    return self.send(200, json.dumps(tree).encode())
                 body = {
                     "/rest/system/status": {"myID": ME},
                     "/rest/config/folders": fake.folders,
@@ -116,9 +117,10 @@ class FakeSyncthing:
         gui = f'<gui enabled="true" tls="false"><address>{address}</address><apikey>{KEY}</apikey></gui>'
         (folder / "config.xml").write_text(f"<configuration>{gui}</configuration>\n")
 
-    def tree(self, prefix):
+    def tree(self, prefix, levels=-1):
         """What Syncthing (v2.1) answers `/rest/db/browse` for `prefix`: its index below it, each entry with
-        its size and modification time, to the nanosecond, in its zone, and a directory's children."""
+        its size and modification time, to the nanosecond, in its zone, and a directory's children, `levels`
+        deep below the first (every level for -1)."""
         entries, top = [], self.top / prefix
         if any(
             self.files.get(above.as_posix()) == "ignored" for above in (Path(prefix), *Path(prefix).parents)
@@ -136,7 +138,7 @@ class FakeSyncthing:
             entry = {"name": path.name, "modTime": f"{stamp[:19]}{fraction}{stamp[19:]}", "size": size}
             entry["type"] = f"FILE_INFO_TYPE_{'DIRECTORY' if path.is_dir() else 'FILE'}"
             entries.append(entry)
-            if path.is_dir() and (children := self.tree(name)):
+            if path.is_dir() and levels != 0 and (children := self.tree(name, levels - 1)):
                 entry["children"] = children
         return entries
 
@@ -217,13 +219,14 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
     # sync, and, before any change, whether the peer shares the folder back, then for the completion toward it
     assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 3
     assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 3
-    # Its index of each area of what the next machine needs, in one listing, however many files it holds, and
-    # of this host's log once more for what handoff wrote
-    areas = (f"state/log/{host(lab.root)}", "state/blobs", "vault", "memory", f"state/log/{host(lab.root)}")
+    # Its index of each top-level area of what the next machine needs, in one listing, however many files it
+    # holds, the root's own entries alone, and of this host's log once more for what handoff wrote
+    areas = ("", "/memory", "/rules", "/state", "/vault", f"/state/log/{host(lab.root)}")
     assert [query["prefix"] for query in syncthing.asked("/rest/db/browse")] == [
-        f"{lab.root.name}/{area}" for area in areas
+        f"{lab.root.name}{area}" for area in areas
     ]
-    assert len(syncthing.requests) == 15
+    assert [query.get("levels") for query in syncthing.asked("/rest/db/browse")] == ["0", *[None] * 5]
+    assert len(syncthing.requests) == 16
 
 
 def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsys):
@@ -446,8 +449,12 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
     )
     assert said.endswith("then hand off; `steward handoff` again is safe\n")
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
-    # With the pattern gone, a run again finishes, writing each event once
+    # With the pattern gone, a run again checks everything anew, as after a failed release: a checkout dirtied
+    # since refuses; then it finishes, writing each event once
     del syncthing.files[f"{lab.root.name}/{log.relative_to(lab.root).as_posix()}"]
+    (lab.source / "new").write_text("work\n")
+    assert f"{lab.source} has changes git has not committed" in refused(capsys, "--to", "peer")
+    (lab.source / "new").unlink()
     assert cli.main(["handoff", "--to", "peer"]) == 0
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
 
@@ -466,7 +473,20 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
 
 
 @pytest.mark.parametrize(
-    "folder", ["receiveonly", "paused", "log", "deeper", "vault", "older", "resized", "notSharing"]
+    "folder",
+    [
+        "receiveonly",
+        "paused",
+        "log",
+        "deeper",
+        "vault",
+        "toml",
+        "rules",
+        "new",
+        "older",
+        "resized",
+        "notSharing",
+    ],
 )
 def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_the_state(
     lab, syncthing, capsys, folder
@@ -477,10 +497,14 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
     vault, note = lab.root / "vault" / "agents.kdbx", lab.root / "memory" / "private" / "notes.md"
     for directory in (vault.parent, note.parent):
         directory.mkdir(parents=True, exist_ok=True)
-    for path in (vault.with_name("README"), vault, note.parent.with_name("MEMORY.md"), note):
+    # A top-level file steward syncs, which nothing in handoff names, as one steward starts to sync later
+    new, rule = lab.root / "plan.md", lab.root / "rules" / "touch-it-move-it.md"
+    for path in (vault.with_name("README"), vault, note.parent.with_name("MEMORY.md"), note, new):
         path.write_bytes(b"kept")
-    # Each ignored by a pattern only Syncthing's own matcher knows, a file sorting first beside it not
-    ignored = {"log": day, "deeper": note, "vault": vault}
+    # Each ignored by a pattern only Syncthing's own matcher knows, a file sorting first beside it not; the
+    # rules all at once, by their directory
+    ignored = {"log": day, "deeper": note, "vault": vault, "toml": lab.root / "project.toml"}
+    ignored |= {"rules": rule.parent, "new": new}
     if folder == "receiveonly":  # Syncthing sends none of this host's changes
         syncthing.folders[0]["type"] = "receiveonly"
     elif folder == "paused":
@@ -496,7 +520,10 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
     assert {
         "receiveonly": f"{holds} sends none of this host's changes; make it send and receive, then hand off",
         "paused": f"{holds} is paused, so it syncs nothing; resume it, then hand off",
-        **{each: f"{holds} does not sync {path}, {unsynced}" for each, path in ignored.items()},
+        **{
+            each: f"{holds} does not sync {path}, {unsynced}"
+            for each, path in {**ignored, "rules": rule}.items()
+        },
         **{each: f"{holds} does not sync {vault}, {unsynced}" for each in ("older", "resized")},
         "notSharing": f"{holds}: peer does not share it back, so it would not receive the log; share it on "
         "peer, then hand off",

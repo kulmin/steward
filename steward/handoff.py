@@ -24,10 +24,9 @@ import signal
 import sys
 import time
 import zoneinfo
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from steward import (
-    blobs,
     cache,
     config,
     dispatch,
@@ -108,9 +107,9 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
         raise lease.refusal(held, zone)
     # This host's handoff is its last word, the lease released by it or none: only the sync is left
     if "handoff" in done and (held is None or held.released_at):
-        scan, devices = _syncing(root, here, to, environ)
+        scan, devices = _syncing(root, project, to, environ)
     else:
-        scan, devices = _checked(root, project, here, to, environ)
+        scan, devices = _checked(root, project, to, environ)
         cursors = _stop_watchers(root)
         _inbox(root)  # again: a watcher may have delivered an entry before it stopped
         secret._lock(root, argparse.Namespace(), environ)
@@ -136,7 +135,7 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
 
 
 def _checked(
-    root: Path, project: config.Config, here: str, to: str | None, environ: dict[str, str]
+    root: Path, project: config.Config, to: str | None, environ: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, before anything changes: each refuses at once, naming what fails
     and the remedy. Returns what `_syncing` does."""
@@ -145,7 +144,7 @@ def _checked(
     _inbox(root)
     _resources(root, environ)
     _vault(root)
-    return _syncing(root, here, to, environ)
+    return _syncing(root, project, to, environ)
 
 
 def _say(line: str) -> None:
@@ -279,7 +278,7 @@ def _vault(root: Path) -> None:
 
 
 def _syncing(
-    root: Path, here: str, to: str | None, environ: dict[str, str]
+    root: Path, project: config.Config, to: str | None, environ: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
     """The scan of the root (the ID of the Syncthing folder that holds it, the deepest of them, matched by
     identity (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise, and the
@@ -309,7 +308,7 @@ def _syncing(
             raise Refused(f"{holds} is paused, so it syncs nothing; resume it, then hand off")
         sub = at.relative_to(up)
         scan = {"folder": folder_id, **({"sub": sub.as_posix()} if sub != Path() else {})}
-        _held(root, scan, environ, _carried(root, here))
+        _held(root, scan, environ, _carried(root, project))
         me = syncthing.rest(environ, "/rest/system/status")["myID"]
         names = {
             device["deviceID"]: str(device.get("name") or device["deviceID"])
@@ -342,14 +341,16 @@ def _syncing(
 def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict[Path, list[Path]]) -> None:
     """Syncthing's own word on each file of `areas`, as only it knows what its ignore patterns match: refused
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
-    ignored, nor only another device's copy. One listing per area, however many files."""
+    ignored, nor only another device's copy. One listing per area, however many files: of the root itself, its
+    own entries alone."""
     syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
     try:
         for area, files in areas.items():
             if not files:
                 continue
-            prefix = (Path(scan.get("sub", "")) / area.relative_to(root)).as_posix()
-            tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix)
+            prefix = "/".join((*PurePosixPath(scan.get("sub", "")).parts, *area.relative_to(root).parts))
+            depth = {"levels": "0"} if area == root else {}
+            tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix, **depth)
             indexed = _indexed(tree)
             for path in sorted(files):
                 stat = path.stat()
@@ -365,16 +366,27 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
         raise syncthing.Unreachable(UNREAD) from None
 
 
-def _carried(root: Path, here: str) -> dict[Path, list[Path]]:
-    """What of the root the next machine needs from this host, by area: this host's day files of the log, the
-    blobs, the vault and Claude's memory notes, never another file, such as a .DS_Store."""
-    log, store, vault = events.log_dir(root) / here, root / "state" / "blobs", root / "vault" / "agents.kdbx"
-    return {
-        log: _days(log) if log.is_dir() else [],
-        store: [path for path in store.glob("*/*") if blobs.SHA256.fullmatch(path.name)],
-        vault.parent: [vault] if vault.is_file() else [],
-        root / "memory": [path for path in root.joinpath("memory").rglob("*.md") if path.name[0] != "."],
-    }
+def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
+    """What of the root the next machine needs, by top-level area (the root itself for its own files): each
+    regular file that steward's own sync rules leave to Syncthing (`syncthing.excluded`), so a file steward
+    starts to sync is needed with no change here, but what steward never reads: a name that starts with a dot
+    (a .DS_Store, steward's staging files, Syncthing's own; `init` writes the root's .gitignore anew) and a
+    Syncthing conflict copy (`<name>.sync-conflict-…`, which doctor asks the owner to merge)."""
+    repos, areas = {repo.name for repo in project.repos}, {}
+    for top, directories, files in os.walk(root):
+        at = Path(top)
+        relative = PurePosixPath(*at.relative_to(root).parts)
+        directories[:] = sorted(
+            name for name in directories if name[0] != "." and not syncthing.excluded(relative / name, repos)
+        )
+        areas.setdefault(root / relative.parts[0] if relative.parts else root, []).extend(
+            at / name
+            for name in files
+            if not (name[0] == "." or ".sync-conflict-" in name or syncthing.excluded(relative / name, repos))
+            and (at / name).is_file()
+            and not (at / name).is_symlink()
+        )
+    return areas
 
 
 def _days(log: Path) -> list[Path]:

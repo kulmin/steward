@@ -1,5 +1,6 @@
-"""Syncthing: whether a folder syncs a path, read from the `.stfolder` markers and the `.stignore` files, and
-its REST API (`rest`), the one way steward asks Syncthing anything (DESIGN §6.6)."""
+"""Syncthing: what steward's own rules sync of a project (`excluded`, DESIGN §6.3), whether a folder syncs a
+path, read from the `.stfolder` markers and the `.stignore` files, and its REST API (`rest`), the one way
+steward asks Syncthing anything (DESIGN §6.6)."""
 
 from __future__ import annotations
 
@@ -10,8 +11,8 @@ import ssl
 import sys
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Collection, Mapping
+from pathlib import Path, PurePosixPath
 
 from steward import events
 from steward.dispatch import Marked, Refusal, Written
@@ -20,6 +21,36 @@ WILDCARDS = frozenset("*?[]{}\\")
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
 # A GUI that listens on every address is asked at its loopback one
 UNSPECIFIED = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
+# §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and
+# each file that ends in a suffix (`**/*<suffix>`)
+TREE = (
+    "node_modules",
+    "dist",
+    ".turbo",
+    ".angular",
+    ".nx",
+    "coverage",
+    ".pnpm-store",
+    "target",
+    ".venv",
+    "__pycache__",
+)
+SUFFIXES = (".db-wal", ".db-shm")
+
+
+def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
+    """Whether steward's own sync rules (DESIGN §6.3) keep `path`, relative to a project's root whose
+    `[[repos]]` are named `repos`, out of Syncthing: a whole-tree exclusion (`TREE`, `SUFFIXES`), or the
+    project's block, its `local`, each repo's clone under `src/` and every `.git`, the root's own included.
+    The one definition of what steward syncs: `.stignore`'s generation writes it as lines, and handoff needs
+    each file it leaves (§6.6 step 6)."""
+    parts = path.parts
+    return (
+        not {".git", *TREE}.isdisjoint(parts)
+        or path.name.endswith(SUFFIXES)
+        or parts[:1] == ("local",)
+        or (len(parts) > 1 and parts[0] == "src" and parts[1] in repos)
+    )
 
 
 class Unreachable(Refusal):

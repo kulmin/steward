@@ -6,6 +6,7 @@ import os
 import re
 import tomllib
 import zoneinfo
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -134,6 +135,19 @@ class _Table:
         return [f"{self.prefix}{key}" for key in self.data if key not in self.seen]
 
 
+def _unfolded(named: Iterable[tuple[str, _Table, str, str]]) -> None:
+    """Refuse two declared names that differ yet fold alike (`dispatch.folded`) and become paths in one
+    directory, each given as `(directory, table, key, name)`: a filesystem that folds case, as macOS's default
+    APFS does, opens both as one file (#405)."""
+    from steward.dispatch import folded  # which imports this module
+
+    first: dict[tuple[str, str], str] = {}
+    for directory, table, key, name in named:
+        other = first.setdefault((directory, folded(name)), name)
+        if other != name:
+            raise table.error(key, f"{name!r} and {other!r} are one path in {directory} where case folds")
+
+
 def read(root: Path) -> dict:
     """`<root>/project.toml` parsed, not validated. The owner writes it, so a link, a FIFO or any other file
     there refuses with the owner's remedy (`events.planted`), as does a file with another name too
@@ -159,7 +173,7 @@ def load(root: Path) -> Config:
     except (ValueError, zoneinfo.ZoneInfoNotFoundError):
         raise top.error("timezone", f"is not a known time zone: {timezone!r}") from None
 
-    repos, tables = [], [top]
+    repos, tables, named = [], [top], []
     for index, entry in enumerate(top.get("repos", list, [])):
         table = _Table(path, f"repos[{index}].", entry)
         tables.append(table)
@@ -170,6 +184,7 @@ def load(root: Path) -> Config:
             raise table.error("slug", f"must be a GitHub owner/name, not {slug!r}")
         if any(repo.name == name for repo in repos):
             raise table.error("name", f"{name!r} is used by two repos")
+        named.append(("src/", table, "name", name))
         repos.append(
             Repo(
                 name=name,
@@ -213,6 +228,8 @@ def load(root: Path) -> Config:
         for name in rules.strings(kind):
             if not NAME.fullmatch(name):
                 raise rules.error(kind, f"names a rule that is not a file name under rules/: {name!r}")
+            named.append(("rules/", rules, kind, name))
+    _unfolded(named)
     due = top.per_lane_kind("due")
     due_seconds = {}
     for kind in LANE_KINDS:

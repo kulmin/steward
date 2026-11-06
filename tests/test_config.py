@@ -16,7 +16,10 @@ from steward import config, doctor
         ('[dispatch]\nagent = "gpt"', "dispatch.agent"),
         ('[[repos]]\nname = "../escape"\nslug = "o/r"', "repos[0].name"),
         ('[[repos]]\nname = "app"', "repos[0].slug"),
+        # Each becomes a path (src/<name>, rules/<name>.md), one file where case folds, as on macOS (#405)
+        ('[[repos]]\nname = "app"\nslug = "o/a"\n[[repos]]\nname = "App"\nslug = "o/b"', "repos[1].name"),
         ('[rules]\nauthor = ["../../secrets"]', "rules.author"),
+        ('[rules]\nauthor = ["style"]\ngate = ["Style"]', "rules.gate"),
         ('[rules]\nauthr = ["touch-it-move-it"]', "rules.authr"),
         ('[due]\ngate = "soon"', "due.gate"),
         ("[plain]\nclaude_args = [1]", "plain.claude_args"),
@@ -32,7 +35,9 @@ from steward import config, doctor
         "agent",
         "repo-name-path",
         "repo-without-slug",
+        "repo-names-fold-alike",
         "rule-name-path",
+        "rule-names-fold-alike",
         "unknown-lane-kind",
         "due",
         "args-type",
@@ -45,6 +50,15 @@ def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):
     (tmp_path / "project.toml").write_text(text, encoding="latin-1")
     with pytest.raises(config.ConfigError, match=re.escape(f"project.toml: {names}")):
         config.load(tmp_path)
+
+
+def test_one_rule_under_two_kinds_and_a_repo_named_like_a_rule_load(tmp_path):
+    # One name under two kinds is one rules/<name>.md, and src/app is not rules/App.md (#405)
+    (tmp_path / "project.toml").write_text(
+        '[[repos]]\nname = "app"\nslug = "o/a"\n[rules]\nauthor = ["style", "App"]\ngate = ["style"]'
+    )
+    loaded = config.load(tmp_path)
+    assert (loaded.rules["author"], loaded.rules["gate"]) == (("style", "App"), ("style",))
 
 
 def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):

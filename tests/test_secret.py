@@ -1335,8 +1335,8 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     theirs, out = project / "theirs", project / "out"
     if found == "a long path":  # past MAX_LINE once in the event, which then holds it in a blob
         out = project
-        while len(str(out)) < 3900:
-            out /= "d" * 200
+        while len(str(out)) < 3900:  # at most 3901 bytes, under PATH_MAX however long the basetemp
+            out /= "d" * min(200, 3900 - len(str(out)))
         out.mkdir(parents=True)
         out /= "out"
     assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0

@@ -2241,16 +2241,20 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
   byte tells a moved list's blob from a text blob that is itself such JSON, so a token-shaped word right after
   an escape in that text FAILs though its write passed: a FAIL asks the owner to look, the cheaper error than
   a token unseen. `scrub.found` reads a text in three views, and finds a token any of them shows: as it is;
-  as a terminal shows it, a color (SGR), the erase to its right that grep prints after one and an OSC string,
-  a hyperlink's included, as nothing, so a color's final letter right before a token hides it from no left
-  guard, and a color or a link inside a word still reads as that word, and any other control sequence, a
-  cursor move, a line erase or a reset, as a line break, so text a terminal shows apart reads apart; and with
-  every control sequence removed, so a token that a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode
-  (`ESC [ ? 25 l`) or a cursor move splits reads whole, as every character of it is stored. An OSC string's
-  payload runs past no ESC, no C1 character and no line break, so the scrub stays linear in its input. Two
-  gaps stay: a token glued to a word character right before a color change is not matched, as it is not
-  without the color; and a token-shaped part of a word that another sequence splits off (a character set's
-  `ESC ( B`, say) reads as a word of its own in the second view, so its write is refused.
+  as a terminal shows it, a color (SGR), the erase to its right that grep prints after one and a string (an
+  OSC, a hyperlink's included, a DCS, an SOS, a PM or an APC, by ESC or by its C1 character) as nothing, so a
+  color's final letter right before a token hides it from no left guard, and a color, a link or an image
+  inside a word still reads as that word, and any other control sequence, a cursor move, a line erase or a
+  reset, as a line break, so text a terminal shows apart reads apart; and with every control sequence
+  removed, so a token that a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode (`ESC [ ? 25 l`), a cursor move
+  or a string splits reads whole, as every character of it is stored. A string's payload runs past no ESC, no
+  C1 character and no line break, and every repeated group of the scrub is possessive or one character
+  class, so the scrub stays linear in its input and holds little more than its views' copies. Three gaps
+  stay: a token glued to a word character right before a color change is not matched, as it is not without
+  the color; a token-shaped part of a word that another sequence splits off (a character set's `ESC ( B`,
+  say) reads as a word of its own in the second view, so its write is refused; and a tmux passthrough
+  (`DCS tmux;`) doubles the ESC of the sequence it wraps, which stops its payload, so it reads as a break,
+  and a token it splits is not read whole.
   It WARNs for each file a `secret get --to-file` of
   this host wrote, by its event, while that file is still there, also when the event's path was too long for
   its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other

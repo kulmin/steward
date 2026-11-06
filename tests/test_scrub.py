@@ -1,6 +1,7 @@
 import json
 import os
 import time
+import tracemalloc
 
 import pytest
 from helpers import steward
@@ -95,9 +96,10 @@ def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(proj
 # Terminal control sequences an agent prints, whose final byte is a letter or digit: a CSI by ESC or by its C1
 # character, a character set's designation, a reset; and a progress line's redraw and a cursor move, after
 # which a terminal shows the token apart from the word before it. Inside the token, every character of which
-# is stored: a hyperlink (OSC 8), ended by ST or BEL, `tput sgr0`'s reset, a character set's designation, a
-# mode a progress bar or a shell sets, a keypad mode and a cursor move.
-ESC = chr(0x1B)
+# is stored: a hyperlink (OSC 8), ended by ST or BEL, every other string (a tmux passthrough's or a sixel's
+# DCS, a kitty image's APC, an SOS, a PM), by ESC or by its C1 character, `tput sgr0`'s reset, a character
+# set's designation, a mode a progress bar or a shell sets, a keypad mode and a cursor move.
+ESC, ST = chr(0x1B), chr(0x9C)
 SEQUENCES = [
     *(f"here:{each}" for each in (f"{ESC}[31m", f"{ESC}[38;5;196m", f"{chr(0x9B)}1m", f"{ESC}(B", f"{ESC}c")),
     f"Fetching packages 42{ESC}[2K{ESC}[1G",
@@ -106,6 +108,10 @@ SEQUENCES = [
 SPLITS = [
     f"{ESC}]8;;https://example.com/x{ESC}\\",
     f"{ESC}]8;;https://example.com/x{chr(7)}",
+    f"{chr(0x9D)}8;;https://example.com/x{ST}",
+    *(f"{ESC}Ptmux;x{ESC}\\", f"{ESC}Pq#0;2;0;0;0{ESC}\\", f"{chr(0x90)}q#0;2;0;0;0{ST}"),
+    *(f"{ESC}_Gf=100,a=T;QUFB{ESC}\\", f"{chr(0x9F)}Gf=100,a=T;QUFB{ST}"),
+    *(f"{ESC}Xa;b{ESC}\\", f"{chr(0x98)}a;b{ST}", f"{ESC}^a;b{ESC}\\", f"{chr(0x9E)}a;b{ST}"),
     *(f"{ESC}(B{ESC}[m", f"{ESC}(B", f"{ESC}[?25l", f"{ESC}[?2004h", f"{ESC}=", f"{ESC}[1C"),
 ]
 
@@ -127,12 +133,30 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
     assert events.log_files(project) == []
 
 
-def test_a_long_line_of_mojibake_scrubs_in_linear_time():
-    # A closing quote's UTF-8 read as Latin-1 holds U+009D, a C1 OSC opener nothing ends: 1 MiB of it on one
-    # line, where an OSC payload read to the line's end from each opener took some minutes
-    quote = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
-    line = f"she said {quote}the release is ready{quote} and left " * 20000
-    assert len(line.encode()) > 2**20
+# The worst shapes for time and memory, 2 MiB each. A closing quote's UTF-8 read as Latin-1 holds U+009D, a
+# C1 OSC opener nothing ends, on one line, where an OSC payload read to the line's end from each opener took
+# some minutes. One opener and a payload nothing ends, of letters or of nbsp, and a key header's long run of
+# words, where a repeated group's backtrack state grew memory to some 140 and 50 bytes for each byte read.
+QUOTE = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
+WORST = {
+    "mojibake": f"she said {QUOTE}the release is ready{QUOTE} and left " * 40000,
+    "string payload": f"{ESC}]" + "a" * 2**21,
+    "C1 string payload of nbsp": chr(0x9F) + chr(0xA0) * 2**20,
+    "key header run": "-----BEGIN " + "RSA " * 2**19,
+}
+
+
+@pytest.mark.parametrize("text", WORST.values(), ids=WORST.keys())
+def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(text):
+    data = text.encode()
+    assert len(data) > 2**21
+    tracemalloc.start()
     start = time.monotonic()
-    assert scrub.found(line) is None
-    assert time.monotonic() - start < 5
+    try:
+        assert scrub.found(data) is None
+        took, (_, peak) = time.monotonic() - start, tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert took < 5
+    # Each view is a copy of the text, made from slices of it: some 3 bytes for each byte read
+    assert peak < 8 * len(data)

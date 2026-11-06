@@ -878,7 +878,7 @@ def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, pro
     # but the agent's socket and lock stays in the folder.
     configure(project, "keepassxc")
     folder = project / "local" / "secret"
-    script = f'(touch "{folder / "probe"}" 2>&-) || printf "unwritable "; printf "%s " "$T"; cat "$K"'
+    script = f'(: > "{folder / "probe"}") 2>&- || printf "unwritable "; printf "%s " "$T"; cat "$K"'
     run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
     sandboxed = [sys.executable, "-c", SANDBOXED, sys.executable, str(CHECKOUT / "bin" / "steward"), *run]
     with unlocked(project, tmp_path):

@@ -2154,6 +2154,13 @@ CLI are installed on this host. The current Secret Service provider is still `gn
       (the folder's mode, the socket's owner or inode) a lane of the same uid can satisfy with a folder and
       socket of its own, and a forged value gives that lane nothing it lacks. Ending the session the agent was
       unlocked in, or killing the agent, is the owner's sure stop.
+    - A lane can send the agent a `write` itself, on `agent.sock`, past `secret set`'s WRITE access: the agent
+      takes a request from any process of the owner's uid, so the lane overwrites any entry under the prefix,
+      and the `secret.write` event names whatever lane the request gives, the root for none. No check outside
+      the agent can be a boundary here, the lease's (B9) neither.
+    - `show --reveal`'s marker and terminal checks are a guard like `unlock`'s, not a boundary: a lane that
+      clears the markers (`env -i`) and opens a pseudo-terminal of its own passes them. That gains it nothing
+      `get` and `run`, LANE commands, do not already give it.
   - **Unverified on macOS**, since CI runs Linux only: `LOCAL_PEERCRED`, the session's leader read through
     `ps` (a failing `ps` ends the agent), the wall-clock idle time, `flock` on the lock file, and the core
     limit there. macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the

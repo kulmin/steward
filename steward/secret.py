@@ -217,7 +217,7 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
     the command. The agent makes it in `<root>/local/secret/` and sends it over the socket, so a caller in a
     lane's sandbox, which may not write that folder, never does. With Secret Service steward makes it: there
     for an owner-side run, which no lane may touch, and for a lane's own run in its temp dir, which its
-    sandbox lets it write."""
+    sandbox lets it write: `$TMPDIR`, else /tmp."""
     lane, filed = _lane(root, environ), [bool(read.get("fd")) for read in request["reads"]]
     if project.secret_backend == "keepassxc":
         answer = _asked(root, {**request, "lane": lane}, filed.count(True))
@@ -228,8 +228,9 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
             if read["field"].lower() != "password":  # all that `secret-tool lookup` reads
                 refused = Marked((f"refused: {backend.name} reads an entry's password only",))
                 raise Refusal(*refused.marked("The field", Written(read["field"])))
-        # An owner-side run's in local/secret/, a lane's in its temp dir, as $TMPDIR names it
-        files = [_filed(None if lane else _folder(root)) for _ in range(filed.count(True))]
+        # An owner-side run's in local/secret/, a lane's in its temp dir
+        folder = Path(environ.get("TMPDIR") or "/tmp") if lane else _folder(root)
+        files = [_filed(folder) for _ in range(filed.count(True))]
         kind, data = _logged(request)
         events.append(root, kind, actor=lanes.actor(lane), data=data, environ=environ)
         values, made = [], iter(files)
@@ -245,12 +246,13 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
     return [f"/dev/fd/{fcntl.fcntl(next(sent), fcntl.F_DUPFD, 3)}" if fd else next(given) for fd in filed]
 
 
-def _filed(folder: Path | None) -> BinaryIO:
-    """A new file of mode 600 in `folder`, else the caller's temp dir, made before any read, that no name on
-    disk reaches: O_TMPFILE never names it, and where the filesystem or the system (macOS) lacks that,
-    mkstemp's random name, which a leftover or a reused PID never meets, is unlinked at once. It ends with the
-    last process holding it, whatever ends that, so nothing is left to remove (DESIGN §6.5)."""
-    return tempfile.TemporaryFile(dir=folder)
+def _filed(folder: Path) -> BinaryIO:
+    """A new file of mode 600 in `folder`, made before any read, that no name on disk reaches: O_TMPFILE
+    never names it, and where the filesystem or the system (macOS) lacks that, mkstemp's random name, which a
+    leftover or a reused PID never meets, is unlinked at once. The folder's links are resolved first, since
+    O_TMPFILE refuses a link (O_NOFOLLOW) and would leave the named way. It ends with the last process
+    holding it, whatever ends that, so nothing is left to remove (DESIGN §6.5)."""
+    return tempfile.TemporaryFile(dir=os.path.realpath(folder))
 
 
 def _filled(file: BinaryIO, said: bytes) -> None:
@@ -516,17 +518,25 @@ def _asked(root: Path, request: dict, files: int = 0) -> dict:
 def _received(connection: socket.socket, deadline: float, files: int = 0) -> tuple[bytes, list[int]]:
     """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's), and the
     descriptors that came with it, `files` at most, each closed at exec: the system drops any more, and any at
-    all where `files` is 0."""
+    all where `files` is 0. Descriptors the system could not all hand over (MSG_CTRUNC), as at the caller's
+    open-file limit, refuse by that reason, those that came closed."""
     said, fds = b"", []
     while True:
         if (left := deadline - time.monotonic()) <= 0:
             raise TimeoutError("no whole message came on the agent's socket in time")
         connection.settimeout(left)
         if files > len(fds):
-            chunk, given, _, _ = socket.recv_fds(connection, 65536, files - len(fds))
+            chunk, given, flags, _ = socket.recv_fds(connection, 65536, files - len(fds))
             for fd in given:
                 os.set_inheritable(fd, False)
             fds += given
+            if flags & socket.MSG_CTRUNC:
+                for fd in fds:
+                    os.close(fd)
+                raise Refusal(
+                    "refused: not every --file's descriptor reached steward, as at its open-file limit "
+                    "(`ulimit -n`); raise that limit or run with fewer descriptors open"
+                )
         else:
             chunk = connection.recv(65536)
         if not chunk:

@@ -1,9 +1,11 @@
 import contextlib
+import ctypes
 import errno
 import getpass
 import json
 import os
 import re
+import resource
 import select
 import signal
 import socket
@@ -904,25 +906,40 @@ def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, pro
     }
 
 
-def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_path):
+@pytest.mark.parametrize("linked", [False, True], ids=["a folder", "a link to a folder"])
+def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_path, linked):
     # With no agent between, as on Secret Service, a lane's run makes its `--file`'s file in the lane's own
     # temp dir, as $TMPDIR names it, never in local/secret/, which a Codex lane's sandbox may not write and
     # which holds an owner-side run's files: under a sandbox that lets it write only that dir and what a Codex
-    # lane may (state/, local/cache/), the command reads each value, its own, and nothing is left in the dir.
+    # lane may (state/, local/cache/), the command reads each value, its own. No name is made in the dir at
+    # any point, so no end of the run can leave one, even where $TMPDIR is a link (inotify sees each name).
     lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
     temp, cache = tmp_path / "lane-tmp", project / "local" / "cache"
     temp.mkdir()
     cache.mkdir(exist_ok=True)
+    named = tmp_path / "linked-tmp" if linked else temp
+    if linked:
+        named.symlink_to(temp)
+    libc = ctypes.CDLL(None, use_errno=True)
+    watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    assert (
+        watch >= 0 and libc.inotify_add_watch(watch, os.fsencode(temp), 0x100 | 0x80) >= 0
+    )  # CREATE, MOVED_TO
     run = ["secret", "run", "--env", "T=agents/app/api", "--file", "K=agents/app/db/main", "--", "sh", "-c"]
-    done = subprocess.run(
-        [*sandboxed(temp, project / "state", cache), *run, 'printf "%s " "$T"; cat "$K"'],
-        cwd=project,
-        env={**os.environ, "STEWARD_LANE": "lane_a", "TMPDIR": str(temp)},
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT,
-    )
+    try:
+        done = subprocess.run(
+            [*sandboxed(temp, project / "state", cache), *run, 'printf "%s " "$T"; cat "$K"'],
+            cwd=project,
+            env={**os.environ, "STEWARD_LANE": "lane_a", "TMPDIR": str(named)},
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+        made = select.select([watch], [], [], 0)[0]
+    finally:
+        os.close(watch)
     assert (done.returncode, done.stdout, done.stderr) == (0, f"{VALUE} {OTHER}", "")
+    assert not made, "a name was made in the temp dir"
     assert not list(temp.iterdir())
     [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
     assert read["actor"] == "lane:lane_a"
@@ -962,6 +979,40 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
     assert seen == ([VALUE] * count if refusal.startswith("the command") else [])
     assert len([event for event in kinds(project) if event["kind"] == "secret.read"]) == (count <= cap)
     assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
+
+
+def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(vault, project, tmp_path, capfd):
+    # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
+    # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
+    # each one that came is closed. Every descriptor below `top` is taken, and the limit leaves room above
+    # it for the socket and one file of the two. The exec is never reached, so it runs in-process.
+    configure(project, "keepassxc")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    with unlocked(project, tmp_path):
+        top, held = max(map(int, os.listdir("/dev/fd"))) + 1, []
+        while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
+            held.append(fd)
+        os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
+        try:
+            ran = cli.main(
+                ["secret", "run", "--file", "K=agents/app/api", "--file", "J=agents/app/api", "--", "x"]
+            )
+            still = []
+            for fd in (top, top + 1):
+                with contextlib.suppress(OSError):
+                    os.fstat(fd)
+                    still.append(fd)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+            for fd in held:
+                os.close(fd)
+    assert (ran, still) == (1, [])
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: not every --file's descriptor reached steward, as at its open-file "
+        "limit (`ulimit -n`); raise that limit or run with fewer descriptors open\n",
+    )
 
 
 @pytest.mark.parametrize("sent", ["a removed directory", "a named file", "none"])

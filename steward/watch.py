@@ -33,7 +33,6 @@ ERRORS = (*lanecmd.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
-ASK = 5 * 60  # seconds between two asks of origin for one lane's commits
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
@@ -43,7 +42,6 @@ _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each
 _UNTOLD: set[str] = set()  # and those whose agent it last could not tell runs (ps or Orca), which it said
 _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show, which it said once
 _UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: its sign of life, its key
-_ORIGIN: dict[str, tuple[float, list[str]]] = {}  # and when it last asked origin of each one's tips, and them
 
 
 @dataclass(frozen=True)
@@ -360,8 +358,6 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
         histories = {lane: cache.query(connection, subject=lanes.subject(lane)) for lane in ids}
     finally:
         connection.close()
-    for retired in _ORIGIN.keys() - histories.keys():  # a list of origin's tips per lane, kept while it lives
-        del _ORIGIN[retired]
     backends: dict[str, dispatch.DispatchBackend] = {}  # one per tick, so Orca's worker list is read once
     for lane, rows in histories.items():
         # Any error is the lane's alone: a synced line is foreign input, and one malformed lane must not stop
@@ -459,7 +455,7 @@ def _check_lane(root, environ, now: float, backend, state: Lane, rows: list) -> 
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
         try:
-            _unpushed(root, now, state.id, record, rows, write)
+            _unpushed(root, now, record, rows, write)
         except Refused:
             if state.id in _UNCHECKED:
                 return
@@ -590,38 +586,28 @@ def _say_unstarted(state: Lane) -> None:
         say(state.id, Refused(error))  # as the lane's events hold it: `Written`
 
 
-def _unpushed(root: Path, now: float, lane: str, record: dict, rows: list, write) -> None:
-    """UNPUSHED once per head: the lane's commits (`dispatch.unpushed`) that origin holds at none of its refs,
-    the oldest past UNPUSHED. Origin is asked as a retire asks it (`dispatch.origin_tips`), never through the
-    remote-tracking refs, which a lane may write and a push by URL leaves stale (#407): only while its tips as
-    last asked leave commits to say, and at most once per ASK, so a tick with nothing to say asks no one."""
+def _unpushed(root: Path, now: float, record: dict, rows: list, write) -> None:
+    """UNPUSHED once per head: the lane's commits no remote has (`dispatch.unpushed`), the oldest past
+    UNPUSHED. Read from the remote-tracking refs, which a tick can afford: a lane that forges one, or points
+    its `commondir` at refs of its own (`lane_git`), hides only this alert, never work from a retire, which
+    asks origin, refuses a `commondir` that leads elsewhere and counts a ref planted in the git directory."""
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
-    source = root / "src" / record["repo"]
-    flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
-
-    def due(tips: list[str]) -> tuple[str, int, float] | None:
-        """HEAD, the count and the age of the oldest of the lane's commits that none of `tips` holds, when
-        they are UNPUSHED's to say; else None. A tip never fetched here holds none (`--ignore-missing`)."""
-        # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
-        reads = ["log", "--format=%H %ct", "--ignore-missing", "--stdin", *dispatch.unpushed(record), "--"]
-        log = dispatch.lane_git(source, record, *reads, stdin="\n".join(f"^{tip}" for tip in tips))
-        commits = [line.split() for line in log.splitlines()]
-        if not commits:
-            return None
-        head, age = commits[0][0], now - min(int(seconds) for _, seconds in commits)
-        return (head, len(commits), age) if age >= UNPUSHED and head not in flagged else None
-
-    asked, tips = _ORIGIN.get(lane, (-math.inf, []))
-    if due(tips) is None or time.monotonic() - asked < ASK:
+    # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
+    revisions = [*dispatch.unpushed(record), "--not", "--remotes", "--"]
+    log = dispatch.lane_git(root / "src" / record["repo"], record, "log", "--format=%H %ct", *revisions)
+    commits = [line.split() for line in log.splitlines()]
+    if not commits:
         return
-    _ORIGIN[lane] = (time.monotonic(), tips)  # an ask origin refuses waits as long
-    url = dispatch.origin_url(Path(record["gitdir"]).parent.parent, lanecmd.launch_slug(root, lane, record))
-    _ORIGIN[lane] = (time.monotonic(), tips := dispatch.origin_tips(source, url))
-    if found := due(tips):
-        head, count, age = found
-        write("lane.unpushed", f"{count} commits not pushed, the oldest for {clock.span(age)}", head=head)
+    head, oldest = commits[0][0], min(int(seconds) for _, seconds in commits)
+    flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
+    if now - oldest >= UNPUSHED and head not in flagged:
+        write(
+            "lane.unpushed",
+            f"{len(commits)} commits not pushed, the oldest for {clock.span(now - oldest)}",
+            head=head,
+        )
 
 
 WATCHERS["lanes"] = Watcher(

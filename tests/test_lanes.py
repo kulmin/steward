@@ -5750,6 +5750,9 @@ def test_a_lane_stopped_with_unpushed_commits_resumes_on_its_pr_branch_and_then_
     worktree = worktree_of(lab, lane)
     assert git("branch", "--show-current", cwd=worktree) == "feature"
     assert git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree).split() == commits
+    assert (
+        git("config", "--get", "remote.origin.pushurl", cwd=worktree) == "https://github.com/kulmin/app.git"
+    )
 
     retired = steward("lane", "retire", paused, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr

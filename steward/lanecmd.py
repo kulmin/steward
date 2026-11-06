@@ -888,10 +888,12 @@ def _work(
         # save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches
         # on the remote URLs that config sets and, on a call that may reach origin, the URL steward asks
         # origin by (`origin_url`), never one the repository's config sets.
+        url = url or dispatch.origin_url(gitdir.parent.parent, slug)
+        listed = dispatch.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.
-        tips = dispatch.origin_tips(source, url or dispatch.origin_url(gitdir.parent.parent, slug))
+        tips = sorted({line.partition("\t")[0] for line in listed if line})
         head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
         # What still holds a commit once the tree is gone, steward's own git in the owner's checkout reads: a
         # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref
@@ -1234,18 +1236,6 @@ def _repo(project: config.Config, name: str | None) -> config.Repo:
     raise UsageError(f"no repo {name!r} in project.toml ({', '.join(repo.name for repo in project.repos)})")
 
 
-def launch_slug(root: Path, lane: str, launch: dict) -> str:
-    """The GitHub repo the lane started on, whatever project.toml says now; an older steward's record names
-    none, so project.toml's for its repo, while it still has one."""
-    try:
-        return launch.get("slug") or _repo(config.load(root), launch["repo"]).slug
-    except (UsageError, ConfigError) as error:
-        raise Refusal(
-            f"lane {lane}'s record names no GitHub repo, and project.toml has none for {launch['repo']}: ",
-            *dispatch.parts(error),
-        ) from None
-
-
 def _lane(root: Path, lane: str) -> lanes.Lane:
     found = lanes.read(root, lane)
     if found is None:
@@ -1418,7 +1408,17 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             elif not head:
                 try:
                     # Work is what its removal deletes (`_work`); a tree with submodules is refused first.
-                    slug = launch_slug(root, lane, launch)
+                    # The repo the lane started on, whatever project.toml says now; an older steward's
+                    # record names none, so project.toml's for its repo, while it still has one.
+                    slug = launch.get("slug")
+                    try:
+                        slug = slug or _repo(config.load(root), launch["repo"]).slug
+                    except (UsageError, ConfigError) as error:
+                        raise Refusal(
+                            f"lane {lane}'s record names no GitHub repo, and project.toml has none for "
+                            f"{launch['repo']}: ",
+                            *dispatch.parts(error),
+                        ) from None
                     source = root / "src" / launch["repo"]
                     _no_submodules(source, lane, launch, slug)
                     head, work, said = _work(source, launch, slug)

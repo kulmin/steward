@@ -455,7 +455,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   reads only a branch name, so a tag or ref of the same short name never moves it. An existing branch
   moves only by compare-and-swap from the tip the start checked, and an absent one
   is made by the checkout with `-b`, which git refuses once it exists, so neither backend ever resets a
-  branch. Both backends check out with `git worktree add` under `<root>/local/worktrees/<lane>` (#61). Then
+  branch. Both backends check out with `git worktree add` under `<root>/local/worktrees/<lane>` (#61). The
+  tree's own config (`config.worktree`, which git reads once `extensions.worktreeConfig` is set in the shared
+  config; that sets nothing for the owner's checkout, which pushes and fetches as before) sets
+  `remote.origin.pushurl` to origin's https URL: a lane's sandbox cannot push over ssh where the owner's key
+  needs them (a hardware token), so `git push origin`, and a push by that URL, which git takes as origin's,
+  move `refs/remotes/origin/*`, which `watch lanes` reads for `UNPUSHED` (#407). A push by a URL spelled
+  otherwise (without `.git`, with a token in it) moves none, so its commits read as not pushed until a fetch
+  brings them; a retire asks origin itself. `config.worktree` needs git 2.20 or newer, which macOS's Apple
+  Git (2.39 and newer in current Xcode tools) is; an older git ignores it, and such a lane pushes as before. Then
   the agent starts there. Steward runs no `setup`: the preamble tells the lane to run the repo's `setup`
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
@@ -1331,9 +1339,8 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, and `UNPUSHED` once per head when
-  its oldest commit origin holds at none of its refs is 30 minutes old: asked of origin (`ls-remote`, at most
-  once per lane in 5 minutes, and only while origin's tips as last asked leave such commits), never the
-  remote-tracking refs, which a push by URL leaves stale (#407). It prints `PROMPT` when the agent of a lane not settled,
+  its oldest commit no remote-tracking ref holds is 30 minutes old: a lane's push to origin moves them, as
+  its tree pushes origin over https (§2, #407). It prints `PROMPT` when the agent of a lane not settled,
   one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
   terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
   from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it

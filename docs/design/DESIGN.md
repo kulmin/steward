@@ -1452,8 +1452,10 @@ and never repeats an unchanged state:
 - A check's verdict depends on the check alone. A run that exited is judged by its exit status, however late
   the runner looks: nothing the runner does between two looks (a wait of up to 30 s on the cache's lock, the
   refresh of an emit, a tick longer than the interval) reaches a run, as its reader drains its output
-  meanwhile. A run is timed out only when it still runs at a look past its timeout, so a late look gives a
-  run more time, never less. Exit 0 is ok. Any other exit, a timeout or a command that cannot start is
+  meanwhile. A run is timed out only when the runner itself killed it: the kernel had not said it exited
+  just before the runner's kill at a look past its timeout, and its status is SIGKILL's. So a late look
+  gives a run more time, never less, and a run that exited unheard (a Mac with no kqueue to be had) is
+  judged by its status. Exit 0 is ok. Any other exit, a timeout or a command that cannot start is
   failing: every failure to start (no such program, a NUL byte in its argv, no pipe, process or thread to be
   had) is the check's, recorded `cannot run: <why>`, and never ends the runner. The summary is the first
   line of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else
@@ -1471,10 +1473,13 @@ and never repeats an unchanged state:
   the runner of that group alone prints). What a check last was is read from those events, folded in the
   log's order, so a restart writes no transition twice.
 - Every run that ends on its own is recorded exactly once. An outcome the runner cannot write yet (a busy
-  cache) is kept, and the ticks start no check until it is written. As the runner ends, it kills every run
-  in flight, then reaps each and judges it by its status, never asking whether it had exited: a status of
-  SIGKILL's (or none) is the runner's own kill, never judged, and so is one after a stop (`process.cancel`);
-  any other status is the run's own end, judged. Every outcome kept is written, with the cache's usual wait. The one gap: when another
+  cache) is kept, and the ticks start no check until it is written. As the runner ends, it asks the kernel
+  once more whether each run in flight has exited, kills it, then reaps it and judges it by its status. A
+  run the kernel had not said exited, with a status of SIGKILL's (or none), is the runner's own kill, never
+  judged; one that had exited is judged by its status, its own SIGKILL (the OOM killer's) included, as a
+  tick judges it. After a stop (`process.cancel`, which kills every group) a status of SIGKILL's (or none)
+  is not judged, as the stop's kill and the run's own cannot be told apart; any other status is the run's
+  own end, judged. Every outcome kept is written, with the cache's usual wait. The other gap: when another
   process holds the cache's lock past that wait (30 s) at the runner's end, the runner names each outcome
   it leaves unwritten on stderr, and those are lost.
 - `steward now` lists, under `Failing checks`, each declared check that is failing now, with its summary

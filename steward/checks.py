@@ -98,22 +98,25 @@ class Runs:
 
     def end(self, name: str, late: bool = False, last: bool = False) -> None:
         """End the run of `name`: kill what is left of its group, reap its leader and keep its outcome until
-        its transition is written. A run past its timeout (`late`) is timed out; any other is judged by the
-        status its reap gives, as one whose leader has exited (`_exited`), or one the runner's end (`last`)
-        kills. A run the runner killed is never judged: one whose status is SIGKILL's, or none, at the
-        runner's end or after its stop (`process.cancel`), while one that had exited by then still is, by its
-        status. The group is signalled before its leader is reaped, so its number is still its group's
-        (DESIGN §2)."""
+        its transition is written. The runner's own kill took the run only when the kernel had not said its
+        leader exited (`_exited`) just before it and its status is SIGKILL's, or none: then it is timed out
+        if the runner killed it for its timeout (`late`), and not judged if for its end (`last`). Every other
+        run is judged by its own status, a late one and one at the runner's end included. After a stop
+        (`process.cancel`, which kills every group) a status of SIGKILL's, or none, is not judged at all. The
+        group is signalled before its leader is reaped, so its number is still its group's (DESIGN §2)."""
         run = self.started.pop(name)
+        signalled = not _exited(run.child)  # the kill below is the runner's: its leader still ran
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(run.child.pid, signal.SIGKILL)
         line = run.reader.summary()
         with contextlib.suppress(process.Cancelled):  # a stop's: the watcher ends after this tick
             run.stack.close()  # its leader reaped, its pipe closed
         code = run.child.returncode
-        if (last or process.cancelled) and code in (None, -signal.SIGKILL):
+        killed = code in (None, -signal.SIGKILL)
+        ours = killed and signalled  # the runner's own kill took it
+        if (ours and last) or (killed and process.cancelled):
             return
-        if late:
+        if ours and late:
             said = (f"timed out after {run.check.timeout} s", *((": ", Written(line)) if line else ()))
         elif code == 0:
             said = None

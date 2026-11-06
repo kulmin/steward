@@ -303,21 +303,20 @@ def test_a_run_whose_exit_the_runner_cannot_tell_out_of_descriptors_runs_on_to_i
 def test_a_runner_that_can_tell_no_exit_still_times_runs_out_and_judges_each_at_its_end(project, monkeypatch):
     write_script(project / "quick.sh", "echo quick is down; exit 1")
     write_script(project / "hung.sh", "sleep 30")
+    write_script(project / "ok.sh", "exit 0")
     declare(project, ("quick", "g", "quick.sh", 60, 30), ("hung", "g", "hung.sh", 60, 1))
-    environ = dict(os.environ)  # the checks', with their programs on its PATH
+    declare(project, ("ok", "g", "ok.sh", 60, 1))
 
     def failing():
         raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 
-    with monkeypatch.context() as mac:  # a Mac on which neither ps nor the kernel's exit notice answers
-        mac.setattr(sys, "platform", "darwin")
+    with monkeypatch.context() as mac:  # a Mac on which the kernel's exit notice never answers
         mac.delattr(os, "waitid", raising=False)
         mac.setattr(select, "kqueue", failing, raising=False)
-        mac.setenv("PATH", str(project / "nothing"))
-        with closing(checks.Runs(project, "g", environ)) as runs:
+        with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
             ticks(project, runs, 1.5)
             assert list(runs.started) == ["quick"]  # exited, but never told: not killed, not judged
-    assert transitions(project) == [
+    assert transitions(project) == [  # ok, killed at its timeout, is judged by its own exit 0
         ("check:hung", "check.alert", "timed out after 1 s"),
         ("check:quick", "check.alert", "quick is down"),  # by its status, at the runner's end
     ]
@@ -418,18 +417,24 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
 def test_the_runners_end_judges_each_run_that_ended_on_its_own_and_none_it_killed(project, monkeypatch, stop):
     write_script(project / "slow.sh", "sleep 30")
     write_script(project / "quick.sh", "echo quick is down; exit 1")
+    write_script(project / "oom.sh", "kill -9 $$")  # its own SIGKILL, as the OOM killer's
     declare(project, ("slow", "g", "slow.sh", 60, 30), ("quick", "g", "quick.sh", 60, 30))
+    declare(project, ("oom", "g", "oom.sh", 60, 30))
     monkeypatch.setattr(process, "cancelled", False)  # which `cancel` sets for good
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         checks._tick(project, dict(os.environ), 0.05, runs)
-        quick, slow = (runs.started[name].child for name in ("quick", "slow"))
+        quick, slow, oom = (runs.started[name].child for name in ("quick", "slow", "oom"))
         exited(quick)  # on its own
+        exited(oom)
         if stop != "none":  # else the watcher ends without one, as when its reader is gone
             process.cancel()  # a stop's, as the runner's SIGTERM handler calls it
             exited(slow)  # killed
         if stop == "in-a-tick":
             checks._tick(project, dict(os.environ), 0.05, runs)
-    assert transitions(project) == [("check:quick", "check.alert", "quick is down")]
+    said = [("check:quick", "check.alert", "quick is down")]
+    if stop == "none":  # after a stop, its kill and a run's own SIGKILL are one status: not judged
+        said.append(("check:oom", "check.alert", "exited with status -9"))
+    assert transitions(project) == said
 
 
 def test_an_outcome_a_busy_cache_holds_back_is_written_once_at_the_next_tick_or_at_the_stop(

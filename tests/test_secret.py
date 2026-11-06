@@ -198,15 +198,16 @@ with open(f"{folder}/exit.tmp", "w") as file:  # renamed whole, so no row reads 
 os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
-# `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, another uid for the agent's
-# own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or closed
-# descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+# `steward` as bin/steward runs it, with the row's settings: a shorter IDLE or WAIT, another uid for the
+# agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then), or
+# closed descriptors. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
 sys.path.insert(0, settings["checkout"])
 from steward import cli, secret
 secret.IDLE = settings.get("idle", secret.IDLE)
+secret.WAIT = settings.get("wait", secret.WAIT)
 if "uid" in settings:
     os.getuid = lambda: settings["uid"]
 if not settings.get("prompt", True):
@@ -546,7 +547,7 @@ def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, 
     # refuses, and nothing is read, the export neither.
     configure(project, "keepassxc")
     with pytest.raises(SecretError):
-        secret.KeePassXC(config.load(project)).answer(request_, lambda: True)
+        secret.KeePassXC(config.load(project)).answer(request_, lambda: True, time.monotonic() + secret.WAIT)
     assert not vault.exists()
 
 
@@ -555,7 +556,9 @@ def test_the_agent_reads_nothing_once_its_session_or_idle_hour_ended(vault, proj
     # Once `live()` fails, as after the session's end or the idle hour, no keepassxc-cli call starts for a
     # request, the list's export neither.
     configure(project, "keepassxc")
-    answer = secret.KeePassXC(config.load(project)).answer(request_, lambda: False)
+    answer = secret.KeePassXC(config.load(project)).answer(
+        request_, lambda: False, time.monotonic() + secret.WAIT
+    )
     assert answer == ({"names": []} if "list" in request_ else {"values": []})
     assert not vault.exists()
 
@@ -820,24 +823,42 @@ def test_a_missing_entry_is_refused_by_name(vault, project, tmp_path):
 
 def test_a_lookup_that_never_answers_is_stopped_and_refused(vault, project, tmp_path, monkeypatch, capfd):
     # A lookup that matches a locked item waits on the provider's prompt: this one, after part of a value,
-    # waits with a member of its group far past the bound. At WAIT seconds the whole group is ended, and the
-    # run refuses naming the tool and the entry, before any exec, with nothing the tool printed in any output
-    # or the log.
+    # waits with a member of its group that outlives `soon`'s window. At WAIT seconds the whole group is
+    # ended, and the run refuses naming the tool and the entry, before any exec, with nothing the tool
+    # printed in any output or the log.
     monkeypatch.setattr(secret, "WAIT", 2)
     pids = tmp_path / "pids"
     write_script(
         tmp_path / "trusted" / "secret-tool",
-        f'sleep {TIMEOUT} & echo "$$ $!" > "{pids}"; printf %s "{VALUE}"; wait',
+        f'sleep {3 * TIMEOUT} & echo "$$ $!" > "{pids}"; printf %s "{VALUE}"; wait',
     )
     # A command that cannot be exec'd, so no mutant can replace pytest
     assert cli.main(["secret", "run", "--env", "T=agents/app/api", "--", str(tmp_path / "cmd")]) == 1
     assert capfd.readouterr() == (
         "",
-        "steward secret run: refused: secret-tool gave no answer within 2 seconds and was stopped; it may be "
-        "locked or waiting on a prompt. The entry: agents/app/api\n",
+        "steward secret run: refused: secret-tool gave no answer in time and was stopped; it may be locked "
+        "or waiting on a prompt. The entry: agents/app/api\n",
     )
     assert soon(lambda: all(process.start_time(int(pid)) is None for pid in pids.read_text().split()))
     assert VALUE.encode() not in logged(project)
+
+
+def test_a_keepassxc_read_that_never_answers_reaches_the_caller_as_the_agent_s_refusal(
+    vault, project, tmp_path, monkeypatch, capfd
+):
+    # The agent and its caller wait alike, but the agent ends a request's keepassxc-cli calls MARGIN seconds
+    # before the caller's wait ends: so a read that never answers (`held`, which nothing writes) reaches the
+    # caller as the agent's refusal, naming the tool and the entry, not as a socket that went quiet.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "WAIT", secret.MARGIN + 1)
+    os.mkfifo(tmp_path / "held")
+    with unlocked(project, tmp_path, wait=secret.WAIT):
+        assert cli.main(["secret", "run", "--env", "T=agents/app/held", "--", str(tmp_path / "cmd")]) == 1
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: keepassxc-cli gave no answer in time and was stopped; it may be "
+        "locked or waiting on a prompt. The entry: agents/app/held\n",
+    )
 
 
 @pytest.mark.parametrize("where", ["project.toml", "the system path", "nowhere", "a wrong project.toml"])

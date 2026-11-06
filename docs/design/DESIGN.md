@@ -2011,10 +2011,10 @@ its CLI is installed on this host today. The current Secret Service provider is 
   refuses by name. KeePassXC writes `Path` from the exposed group down, `/` for that group itself, so the
   entry `agents/app/api` is `secret-tool lookup Path /app/api`. The allowlist checks the vault path, before
   that mapping. The owner's desktop session unlocks it, never a prompt of steward's. Each lookup is
-  bounded at 60 seconds, as each `keepassxc-cli` call is (#410): one still unanswered then, as when it
-  matches a locked item and waits on the provider's prompt, is ended with its whole process group, and
-  `secret run` refuses, naming `secret-tool` and the entry and saying that it may be locked or waiting on a
-  prompt; nothing the lookup printed reaches any output, the log or an event.
+  bounded at 60 seconds, as the agent's `keepassxc-cli` calls are (#410): one still unanswered then, as
+  when it matches a locked item and waits on the provider's prompt, is ended with its whole process group,
+  and `secret run` refuses, naming `secret-tool` and the entry and saying that it may be locked or waiting
+  on a prompt; nothing the lookup printed reaches any output, the log or an event.
 - **Headless fallback: `keepassxc-cli`, read only by the agent that `steward secret unlock` starts (#373).**
   - **No steward process a lane starts ever asks for the vault's password.** A lane chooses that process's
     PATH, so which `python3` runs `bin/steward` (`#!/usr/bin/env python3`), and its `LD_PRELOAD`: a prompt
@@ -2040,8 +2040,13 @@ its CLI is installed on this host today. The current Secret Service provider is 
     (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS); it drops any other. It serves one request at a time
     in a select loop, and each request must arrive whole within 2 seconds, or it is dropped. One request's
     failure (too long, malformed, nested past the recursion limit) drops or refuses that request alone.
-    For each request it runs `keepassxc-cli` itself, at the path it holds, in its own environment (the
-    owner's, at unlock), never the caller's. The password goes on the tool's **stdin**, never in argv:
+    A caller waits 60 seconds for the answer once it has sent its request, and the agent ends that request's
+    `keepassxc-cli` calls 5 seconds before then, counted from its accept (#410): a call still unanswered is
+    ended with its whole process group, and the caller gets the agent's refusal, naming `keepassxc-cli` and
+    the entry or group and saying that it may be locked or waiting on a prompt, while it still waits. A
+    request queued behind another the agent is serving still waits from its own send, so it can reach the
+    end of its wait first. For each request it runs `keepassxc-cli` itself, at the path it holds, in its own
+    environment (the owner's, at unlock), never the caller's. The password goes on the tool's **stdin**, never in argv:
     `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks `agent_prefix`
     itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
     lane the caller names (§2's role rule, from the caller's environment and cwd, so no stronger than the
@@ -2051,7 +2056,7 @@ its CLI is installed on this host today. The current Secret Service provider is 
     logging out ends it. It checks both at least every 2 seconds while it waits, a connection open too, and
     again before it reads for a request, before each `keepassxc-cli` call for it, and before it answers: after
     the session's end, or the hour, no further call starts and no request is answered. A call already running
-    is not cut short: it ends within its 60-second bound, so the agent may outlive the session or the hour by
+    is not cut short: it ends by its request's bound, so the agent may outlive the session or the hour by
     that one call. Only an answered request renews the hour; a connection that sends nothing, or a request a
     byte at a time, does not. The hour counts suspended time: `CLOCK_BOOTTIME` on Linux, the wall clock on
     macOS. Every end, a SIGINT, SIGTERM or SIGHUP's too, goes through one exit, which removes the socket the

@@ -31,11 +31,12 @@ from helpers import (
     WITHHELD,
     chained,
     fed_after,
+    old_host_id,
     skill,
     steward,
     write_script,
 )
-from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, plain_lab
+from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, orca_lab, plain_lab
 
 from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
@@ -370,6 +371,82 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
         assert result.returncode == 1
         assert f"refused: {says}" in result.stderr, result.stderr
     assert tree(lab) == before
+
+
+@pytest.fixture
+def backend_lab(backend, project, tmp_path, fake_bin, monkeypatch, made):
+    yield from {"plain": plain_lab, "orca": orca_lab}[backend](project, tmp_path, fake_bin, monkeypatch, made)
+
+
+@pytest.mark.parametrize("backend", ["plain", "orca"])
+def test_every_lane_verb_logs_its_lane_and_makes_no_host_id(backend_lab, backend):
+    # The actor decides whether a write may make the host id (#400): every event a lane's own command writes,
+    # on either backend, its supervisor's included (a Claude session, a Codex one, each exit, a log it cannot
+    # open), is the lane's, so none of them makes local/host-id. Orca's reply and message, sent with Orca
+    # alone, are the lane's to log when it reads them.
+    lab, host_id = backend_lab, backend_lab.root / "local" / "host-id"
+    go, replied, asked = lab.tmp / "go", lab.tmp / "replied", lab.tmp / "asked"
+    verbs = f"""
+        while [ ! -e {go} ]; do sleep 0.05; done
+        [ "$2" = codex ] && echo '{{"type":"thread.started","thread_id":"thread-42"}}'
+        steward lane heartbeat --phase testing
+        steward lane escalate --body "need a token"
+        steward lane ask --question "Which way?" --wait 0 > {asked}
+        while [ ! -e {replied} ]; do sleep 0.05; done
+        steward lane ask --resume "$(cat {asked})" --wait 0
+        steward lane check
+        steward lane done --outcome succeeded --body "did it"
+        """
+    if backend == "plain":  # each lane's first launch exits at once; the test supervises its second itself
+        started = [lab.started("--kind", "author", "--agent", agent) for agent in ("claude", "codex")]
+        for lane in started:
+            lab.wait_unlocked(lane, "lane.exited")
+            lanes.append(lab.root, lane, "lane.message", {"text": "steer left"}, os.environ, by="root")
+        replied.touch()  # the coordinator's message is the one the lane reads
+    lab.set_behaviour(verbs)
+    if backend == "orca":  # its worker reads the behaviour as it starts, and waits
+        started = [lab.started("--kind", "author")]
+    before = {event["id"] for event in lab.events()}
+    host_id.unlink()
+    old_host_id()
+    go.touch()
+    expected = ["lane.heartbeat", "lane.escalation", "lane.ask", "lane.read", "lane.done"]
+    if backend == "plain":
+        for lane in started:
+            supervised = steward("lane", "supervise", lane, env=lab.lane_env(lane))
+            assert supervised.returncode == 0, supervised.stderr
+        claude, codex = started
+        log = dispatch.worktrees_dir(lab.root) / f"{codex}.log"
+        log.unlink()
+        log.symlink_to(lab.tmp / "elsewhere")  # a lane replaced it: its supervisor cannot start
+        assert steward("lane", "supervise", codex, env=lab.lane_env(codex)).returncode == 1
+        written = {claude: [*expected, "lane.session", "lane.exited"]}
+        written[codex] = [*expected, "lane.session", "lane.exited", "lane.exited"]
+    else:
+        [lane] = started
+        lab.wait_kind(lane, "lane.ask")
+        dispatched = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.dispatched")
+        ask = next(event["data"]["message"] for event in lab.events(lane) if event["kind"] == "lane.ask")
+        for argv in [
+            ["reply", "--id", ask],
+            ["send", "--to", f"dispatch:{dispatched['dispatch']}", "--type", "status", "--subject", "s"],
+        ]:
+            sent = subprocess.run(
+                ["orca-ide", "orchestration", *argv, "--body", "left", "--json"], capture_output=True
+            )
+            assert sent.returncode == 0, sent.stderr
+        replied.touch()
+        lab.wait_kind(lane, "lane.done")
+        written = {lane: [*expected, "lane.reply", "lane.read", "lane.message"]}
+    logged = [
+        (event["subject"], event["kind"], event["actor"])
+        for event in lab.events()
+        if event["id"] not in before
+    ]
+    rows = [
+        (lanes.subject(lane), kind, lanes.actor(lane)) for lane, kinds in written.items() for kind in kinds
+    ]
+    assert (sorted(logged), host_id.exists()) == (sorted(rows), False)
 
 
 @pytest.mark.parametrize("tamper", ["forged lane.started", "cache update", "unreadable cache"])

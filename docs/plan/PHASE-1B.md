@@ -44,7 +44,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | Spike (DESIGN §9) | State | What is left |
 | --- | --- | --- |
 | Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
-| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Phase 4b's steps in §6.5: KeePassXC's settings, the D-Bus activation, a time bound on the lookup, one item per attribute set. |
+| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Phase 4b's steps in §6.5: KeePassXC's settings, stopping every path that starts gnome-keyring's secrets component, one item per attribute set and path. The time bound is #410. Where desktop apps' secrets go waits on the owner (Open questions). |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
 | `--strict-mcp-config` against claude.ai connectors | Open | B3. |
 | Orca dispatch into a pre-launched agent terminal | Open | B3. |
@@ -181,6 +181,11 @@ A project's own health checks run as a steward watcher, each throttled to its ow
   and steward lanes share this host. The owner's root rule allows nothing of steward outside a root, and
   per-root slots would not bound the host. The owner decides between the two. The PHASE-1 "Later" note on
   Codex writable roots for heavy slots waits for the same answer.
+- **Where desktop apps' secrets go once KeePassXC serves Secret Service (for the owner, before phase 4b's
+  switch).** With only `agents` exposed, the `default` alias is the agents collection, so any app's
+  `secret-tool store` lands in agents.kdbx, which agents read (DESIGN §6.5; B6's gate saw it). No remedy was
+  observed, and the personal vault is never exposed. Phase 4b does not switch the provider until the owner
+  decides.
 
 ## Later
 

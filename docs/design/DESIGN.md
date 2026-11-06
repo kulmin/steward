@@ -2009,8 +2009,8 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     `org.gnome.keyring.service`; greetd's PAM session, which loads `pam_gnome_keyring` with `auto_start`;
     the systemd user unit `gnome-keyring-daemon.service` (`--components=pkcs11,secrets`) and its `.socket`,
     enabled for every user; and the XDG autostart entry `gnome-keyring-secrets.desktop`, shown only in
-    GNOME, Unity, MATE and Cinnamon. A review also flagged the owner's own user unit
-    `keyring-recovery.service`, which was not read.
+    GNOME, Unity, MATE and Cinnamon. From the owner's own user units, a review also read
+    `keyring-recovery.service`, wanted by `graphical-session.target`; its script was not read.
   - **Where other apps' secrets go: open, for the owner.** With only `agents` exposed, the `default` alias
     is the agents collection. The gate's probe saw `secret-tool store` exit 0 with no dialog and save the
     item into agents.kdbx, where any lookup reads it. So after the switch any desktop app that stores a

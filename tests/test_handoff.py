@@ -481,7 +481,7 @@ def test_a_handoff_finds_the_folder_that_syncthing_names_in_another_case(lab, fo
     # As Syncthing keeps the path it was given, a case-insensitive filesystem names the folder otherwise
     syncthing.folders[0]["path"] = str(lab.tmp.with_name(lab.tmp.name.swapcase()))
     assert cli.main(["handoff", "--to", "peer"]) == 0
-    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}]
+    assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 2
 
 
 @pytest.mark.parametrize("where", ["darwin", "state", "unspecified"])

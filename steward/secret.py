@@ -50,7 +50,10 @@ LOCKED = (
 )
 IDLE = 3600  # seconds without an answered request after which the agent ends, suspended time included
 WATCH = 2.0  # seconds at most between the agent's looks at its session and its idle time, and for a request
-WAIT = 60  # seconds a caller waits for the agent, and the agent for a caller's request or keepassxc-cli
+WAIT = 60  # seconds a caller waits for the agent or its lock, and a Secret Service lookup or unlock's check
+# Seconds before the deadline its caller sends by which the agent ends a request's keepassxc-cli calls, so
+# their refusal reaches a caller still waiting: more than a killed group's reap (process.REAP_WAIT) and a send
+MARGIN = 5
 LIMIT = 1 << 20  # bytes at most of a request or an answer: more than any environment can hold
 SOCKET = "agent.sock"  # in <root>/local/secret/
 LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
@@ -229,7 +232,9 @@ class SecretService:
     """The freedesktop Secret Service through `secret-tool`, which KeePassXC serves the agent vault's `agents`
     group on: an entry by its `Path` attribute, its password only, since that is all `secret-tool lookup`
     reads. KeePassXC writes `Path` from that exposed group down, `/` for the group itself, so `agents/app/api`
-    is `/app/api` there. The owner's desktop session unlocks it, never a prompt of steward's."""
+    is `/app/api` there. The owner's desktop session unlocks it, never a prompt of steward's: a lookup
+    that a locked item's prompt holds is ended at WAIT seconds, as a request's `keepassxc-cli` calls are at
+    the agent's deadline for it (`_serve`)."""
 
     name = "secret-tool"
 
@@ -237,23 +242,30 @@ class SecretService:
         self.path = _tool(self.name, "secret_tool", project.secret_tool)
 
     def read(self, entry: str) -> bytes:
-        """The entry's password, as `secret-tool lookup` printed it, from its pipe; a failure names the tool
-        and the entry, never what it said."""
+        """The entry's password, as `secret-tool lookup` printed it, from its pipe (`_called`)."""
         path = "/" + entry.removeprefix(config.SECRET_GROUP)
-        with process.group(
-            [self.path, "lookup", "Path", path],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        ) as child:
-            said, _ = child.communicate()
-        if child.returncode:
-            raise Refusal(
-                *Marked((f"refused: {self.name} could not read it (exit {child.returncode})",)).marked(
-                    "The entry", Written(entry)
-                )
-            )
+        return _called(
+            self.name, [self.path, "lookup", "Path", path], b"", "entry", entry, time.monotonic() + WAIT
+        )
+
+
+def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: float) -> bytes:
+    """What `argv` printed, `given` on its stdin, never in argv, by the deadline `by` (time.monotonic's): a
+    call that has not answered by then, as a locked item's prompt keeps it, is ended, its whole process group
+    SIGKILLed as `process.group` leaves it, and none starts once it has passed. A failure or a timeout names
+    `tool` and the `what` called `name`, never what the tool said, part of a value included."""
+    said = None
+    if (left := by - time.monotonic()) > 0:
+        pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+        with process.group(argv, **pipes) as child, contextlib.suppress(subprocess.TimeoutExpired):
+            said, _ = child.communicate(given, timeout=left)
+    if said is None:
+        failed = f"refused: {tool} gave no answer in time; it may be locked or waiting on a prompt"
+    elif child.returncode:
+        failed = f"refused: {tool} could not read it (exit {child.returncode})"
+    else:
         return said
+    raise Refusal(*Marked((failed,)).marked(f"The {what}", Written(name)))
 
 
 class NoAgent(Refusal):
@@ -270,9 +282,12 @@ def _asked(root: Path, request: dict) -> dict:
         except (FileNotFoundError, ConnectionRefusedError):
             raise NoAgent(LOCKED) from None
         try:
-            client.sendall(json.dumps(request).encode())
+            deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
+            # A lock goes without it: an agent unlocked before #410 ends only on exactly this request
+            sent = request if request == {"lock": True} else {**request, "by": deadline}
+            client.sendall(json.dumps(sent).encode())
             client.shutdown(socket.SHUT_WR)
-            said = _received(client, time.monotonic() + WAIT)
+            said = _received(client, deadline)
         except (ConnectionResetError, BrokenPipeError):  # it closed without reading, as for another uid
             said = b""
     if not said:
@@ -351,7 +366,7 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
             )
         _hardened()
         vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
-        vault.call(["ls"], [], "vault", str(vault.vault))  # so a wrong password refuses here
+        vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong password refuses
         with _within(folder):
             with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
                 os.unlink(SOCKET)
@@ -403,9 +418,12 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
     """The agent, in its socket's folder: one request at a time until a lock, IDLE seconds without an answered
     request, or the end of the session it was unlocked in, whose leader it watches (a closed terminal or a
     logout ends it). Each request has WATCH seconds to arrive whole, and those bounds are looked at again
-    before it is read, before each keepassxc-cli read for it, and before it is answered. One request's
-    failure drops it; any other end, a signal's included, goes through one exit, which removes the socket it
-    bound, never one put in its place, and takes the password with the process."""
+    before it is read, before each keepassxc-cli read for it, and before it is answered. Its keepassxc-cli
+    calls end MARGIN seconds before the deadline its caller sends with it, WAIT after the send, or after the
+    accept if that is sooner, so their refusal reaches the caller; a request queued behind others until then
+    is refused with no event and no read. One request's failure drops it; any other end, a signal's
+    included, goes through one exit, which removes the socket it bound, never one put in its place, and takes
+    the password with the process."""
     try:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, signal.default_int_handler)
@@ -425,13 +443,17 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
                 continue
             try:
                 with listener.accept()[0] as connection:
+                    accepted = time.monotonic()  # the system's clock, as the caller's deadline is
                     if _peer_uid(connection) != os.getuid():
                         continue
                     request = json.loads(_received(connection, time.monotonic() + WATCH))
+                    # Never later than WAIT from the accept: min keeps its first against a NaN too. A request
+                    # without a deadline, a lock or one sent before #410, has that bound alone
+                    by = min(accepted + WAIT, float(request.pop("by", accepted + WAIT))) - MARGIN
                     if not live():  # its session or idle time ended while the request came
                         break
                     locking = request == {"lock": True}
-                    answer = {} if locking else _answer(vault, request, live)
+                    answer = {} if locking else _answer(vault, request, live, by)
                     if not live():  # or during a read, after which none more ran
                         break
                     with contextlib.suppress(OSError):  # a peer that left
@@ -450,10 +472,15 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
         os._exit(0)
 
 
-def _answer(vault: KeePassXC, request: object, live: Callable[[], bool]) -> dict:
+def _answer(vault: KeePassXC, request: object, live: Callable[[], bool], by: float) -> dict:
     """The vault's answer to `request`, or its refusal; any other error drops the request (`_serve`)."""
     try:
-        return vault.answer(request, live)
+        if time.monotonic() >= by:  # all but its caller's whole wait went on requests it was queued behind
+            raise Refusal(
+                f"refused: {vault.name} was busy with an earlier request until this one's time ran out; it "
+                "may be locked or waiting on a prompt"
+            )
+        return vault.answer(request, live, by)
     except (
         Refused,
         EventError,
@@ -496,11 +523,11 @@ class KeePassXC:
         )
         self.password = b""
 
-    def answer(self, request: dict, live: Callable[[], bool]) -> dict:
+    def answer(self, request: dict, live: Callable[[], bool], by: float) -> dict:
         """A caller's request: the values of entries' fields, or a group's names and modified times, each
-        logged by name before the read, with the lane the caller names. No read starts once `live()` fails,
-        as the agent's session or idle hour ended, the export neither: the answer then holds fewer values or
-        no names, and `_serve` sends none."""
+        logged by name before the read, with the lane the caller names, each call of it ended by the deadline
+        `by`. No read starts once `live()` fails, as the agent's session or idle hour ended, the export
+        neither: the answer then holds fewer values or no names, and `_serve` sends none."""
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")
@@ -510,7 +537,7 @@ class KeePassXC:
             events.append(
                 self.root, "secret.list", actor=lanes.actor(lane), data={"group": group}, environ=os.environ
             )
-            return {"names": self._names(group) if live() else []}
+            return {"names": self._names(group, by) if live() else []}
         reads = [{"entry": _text(read["entry"]), "field": _text(read["field"])} for read in request["reads"]]
         for read in reads:
             _allowed(self.prefix, read["entry"], "entry")
@@ -521,16 +548,16 @@ class KeePassXC:
         for read in reads:
             if not live():
                 break
-            said = self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"])
+            said = self.call(["show", "-s", "-a", read["field"]], [read["entry"]], "entry", read["entry"], by)
             values.append(os.fsdecode(said.removesuffix(b"\n")))  # its line break
         return {"values": values}
 
-    def _names(self, group: str) -> list[tuple[str, str]]:
+    def _names(self, group: str, by: float) -> list[tuple[str, str]]:
         """Each entry under `group` with its modified time. `show` and `ls` print no time, so this reads the
         vault's CSV export, values too, into the agent, and keeps only names and times from it. An entry
         whose title holds a `/` is left out: its path would read as one in a group below (DESIGN §6.5). An
         export that does not parse refuses in words of steward's alone, quoting none of it."""
-        said = self.call(["export", "-f", "csv"], [], "group", group)
+        said = self.call(["export", "-f", "csv"], [], "group", group, by)
         csv.field_size_limit(max(len(said), csv.field_size_limit()))  # a Notes field may hold a PEM bundle
         try:
             rows = csv.DictReader(io.StringIO(said.decode(errors="replace")))
@@ -551,18 +578,8 @@ class KeePassXC:
         )
         return [(modified, path) for modified, path in paths if path.startswith(f"{group}/")]
 
-    def call(self, command: list[str], after: list[str], what: str, name: str) -> bytes:
-        """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed, the password on its
-        stdin, never in argv; a failure names the tool and `name`, never what it said."""
+    def call(self, command: list[str], after: list[str], what: str, name: str, by: float) -> bytes:
+        """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed by `by`, the password on
+        its stdin (`_called`)."""
         argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
-        with process.group(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        ) as child:
-            said, _ = child.communicate(self.password, timeout=WAIT)
-        if child.returncode:
-            raise Refusal(
-                *Marked((f"refused: {self.name} could not read it (exit {child.returncode})",)).marked(
-                    f"The {what}", Written(name)
-                )
-            )
-        return said
+        return _called(self.name, argv, self.password, what, name, by)

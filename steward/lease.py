@@ -123,14 +123,6 @@ class _Logged(Exception):
     """The change is logged already: another process of this host logged it first."""
 
 
-class _Reserved(Exception):
-    """The clock a lease change's event takes (its one arg), once it passed every check, nothing written."""
-
-
-def _reserve(event: dict) -> None:
-    raise _Reserved(event["hlc"])
-
-
 def current(root: Path, source: Path, url: str, here: str, environ: dict[str, str]) -> Lease | None:
     """The lease origin holds now (`read`), once each change this host pushed and its log lacks is logged,
     oldest first, as its push would have written it: at the epoch and clock its commit records, whether or not
@@ -172,7 +164,7 @@ def _once(root: Path, kind: str, change: Lease, environ: dict[str, str]) -> None
             raise _Logged
 
     with contextlib.suppress(_Logged):
-        _log(root, kind, change, environ, None, unlogged)
+        _log(root, kind, change, environ, before=unlogged)
 
 
 def _own(source: Path, tip: Lease, here: str) -> Iterator[tuple[Lease | None, str]]:
@@ -330,14 +322,15 @@ def _act(
         epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
         new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
         kind = "lease.stolen" if held else "lease.taken"
-    # The event passes every check and takes its clock under the log's lock, with nothing written, so a change
-    # whose event would refuse never reaches origin and the commit records the event's own clock. The push
-    # runs with the lock free, as the lock is held for local work alone (#411's agent logs under it by a
-    # deadline), and the change is then logged as a read's reconcile logs it, once (`_once`)
-    try:
-        _log(root, kind, new, environ, Hlc.parse(lease.hlc) if lease else None, _reserve)
-    except _Reserved as reserved:
-        new = dataclasses.replace(new, hlc=reserved.args[0])
+    # The event passes every check and takes its clock under the log's lock, and that clock is written as the
+    # floor of this host's later ones (`events.append`'s `reserve`), so a change whose event would refuse
+    # never reaches origin, the commit records the event's own clock, and this host's events written while it
+    # pushes, or after its process died, sort after it. The push runs with the lock free, as the lock is held
+    # for local work alone (#411's agent logs under it by a deadline), and the change is then logged as a
+    # read's reconcile logs it, once (`_once`)
+    after = Hlc.parse(lease.hlc) if lease else None
+    reserved = _log(root, kind, new, environ, after=after, reserve=lease.epoch if lease else 0)
+    new = dataclasses.replace(new, hlc=reserved["hlc"])
     _push(source, url, new, lease, zone)
     _once(root, kind, new, environ)
     return f"{'released' if new.released_at else 'took'} the lease: {new.line(zone)}"
@@ -348,13 +341,15 @@ def _log(
     kind: str,
     change: Lease,
     environ: dict[str, str],
-    after: Hlc | None,
-    before: Callable[[dict], None],
-) -> None:
+    *,
+    after: Hlc | None = None,
+    before: Callable[[dict], None] | None = None,
+    reserve: int | None = None,
+) -> dict:
     """Log the lease change as its event, at its epoch, after the clock `after`, or at its own when its commit
-    records one (`current`); `before` as `events.append` calls it, under the log's lock."""
+    records one (`current`); `before` and `reserve` as `events.append` takes them, under the log's lock."""
     data = {key: getattr(change, key) for key in ("host", "epoch", "reason", "taken_at", "released_at")}
-    events.append(
+    return events.append(
         root,
         kind,
         actor="root",
@@ -366,6 +361,7 @@ def _log(
         after=after,
         at=Hlc.parse(change.hlc) if change.hlc else None,
         before=before,
+        reserve=reserve,
     )
 
 

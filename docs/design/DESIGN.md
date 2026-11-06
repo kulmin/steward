@@ -1542,7 +1542,8 @@ merged. **So the database is never synced.**
   another shape is none (a message then goes by its event's id).
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
   directory, which covers both choosing the event's clock value and writing the line (a lease change's
-  event takes its clock under one hold and is written under a later one, §6.2). The lock is held for local
+  event takes its clock under one hold, writing it as a `log.reserved` floor, and is written under a later
+  one, §6.2). The lock is held for local
   work alone, never across a network call. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.
   An appender that finds such a line while holding the lock knows its writer died: it ends the fragment in
@@ -1898,11 +1899,17 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
     `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
     Each change steward pushed is logged exactly once, replaced since or not: the event passes every check
-    (its size, secrets, its file) and takes its clock under the log's lock before the push, with nothing
-    written, and once the push lands it is written at that clock as a reconcile writes it (below), checked
-    again under the lock, so whichever of the two comes first logs it. The push runs with the lock free: the
-    lock is held for local work alone, so a writer bound by a deadline (the secret agent's, §6.5) never waits
-    on a push, and this host's events written meanwhile are never fenced by its own change. A push that errors after origin took
+    (its size, secrets, its file) and takes its clock under the log's lock before the push, and once the
+    push lands it is written at that clock as a reconcile writes it (below), checked again under the lock,
+    so whichever of the two comes first logs it. In its place before the push, under that same hold, a
+    `log.reserved` event is written at that clock, at the higher of the epoch the logs hold and that of the
+    lease on origin the change follows: the floor of this host's later clocks, so each event it writes while
+    the push is in flight, or after its process died before the event was written, is above the change,
+    whatever its own clock says (the same millisecond, a peer's clock ahead, a step back), and is never fenced
+    by the lease before it. The floor itself sorts after that lease, whose epoch it carries, and before the
+    next change, whose clock is above it, so nothing fences it on a change that lands. The push runs with the
+    lock free: the lock is held for local work alone, so a writer bound by a deadline (the secret agent's,
+    §6.5) never waits on a push, and this host's events written meanwhile are never fenced by its own change. A push that errors after origin took
     it has won, also when another change is already stacked on it. However else a landed change's event
     goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
     write that fails), the next lease read reconciles it: `lease show`, `take` and `release`, and the

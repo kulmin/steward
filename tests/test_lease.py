@@ -266,9 +266,12 @@ class Stopped(BaseException):
 def crashed(lab, monkeypatch, second=0, steal=False, reason="dead"):
     """The lab's machine takes the lease (or steals it) at `second`, and its process stops once the push has
     landed, before the event is written."""
+    real = events._write
 
-    def stop(*_):
-        raise Stopped
+    def stop(descriptor, data):
+        if b'"kind":"lease.' in data:
+            raise Stopped
+        real(descriptor, data)
 
     with monkeypatch.context() as patch:
         patch.setattr(events, "_write", stop)
@@ -342,6 +345,48 @@ def test_a_reconciled_steal_takes_its_commit_s_clock_so_the_old_holder_s_later_e
     assert f"hlc: {stolen['hlc']}" in commit(lab.origin)[1] and stolen["epoch"] == 2
 
 
+@pytest.mark.parametrize("window", ["push", "crash"])
+@pytest.mark.parametrize("prior", ["released", "held"])
+def test_this_host_s_event_after_its_change_took_its_clock_sorts_after_the_change_whatever_its_clock_says(
+    lab, monkeypatch, prior, window
+):
+    # Another machine took the lease, and released it or holds it still; its log has not synced here. This
+    # host's event, written while its own change's push is in flight, or after the push landed and its process
+    # died, takes a clock below the change's own (a step back), and still sorts after it: so it is applied,
+    # and nothing this host wrote is fenced.
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    if prior == "released":
+        assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
+    steal = prior == "held"
+
+    def pin():
+        assert steward("pin", "window", cwd=lab.root, env=at(4)).returncode == 0
+
+    if window == "crash":
+        crashed(lab, monkeypatch, second=5, steal=steal)
+        pin()
+    else:
+        real = dispatch.source_git
+
+        def pin_meanwhile(source, *args, **options):
+            if args[0] == "push":
+                pin()
+            return real(source, *args, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(dispatch, "source_git", pin_meanwhile)
+            patch.setenv("STEWARD_CLOCK", "2026-11-01T00:00:05Z")
+            patch.chdir(lab.root)
+            assert lease.run(argparse.Namespace(action="take", steal=steal, reason="dead", project=None)) == 0
+    assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0  # logs a crashed change
+    sync(other, lab.root)
+    changes = ["lease.taken", "lease.stolen"] if steal else ["lease.taken", "lease.released", "lease.taken"]
+    assert lab_log(lab.root) == [*((kind, None, 0) for kind in changes), ("pin.added", "window", 0)]
+    assert pins(lab.root) == ["window"]
+    assert "fenced" not in steward("now", cwd=lab.root).stdout
+
+
 def pins(root):
     """The texts of the pins the cache's `pins` table holds, in log order."""
     return read(root, lambda connection: [row[0] for row in connection.execute("SELECT text FROM pins")])
@@ -373,7 +418,7 @@ def test_a_change_another_host_replaced_before_it_was_logged_is_logged_once_and_
     assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
     assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0  # neither has synced here
     crashed(lab, monkeypatch, second=5)  # it reads epoch 1 released on origin and pushes epoch 2
-    assert steward("pin", "window", cwd=lab.root, env=at(6)).returncode == 0  # at its log's epoch, 0
+    assert steward("pin", "window", cwd=lab.root, env=at(6)).returncode == 0  # at origin's epoch it read, 1
     assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(7)).returncode == 0
     sync(other, lab.root)
     for _ in range(2):

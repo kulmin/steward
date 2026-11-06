@@ -159,6 +159,7 @@ def append(
     after: Hlc | None = None,
     at: Hlc | None = None,
     before: Callable[[dict], None] | None = None,
+    reserve: int | None = None,
 ) -> dict:
     """Append one event to this host's log and return it as written, with the lease epoch current on this
     host: the highest the logs here hold (`latest`), or `epoch`, a lease event's own, which the cache fences
@@ -168,9 +169,14 @@ def append(
     where its push would have written it, written into the host's newest day file (its clock's, when newer),
     so `latest` reads its epoch. `before` is called with the event as it will be written, under the
     lock, once every check has passed and before anything is written: one that raises writes nothing (a lease
-    change's, which takes the event's clock for its commit before the push, or checks it is not logged yet).
-    The lock is held for local work alone, never across a network call, so a writer bound by a deadline (the
-    secret agent's) waits on it only that long.
+    change's, which checks it is not logged yet). With `reserve`, a lease change's before its push, the event
+    passes every check and takes its clock, but is not written: in its place, a `log.reserved` event at that
+    clock is, at the epoch the logs hold or `reserve`, the one of the lease on origin the change follows, when
+    higher. So every later event of this host's is above the change once it is logged at that clock (`at`),
+    whether its push is in flight or its process died, and the floor sorts after the lease it follows and
+    before the change after it, whose clock is above it: so neither fences it. The lock is held for local
+    work alone, never across a network call, so a writer bound by a deadline (the secret agent's) waits on
+    it only that long.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
@@ -241,6 +247,9 @@ def append(
             pending.append(event)
             for entry, hlc in zip(pending, clocks, strict=True):
                 entry["hlc"] = str(hlc)
+            if reserve is not None:
+                floor = {"epoch": max(known, reserve), "id": ulid(clock.millis(wall)), "kind": "log.reserved"}
+                pending[-1] = {**event, **floor, "data": {}}
             writes += [
                 (descriptors[file], _encode(entry)) for file, entry in zip(files, pending, strict=True)
             ]

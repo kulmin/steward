@@ -190,6 +190,27 @@ def test_a_runner_prints_its_groups_line_past_one_nested_deeper_than_sqlite_read
     assert printed.getvalue() == "ALERT api down\n"
 
 
+def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_ones(project):
+    # Left before another group's line, a healthy group's every tick read all the others' lines again (#397)
+    environ = dict(os.environ)
+
+    def alert(check, group):
+        data = {"check": check, "group": group, "text": "down"}
+        subject = f"check:{check}"
+        return events.append(
+            project, "check.alert", actor="monitor:checks", subject=subject, data=data, environ=environ
+        )
+
+    own, other = alert("api", "g"), alert("x", "h")
+    monitor = {"host": own["host"], "cursor": None, "last_event": None}
+    file = cache.monitors_dir(project) / "checks g.json"
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file)
+    assert printed.getvalue() == "ALERT api down\n"
+    assert monitor["cursor"] == [other["hlc"], other["host"], other["id"]]
+    assert monitor["last_event"] == own["id"]  # START names the last line it printed
+
+
 def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(project):
     write_script(project / "hung.sh", "sleep 60 &\necho $! > child.pid\nwait")
     write_script(project / "fast.sh", "pwd >> fast.runs")

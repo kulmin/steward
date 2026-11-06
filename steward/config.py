@@ -179,8 +179,6 @@ def read(root: Path) -> dict:
 
 def load(root: Path) -> Config:
     """Read and validate `<root>/project.toml`; a missing key takes its default."""
-    from steward.dispatch import folded  # which imports this module
-
     path = root / "project.toml"
     top = _Table(path, "", read(root))
     timezone = top.get("timezone", str, "UTC")
@@ -226,9 +224,7 @@ def load(root: Path) -> Config:
                 raise table.error(key, f"must be a name of letters, digits, '.', '_' and '-', not {value!r}")
         if any(check.name == name for check in checks):
             raise table.error("name", f"{name!r} is used by two checks")
-        # A group names its runner's lock and monitor file, which a case-folding filesystem opens as one
-        if any(check.group != group and folded(check.group) == folded(group) for check in checks):
-            raise table.error("group", f"{group!r} and another group are one file name where case folds")
+        named.append(("local/monitors/", table, "group", group))  # its runner's lock and monitor file
         command = table.strings("command")
         if not command or not command[0]:
             raise table.error("command", "must name a program first")

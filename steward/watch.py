@@ -318,7 +318,8 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
 
 def _emit(root: Path, watcher: Watcher, actor: str, group: str | None, monitor: dict, file: Path) -> None:
     """Print the watcher's events after its cursor, a grouped one's of its group alone, moving the cursor past
-    each once it is printed."""
+    each once it is printed, or once it is passed over as another group's, so a tick reads only the rows
+    logged since the last; `last_event` stays the last printed."""
     kinds = list(watcher.tags)
     connection = cache.refresh(root)
     try:
@@ -330,14 +331,15 @@ def _emit(root: Path, watcher: Watcher, actor: str, group: str | None, monitor: 
     finally:
         connection.close()
     for row in rows:
-        # Not SQLite's json_extract, which raises on data nested past its limit, as a lane may forge it, nor
-        # `json.loads`, which raises on one past the stack this call has left: `events.parsed` never raises
-        data = events.parsed(row["data"]) if group else None
-        if group and not (isinstance(data, dict) and data.get("group") == group):
+        at = [row["hlc"], row["host"], row["id"]]
+        # Not SQLite's json_extract, which raises on data nested past its limit, as a lane may forge it:
+        # `lanes.event_data` never raises. The tick's own save keeps a cursor moved past a row passed over.
+        if group and lanes.event_data(row).get("group") != group:
+            monitor["cursor"] = at
             continue
         line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
         print(log.shown(line), flush=True)
-        monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]
+        monitor["cursor"], monitor["last_event"] = at, row["id"]
         _save(root, file, monitor)
 
 

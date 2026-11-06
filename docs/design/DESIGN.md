@@ -1472,7 +1472,8 @@ and never repeats an unchanged state:
 - It prints `ALERT <check> <summary>` when a check goes from ok, or never run, to failing, and
   `CLEAR <check>` when it recovers; a failure that repeats prints nothing. Each is an event of
   `monitor:checks` (`check.alert`, `check.clear`, subject `check:<name>`, its `group` in its data, which
-  the runner of that group alone prints). What a check last was is read from those events, folded in the
+  the runner of that group alone prints, every other runner's cursor moving past it unprinted, so a tick
+  reads only the lines logged since the last). What a check last was is read from those events, folded in the
   log's order, so a restart writes no transition twice.
 - Every run that ends on its own is recorded exactly once, but for the three gaps below. An outcome the
   runner cannot write yet (a busy cache) is kept, and the ticks start no check until it is written. As the

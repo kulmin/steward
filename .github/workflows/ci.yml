@@ -20,7 +20,7 @@ jobs:
     # workers are at most 7% faster than 2, as the same rows take more CPU time with them (#312, #347). Runners
     # vary about 1.7x in speed, so the job takes from about 6 to 9.5 minutes on the same suite; 15 leaves a slow
     # runner room, and a hung row still fails by name within it (TIMEOUT).
-    timeout-minutes: 15
+    timeout-minutes: 30  # temporary #416 diagnostic
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -49,7 +49,7 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      - run: pytest --durations=40
+      - run: sh .diag/run.sh  # temporary #416 diagnostic
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

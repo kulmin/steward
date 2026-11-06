@@ -116,12 +116,15 @@ minutes, or Codex uses the native no-waiter loop proven on 2026-10-09. The parit
 
 ## 2. Tooling: one CLI
 
-**Language: Python 3.11 or later, standard library only** (`sqlite3`, `tomllib`, `http.server`, `urllib`,
+**Language: Python 3.11.5 or later, standard library only** (`sqlite3`, `tomllib`, `http.server`, `urllib`,
 `subprocess`, `fcntl`). Every working script today is already Python or bash. The owner's
 `codex-monitors` helper is stdlib Python 3.11. SQLite and an HTTP server ship in the standard library, so
-a Linux or macOS machine with Python 3.11 or later has **nothing else to install**, and agents read and patch
-Python easily. Steward must support macOS (owner, 2026-11-03), whose bundled `python3` (Apple's Command Line
-Tools) may be older than 3.11, so a Mac may need a newer Python first; `install` refuses an older one by name.
+a Linux or macOS machine with Python 3.11.5 or later has **nothing else to install**, and agents read and
+patch Python easily. Steward must support macOS (owner, 2026-11-03), whose bundled `python3` (Apple's Command
+Line Tools) may be older than 3.11, so a Mac may need a newer Python first; `install` and the launcher refuse
+an older one by name. The floor is 3.11.5, the first 3.11 whose possessive repeats (the scrub's, §6.5) match
+right: 3.11.0 to 3.11.4 misread a string ended by C1 ST, so a token it splits went unseen. Debian 12's
+`python3` is 3.11.2, so a Debian 12 host needs a newer Python first, as an older Mac does.
 Node was rejected because `node:sqlite` is newer and less settled than Python's and npm dependencies
 creep. Go and Rust were rejected because they need a build per platform and slow iteration; they are
 worth revisiting only if startup time matters. External tools it calls: `git`, `gh` (only for its auth
@@ -1431,7 +1434,7 @@ and never repeats an unchanged state:
   since), `6` merged, `7` closed, `8` the timeout passed. A head the events never named is the watcher's to
   see yet, so it is waited for. It refuses (`1`) for a repo not watched and while no `watch github` runs on
   this host. None of these reuses another code of steward's: `1` is every refusal, the launcher's under a
-  Python older than 3.11 and a traceback's, `2` a usage error, `3` `lane ask`'s no reply.
+  Python older than 3.11.5 and a traceback's, `2` a usage error, `3` `lane ask`'s no reply.
 - It runs on macOS as on Linux: it needs `gh`, `flock` and nothing of `/proc`.
 
 **The check runner (phase 1b, #397).**
@@ -2240,21 +2243,25 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
   no text does; a Claude lane's log and every other blob are text, where a backslash is just a backslash. No
   byte tells a moved list's blob from a text blob that is itself such JSON, so a token-shaped word right after
   an escape in that text FAILs though its write passed: a FAIL asks the owner to look, the cheaper error than
-  a token unseen. `scrub.found` reads a text in three views, and finds a token any of them shows: as it is;
-  as a terminal shows it, a color (SGR), the erase to its right that grep prints after one and a string (an
-  OSC, a hyperlink's included, a DCS, an SOS, a PM or an APC, by ESC or by its C1 character) as nothing, so a
-  color's final letter right before a token hides it from no left guard, and a color, a link or an image
-  inside a word still reads as that word, and any other control sequence, a cursor move, a line erase or a
-  reset, as a line break, so text a terminal shows apart reads apart; and with every control sequence
-  removed, so a token that a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode (`ESC [ ? 25 l`), a cursor move
-  or a string splits reads whole, as every character of it is stored. A string's payload runs past no ESC, no
-  C1 character and no line break, and every repeated group of the scrub is possessive or one character
-  class, so the scrub stays linear in its input and holds little more than its views' copies. Three gaps
-  stay: a token glued to a word character right before a color change is not matched, as it is not without
-  the color; a token-shaped part of a word that another sequence splits off (a character set's `ESC ( B`,
-  say) reads as a word of its own in the second view, so its write is refused; and a tmux passthrough
-  (`DCS tmux;`) doubles the ESC of the sequence it wraps, which stops its payload, so it reads as a break,
-  and a token it splits is not read whole.
+  a token unseen. `scrub.found` reads a text in three views, and finds a token any of them shows: as it is; as
+  a terminal shows it, a color (SGR), the erase to its right that grep prints after one and an OSC (a
+  hyperlink's included) as nothing, so a color's final letter right before a token hides it from no left
+  guard, and a color or a link inside a word still reads as that word, every other string (a DCS, an SOS, a PM
+  or an APC) as its payload between line breaks, so the letter or `_` that ends its opener hides no token at
+  the payload's start, and any other control sequence, a cursor move, a line erase or a reset, as a line
+  break, so text a terminal shows apart reads apart; and with every control sequence removed, so a token that
+  a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode (`ESC [ ? 25 l`), a cursor move or a string splits reads
+  whole, as every character of it is stored. Each sequence is read by ESC or by its C1 character. A string's
+  payload runs past no lone ESC, no C1 character and no line break, and reads on past a doubled ESC, the one a
+  tmux passthrough (`DCS tmux;`) wraps; no string starts right after an ESC, so no payload is read twice.
+  Every repeated group of the scrub is possessive or one character class, so the scrub stays linear in its
+  input. Each view is built in one buffer, never from a list of its pieces, and is no longer than the text, so
+  the scrub holds at most two copies of it: its traced peak is about 2 bytes for each byte read on every
+  shape, where a piece for each match took 9 bytes on a colored `git log -p` and 45 on sequences back to back.
+  Doctor's decoded view is built the same way, so its scan holds about 3. Two gaps stay: a token glued to a
+  word character right before a color change is not matched, as it is not without the color; and a
+  token-shaped part of a word that another sequence than a color or an OSC splits off (a character set's
+  `ESC ( B`, say) reads as a word of its own in the second view, so its write is refused.
   It WARNs for each file a `secret get --to-file` of
   this host wrote, by its event, while that file is still there, also when the event's path was too long for
   its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other

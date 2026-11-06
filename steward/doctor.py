@@ -487,7 +487,9 @@ def _scanned(content: bytes, decoded: bool, own: bool) -> dict:
     views = [content]
     if decoded:  # a lone surrogate's escape stands for no UTF-8 character, so its bytes stay its own
         views.append(
-            ESCAPE.sub(lambda each: json.loads(b'"%s"' % each[0]).encode(errors="surrogatepass"), content)
+            scrub.replaced(
+                ESCAPE, content, lambda each: json.loads(b'"%s"' % each[0]).encode(errors="surrogatepass")
+            )
         )
     reads = (events.parsed(line) for line in content.splitlines() if own and b'"secret.read"' in line)
     data = [

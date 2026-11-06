@@ -1371,7 +1371,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         monkeypatch.setattr(scrub, "PATTERNS", (*scrub.PATTERNS, ("new key", re.compile(rb"new-shape"))))
     if found == "a new view":
         assert clean(project)
-        monkeypatch.setattr(scrub, "CONTROL", re.compile(rb"x"))
+        monkeypatch.setattr(scrub, "CONTROL", re.compile(rb"(x)"))
     if found == "a new escape view":
         with monkeypatch.context() as patched:
             patched.setattr(doctor, "ESCAPE", re.compile(rb"(?!)"))

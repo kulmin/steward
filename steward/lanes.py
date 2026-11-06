@@ -46,8 +46,11 @@ def subject(lane: str) -> str:
     return f"lane:{lane}"
 
 
-def actor(lane: str) -> str:
-    return f"lane:{lane}"
+def actor(lane: str | None) -> str:
+    """Who an event is logged by: `lane`, or `root` when the caller is none. Every writer that logs for its
+    caller takes its actor from here, and that actor decides whether the write may make the host id
+    (`events.append`)."""
+    return f"lane:{lane}" if lane else "root"
 
 
 def append(

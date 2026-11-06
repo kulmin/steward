@@ -17,7 +17,7 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, chained, on_host, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, chained, old_host_id, on_host, steward
 
 from steward import (
     blobs,
@@ -650,14 +650,6 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     assert [recordable(*dispatch.parts(error)) for error in raised] == [line]
 
 
-def old_host_id():
-    """The host id where steward kept it before #392, beside the registry."""
-    old = registry_path(os.environ).with_name("host-id")
-    old.parent.mkdir(parents=True, exist_ok=True)
-    old.write_text("host-0123abcd\n")
-    return old
-
-
 @pytest.mark.parametrize("config", ["XDG_CONFIG_HOME", "~/.config"])
 def test_the_first_owner_append_adopts_the_old_host_id_so_the_host_keeps_its_log_directory(
     project, monkeypatch, config
@@ -891,12 +883,17 @@ def test_a_long_note_the_blob_store_refuses_is_refused_in_one_line(project, tmp_
     assert not any(day.read_bytes() for day in events.log_files(project))  # at most an empty day file
 
 
-def test_a_lane_notes_as_itself(project):
+def test_a_lane_notes_as_itself_and_makes_no_host_id(project):
+    # The actor decides whether a write may make the host id (#400), so a lane's note logged as root would.
     lanes.write_record(project, "lane_01X", {"backend": "plain", "kind": "author"})
+    host_id = events.local_dir(project) / "host-id"
+    host_id.unlink()
+    old_host_id()
     assert (
         steward("note", "lane says", "--project", str(project), env={"STEWARD_LANE": "lane_01X"}).returncode
         == 0
     )
+    assert not host_id.exists()
     assert steward("note", "root says", cwd=project).returncode == 0
     assert [event["actor"] for event in log_lines(project)] == ["lane:lane_01X", "root"]
 

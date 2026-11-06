@@ -387,7 +387,7 @@ class OrcaBackend(DispatchBackend):
         if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile
             data = {"message": message.id, "type": message.type, "lane": lane}
             data |= {"subject": message.subject, "body": message.body}
-            by = lanes.actor(lane) if lane else "root"
+            by = lanes.actor(lane)
             _written(
                 lambda data: events.append(
                     self.root,

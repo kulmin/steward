@@ -7,7 +7,7 @@ import re
 from contextlib import closing
 
 import pytest
-from helpers import GITHUB_TOKEN, steward
+from helpers import GITHUB_TOKEN, old_host_id, steward
 
 from steward import blobs, cache, lanes, report
 
@@ -39,6 +39,9 @@ def kinds(root):
 
 def test_a_lane_banks_a_report_that_show_and_list_read_back(project, tmp_path):
     env = lane(project, "lane_a")
+    host_id = project / "local" / "host-id"  # which a lane's write never makes, as root's does (#400)
+    host_id.unlink()
+    old_host_id()
     ident = opened(project, env)
     assert run(project, "append", ident, stdin="First: the log.\n", env=env).returncode == 0
     (tmp_path / "second.md").write_text("Second: the fix.\n  indented\n")
@@ -46,6 +49,7 @@ def test_a_lane_banks_a_report_that_show_and_list_read_back(project, tmp_path):
     (tmp_path / "shot.png").write_bytes(PNG)
     attached = run(project, "attach", ident, str(tmp_path / "shot.png"), "--caption", "the red run", env=env)
     assert attached.returncode == 0, attached.stderr
+    assert not host_id.exists()
     other = run(project, "write", "--kind", "record", "--title", "Root's own").stdout.strip()
     with closing(cache.refresh(project)) as connection:
         actors = [row["actor"] for row in cache.query(connection, kind="report")]

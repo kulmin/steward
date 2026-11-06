@@ -142,7 +142,7 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
             if field.lower() != "password":  # all that `secret-tool lookup` reads
                 refused = Marked((f"refused: {backend.name} reads an entry's password only",))
                 raise Refusal(*refused.marked("The field", Written(field)))
-        actor = _actor(_lane(root, environ))
+        actor = lanes.actor(_lane(root, environ))
         events.append(root, "secret.read", actor=actor, data={"reads": reads}, environ=environ)
         values = [os.fsdecode(backend.read(entry)) for _, entry, _ in args.env]
     env = dict(environ)
@@ -204,10 +204,6 @@ def _allowed(prefix: str, name: str, what: str) -> None:
 def _lane(root: Path, environ: dict[str, str]) -> str | None:
     """The caller's lane by §2's role rule, which the caller's environment and cwd decide."""
     return environment.role(environ, Path.cwd(), root, lanes.records(root))[1]
-
-
-def _actor(lane: str | None) -> str:
-    return lanes.actor(lane) if lane else "root"
 
 
 def located(name: str, configured: str) -> str | None:
@@ -512,13 +508,15 @@ class KeePassXC:
             group = _text(request["list"])
             _allowed(self.prefix, f"{group}/", "group")
             events.append(
-                self.root, "secret.list", actor=_actor(lane), data={"group": group}, environ=os.environ
+                self.root, "secret.list", actor=lanes.actor(lane), data={"group": group}, environ=os.environ
             )
             return {"names": self._names(group) if live() else []}
         reads = [{"entry": _text(read["entry"]), "field": _text(read["field"])} for read in request["reads"]]
         for read in reads:
             _allowed(self.prefix, read["entry"], "entry")
-        events.append(self.root, "secret.read", actor=_actor(lane), data={"reads": reads}, environ=os.environ)
+        events.append(
+            self.root, "secret.read", actor=lanes.actor(lane), data={"reads": reads}, environ=os.environ
+        )
         values = []
         for read in reads:
             if not live():

@@ -174,7 +174,7 @@ def run_note(args: argparse.Namespace) -> int:
         event = events.append(
             root,
             "note",
-            actor=lanes.actor(lane) if lane else "root",
+            actor=lanes.actor(lane),
             subject=args.subject,
             data={"text": " ".join(args.text)},
             environ=os.environ,

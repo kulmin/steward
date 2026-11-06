@@ -1,12 +1,119 @@
-"""Whether a Syncthing folder syncs a path, read from the `.stfolder` markers and the `.stignore` files."""
+"""Syncthing: whether a folder syncs a path, read from the `.stfolder` markers and the `.stignore` files, and
+its REST API (`rest`), the one way steward asks Syncthing anything (DESIGN §6.6)."""
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
+import json
+import ssl
+import sys
+import urllib.parse
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Mapping
 from pathlib import Path
 
 from steward import events
+from steward.dispatch import Marked, Refusal, Written
 
 WILDCARDS = frozenset("*?[]{}\\")
+TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
+# A GUI that listens on every address is asked at its loopback one
+UNSPECIFIED = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
+
+
+class Unreachable(Refusal):
+    """Syncthing cannot be asked: its config.xml is not found or not read, its GUI listens on no loopback
+    address, or it does not answer as its REST API does."""
+
+
+def config_file(environ: Mapping[str, str]) -> Path | None:
+    """Syncthing's own config.xml, where Syncthing keeps it by default: on macOS in Application Support, on
+    Linux in `$XDG_CONFIG_HOME/syncthing` (where an install before 1.27 keeps it), else in
+    `$XDG_STATE_HOME`'s."""
+    home = Path(environ.get("HOME") or Path.home())
+    if sys.platform == "darwin":
+        found = [home / "Library" / "Application Support" / "Syncthing"]
+    else:
+        found = [
+            Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "syncthing",
+            Path(environ.get("XDG_STATE_HOME") or home / ".local" / "state") / "syncthing",
+        ]
+    return next((folder / "config.xml" for folder in found if (folder / "config.xml").is_file()), None)
+
+
+def rest(
+    environ: Mapping[str, str], path: str, *, post: bool = False, timeout: float = TIMEOUT, **query: str
+) -> object:
+    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer). The API
+    key is read from config.xml for this call alone and sent only to a loopback address, never printed,
+    logged or put in argv; a GUI that listens on any other address refuses, naming it. Unreachable for
+    whatever stops the call, within `timeout`."""
+    file = config_file(environ)
+    if file is None:
+        raise Unreachable("Syncthing's config.xml is not found, so steward cannot ask Syncthing")
+    try:
+        gui = ElementTree.parse(file).getroot().find("gui")
+        address, key = gui.findtext("address", "").strip(), gui.findtext("apikey", "").strip()
+        tls = gui.get("tls") == "true"
+    except (OSError, ElementTree.ParseError, AttributeError) as error:
+        cannot = Marked((f"steward cannot read Syncthing's {file}",))
+        raise Unreachable(*cannot.marked("The system said", Written(str(error)))) from None
+    host, _, port = address.rpartition(":")
+    host = UNSPECIFIED.get(host.strip("[]"), host.strip("[]"))
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not (loopback and port.isdigit() and key):
+        refused = Marked(
+            ("Syncthing's GUI address is no loopback address with an API key, so steward sends it no key",)
+        )
+        raise Unreachable(*refused.marked("Its address", Written(address)))
+    if tls:  # Syncthing's own certificate, self-signed, on a loopback address
+        connection = http.client.HTTPSConnection(
+            host, int(port), timeout=timeout, context=ssl._create_unverified_context()
+        )
+    else:
+        connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
+    called = f"{'POST' if post else 'GET'} {path}"
+    try:
+        target = f"{path}?{urllib.parse.urlencode(query)}" if query else path
+        connection.request("POST" if post else "GET", target, headers={"X-API-Key": key})
+        answer = connection.getresponse()
+        body = answer.read()
+    except (OSError, http.client.HTTPException) as error:
+        silent = Marked((f"Syncthing does not answer {called}",))
+        raise Unreachable(*silent.marked("The system said", Written(str(error)))) from None
+    finally:
+        connection.close()
+    if answer.status != 200:
+        said = Written(body.decode(errors="replace").strip())
+        raise Unreachable(
+            *Marked((f"Syncthing answered {called} with HTTP {answer.status}",)).marked("It said", said)
+        )
+    try:
+        return json.loads(body) if body.strip() else None
+    except ValueError:
+        raise Unreachable(f"Syncthing answered {called} with no JSON") from None
+
+
+def folder(environ: Mapping[str, str], root: Path) -> dict:
+    """The Syncthing folder that holds `root`, the deepest of them, as `/rest/config/folders` gives it."""
+    folders = rest(environ, "/rest/config/folders")
+    try:
+        holding = [
+            each
+            for each in folders
+            if each.get("path") and events.within(root, Path(each["path"]).expanduser())
+        ]
+    except (TypeError, AttributeError):
+        raise Unreachable(
+            "Syncthing answered GET /rest/config/folders in a shape steward does not read"
+        ) from None
+    if not holding:
+        raise Unreachable(f"no Syncthing folder holds {root}")
+    return max(holding, key=lambda each: len(Path(each["path"]).expanduser().parts))
 
 
 def synced(path: Path) -> bool:

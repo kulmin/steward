@@ -153,6 +153,12 @@ COMMANDS: list[Command] = [
         "lease",
         dict.fromkeys(("show", "take", "release"), WRITE),
     ),
+    Command(
+        "handoff",
+        "give up the lease, leaving nothing behind the next machine needs, and wait for Syncthing to sync",
+        "handoff",
+        WRITE,
+    ),
 ]
 # The hint of every refusal of a lane: a scratch project runs apart from the lane's own.
 SCRATCH = (

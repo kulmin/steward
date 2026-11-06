@@ -328,19 +328,40 @@ def _act(
     if args.action == "release":
         if not held or lease.host != here:
             raise refusal(lease, zone)
-        new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)), hlc=None)
-        kind = "lease.released"
-    elif held and lease.host == here:
+        return release(root, source, url, lease, environ, zone)
+    if held and lease.host == here:
         return f"{lease.line(zone)}, here already"
-    elif held and not args.steal:
+    if held and not args.steal:
         raise refusal(lease, zone)
-    else:  # each take is a new lease; a steal takes one held elsewhere
-        reason = " ".join(args.reason.split()) or "take"
-        # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to
-        # an ops repo added later, never starts the epochs again under the ones already logged
-        epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
-        new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
-        kind = "lease.stolen" if held else "lease.taken"
+    # Each take is a new lease; a steal takes one held elsewhere
+    reason = " ".join(args.reason.split()) or "take"
+    # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
+    # ops repo added later, never starts the epochs again under the ones already logged
+    epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
+    new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
+    return _change(root, source, url, "lease.stolen" if held else "lease.taken", new, lease, environ, zone)
+
+
+def release(
+    root: Path, source: Path, url: str, lease: Lease, environ: dict[str, str], zone: zoneinfo.ZoneInfo
+) -> str:
+    """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
+    `handoff`, which releases the epoch its `handoff` event carries."""
+    new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)), hlc=None)
+    return _change(root, source, url, "lease.released", new, lease, environ, zone)
+
+
+def _change(
+    root: Path,
+    source: Path,
+    url: str,
+    kind: str,
+    new: Lease,
+    lease: Lease | None,
+    environ: dict[str, str],
+    zone: zoneinfo.ZoneInfo,
+) -> str:
+    """Log and push `new`, the change `kind` after `lease`, origin's now; returns the line that says so."""
     # The event passes every check and takes its clock under the log's lock, and that clock is written as the
     # floor of this host's later ones (`events.append`'s `reserve`), so a change whose event would refuse
     # never reaches origin, the commit records the event's own clock, and this host's events written while it

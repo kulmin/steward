@@ -1876,7 +1876,7 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
   are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` (before each tick), `lease
-  take` without `--steal` and `lease release`; release and tag commands take the check when they land, and
+  take` without `--steal`, `lease release` and `handoff`; release and tag commands take the check when they land, and
   #374's vault writes (`secret set`) take it in #374, which lands after B9. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
@@ -2337,21 +2337,55 @@ only through pipes into steward's own process, for `keepassxc` the agent's and o
 
 ### 6.6 `steward handoff` and `steward resume`
 
-`steward handoff [--to <device>] [--park]` runs on the machine giving up the lease. It refuses at the
-first failed check and prints the reason:
-1. **Lanes.** Every lane must be finished: worker_done processed and retired. Alternatively, with `--park`,
-   live lanes are told (`steward lane send`) to push their WIP to their branch, write their report and finish.
-   They are then recorded `parked`, with branch, head, brief and report, for re-dispatch.
-2. **Code.** Every checkout listed in `project.toml`, plus the tool repo, is clean or pushed. A dirty main
-   checkout or an unpushed branch refuses.
-3. **Inbox.** The run inbox is drained and ACKed, and the run is recorded as ended.
-4. **Monitors.** Every `steward watch` on this host is stopped and its final cursor logged.
-5. **Local resources.** Lanes' dev stacks, containers and browser pages are stopped (the cleanup rules).
-6. **Vault.** The vault is saved, with no conflict copies.
-7. **Flush.** The log is fsynced, then a `handoff` event is written.
-8. **Lease.** The lease is released (CAS on the ref).
-9. **Sync.** Steward waits until Syncthing reports `~/Projects` 100% complete toward the target device
-   (Syncthing REST `/rest/db/completion`), then prints the summary.
+`steward handoff [--to <device>] [--park]` runs on the machine giving up the lease, and refuses with the
+LEASE line on any other (§6.2), so nothing of it runs on a non-holder. It runs every check first, in this
+order, and refuses at the first that fails, naming what fails and the remedy, before it changes anything:
+1. **Lanes.** Every lane must be finished: worker_done processed and retired, in the log and on this host's
+   launch records. A live, stopped or unretired lane refuses, named with its status. Alternatively, with
+   `--park` (B12; until then `--park` refuses by name), live lanes are told (`steward lane send`) to push
+   their WIP to their branch, write their report and finish. They are then recorded `parked`, with branch,
+   head, brief and report, for re-dispatch.
+2. **Code.** Every checkout listed in `project.toml` that is cloned here, plus the tool repo, is clean (no
+   change git has not committed, untracked files too) and its HEAD, a branch's or a detached one, is held by
+   a remote-tracking ref. A dirty checkout or an unpushed head refuses, named.
+3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
+   (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.
+4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's
+   supervisor (`plain.running`), an Orca lane's terminal (`terminal show`). `lane retire` stops both, so this
+   check finds what a retire with `--agent-stopped` left. B12 adds a parked lane's state, and `heavy` its
+   slots and locks with the dev stacks, containers and browser pages it starts (the cleanup rules), each
+   then stopped or refused here the same way.
+5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
+   writer); the owner merges one at their own terminal.
+6. **Syncthing.** Syncthing's REST API answers (`syncthing.rest`), a folder holds the project, and the
+   device `--to` names (by its name or ID), or with no `--to` at least one device that shares the folder, is
+   connected.
+
+Only then does it act, each step safe to run again:
+7. **Monitors.** Every `steward watch` on this host is stopped, by the SIGTERM a Monitor's stop sends, on
+   which each logs its final cursor (`monitor.stopped`); handoff waits for its lock to be free. The inbox is
+   checked again, as a watcher may have delivered an entry before it stopped.
+8. **Vault.** The vault's agent is locked (`secret lock`), so no unlocked agent outlives the lease on this
+   host.
+9. **Run.** The coordinator's run is recorded as ended (`run.ended`, naming the Orca Run of this host's
+   latest Orca lane, if any).
+10. **Flush.** This host's log, each day file and its directory, is fsynced, then a `handoff` event is
+    written, carrying the lease's epoch, `--to` and each stopped watcher's final cursor.
+11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
+    `handoff` event. `run.ended` and `handoff` are written once per epoch, so a run again after a failure
+    before the release writes neither twice.
+12. **Sync.** Steward asks Syncthing to scan the project (`/rest/db/scan`), so what handoff wrote is in its
+    index, then waits, at most 600 s, until `/rest/db/completion` reports the folder 100% complete toward
+    each device, and prints the summary. A failure after the release (Syncthing gone, or the wait over)
+    prints what is left; on the host whose own `handoff` released the lease, a run again goes on with the
+    sync alone.
+
+**Syncthing's REST API** is reached only through `syncthing.rest`. It reads the GUI address and API key from
+Syncthing's own `config.xml` (on Linux `$XDG_CONFIG_HOME/syncthing`, where an install before 1.27 keeps it,
+else `$XDG_STATE_HOME/syncthing`; on macOS `~/Library/Application Support/Syncthing`), for each call alone,
+and sends the key only to a loopback address (one that listens on every address is asked at its loopback
+one); any other address refuses, naming it. The key is never printed, logged or put in argv. Each call has
+a 5 s bound (a scan 120 s), so an offline or unreachable Syncthing refuses, never hangs.
 
 `steward resume [--steal --reason …]` runs on the machine taking over:
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed.

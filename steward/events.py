@@ -157,14 +157,17 @@ def append(
     contents: tuple[bytes, ...] = (),
     epoch: int | None = None,
     after: Hlc | None = None,
+    at: Hlc | None = None,
     before: Callable[[dict], None] | None = None,
 ) -> dict:
     """Append one event to this host's log and return it as written, with the lease epoch current on this
     host: the highest the logs here hold (`latest`), or `epoch`, a lease event's own, which the cache fences
     an event under an older one by (DESIGN §6.2). Its clock is above every one in the logs and `after`, a
-    clock the caller saw elsewhere (the lease commit before a lease event's). `before` is called with the
-    event as it will be written, under the lock, once every check has passed and before anything is written:
-    one that raises writes nothing (a lease event's push, so its commit records the event's own clock).
+    clock the caller saw elsewhere (the lease commit before a lease event's), unless it takes `at` as its own:
+    a lease change's that origin holds already, whose commit records its clock (`lease.current`), so it sorts
+    where its push would have written it. `before` is called with the event as it will be written, under the
+    lock, once every check has passed and before anything is written: one that raises writes nothing (a lease
+    event's push, so its commit records the event's own clock).
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to
@@ -207,6 +210,8 @@ def append(
         clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
         if end is not None:
             clocks.append(clocks[0].tick(physical))
+        if at is not None:
+            clocks[-1] = at
         files = [directory / f"{hlc.date()}.jsonl" for hlc in clocks]
         descriptors = {}
         try:
@@ -657,8 +662,8 @@ def _newest(directory: Path) -> Path | None:
 
 def latest(root: Path) -> tuple[Hlc | None, int]:
     """The highest clock and the highest lease epoch in the logs of every host. Each host's clock and epoch
-    only rise and its day files follow its clock, so the highest are on the last whole line of the host's
-    newest file that has a clock (`_last_hlc`)."""
+    only rise and its day files follow its clock, but for a lease change logged at its commit's clock (`at`),
+    so the highest are on the last whole lines of the host's newest file that has a clock (`_last_hlc`)."""
     best, epoch = None, 0
     for host in host_dirs(root):
         for name in reversed(_days(host)):
@@ -671,22 +676,27 @@ def latest(root: Path) -> tuple[Hlc | None, int]:
 
 
 def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
-    """The clock and epoch (0 for none steward writes) of the file's last whole line that has a clock
-    within its last 2 * MAX_READ bytes, which hold a whole line of any length a reader takes: so no file's
-    size, sparse or not, slows an append."""
+    """The highest clock and epoch (0 for none steward writes) of the file's last whole line that has a
+    clock and of the lease events after it, within its last 2 * MAX_READ bytes, which hold a whole line of
+    any length a reader takes: so no file's size, sparse or not, slows an append. Only a lease event comes
+    after a higher clock, logged at its commit's own (`at`)."""
     with _opened(path, top=root) as file:
         size = file.seek(0, os.SEEK_END)
         start = file.seek(max(0, size - 2 * MAX_READ))
         lines = file.read(size - start).split(b"\n")
     # The first piece, cut, is no line. The last follows the last newline, and counts once it is whole: a
     # dead writer's event that lacks only its newline is ended in place (`append`), and so read.
+    best = None
     for line in reversed(lines[1 if start else 0 :]):
         event = parsed(line)
         found = Hlc.parse(event.get("hlc")) if isinstance(event, dict) else None
         if found is not None:
             epoch = event.get("epoch")
-            return found, epoch if type(epoch) is int and 0 <= epoch <= MAX_EPOCH else 0
-    return None
+            epoch = epoch if type(epoch) is int and 0 <= epoch <= MAX_EPOCH else 0
+            best = (max(best[0], found), max(best[1], epoch)) if best else (found, epoch)
+            if not str(event.get("kind")).startswith("lease."):
+                break
+    return best
 
 
 def host_dirs(root: Path) -> list[Path]:
@@ -718,12 +728,15 @@ def log_files(root: Path) -> list[Path]:
     return [host / name for host in host_dirs(root) for name in _days(host)]
 
 
-def complete_lines(root: Path, path: Path, offset: int) -> Iterator[tuple[bytes | None, int]]:
+def complete_lines(
+    root: Path, path: Path, offset: int, *, last: bool = False
+) -> Iterator[tuple[bytes | None, int]]:
     """Each complete line from byte `offset` on, with the offset just past it: read in blocks, and None for a
     line past MAX_READ, which no writer of steward's makes, passing its holes unread. A last line without a
     newline is withheld (a write in progress), unless it is past MAX_READ already: then it is one such None
     ending at the end of the file, since no writer of steward's completes it, and its host's next append ends
-    it there (`append`), so a reader resumes on a line boundary. Read to the end: the cache projects in clock
+    it there (`append`), so a reader resumes on a line boundary; with `last`, it is yielded too, as an event
+    there that lacks only its newline is whole (`_last_hlc`). Read to the end: the cache projects in clock
     order, so a bounded read would leave lines another host's later ones pass."""
     # Unbuffered, so the file's position is the descriptor's, which the skip below moves.
     with os.fdopen(regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=root), "rb", buffering=0) as file:
@@ -750,3 +763,5 @@ def complete_lines(root: Path, path: Path, offset: int) -> Iterator[tuple[bytes 
             length += there - here
         if length > MAX_READ:
             yield None, end + length
+        elif last and length:
+            yield b"".join(parts), end + length

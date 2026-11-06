@@ -243,20 +243,27 @@ class Stopped(BaseException):
     """A signal or a crash: what no `except` of steward's catches."""
 
 
+def crashed(lab, monkeypatch, second=0, steal=False):
+    """The lab's machine takes the lease (or steals it) at `second`, and its process stops once the push has
+    landed, before the event is written."""
+
+    def stop(*_):
+        raise Stopped
+
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "_write", stop)
+        patch.setenv("STEWARD_CLOCK", f"2026-11-01T00:00:{second:02d}Z")
+        patch.chdir(lab.root)
+        with pytest.raises(Stopped):
+            lease.run(argparse.Namespace(action="take", steal=steal, reason="dead", project=None))
+
+
 @pytest.mark.parametrize("reader", ["show", "take", "release", "hold"])
 def test_a_change_that_landed_on_origin_but_was_never_logged_is_logged_once_at_the_next_read(
     lab, monkeypatch, reader
 ):
     here = host(lab.root)
-
-    def stop(*_):
-        raise Stopped
-
-    with monkeypatch.context() as patch:  # the process stops once the push has landed, before the event
-        patch.setattr(events, "_write", stop)
-        patch.chdir(lab.root)
-        with pytest.raises(Stopped):
-            lease.run(argparse.Namespace(action="take", steal=False, reason="", project=None))
+    crashed(lab, monkeypatch)
     assert commit(lab.origin)[1][0] == f"steward lease: epoch 1, held by {here}"
     assert logged_leases(lab.root) == []
 
@@ -274,6 +281,96 @@ def test_a_change_that_landed_on_origin_but_was_never_logged_is_logged_once_at_t
     assert logged[1:] == ([("lease.released", here, 1)] if reader == "release" else [])
     assert steward("lease", "show", cwd=lab.root).returncode == 0
     assert logged_leases(lab.root) == logged
+
+
+def lab_log(root):
+    """The lease and pin events the root's log holds, in log order: each kind, pin text and fenced mark."""
+    rows = read(root, lambda connection: cache.query(connection, fenced=True))
+    return [
+        (row["kind"], json.loads(row["data"]).get("text"), row["fenced"])
+        for row in rows
+        if row["kind"].startswith(("lease.", "pin."))
+    ]
+
+
+def test_a_reconciled_steal_takes_its_commit_s_clock_so_what_the_old_holder_wrote_after_it_is_fenced(
+    lab, monkeypatch
+):
+    other = machine(lab, OTHER)
+    assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
+    sync(other, lab.root)
+    crashed(lab, monkeypatch, second=5, steal=True)
+    assert steward("pin", "mid", cwd=lab.root, env=at(8)).returncode == 0  # before it read the lease again
+    assert steward("pin", "stale", cwd=other, env=at(7)).returncode == 0  # it has not seen the steal
+    sync(other, lab.root)
+
+    assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0
+    assert steward("pin", "late", cwd=lab.root, env=at(1)).returncode == 0  # its clock stepped back
+    assert lab_log(lab.root) == [
+        ("lease.taken", None, 0),
+        ("lease.stolen", None, 0),
+        ("pin.added", "stale", 1),
+        ("pin.added", "mid", 1),
+        ("pin.added", "late", 0),
+    ]
+    (stolen,) = read(lab.root, lambda connection: cache.query(connection, kind="lease.stolen"))
+    assert f"hlc: {stolen['hlc']}" in commit(lab.origin)[1] and stolen["epoch"] == 2
+
+
+def test_a_change_another_host_replaced_before_it_was_logged_is_never_logged_and_fences_nothing(
+    lab, monkeypatch
+):
+    other = machine(lab, OTHER)
+    crashed(lab, monkeypatch, second=1)
+    assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(2)).returncode == 0
+    assert steward("lease", "show", cwd=lab.root, env=at(3)).returncode == 0
+    sync(other, lab.root)
+    assert lab_log(lab.root) == [("lease.stolen", None, 0)]
+
+
+def test_a_logged_change_whose_line_lacks_only_its_newline_is_not_logged_again(lab):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    (day,) = [day for day in events.log_files(lab.root) if b"lease.taken" in day.read_bytes()]
+    day.write_bytes(day.read_bytes().removesuffix(b"\n"))  # the write stopped one byte short
+    assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert day.read_bytes().count(b'"kind":"lease.taken"') == 1
+
+
+def test_a_change_another_process_of_this_host_logged_first_is_not_logged_again(lab, monkeypatch):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    real, checked = lease._logged, []
+
+    def stale(root, change):  # the first check read the log just before another process logged the take
+        checked.append(change)
+        return len(checked) > 1 and real(root, change)
+
+    monkeypatch.setattr(lease, "_logged", stale)
+    assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
+def messages_read(lab, monkeypatch):
+    """How many lease commits' messages one `lease show` reads."""
+    real, read = dispatch.source_git, []
+
+    def counted(source, *args, **options):
+        done = real(source, *args, **options)
+        read.append(done.count("steward lease: epoch "))
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "source_git", counted)
+        patch.chdir(lab.root)
+        assert lease.run(argparse.Namespace(action="show", project=None)) == 0
+    return sum(read)
+
+
+def test_a_steady_read_of_the_lease_reads_its_tip_alone_however_many_changes_came_before(lab, monkeypatch):
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    first = messages_read(lab, monkeypatch)
+    for action in ("release", "take") * 3:
+        assert steward("lease", action, cwd=lab.root).returncode == 0
+    assert (first, messages_read(lab, monkeypatch)) == (1, 1)  # after 1 change, and after 7
 
 
 def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is_fenced(lab):

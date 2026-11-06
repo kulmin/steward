@@ -7,8 +7,8 @@ changes origin takes exactly one and the other refuses. Every take, steal and re
 the cache's `lease` table is projected from; an event written under an older epoch than the lease before it
 is fenced (`cache.FENCED`). Each commit records its event's clock, and the next change's event is above it,
 so a change is after the one it replaced in log order whatever the hosts' clocks say. Every read but
-doctor's logs each change of this host's on origin that its log lacks (`current`). `hold` is the check of
-every command only the holder runs.
+doctor's logs the changes of this host's at origin's tip that its log lacks, as their pushes would have
+(`current`). `hold` is the check of every command only the holder runs.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ import argparse
 import contextlib
 import dataclasses
 import itertools
-import json
 import os
 import re
 import sqlite3
@@ -34,7 +33,6 @@ from steward.project import resolve
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
 TAKE = "take it with `steward lease take`"
-KINDS = ("lease.taken", "lease.stolen", "lease.released")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,53 +120,60 @@ class _Logged(Exception):
 
 
 def current(root: Path, source: Path, url: str, here: str, environ: dict[str, str]) -> Lease | None:
-    """The lease origin holds now (`read`), once each change on its history that this host pushed and its log
-    lacks is logged, oldest first, from the change's own commit. So a change that landed on origin while its
-    own event was never written (a read-back that failed, a push that timed out, a signal or a crash after
-    the push, a write that failed) is logged at the next read, exactly once: only by the host it names, whose
-    log is its own, and checked again under the log's lock. A commit with no `hlc`, which no steward push
-    makes, is a hand-made state with no event to reconcile (#336)."""
+    """The lease origin holds now (`read`), once each change at its tip that this host pushed and its log
+    lacks is logged, oldest first, as its push would have written it: at the epoch and clock its commit
+    records. So a change that landed on origin while its own event was never written (a read-back that
+    failed, a push that timed out, a signal or a crash after the push, a write that failed) is logged at the
+    next read, exactly once: only by the host it names, whose log is its own, and checked again under the
+    log's lock. The walk back from the tip stops at the first commit this host's log holds, or that names
+    another host or no `hlc`: as every push reads first, an unlogged change of this host only follows its
+    newest logged one, and one another host's change replaced is not logged, as that change's own event holds
+    the state that followed it. A commit with no `hlc`, which no steward push makes, is a hand-made state with
+    no event to reconcile (#336). So a steady read is the ref's read alone."""
     lease = read(source, url)
-    if lease is None:
-        return None
-    listed = dispatch.source_git(source, "log", "-z", "--format=%H%n%B", lease.commit).split("\0")
-    split = (entry.strip("\n").partition("\n") for entry in reversed(listed))
-    changes = [_parsed(sha, message) for sha, _, message in split]  # oldest first
-    logged = None
-    for prior, change in itertools.pairwise([None, *changes]):
-        if not (change and change.host == here and change.hlc):
-            continue
-        key = _key(dataclasses.asdict(change))
-        logged = _logged(root, here) if logged is None else logged
-        if key in logged:
-            continue
+    pending, stop = [], lease
+    while stop and stop.host == here and stop.hlc and not _logged(root, stop):
+        pending.append(stop)
+        listed = dispatch.source_git(source, "log", "-z", "-n", "2", "--format=%H%n%B", stop.commit)
+        sha, _, message = listed.split("\0")[1].strip("\n").partition("\n")  # "" for a first commit
+        stop = _parsed(sha, message)  # the change it followed
+    for prior, change in itertools.pairwise([stop, *reversed(pending)]):
         if change.released_at:
             kind = "lease.released"
         else:
             kind = "lease.stolen" if prior and not prior.released_at else "lease.taken"
 
-        def unlogged(_: dict, key: tuple = key) -> None:  # or another process of this host logged it first
-            if key in _logged(root, here):
+        def unlogged(_: dict, change: Lease = change) -> None:  # or another process of this host logged it
+            if _logged(root, change):
                 raise _Logged
 
         with contextlib.suppress(_Logged):
-            _log(root, kind, change, environ, Hlc.parse(change.hlc), unlogged)
+            _log(root, kind, change, environ, None, unlogged)
     return lease
 
 
-def _key(fields: dict) -> tuple:
-    return tuple(fields.get(key) for key in ("host", "epoch", "taken_at", "released_at"))
-
-
-def _logged(root: Path, here: str) -> set[tuple]:
-    """The lease changes this host's log holds, fenced ones too, by `_key`."""
-    with contextlib.closing(cache.refresh(root)) as connection:
-        rows = connection.execute(
-            f"SELECT data FROM events WHERE host = ? AND kind IN ({', '.join('?' * len(KINDS))})",
-            (here, *KINDS),
-        ).fetchall()
-    found = (json.loads(row["data"]) for row in rows)
-    return {_key(data) for data in found if isinstance(data, dict)}
+def _logged(root: Path, change: Lease) -> bool:
+    """Whether the log of the host `change` names holds its event, fenced or not: in the day file of its
+    clock, where its push and its reconcile write it, the last line too, as an event there that lacks only its
+    newline is whole and the next append ends it in place, which no cache read counts."""
+    names = ("host", "epoch", "taken_at", "released_at")
+    mark, key = f'"hlc":"{change.hlc}"'.encode(), tuple(getattr(change, name) for name in names)
+    path = events.log_dir(root) / change.host / f"{Hlc.parse(change.hlc).date()}.jsonl"
+    try:
+        found = [
+            events.parsed(line)
+            for line, _ in events.complete_lines(root, path, 0, last=True)
+            if line and mark in line
+        ]
+    except FileNotFoundError:
+        return False
+    return any(
+        isinstance(event, dict)
+        and str(event.get("kind")).startswith("lease.")
+        and isinstance(event.get("data"), dict)
+        and tuple(event["data"].get(name) for name in names) == key
+        for event in found
+    )
 
 
 class Unheld(Refusal):
@@ -289,8 +294,8 @@ def _log(
     after: Hlc | None,
     before: Callable[[dict], None],
 ) -> None:
-    """Log the lease change as its event, at its epoch, after the clock `after`; `before` as `events.append`
-    calls it, under the log's lock."""
+    """Log the lease change as its event, at its epoch, after the clock `after`, or at its own when its commit
+    records one (`current`); `before` as `events.append` calls it, under the log's lock."""
     data = {key: getattr(change, key) for key in ("host", "epoch", "reason", "taken_at", "released_at")}
     events.append(
         root,
@@ -302,6 +307,7 @@ def _log(
         inline=tuple(data),
         epoch=change.epoch,
         after=after,
+        at=Hlc.parse(change.hlc) if change.hlc else None,
         before=before,
     )
 

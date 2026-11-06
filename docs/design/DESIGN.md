@@ -1896,15 +1896,30 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
     it has won, also when another change is already stacked on it. However else a landed change's event
     goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
     write that fails), the next lease read reconciles it: `lease show`, `take` and `release`, and the
-    holder check before each dispatch, merge check and guarded watcher's tick, walk the history of origin's
-    lease, and log each change on it that names this host and that this host's log lacks (by host, epoch,
-    `taken_at` and `released_at`), from its commit's own message, oldest first. Only the host a change
-    names logs it, and checks its log again under the lock first, so its own log is the one place the
-    event can be and a lagging sync never makes a duplicate. A lease commit with no `hlc` was not made by
-    steward (every steward push records one), so it has no event to reconcile. `doctor`, which writes
-    nothing, only reads the ref. A change's event has a clock above the clock the lease commit before it
-    records, and above every clock in the logs, so a change sorts after the one it replaced and after every
-    event its host has seen, whatever the hosts' clocks say.
+    holder check before each dispatch, merge check and guarded watcher's tick, log each change at the tip
+    of origin's lease that names this host and that this host's log lacks, oldest first, as its push would
+    have written it: from its commit's own message, at the epoch and the clock (`hlc`) the commit records.
+    So it sorts where the push's own event would have, and an event of the old holder's written after a
+    reconciled steal is fenced as it would have been.
+    - Whether a change is logged is read from the host's log itself, in the day file of the change's clock,
+      counting a last line that lacks only its newline (the next append ends it in place), never from the
+      cache, which withholds that line. Only the host a change names logs it, and checks its log again
+      under the lock first, so its own log is the one place the event can be and a lagging sync never makes
+      a duplicate.
+    - The walk is bounded: it goes back from the tip only while each commit names this host, records an
+      `hlc` and is not logged. Every push reads first, so an unlogged change of this host only follows its
+      newest logged one, and the walk ends there or at origin's newest commit of another host, whichever is
+      later. A steady read is the ref's read and its tip's message alone, however long the lease's history.
+    - A change that another host's change replaced before this host logged it (a take a steal followed, a
+      release another host's take followed) is not logged: the event of the change that replaced it holds
+      the state that followed, and the walk never reaches it.
+    - A lease commit with no `hlc` was not made by steward (every steward push records one), so it has no
+      event to reconcile. `doctor`, which writes nothing, only reads the ref.
+    - A change's event has a clock above the clock the lease commit before it records, and above every
+      clock in the logs, so a change sorts after the one it replaced and after every event its host has
+      seen, whatever the hosts' clocks say. A reconciled event keeps the clock its push chose, which may be
+      below the host's events since, so the clock the next event starts from is the highest of the host's
+      last line with a clock and the lease events after it.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
     before each dispatch and merge check, and before each tick of a guarded watcher.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill

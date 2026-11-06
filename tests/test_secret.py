@@ -783,20 +783,19 @@ def test_an_exec_failure_is_refused_in_steward_s_words(vault, project, tmp_path,
 
 
 def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
-    # Started with fd 1 closed, steward neither writes to it nor ends in a traceback: the command runs, with
-    # fd 1 still closed, and a `--file` value on a descriptor of its own, never the free fd 1.
+    # Started with fd 1 closed, steward neither writes to it nor ends in a traceback: the command runs, and a
+    # `--file` value is on a descriptor of its own, never the free fd 1, so what the command writes to its
+    # stdout never lands in it. Only that effect is asserted: GitHub's runner hands the command a /dev/null
+    # on fd 1 that no other host does.
     got = tmp_path / "got"
-    script = f'printf %s "$T" > "{got}"; cat "$F" >> "{got}"; '
-    script += (
-        f'if {{ true 9>&1; }} 2>/dev/null; then touch "{got}1"; fi'  # a dup of fd 1 fails while it is closed
-    )
+    script = f'printf %s "$T" > "{got}"; echo stdout 2>/dev/null; cat "$F" >> "{got}"'
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
     command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--file", "F=agents/app/api", "--"]
     done = subprocess.run(
         [*command, "sh", "-c", script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
     )
     assert (done.returncode, done.stderr) == (0, "")
-    assert got.read_text() == 2 * VALUE and not (tmp_path / "got1").exists()
+    assert got.read_text() == 2 * VALUE
 
 
 @pytest.mark.parametrize("o_tmpfile", [True, False], ids=["O_TMPFILE", "mkstemp and unlink, as on macOS"])

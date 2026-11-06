@@ -47,6 +47,9 @@ def test_a_lane_banks_a_report_that_show_and_list_read_back(project, tmp_path):
     attached = run(project, "attach", ident, str(tmp_path / "shot.png"), "--caption", "the red run", env=env)
     assert attached.returncode == 0, attached.stderr
     other = run(project, "write", "--kind", "record", "--title", "Root's own").stdout.strip()
+    with closing(cache.refresh(project)) as connection:
+        actors = [row["actor"] for row in cache.query(connection, kind="report")]
+    assert actors == ["lane:lane_a"] * 4 + ["root"]
 
     shown = run(project, "show", ident)
     assert re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "<time>", shown.stdout).splitlines() == [

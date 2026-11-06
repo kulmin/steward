@@ -11,7 +11,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -607,8 +606,8 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
         lock.__enter__()
 
         def agent():
-            with listener.accept()[0] as connection:
-                asked.append(json.loads(secret._received(connection, time.monotonic() + 20)))
+            with listener.accept()[0] as connection, connection.makefile("rb") as request:
+                asked.append(json.loads(request.read()))  # all the caller sends before it shuts its end
                 connection.sendall(b"{}")
             lock.__exit__(None, None, None)
 

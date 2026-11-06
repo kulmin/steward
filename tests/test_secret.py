@@ -602,6 +602,16 @@ def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, 
     assert not vault.exists()
 
 
+def test_a_write_adds_no_entry_once_the_session_ended_while_edit_ran(vault, project):
+    # `edit` refuses a missing entry; the session ended while it ran, so `add` never starts.
+    configure(project, "keepassxc")
+    ended = iter([True])  # live before `edit`, ended after it
+    request_ = {"write": "agents/app/new", "value": VALUE, "lane": None}
+    by = time.monotonic() + secret.WAIT
+    assert secret.KeePassXC(config.load(project)).answer(request_, lambda: next(ended, False), by) == {}
+    assert vault.read_text() == keepassxc(project, "edit", "-p", "agents/app/new")
+
+
 @pytest.mark.parametrize(
     "request_, answer",
     [

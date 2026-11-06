@@ -678,7 +678,7 @@ class KeePassXC:
                 self.root, "secret.write", actor=lanes.actor(lane), data={"entry": entry}, environ=os.environ
             )
             if live():
-                self._write(entry, value, by)
+                self._write(entry, value, live, by)
             return {}
         kind, data = _logged(request)
         for read in data["reads"]:
@@ -692,15 +692,17 @@ class KeePassXC:
             values.append(os.fsdecode(said.removesuffix(b"\n")))  # its line break
         return {"values": values}
 
-    def _write(self, entry: str, value: str, by: float) -> None:
+    def _write(self, entry: str, value: str, live: Callable[[], bool], by: float) -> None:
         """Make `value` the entry's password: `edit -p` keeps the one it replaces in the entry's history; an
         entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist, and
-        refuses where one is already. Each reads the value as the line after the vault's password."""
+        refuses where one is already. Each reads the value as the line after the vault's password: `add`
+        starts only while `live()` holds, as `edit` does (`answer`)."""
         line = value.encode() + b"\n"
         try:
             self.call(["edit", "-p"], [entry], "entry", entry, by, line)
         except Refusal:
-            self.call(["add", "-p"], [entry], "entry", entry, by, line)
+            if live():  # its session or idle hour may have ended while `edit` ran
+                self.call(["add", "-p"], [entry], "entry", entry, by, line)
 
     def _names(self, group: str, by: float) -> list[tuple[str, str]]:
         """Each entry under `group` with its modified time. `show` and `ls` print no time, so this reads the

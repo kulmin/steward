@@ -1,50 +1,32 @@
 # ruff: noqa
-"""Temporary #416 diagnostic: py-spy raw samples by process kind, and top functions per kind."""
+"""Temporary #416 diagnostic: mean own CPU per steward subcommand and inside each wrapped function."""
 
 import collections
-import re
 import sys
 
-kinds = collections.Counter()
-inclusive = collections.defaultdict(collections.Counter)
-leaf = collections.defaultdict(collections.Counter)
-
-
-def kind(root):
-    text = root.split(":", 1)[-1]
-    if "bin/steward" in text:
-        words = [w for w in text.split("bin/steward", 1)[1].strip(' "').split()[:2] if not w.startswith("-")]
-        return "steward " + " ".join(words)
-    for name in ("fakeorca", "xdist", "execnet", "pytest", "claude", "codex", "gh"):
-        if name in text:
-            return name
-    return text[:60]
-
-
+rows = collections.defaultdict(list)
 for line in open(sys.argv[1], errors="replace"):
-    stack, _, count = line.rstrip("\n").rpartition(" ")
-    if not count.isdigit():
-        continue
-    frames = stack.split(";")
-    name = kind(frames[0])
-    n = int(count)
-    kinds[name] += n
-    clean = [re.sub(r":\d+\)", ")", frame) for frame in frames[1:]]
-    for frame in set(clean):
-        inclusive[name][frame] += n
-    if clean:
-        leaf[name][clean[-1]] += n
-total = sum(kinds.values())
-print(f"samples {total}")
-for name, n in kinds.most_common(40):
-    print(f"{n:8d} {100 * n / total:5.1f}% {name}")
-for name in ["steward lane start", "steward lane retire", "steward lane show", "xdist", "fakeorca"]:
-    n = kinds.get(name)
-    if not n:
-        continue
-    print(f"===== {name}: {n} samples; inclusive")
-    for frame, m in inclusive[name].most_common(70):
-        print(f"{100 * m / n:5.1f}% {frame}")
-    print(f"----- {name}: leaf")
-    for frame, m in leaf[name].most_common(30):
-        print(f"{100 * m / n:5.1f}% {frame}")
+    fields = line.rstrip("\n").split("\t")
+    if len(fields) >= 4:
+        rows[fields[0]].append(fields[1:])
+total_all = 0.0
+for name, items in sorted(rows.items(), key=lambda item: -sum(float(f[0]) for f in item[1])):
+    n = len(items)
+    total = sum(float(f[0]) for f in items)
+    total_all += total
+    imports = sum(float(f[1]) for f in items)
+    keys = collections.Counter()
+    counts = collections.Counter()
+    for f in items:
+        for part in f[3:]:
+            key, _, value = part.partition("=")
+            cpu, _, count = value.partition("/")
+            keys[key] += float(cpu)
+            counts[key] += int(count)
+    detail = "  ".join(
+        f"{key} {1000 * cpu / n:.1f}ms/{counts[key] / n:.0f}" for key, cpu in keys.most_common(12)
+    )
+    print(
+        f"{name:24} n={n:4d} total {1000 * total / n:6.1f} ms  start+imports {1000 * imports / n:5.1f} ms  {detail}"
+    )
+print(f"all steward own CPU {total_all:.1f} s")

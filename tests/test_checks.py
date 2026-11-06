@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import time
 from contextlib import closing
 
 import pytest
-from helpers import steward, write_script
+from helpers import CHECKOUT, steward, write_script
 
 from steward import cache, checks, process
 from steward.plain import CUT, ERROR_BYTES
@@ -150,18 +151,89 @@ def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(proj
                     os.kill(pid, signal.SIGKILL)
 
 
-def test_a_check_that_floods_its_output_writes_a_bounded_file_and_is_judged_by_its_exit(project):
-    # 20 MB through a writer of its own, which sees its write past the bound fail: an exit of the check's
-    write_script(project / "flood.sh", "echo flood summary\nhead -c 20000000 /dev/zero || exit 7")
-    # 5 MB by the check's own shell, which a write past the bound does not kill: it goes on, and exits 0
+def test_nothing_the_runner_adds_changes_what_a_check_may_do_and_its_output_is_read_to_its_end(project):
+    # 5 MB into a file of its own, as a check's database or log grows, then exit 0: ok
     write_script(
-        project / "verbose.sh", "x=$(head -c 5000000 /dev/zero | tr '\\0' x)\nprintf %s \"$x\"\ntouch said"
+        project / "big.sh", "set -e\nhead -c 5000000 /dev/zero > big.bin\ntest $(wc -c < big.bin) = 5000000"
     )
-    declare(project, ("flood", "g", "flood.sh", 60, 5), ("verbose", "g", "verbose.sh", 60, 5))
+    write_script(
+        project / "reopen.sh", "echo db down\necho extra > /dev/stdout\nexit 1"
+    )  # reopens its output
+    write_script(
+        project / "flood.sh", "echo flood summary\nhead -c 3000000 /dev/zero\nexit 1"
+    )  # past any pipe's
+    declare(project, ("big", "g", "big.sh", 60, 5), ("reopen", "g", "reopen.sh", 60, 5))
+    declare(project, ("flood", "g", "flood.sh", 60, 5))
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         ticks(project, runs, 1.5)
-    assert (project / "said").exists()
-    assert transitions(project) == [("check:flood", "check.alert", "flood summary")]
+        assert not runs.started  # each ran to its end
+    assert sorted(transitions(project)) == [
+        ("check:flood", "check.alert", "flood summary"),
+        ("check:reopen", "check.alert", "db down"),
+    ]
+
+
+def test_a_check_that_cannot_start_is_failing_with_its_reason_and_never_ends_the_runner(project, watching):
+    write_script(project / "down.sh", "echo down; exit 1")
+    declare(project, ("down", "g", "down.sh", 60, 5), ("unopened", "h", "down.sh", 60, 5))
+    # a runner whose own hard limit on a file's size is 1 MiB, as under systemd's LimitFSIZE
+    limited = "import os, resource, sys\nresource.setrlimit(resource.RLIMIT_FSIZE, (2**20, 2**20))\n"
+    limited += "os.execv(sys.argv[1], sys.argv[1:])"
+    runner = watching(
+        "checks g", project, launcher=(sys.executable, "-c", limited, str(CHECKOUT / "bin" / "steward"))
+    )
+    assert runner.line() == "START checks g -"
+    assert runner.line() == "ALERT down down"
+    runner.stop()
+    # a runner out of file descriptors: one left, which project.toml's read takes and gives back
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    taken = [os.open(os.devnull, os.O_RDONLY)]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (taken[0] + 16, hard))
+    try:
+        with contextlib.suppress(OSError):
+            while True:
+                taken.append(os.open(os.devnull, os.O_RDONLY))
+        os.close(taken.pop())
+        runs = checks.Runs(project, "h", dict(os.environ))
+        checks._tick(project, dict(os.environ), 0.05, runs)
+    finally:
+        for fd in taken:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    with closing(runs):
+        checks._tick(project, dict(os.environ), 0.05, runs)  # which writes it
+    assert transitions(project) == [
+        ("check:down", "check.alert", "down"),
+        ("check:unopened", "check.alert", "cannot run: [Errno 24] Too many open files"),
+    ]
+
+
+@pytest.mark.parametrize("platform", [sys.platform, "darwin"])  # darwin: start times from ps, as on macOS
+def test_a_runs_group_is_signalled_only_while_its_leader_is_unreaped(project, monkeypatch, platform):
+    write_script(project / "done.sh", "exit 0")
+    write_script(project / "hung.sh", "sleep 30")
+    write_script(project / "slow.sh", "sleep 30")
+    declare(project, ("done", "g", "done.sh", 60, 5), ("hung", "g", "hung.sh", 60, 1))
+    declare(project, ("slow", "g", "slow.sh", 60, 30))
+    killpg, signalled = os.killpg, {}
+
+    def spied(pgid, number):  # whether its leader, steward's child, is unreaped: so its number is its group's
+        try:
+            os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            signalled.setdefault(pgid, True)
+        except ChildProcessError:
+            signalled[pgid] = False
+        killpg(pgid, number)
+
+    monkeypatch.setattr(os, "killpg", spied)
+    monkeypatch.setattr(sys, "platform", platform)
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        checks._tick(project, dict(os.environ), 0.05, runs)
+        leaders = {name: run.child.pid for name, run in runs.started.items()}
+        ticks(project, runs, 1.5)
+    monkeypatch.undo()
+    assert signalled == dict.fromkeys(leaders.values(), True)  # each run's end: exited, timed out, in flight
+    assert transitions(project) == [("check:hung", "check.alert", "timed out after 1 s")]
 
 
 def test_a_check_is_judged_by_its_own_exit_while_the_runner_waits_on_the_cache(project):
@@ -206,6 +278,12 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
     progress = "while [ $i -lt 600 ]; do printf 'progress %d\\r' $i; i=$((i+1)); done"
     write_script(project / "cr.sh", f"printf 'error: db down\\r'\ni=0\n{progress}\nexit 1")
     declare(project, ("cr", "g", "cr.sh", 60, 5))
+    # a first line that ends at the 4 KB bound exactly, its line break the bound's last byte
+    write_script(
+        project / "edge.sh",
+        "printf '%04000d' 0 | tr 0 '\\n'\nprintf '%095d\\n' 0 | tr 0 y\necho more\nexit 1",
+    )
+    declare(project, ("edge", "g", "edge.sh", 60, 5))
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         ticks(project, runs, 1.5)
     said = {subject: text for subject, _, text in transitions(project)}
@@ -216,8 +294,10 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
         "check:cut",
         "check:split",
         "check:cr",
+        "check:edge",
     }
     assert said["check:cr"] == "error: db down"
+    assert said["check:edge"] == "y" * 95
     assert token[:8] not in said["check:leak"] and "withheld" in said["check:leak"]
     assert said["check:cut"] == "exited with status 1"
     assert "PRIVATE" not in said["check:split"] and "withheld" in said["check:split"]

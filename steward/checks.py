@@ -1,23 +1,24 @@
 """`steward watch checks <group>`: the project's own health checks, which project.toml declares (DESIGN §2).
 
 Each check of the group starts once its interval has passed since its last start, and every tick looks at
-each run without waiting on any, so a slow or hung check never delays another. A run writes its output to a
-file of its own, never to the runner, so nothing the runner does between two looks delays it or changes its
-outcome. A run is bounded by its timeout, after which its whole process group is killed. It fails on any exit
-but 0, or the timeout, and the first line of its output is its summary: `ALERT <check> <summary>` when it goes
-from ok, or never run, to failing, `CLEAR <check>` when it recovers, each a `monitor:checks` event. What a
-check last was is read from those events, so a restart writes no transition twice.
+each run without waiting on any, so a slow or hung check never delays another. A reader of each run's own
+reads its output for as long as the run lasts, so nothing the runner does between two looks delays a run or
+changes its outcome. A run is bounded by its timeout, after which its whole process group is killed. It
+fails on any exit but 0, or the timeout, and the first line of its output is its summary:
+`ALERT <check> <summary>` when it goes from ok, or never run, to failing, `CLEAR <check>` when it recovers,
+each a `monitor:checks` event. What a check last was is read from those events, so a restart writes no
+transition twice.
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
-import resource
+import select
 import signal
 import sqlite3
 import subprocess
-import tempfile
+import threading
 import time
 import zoneinfo
 from contextlib import closing
@@ -28,38 +29,58 @@ from typing import IO
 from steward import cache, config, events, lanecmd, log, plain, process, watch
 from steward.dispatch import Refusal, Written
 
-OUTPUT_BYTES = 4 * 2**20  # the largest file a run may write (RLIMIT_FSIZE), its output's file among them
-SUMMARY_BYTES = 4096  # of a run's output steward reads, for its first line
+SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
 TAGS = {"check.alert": "ALERT", "check.clear": "CLEAR"}  # the kind of each event the runner writes → its tag
 
 
-def _bounded() -> None:
-    """In a run's process before it executes the check: no file of it grows past OUTPUT_BYTES, and a write
-    past that fails (EFBIG), as on a full disk, for the check to handle, instead of killing it (SIGXFSZ)."""
-    resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_BYTES, OUTPUT_BYTES))
-    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+class _Reader(threading.Thread):
+    """Reads a run's output, its stdout and stderr's one pipe, from its start to its end, whatever the runner
+    is doing meanwhile (a wait on the cache's lock, a long tick), so no check ever waits on a full pipe. It
+    keeps the first SUMMARY_BYTES and drops the rest, and it never touches the cache."""
+
+    def __init__(self, pipe: IO[bytes]):
+        super().__init__(daemon=True)
+        self.fd = pipe.fileno()
+        self.kept = bytearray()
+        self.more = False  # whether the output went on past what it kept
+        self.ended = threading.Event()  # the run's leader has exited or was killed
+
+    def keep(self, said: bytes) -> bytes:
+        room = SUMMARY_BYTES - len(self.kept)
+        self.kept += said[:room]
+        self.more = self.more or len(said) > room
+        return said
+
+    def run(self) -> None:
+        poll = select.poll()  # no descriptor of its own, so it runs out of none
+        poll.register(self.fd, select.POLLIN)
+        while not self.ended.is_set():
+            if poll.poll(process.TICK * 1000) and not self.keep(os.read(self.fd, 65536)):
+                return  # at its end
+        self.keep(process.held(self.fd))  # what is left of the leader's output: the pipe holds all of it now
+
+    def summary(self) -> str:
+        """Once the run's leader has exited or was killed: the first line of its output that is not blank, or
+        "". No bound cuts a secret: what was kept is scrubbed before the line is taken from it, and when the
+        output went on past it, a last line the bound cut short of its line break is not read at all. When
+        what is kept holds a secret anywhere, the summary is all of it, which `plain.fitted` withholds."""
+        self.ended.set()
+        self.join()
+        lines = self.kept.decode(errors="replace").splitlines(keepends=True)
+        if self.more and lines and lines[-1].splitlines() == lines[-1:]:
+            del lines[-1]  # the line the bound cut: no line break ends it
+        text = "".join(lines)
+        line = next(filter(None, map(str.strip, lines)), "")
+        return text if log.unrecordable(text) else line
 
 
 @dataclass
 class _Run:
     check: config.Check
-    stack: contextlib.ExitStack  # holds its output's file and its process group, which closing kills whole
-    output: IO[bytes]  # unnamed, in `local/`, bounded by `_bounded`: gone once the stack and the group close
+    stack: contextlib.ExitStack  # holds its process group, which closing kills whole, its leader reaped
     child: process.Leader
+    reader: _Reader
     began: float  # monotonic
-
-    def summary(self) -> str:
-        """The first line of the run's output that is not blank, or "". No bound cuts a secret: what steward
-        read is scrubbed before the line is taken from it, and when the output goes on past it, the line that
-        bound cut is not read at all. When what is read holds a secret anywhere, the summary is all of it,
-        which `plain.fitted` then withholds whole."""
-        read = os.pread(self.output.fileno(), SUMMARY_BYTES, 0)
-        lines = read.decode(errors="replace").splitlines(keepends=True)
-        if os.fstat(self.output.fileno()).st_size > len(read):
-            del lines[-1:]  # the line the bound cut
-        text = "".join(lines)
-        line = next(filter(None, map(str.strip, lines)), "")
-        return text if log.unrecordable(text) else line
 
 
 class Runs:
@@ -75,17 +96,19 @@ class Runs:
         self.ended: dict[str, tuple[config.Check, tuple | None]] = {}  # each one's check and what it `said`
         self.due: dict[str, float] = {}  # monotonic
 
-    def end(self, name: str, code: int | None, judged: bool = True) -> None:
-        """End the run of `name`, whose leader exited with `code`, or which is past its timeout (None): kill
-        what is left of its group and keep its outcome until its transition is written, unless it is not
+    def end(self, name: str, exited: bool, judged: bool = True) -> None:
+        """End the run of `name`, whose leader has `exited`, or which is past its timeout: kill what is left
+        of its group, reap its leader and keep its outcome until its transition is written, unless it is not
         `judged`, as one the runner's end kills. A run the runner's stop (`process.cancel`) killed is never
-        judged either, while one that had exited by then still is, by its code."""
+        judged either, while one that had exited by then still is, by its status. The group is signalled
+        before its leader is reaped, so its number is still its group's (DESIGN §2)."""
         run = self.started.pop(name)
-        with contextlib.suppress(ProcessLookupError, PermissionError):  # its number is its group's while
-            os.killpg(run.child.pid, signal.SIGKILL)  # the group lives, its leader reaped or not
-        line = run.summary()
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
+            os.killpg(run.child.pid, signal.SIGKILL)
+        line = run.reader.summary()
         with contextlib.suppress(process.Cancelled):  # a stop's: the watcher ends after this tick
-            run.stack.close()  # its leader reaped, its output's file removed
+            run.stack.close()  # its leader reaped, its pipe closed
+        code = run.child.returncode if exited else None
         if not judged or (process.cancelled and code in (None, -signal.SIGKILL)):
             return
         if code is None:
@@ -105,8 +128,8 @@ class Runs:
     def close(self) -> None:
         """At the watcher's end: what a busy cache leaves unwritten then is named on stderr."""
         for name, run in list(self.started.items()):
-            code = run.child.poll()
-            self.end(name, code, judged=code is not None)
+            exited = _exited(run.child)
+            self.end(name, exited, judged=exited)
         try:
             self.write()
         except cache.Busy as error:
@@ -120,9 +143,9 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> N
     project.toml is read, so one the owner leaves invalid stops none, and one a busy cache stops waits in
     `runs`, as does every check's next start."""
     for name, run in list(runs.started.items()):
-        code = run.child.poll()
-        if code is not None or time.monotonic() - run.began >= run.check.timeout:
-            runs.end(name, code)
+        exited = _exited(run.child)
+        if exited or time.monotonic() - run.began >= run.check.timeout:
+            runs.end(name, exited)
     runs.write()
     for check in config.load(root).checks:
         if check.group != runs.group or check.name in runs.started:
@@ -131,7 +154,6 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> N
             continue
         runs.due[check.name] = time.monotonic() + check.interval
         stack = contextlib.ExitStack()
-        output = stack.enter_context(tempfile.TemporaryFile(dir=events.local_dir(root)))  # noqa: SIM115
         try:
             child = stack.enter_context(
                 process.group(  # its own group, which closing the stack kills whole
@@ -139,16 +161,23 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> N
                     cwd=root,
                     env=environ,
                     stdin=subprocess.DEVNULL,
-                    stdout=output,
+                    stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    preexec_fn=_bounded,
                 )
             )
-        except (OSError, ValueError) as error:  # no such program, or a NUL byte in its argv
-            stack.close()
+            reader = _Reader(child.stdout)
+            reader.start()
+        except Exception as error:  # the check's: no such program, a NUL byte in its argv, no pipe, process
+            stack.close()  # or thread to be had; a stop's Cancelled is no Exception
             runs.ended[check.name] = (check, ("cannot run: ", Written(str(error))))
             continue
-        runs.started[check.name] = _Run(check, stack, output, child, time.monotonic())
+        runs.started[check.name] = _Run(check, stack, child, reader, time.monotonic())
+
+
+def _exited(child: process.Leader) -> bool:
+    """Whether the run's leader has exited, seen without reaping it: until it is reaped, its number is its
+    group's, never another's, so `Runs.end` may signal the group. Only `Runs.end` reaps a run's leader."""
+    return process.start_time(child.pid) is None
 
 
 def _judge(root: Path, environ: dict[str, str], group: str, check: config.Check, said: tuple | None) -> None:

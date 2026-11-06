@@ -1432,27 +1432,34 @@ and never repeats an unchanged state:
 - `steward watch checks <group>` runs the checks of one group, one runner per group per project on this
   host: its lock, monitor file and `START` line are named `checks <group>`, which is also how doctor, `now`
   and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every
-  second by default) looks at each run in flight without waiting on it, so a slow or hung check never
-  delays another, writes the transition of each run that ended, and then starts each check whose interval
-  has passed since its last start. A run starts in the project root, its stdin closed, as the leader of a
-  process group of its own (`process.group`). Its stdout and stderr go to one file of its own, unnamed, in
-  `local/`, which is gone as the run ends, and never to the runner: no file the run writes may grow past
-  4 MB (`RLIMIT_FSIZE`), and a write past that fails as on a full disk (`SIGXFSZ` is ignored), for the
-  check to handle. Past its timeout the whole group is killed (`os.killpg`), and so is whatever a run that
-  exited left in it.
-- A check's verdict depends on the check alone. A run that exited is judged by its exit status, however
-  late the runner looks: nothing the runner does between two looks (a wait of up to 30 s on the cache's
-  lock, the refresh of an emit, a tick longer than the interval) reaches a run, as no run writes to the
-  runner. A run is timed out only when it still runs at a look past its timeout, so a late look gives a run
-  more time, never less. Exit 0 is ok. Any other exit, a timeout or a command that cannot start is failing,
-  and the summary is the first line of its output that is not blank, after `timed out after <timeout> s: `
-  for a timeout, or else steward's words (`exited with status <n>`, `cannot run: <why>`). Steward reads only
-  the first 4 KB of a run's output, for that line, so a check that floods its output costs the runner no
-  more memory than that. A line is what `str.splitlines` splits, for that bound as for the summary. No
-  bound cuts a secret: what steward read is scrubbed whole before the line is taken from it, and withheld
-  whole when it holds a secret-shaped string anywhere; a line the 4 KB bound cut is not read, so a first
-  line longer than that leaves steward's words. The summary is recorded as every outside text is
-  (`plain.fitted`): withheld when it holds a secret-shaped string, and cut to fit one event, with no blob.
+  second by default) looks at each run in flight without waiting on it, so a slow or hung check never delays
+  another, writes the transition of each run that ended, and then starts each check whose interval has
+  passed since its last start. A run starts in the project root, its stdin closed, as the leader of a
+  process group of its own (`process.group`), with the limits and signal dispositions of the runner's parent
+  (`SIGPIPE` and `SIGXFSZ` at their defaults, as for every child of Python's) and nothing of steward's: no
+  limit, no file and no signal disposition of the runner's narrows what a check may do. Its stdout and
+  stderr go to one pipe, which a reader thread of the run's own reads from the run's start to its end,
+  whatever the runner does meanwhile, keeping the first 4 KB and dropping the rest; it never touches the
+  cache. Past its timeout the whole group is killed (`os.killpg`), and so is whatever a run that exited left
+  in it. The group is signalled only while its leader is unreaped, so its number is still its group's, never
+  another's: the runner sees a leader's exit without reaping it (its start time reads none once it is a
+  zombie, `process.start_time`), signals the group, and only then reaps it.
+- A check's verdict depends on the check alone. A run that exited is judged by its exit status, however late
+  the runner looks: nothing the runner does between two looks (a wait of up to 30 s on the cache's lock, the
+  refresh of an emit, a tick longer than the interval) reaches a run, as its reader drains its output
+  meanwhile. A run is timed out only when it still runs at a look past its timeout, so a late look gives a
+  run more time, never less. Exit 0 is ok. Any other exit, a timeout or a command that cannot start is
+  failing: every failure to start (no such program, a NUL byte in its argv, no pipe, process or thread to be
+  had) is the check's, recorded `cannot run: <why>`, and never ends the runner. The summary is the first
+  line of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else
+  steward's words (`exited with status <n>`, `cannot run: <why>`). Steward keeps only the first 4 KB of a
+  run's output, for that line, so a check that floods its output costs the runner no more memory than that,
+  and no disk. A line is what `str.splitlines` splits, for that bound as for the summary. No bound cuts a
+  secret: what steward kept is scrubbed whole before the line is taken from it, and withheld whole when it
+  holds a secret-shaped string anywhere; a last line the 4 KB bound cut short of its line break is not read,
+  so a first line longer than that leaves steward's words, while one whose line break is the bound's last
+  byte is whole. The summary is recorded as every outside text is (`plain.fitted`): withheld when it holds a
+  secret-shaped string, and cut to fit one event, with no blob.
 - It prints `ALERT <check> <summary>` when a check goes from ok, or never run, to failing, and
   `CLEAR <check>` when it recovers; a failure that repeats prints nothing. Each is an event of
   `monitor:checks` (`check.alert`, `check.clear`, subject `check:<name>`, its `group` in its data, which
@@ -1468,8 +1475,9 @@ and never repeats an unchanged state:
 - `steward now` lists, under `Failing checks`, each declared check that is failing now, with its summary
   and since when, from the events alone, so with no runner running. Doctor's `watchers` line names each
   declared group whose runner does not run, beside the other watchers.
-- It runs on macOS as on Linux: process groups end through `os.killpg`, a run's file is bounded by
-  `RLIMIT_FSIZE` and read with `pread`, all POSIX, and nothing reads `/proc`.
+- It runs on macOS as on Linux: process groups end through `os.killpg`, a run's output is read through
+  `poll` and FIONREAD, and a leader's exit is seen through `process.start_time`, which reads `/proc` on
+  Linux and `ps` elsewhere; `os.waitid`, which macOS's Python lacks, is not used.
 
 ## 3. State: per-machine event logs as the truth, SQLite as a local cache
 

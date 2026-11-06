@@ -80,9 +80,10 @@ def test_a_lane_banks_a_report_that_show_and_list_read_back(project, tmp_path):
         "log.txt.bz2": "application/x-bzip2",
         "log.txt.xz": "application/x-xz",
         "log.txt.br": "application/x-brotli",
+        "data:x,run.tar.gz": "application/gzip",  # a file name, never a URL
     }
     known = mimetypes.MimeTypes()
-    assert {known.guess_type(name)[1] for name in compressed} == set(known.encodings_map.values())
+    assert set(known.encodings_map.values()) <= {known.guess_type(name)[1] for name in compressed}
     for name in compressed:
         (tmp_path / name).write_bytes(PNG)
         assert run(project, "attach", other, str(tmp_path / name)).returncode == 0

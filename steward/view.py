@@ -3,8 +3,9 @@
 It listens on 127.0.0.1 only, answers GET alone, and reads the cache through a `mode=ro` connection, so no
 page can write. Pages are rendered on the server with one inline stylesheet and show what `steward now` and
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
-reloads itself when its `/api/version` changes: the bytes of log the cache has ingested, the blobs stored and
-the report sections still waiting for theirs, and, for the pages that show them, its watchers' state.
+reloads itself when its `/api/version` changes: the bytes of log the cache has ingested and, for the pages
+that show them, the text of the blobs it shows, the report sections still waiting for theirs and its
+watchers' state.
 """
 
 from __future__ import annotations
@@ -118,23 +119,42 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
 
 
 def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
-    """What changes whenever what `page` shows does: the bytes of log ingested; the report sections waiting
-    for their blob, which a refresh indexes without a byte of log (`report.arrived`); the stored blobs, each
-    by name and inode, since a page shows a blob's text once it is here (a blob syncs apart from its event,
-    and one replaced is a new file); and, if it shows them, this host's watcher files and whether each
-    watcher runs (every watcher tick saves a new beat, so another page would reload on each; one that ended
-    beats no more)."""
+    """What changes whenever what `page` shows does: the bytes of log ingested; the text of each blob it shows
+    (`_blobs`), read as the page reads it, since a blob syncs apart from its event; on the Reports page, the
+    sections waiting for their blob, which a refresh indexes without a byte of log (`report.arrived`); and,
+    if it shows them, this host's watcher files and whether each watcher runs (every watcher tick saves a new
+    beat, so another page would reload on each; one that ended beats no more)."""
     offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
-    try:
-        fans = [fan for fan in os.scandir(root / "state" / "blobs") if fan.is_dir(follow_symlinks=False)]
-    except FileNotFoundError:  # no blob stored yet
-        fans = []
-    stored = sorted((entry.name, entry.inode()) for fan in fans for entry in os.scandir(fan))
-    shown = [connection.execute("SELECT count(*) FROM unindexed").fetchone()[0], stored]
+    shown: list[object] = [now.text(root, ref) for ref in _blobs(connection, page)]
+    if page == "/reports":
+        shown.append(connection.execute("SELECT count(*) FROM unindexed").fetchone()[0])
     if page in WATCHER_PAGES:
         rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
         shown.append([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
     return f"{offsets}-{hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:12]}"
+
+
+def _blobs(connection: sqlite3.Connection, page: str) -> list[object]:
+    """The blob refs `page` shows: a lane's report, brief and rule snippets; a report's sections."""
+    if page.startswith("/lanes/"):
+        lane = urllib.parse.unquote(page.removeprefix("/lanes/"))
+        row = connection.execute("SELECT * FROM lanes WHERE id = ?", (lane,)).fetchone()
+        return (
+            []
+            if row is None
+            else [row["summary"], row["spec_blob"], *(rule.get("blob") for rule in _rules(row))]
+        )
+    if page.startswith("/reports/"):
+        ident = urllib.parse.unquote(page.removeprefix("/reports/"))
+        row = connection.execute("SELECT * FROM reports WHERE id = ?", (ident,)).fetchone()
+        return [] if row is None else report.sections(row)
+    return []
+
+
+def _rules(row: sqlite3.Row) -> list[dict]:
+    """A lane's rule snippets, from its lane.started, which synced in: foreign input."""
+    listed = events.parsed(row["rules"])
+    return [rule for rule in listed if isinstance(rule, dict)] if isinstance(listed, list) else []
 
 
 class Viewer(http.server.ThreadingHTTPServer):
@@ -276,8 +296,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if row["summary"]:
             parts.append(f"<h2>Report</h2><pre>{_html(now.text(self.server.root, row['summary']))}</pre>")
         parts.append(f"<h2>Brief</h2><pre>{_html(now.text(self.server.root, row['spec_blob']))}</pre>")
-        listed = events.parsed(row["rules"])  # a synced lane.started's: foreign input
-        rules = [rule for rule in listed if isinstance(rule, dict)] if isinstance(listed, list) else []
+        rules = _rules(row)
         parts.append("<h2>Rule snippets</h2>")
         for rule in rules:
             name = rule.get("name") or "-"

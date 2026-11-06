@@ -285,8 +285,8 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
     events.append(project, "note", actor="root", data={"text": "new"}, environ=os.environ)
     cache.refresh(project).close()
     assert all(version(viewer, page) != before[page] for page in pages)
-    # A blob that syncs apart from its event, a lane's brief and a report's section here, changes the pages as
-    # it lands, and the Reports page again once a refresh indexes the section, without a byte of log.
+    # A blob that syncs apart from its event, a lane's brief and a report's section here, changes the pages
+    # that show it as it lands, and the Reports page once a refresh indexes the section, with no byte of log.
     late = "Synced late: the timeout."
     started(project, "lane_late", spec=late)
     ident = written(project, "write", "--kind", "record", "--title", "Late")
@@ -297,10 +297,35 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
     missing = {page: version(viewer, page) for page in shown}
     blobs.put(project, late.encode())
     landed = {page: version(viewer, page) for page in shown}
-    assert all(landed[page] != missing[page] for page in shown)
+    assert [landed[page] != missing[page] for page in shown] == [True, True, False]
     assert all(late in fetch(viewer, page)[2] for page in shown[:2])
     cache.refresh(project).close()
     assert version(viewer, "/reports") != landed["/reports"]
+    # A blob no page shows (an attachment that lands after its event) or a Syncthing temp file changes none.
+    every = (*PAGES, *shown)
+    settled = {page: version(viewer, page) for page in every}
+    unshown = blobs.path(project, blobs.put(project, b"no page shows this").removeprefix(blobs.PREFIX))
+    (unshown.parent / ".syncthing.partial.tmp").write_bytes(b"part")
+    assert {page: version(viewer, page) for page in every} == settled
+    # An odd entry in the synced store takes no page down, a page reading through it included, and a linked
+    # store is never followed: the pages read the blob behind it as missing.
+    fan = blobs.path(project, blobs.ref(late.encode()).removeprefix(blobs.PREFIX)).parent
+    store = project / "state" / "blobs"
+    fan.chmod(0)
+    try:
+        assert {fetch(viewer, page)[0] for page in every} == {200} and version(viewer, "/") == settled["/"]
+    finally:
+        fan.chmod(0o755)
+    kept = store.rename(store.with_name("kept"))
+    store.write_text("not a directory")
+    assert {fetch(viewer, page)[0] for page in every} == {200}
+    store.unlink()
+    store.symlink_to(kept)
+    assert {fetch(viewer, page)[0] for page in every} == {200}
+    assert late not in fetch(viewer, "/lanes/lane_late")[2]
+    assert version(viewer, "/lanes/lane_late") == missing["/lanes/lane_late"]
+    store.unlink()
+    kept.rename(store)
     # A watcher's beat changes the pages that show watchers without a byte of log, and only those.
     watcher = cache.monitors_dir(project) / "lanes.json"
     watcher.parent.mkdir(parents=True)

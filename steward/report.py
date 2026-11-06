@@ -118,7 +118,7 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
         )
     else:
         content, name = _read(Path(args.file)), Path(args.file).name
-        mime, encoding = mimetypes.MimeTypes().guess_type(name)
+        mime, encoding = mimetypes.MimeTypes().guess_type("./" + name)  # a name, never a URL (`data:`)
         if encoding:  # its bytes are the compression's, whatever type they hold (`run.tar.gz`)
             mime = COMPRESSED.get(encoding)
         data = {

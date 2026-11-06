@@ -3,8 +3,9 @@
 It listens on 127.0.0.1 only, answers GET alone, and reads the cache through a `mode=ro` connection, so no
 page can write. Pages are rendered on the server with one inline stylesheet and show what `steward now` and
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
-reloads itself when its `/api/version` changes: the bytes of log the cache has ingested and, for the pages
-that show them, its watchers' state.
+reloads itself when its `/api/version` changes: the bytes of log the cache has ingested, every text its
+render reads through `now.text`, and, for the pages that show them, the report sections still waiting for
+their blob and its watchers' state.
 """
 
 from __future__ import annotations
@@ -24,14 +25,14 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, now, watch
+from steward import cache, clock, config, events, lanecmd, lanes, log, now, report, watch
 from steward.dispatch import parts
 from steward.project import resolve
 
 HOST = "127.0.0.1"
 PORT = 8765
 LOG_ROWS = 1000  # the Log page shows at most this many of the matching events, the latest
-NAV = (("/", "Now"), ("/lanes", "Lanes"), ("/log", "Log"), ("/monitors", "Monitors"))
+NAV = (("/", "Now"), ("/lanes", "Lanes"), ("/reports", "Reports"), ("/log", "Log"), ("/monitors", "Monitors"))
 LANE_GROUPS = {
     "Live": now.LIVE,
     "Exited": ("exited",),
@@ -105,24 +106,16 @@ def _lane_link(lane: str) -> Html:
     return _link("/lanes/" + urllib.parse.quote(lane, safe=""), lane)
 
 
+def _report_link(ident: str) -> Html:
+    return _link("/reports/" + urllib.parse.quote(ident, safe=""), ident)
+
+
 def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
     body = "".join("<tr>" + "".join(f"<td>{_html(cell)}</td>" for cell in row) + "</tr>" for row in rows)
     if not body:
         return Html("<p class=muted>none</p>")
     head = "".join(f"<th>{_html(header)}</th>" for header in headers)
     return Html(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
-
-
-def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
-    """What changes whenever what `page` shows does: the bytes of log ingested and, if it shows them, this
-    host's watcher files and whether each watcher runs (every watcher tick saves a new beat, so another page
-    would reload on each; one that ended beats no more)."""
-    offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
-    if page not in WATCHER_PAGES:
-        return str(offsets)
-    rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
-    watchers = json.dumps([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
-    return f"{offsets}-{hashlib.sha256(watchers.encode()).hexdigest()[:12]}"
 
 
 class Viewer(http.server.ThreadingHTTPServer):
@@ -164,26 +157,52 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         url = urllib.parse.urlsplit(self.path)
         query = {key: values[-1] for key, values in urllib.parse.parse_qs(url.query).items()}
-        status = 200
         try:
             with contextlib.closing(self.server.connect()) as connection:
                 if url.path == "/api/version":
-                    version = _version(self.server.root, connection, query.get("page", ""))
+                    *_, version = self._render(connection, query.get("page", ""), {})
                     self._send(200, "application/json", json.dumps({"version": version}).encode())
                     return
-                version = _version(self.server.root, connection, url.path)
-                try:
-                    title, body = self._page(connection, url.path, query)
-                except NotFound:
-                    status, title, body = 404, "Not found", Html(f"<p>No page {_html(url.path)}.</p>")
-                except log.UsageError as error:
-                    status, title, body = 400, "Bad filter", Html(f"<p>{_html(error)}</p>")
+                status, title, body, version = self._render(connection, url.path, query)
         except (*lanecmd.ERRORS, ValueError) as error:
             status, title, version = 500, "Error", "-"
             body = Html(f"<p>The cache could not be read: {_html(lanecmd.recordable(*parts(error)))}</p>")
         self._send(
             status, "text/html", self._document(title, body, version), {"Content-Security-Policy": POLICY}
         )
+
+    def _render(
+        self, connection: sqlite3.Connection, path: str, query: dict[str, str]
+    ) -> tuple[int, str, Html, str]:
+        """The page at `path`: its status, title, body and version, which changes whenever what it shows does.
+        The version is the bytes of log ingested; every text the render read through `now.text`, as read,
+        since a blob syncs apart from its event; on the Reports page, the sections waiting for their blob,
+        which a refresh indexes without a byte of log (`report.arrived`); and, if it shows them, this host's
+        watcher files and whether each watcher runs (every watcher tick saves a new beat, so another page
+        would reload on each; one that ended beats no more). All but the texts are read before the render,
+        so a change during it reloads the page."""
+        offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
+        shown: list[object] = []
+        if path == "/reports":
+            shown.append(connection.execute("SELECT count(*) FROM unindexed").fetchone()[0])
+        if path in WATCHER_PAGES:
+            rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
+            shown.append(
+                [(name, rows.get(name), watch.running(self.server.root, name)) for name in watch.names()]
+            )
+        texts: list[str] = []
+        token = now.SHOWN.set(texts)
+        status = 200
+        try:
+            title, body = self._page(connection, path, query)
+        except NotFound:
+            status, title, body = 404, "Not found", Html(f"<p>No page {_html(path)}.</p>")
+        except log.UsageError as error:
+            status, title, body = 400, "Bad filter", Html(f"<p>{_html(error)}</p>")
+        finally:
+            now.SHOWN.reset(token)
+        shown.append(texts)
+        return status, title, body, f"{offsets}-{hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:12]}"
 
     def _page(self, connection: sqlite3.Connection, path: str, query: dict[str, str]) -> tuple[str, Html]:
         if path == "/":
@@ -193,6 +212,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/lanes/"):
             lane = urllib.parse.unquote(path.removeprefix("/lanes/"))
             return lane, self._lane(connection, lane)
+        if path == "/reports":
+            return "Reports", self._reports(connection, query.get("q", "").strip())
+        if path.startswith("/reports/"):
+            ident = urllib.parse.unquote(path.removeprefix("/reports/"))
+            return ident, self._report(connection, ident)
         if path == "/log":
             return "Log", self._log(connection, query)
         if path == "/monitors":
@@ -213,10 +237,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _lanes(self, connection: sqlite3.Connection) -> Html:
         rows = connection.execute("SELECT * FROM lanes ORDER BY started_at DESC, id").fetchall()
+        reports: dict[str, list[Html]] = {}
+        for found in reversed(report.listed(connection)):
+            reports.setdefault(found["lane"], []).append(_report_link(found["id"]))
         parts = []
         for title, statuses in LANE_GROUPS.items():
             table = _table(
-                ("Lane", "Kind", "Status", "Where", "Started", "Done"),
+                ("Lane", "Kind", "Status", "Where", "Started", "Done", "Reports"),
                 (
                     (
                         _lane_link(row["id"]),
@@ -225,6 +252,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         now.where(row),
                         self.server.local(row["started_at"]),
                         self.server.local(row["done_at"]),
+                        Html(" ".join(reports.get(row["id"], ()))) or "-",
                     )
                     for row in rows
                     if row["status"] in statuses
@@ -267,6 +295,82 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parts.append("<p class=muted>none</p>")
         parts.append("<h2>Events</h2>")
         parts.append(self._events(cache.query(connection, subject=lanes.subject(lane))))
+        return Html("".join(parts))
+
+    def _reports(self, connection: sqlite3.Connection, terms: str) -> Html:
+        rows = report.listed(connection)
+        if not cache.has_search(connection):
+            form = Html("<p class=muted>Search needs SQLite's FTS5, which this SQLite lacks.</p>")
+        else:
+            form = Html(
+                f'<form method="get" action="/reports"><label>search<input name="q" value="{_html(terms)}">'
+                "</label><button>Search</button></form>"
+            )
+            if terms:
+                # A report holds every piece, each in its title or any section. Each whitespace piece of the
+                # query, `searchable` as the indexed text is, NUL dropped and `"` doubled, is one phrase, so
+                # FTS5's tokenizer alone splits it into words, and no text a viewer sends is FTS5 syntax. A
+                # piece FTS5 finds no word in (`-`) asks for nothing: it is an empty phrase, which matches no
+                # row, not even a temp FTS5 table's one row holding the query, tokenized as `search` is.
+                query = cache.searchable(terms.replace("\0", ""))
+                connection.execute("CREATE VIRTUAL TABLE temp.query USING fts5(text)")
+                connection.execute("INSERT INTO temp.query VALUES (?)", (query,))
+                found = None
+                for piece in dict.fromkeys(query.split()):
+                    phrase = '"' + piece.replace('"', '""') + '"'
+                    if not connection.execute(
+                        "SELECT 1 FROM temp.query WHERE query MATCH ?", (phrase,)
+                    ).fetchone():
+                        continue
+                    refs = {
+                        ref
+                        for (ref,) in connection.execute(
+                            "SELECT ref FROM search WHERE text MATCH ? AND kind = 'report'", (phrase,)
+                        )
+                    }
+                    found = refs if found is None else found & refs
+                rows = [row for row in rows if row["id"] in (found or ())]
+        table = _table(
+            ("Report", "Kind", "Title", "Lane", "On", "Updated"),
+            (
+                (
+                    _report_link(row["id"]),
+                    row["kind"] or "-",
+                    row["title"] or "-",
+                    _lane_link(row["lane"]) if row["lane"] else "root",
+                    report.where(row),
+                    self.server.local(row["updated_at"]),
+                )
+                for row in rows
+            ),
+        )
+        return Html(f"{form}{table}")
+
+    def _report(self, connection: sqlite3.Connection, ident: str) -> Html:
+        row = connection.execute("SELECT * FROM reports WHERE id = ?", (ident,)).fetchone()
+        if row is None:
+            raise NotFound
+        facts = _table(
+            ("", ""),
+            (
+                ("Kind", row["kind"] or "-"),
+                ("Title", row["title"] or "-"),
+                ("Lane", _lane_link(row["lane"]) if row["lane"] else "root"),
+                ("On", report.where(row)),
+                ("Opened", self.server.local(row["created_at"])),
+                ("Updated", self.server.local(row["updated_at"])),
+            ),
+        )
+        parts = [facts, "<h2>Sections</h2>"]
+        for section in report.sections(row):
+            parts.append(f"<pre>{_html(now.text(self.server.root, section))}</pre>")
+        if not report.sections(row):
+            parts.append("<p class=muted>none</p>")
+        attached = (
+            (item["name"], item["mime"], item["bytes"], item["caption"] or "-")
+            for item in report.attachments(connection, ident)
+        )
+        parts.append(f"<h2>Attachments</h2>{_table(('Name', 'Mime', 'Bytes', 'Caption'), attached)}")
         return Html("".join(parts))
 
     def _log(self, connection: sqlite3.Connection, query: dict[str, str]) -> Html:
@@ -360,9 +464,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.description = (
-        "Serve the project's Now, Lanes, Log and Monitors pages on 127.0.0.1, read-only, and print the URL. "
-        "The pages read the cache as steward's commands and watchers keep it, and reload when it changes. "
-        "Times are shown in the project's time zone. Stop it with Ctrl-C."
+        "Serve the project's Now, Lanes, Reports, Log and Monitors pages on 127.0.0.1, read-only, and print "
+        "the URL. The pages read the cache as steward's commands and watchers keep it, and reload when it "
+        "changes. Times are shown in the project's time zone. Stop it with Ctrl-C."
     )
     parser.add_argument(
         "--port",

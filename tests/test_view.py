@@ -13,15 +13,17 @@ import signal
 import sqlite3
 import subprocess
 import threading
+import unicodedata
+import urllib.parse
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
 
 from steward import blobs, cache, events, lanes, watch
 from steward.view import Viewer
 
 T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
-PAGES = ("/", "/lanes", "/log", "/monitors")
+PAGES = ("/", "/lanes", "/reports", "/log", "/monitors")
 
 
 @pytest.fixture
@@ -176,13 +178,102 @@ def test_times_are_shown_in_the_projects_time_zone(project, serve):
     assert "early note" not in body and "lane.heartbeat" not in body
 
 
+def written(root, *args, lane=None, stdin=None):
+    """`steward report <args>` by `lane`, a live lane on this host, or by root; what it printed."""
+    result = steward("report", *args, cwd=root, env={"STEWARD_LANE": lane} if lane else {}, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_reports_list_and_show_their_sections_as_text_with_attachments_and_lanes_link_them(
+    project, serve, tmp_path
+):
+    started(project, "lane_x")
+    lanes.write_record(project, "lane_x", {"backend": "plain", "kind": "author"})
+    ident = written(
+        project, "write", "--kind", "gate", "--title", "<b>verdict</b>", "--pr", "9", lane="lane_x"
+    )
+    for section in ("<script>first</script>", "second"):
+        written(project, "append", ident, lane="lane_x", stdin=section)
+    (tmp_path / "run<1>.txt").write_text("the log\n")
+    written(project, "attach", ident, str(tmp_path / "run<1>.txt"), "--caption", "<i>red</i>", lane="lane_x")
+    viewer = serve()
+    href = f'<a href="/reports/{ident}">{ident}</a>'
+    listed = fetch(viewer, "/reports")[2]
+    assert href in listed and "&lt;b&gt;verdict&lt;/b&gt;" in listed and "PR #9" in listed
+    assert href in fetch(viewer, "/lanes")[2]
+    status, _, page = fetch(viewer, f"/reports/{ident}")
+    assert status == 200 and page.count("<script>") == 1 and "<i>" not in page
+    assert "<pre>&lt;script&gt;first&lt;/script&gt;</pre><pre>second</pre>" in page
+    assert "<td>run&lt;1&gt;.txt</td><td>text/plain</td><td>8</td><td>&lt;i&gt;red&lt;/i&gt;</td>" in page
+    assert fetch(viewer, "/reports/nothing")[0] == 404
+
+
+def test_the_reports_page_finds_a_report_by_its_text(project, serve):
+    flaky = written(project, "write", "--kind", "investigation", "--title", "Database latency")
+    written(project, "append", flaky, stdin="Connection timeout detected.")
+    written(project, "append", flaky, stdin="The flaky row is test_wait.")
+    other = written(project, "write", "--kind", "record", "--title", "Unrelated")
+    viewer = serve()
+    for terms, found in (
+        ("flaky", [flaky]),
+        ("FLAKY test_wait", [flaky]),
+        ("unrelated", [other]),
+        ("Database timeout", [flaky]),  # the title and a section
+        ("timeout flaky", [flaky]),  # two sections
+        ("latency unrelated", []),  # one word in each of two reports
+        ("report", []),  # every report's kind label in the index
+        (flaky, []),  # its id, the index's ref
+    ):
+        body = fetch(viewer, f"/reports?q={terms.replace(' ', '+')}")[2]
+        assert re.findall(r'<a href="/reports/(\w+)">', body) == found, terms
+
+
+def test_the_reports_page_reads_any_query_as_words(project, serve):
+    naive, private = "na" + chr(0xEF) + "ve", "a" + chr(0xE000) + "b"  # an NFC word, a private-use one
+    # Words whose two forms unicode61 does not fold into one: a letter with two diacritics, syllables.
+    viet, korea, seoul = (unicodedata.normalize("NFC", word) for word in ("Việt", "한국", "서울"))
+    flaky = written(project, "write", "--kind", "investigation", "--title", "CI")
+    written(project, "append", flaky, stdin=f"The flaky row is test_wait, a {naive} {private} {viet} plan.")
+    nfd = written(project, "write", "--kind", "record", "--title", unicodedata.normalize("NFD", korea))
+    written(project, "append", nfd, stdin=unicodedata.normalize("NFD", seoul))
+    viewer = serve()
+    # FTS5 syntax and control characters are never read as a query: what is left are FTS5's words.
+    for terms, found in (
+        ("%22AND+(", []),
+        ("NEAR(flaky", []),
+        ("flaky*", [flaky]),
+        ("%00", []),
+        ("a%00b", []),
+        ("flaky+%00", [flaky]),
+        ("flaky+-", [flaky]),  # a piece without a word
+        (urllib.parse.quote(unicodedata.normalize("NFD", naive)), [flaky]),  # as pasted from macOS
+        (urllib.parse.quote(unicodedata.normalize("NFD", viet)), [flaky]),  # an NFC report, an NFD query
+        (urllib.parse.quote(korea), [nfd]),  # an NFD title, an NFC query
+        (urllib.parse.quote(seoul), [nfd]),  # an NFD section, an NFC query
+        (urllib.parse.quote(private), [flaky]),
+    ):
+        status, _, body = fetch(viewer, f"/reports?q={terms}")
+        assert status == 200 and re.findall(r'<a href="/reports/(\w+)">', body) == found, terms
+
+
+def test_without_fts5_the_reports_page_lists_every_report_and_offers_no_search(project, serve, monkeypatch):
+    ident = written(project, "write", "--kind", "record", "--title", "Kept")
+    written(project, "append", ident, stdin="a section")
+    monkeypatch.setattr(cache, "SEARCH", "CREATE VIRTUAL TABLE search USING no_such_module(kind, ref, text)")
+    viewer = serve()  # its refresh rebuilds the cache as a SQLite without FTS5 makes it
+    status, _, body = fetch(viewer, "/reports?q=nothing")
+    assert status == 200 and f'<a href="/reports/{ident}">' in body
+    assert "Search needs SQLite's FTS5" in body and "<form" not in body
+
+
 def version(viewer, page):
     status, _, body = fetch(viewer, f"/api/version?page={page}")
     assert status == 200
     return json.loads(body)["version"]
 
 
-def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(project, serve):
+def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watcher_beats(project, serve):
     viewer = serve()
     # A watcher that never ran here has no file; the page names it stopped all the same, as doctor does.
     stopped = [(name, "stopped") for name in ("expectations", "github", "inbox", "lanes")]
@@ -194,6 +285,59 @@ def test_api_version_changes_once_a_new_event_is_ingested_or_a_watcher_beats(pro
     events.append(project, "note", actor="root", data={"text": "new"}, environ=os.environ)
     cache.refresh(project).close()
     assert all(version(viewer, page) != before[page] for page in pages)
+    # A blob that syncs apart from its event, a lane's brief and a report's section here, changes the pages
+    # that show it as it lands, and the Reports page once a refresh indexes the section, with no byte of log.
+    late = "Synced late: the timeout."
+    rule, summary, question = (f"Synced late: the {name}." for name in ("rule", "report", "question"))
+    started(project, "lane_late", spec=late, rules=[("rule", rule)])
+    done = {"outcome": "succeeded", "body": blobs.put(project, summary.encode())}
+    lane(project, "lane_late", "lane.done", done)
+    started(project, "lane_asks")
+    lane(project, "lane_asks", "lane.ask", {"question": blobs.put(project, question.encode()), "options": []})
+    ident = written(project, "write", "--kind", "record", "--title", "Late")
+    written(project, "append", ident, stdin=late)
+    for text in (late, rule, summary, question):
+        blobs.path(project, blobs.ref(text.encode()).removeprefix(blobs.PREFIX)).unlink()
+    cache.refresh(project).close()
+    shown = ("/lanes/lane_late", f"/reports/{ident}", "/reports")
+    missing = {page: version(viewer, page) for page in shown}
+    blobs.put(project, late.encode())
+    landed = {page: version(viewer, page) for page in shown}
+    assert [landed[page] != missing[page] for page in shown] == [True, True, False]
+    assert all(late in fetch(viewer, page)[2] for page in shown[:2])
+    cache.refresh(project).close()
+    assert version(viewer, "/reports") != landed["/reports"]
+    # So does every other text a page reads, each landing on its own: a lane's rule snippet and report, and
+    # an open question on the Now page.
+    for page, text in (("/lanes/lane_late", rule), ("/lanes/lane_late", summary), ("/", question)):
+        before = version(viewer, page)
+        blobs.put(project, text.encode())
+        assert version(viewer, page) != before and text in fetch(viewer, page)[2], text
+    # A blob no page shows (an attachment that lands after its event) or a Syncthing temp file changes none.
+    every = (*PAGES, *shown)
+    settled = {page: version(viewer, page) for page in every}
+    unshown = blobs.path(project, blobs.put(project, b"no page shows this").removeprefix(blobs.PREFIX))
+    (unshown.parent / ".syncthing.partial.tmp").write_bytes(b"part")
+    assert {page: version(viewer, page) for page in every} == settled
+    # An odd entry in the synced store takes no page down, a page reading through it included, and a linked
+    # store is never followed: the pages read the blob behind it as missing.
+    fan = blobs.path(project, blobs.ref(late.encode()).removeprefix(blobs.PREFIX)).parent
+    store = project / "state" / "blobs"
+    fan.chmod(0)
+    try:
+        assert {fetch(viewer, page)[0] for page in every} == {200} and version(viewer, "/") == settled["/"]
+    finally:
+        fan.chmod(0o755)
+    kept = store.rename(store.with_name("kept"))
+    store.write_text("not a directory")
+    assert {fetch(viewer, page)[0] for page in every} == {200}
+    store.unlink()
+    store.symlink_to(kept)
+    assert {fetch(viewer, page)[0] for page in every} == {200}
+    assert late not in fetch(viewer, "/lanes/lane_late")[2]
+    assert version(viewer, "/lanes/lane_late") == missing["/lanes/lane_late"]
+    store.unlink()
+    kept.rename(store)
     # A watcher's beat changes the pages that show watchers without a byte of log, and only those.
     watcher = cache.monitors_dir(project) / "lanes.json"
     watcher.parent.mkdir(parents=True)

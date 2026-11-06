@@ -48,11 +48,9 @@ def rest(
     *,
     post: bool = False,
     timeout: float = TIMEOUT,
-    missing: bool = False,
     **query: str,
 ) -> object:
-    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer, and with
-    `missing` for HTTP 404, as Syncthing answers for what it has no record of). The API
+    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer). The API
     key is read from config.xml for this call alone and sent only to a loopback address, never printed,
     logged or put in argv; a GUI that listens on any other address refuses, naming it. Unreachable for
     whatever stops the call, within `timeout`."""
@@ -94,8 +92,6 @@ def rest(
         raise Unreachable(*silent.marked("The system said", Written(str(error)))) from None
     finally:
         connection.close()
-    if missing and answer.status == 404:
-        return None
     if answer.status != 200:
         said = Written(body.decode(errors="replace").strip())
         raise Unreachable(

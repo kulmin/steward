@@ -15,8 +15,10 @@ alone. Any other host refuses with the LEASE line, so nothing runs on a non-hold
 from __future__ import annotations
 
 import argparse
+import datetime
 import functools
 import os
+import re
 import signal
 import sys
 import time
@@ -24,6 +26,7 @@ import zoneinfo
 from pathlib import Path
 
 from steward import (
+    blobs,
     cache,
     config,
     dispatch,
@@ -50,8 +53,6 @@ SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward t
 POLL = 1.0  # seconds between its looks at the completion
 PARK = "--park is B12's and not built yet; settle and retire every lane, then hand off"
 SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
-# With the log, this host's in it, what of the root the next machine needs from this one
-CARRIED = (Path("state", "blobs"), Path("vault"), Path("memory"))
 OWN = ("run.ended", "handoff")  # the events handoff writes, once per epoch
 
 
@@ -104,9 +105,9 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
         raise lease.refusal(held, zone)
     # This host's handoff is its last word, the lease released by it or none: only the sync is left
     if "handoff" in done and (held is None or held.released_at):
-        folder, sub, devices = _syncing(root, here, to, environ)
+        scan, devices = _syncing(root, here, to, environ)
     else:
-        folder, sub, devices = _checked(root, project, here, to, environ)
+        scan, devices = _checked(root, project, here, to, environ)
         cursors = _stop_watchers(root)
         _inbox(root)  # again: a watcher may have delivered an entry before it stopped
         secret._lock(root, argparse.Namespace(), environ)
@@ -125,13 +126,13 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
             _say(lease.release(root, source, url, held, environ, zone))
         else:
             _say("lease: none, as project.toml names no ops or primary repo")
-    _synced(folder, sub, devices, to, environ)
+    _synced(scan, devices, to, environ)
     _say("handed off: the next machine takes over with `steward resume`")
 
 
 def _checked(
     root: Path, project: config.Config, here: str, to: str | None, environ: dict[str, str]
-) -> tuple[str, str, dict[str, str]]:
+) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, before anything changes: each refuses at once, naming what fails
     and the remedy. Returns what `_syncing` does."""
     _lanes(root)
@@ -274,13 +275,13 @@ def _vault(root: Path) -> None:
 
 def _syncing(
     root: Path, here: str, to: str | None, environ: dict[str, str]
-) -> tuple[str, str, dict[str, str]]:
-    """The ID of the Syncthing folder that holds the root, the deepest of them, matched by identity
-    (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise; the root's path in
-    it, for the scan; and the devices the sync waits for, ID → name: `to`, by its name or ID, or every
-    connected one. Refused, before anything changes, unless Syncthing can carry what handoff writes: a folder
-    that sends this host's changes and is not paused, that Syncthing says syncs this host's log and each of
-    `CARRIED`, shared with a connected device that shares it back."""
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The scan of the root (the ID of the Syncthing folder that holds it, the deepest of them, matched by
+    identity (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise, and the
+    root's path in it), and the devices the sync waits for, ID → name: `to`, by its name or ID, or every
+    connected one. Refused, before anything of the project changes, unless Syncthing can carry what handoff
+    writes: a folder that sends this host's changes and is not paused, that Syncthing says syncs each file
+    the next machine needs (`_carried`), shared with a connected device that shares it back."""
     at = Path(events.real(root))
     holds = f"the Syncthing folder that holds {root}"
     try:
@@ -302,22 +303,25 @@ def _syncing(
         if folder.get("paused"):
             raise Refused(f"{holds} is paused, so it syncs nothing; resume it, then hand off")
         sub = at.relative_to(up)
-        # Syncthing's own word on one file of each, as only it knows what its ignore patterns match: a
-        # pattern for the files or for their directory ignores the first, and one it has no record of may be
-        # ignored too
-        mine = events.log_dir(root) / here
-        for area in (mine if mine.is_dir() else mine.parent, *(root / name for name in CARRIED)):
-            if not area.is_dir():
+        scan = {"folder": folder_id, **({"sub": sub.as_posix()} if sub != Path() else {})}
+        # Syncthing's own word on each file the next machine needs, as only it knows what its ignore patterns
+        # match: once it has scanned the project, its index holds the file at its size and time here, or it
+        # ignores the file, or holds only another device's copy. One listing per area, however many files
+        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
+        for area, files in _carried(root, here).items():
+            if not files:
                 continue
-            path = next((path for path in sorted(area.rglob("*")) if path.is_file()), area)
-            name = (sub / path.relative_to(root)).as_posix()
-            shown = syncthing.rest(environ, "/rest/db/file", missing=True, folder=folder_id, file=name)
-            if shown is None or shown["local"]["ignored"]:
-                raise Refused(
-                    f"{holds} does not sync {path}, which the next machine needs, as Syncthing ignores it or "
-                    "has not scanned it yet; keep it out of the folder's .stignore, let Syncthing scan, then "
-                    "hand off"
-                )
+            prefix = (sub / area.relative_to(root)).as_posix()
+            indexed = _indexed(syncthing.rest(environ, "/rest/db/browse", folder=folder_id, prefix=prefix))
+            for path in sorted(files):
+                stat = path.stat()
+                kept = (stat.st_size, stat.st_mtime_ns // 10**9)
+                if indexed.get(path.relative_to(area).as_posix()) != kept:
+                    raise Refused(
+                        f"{holds} does not sync {path}, which the next machine needs: Syncthing's index "
+                        "has no copy of it as it is here, as an ignore pattern matches it or a scan has not "
+                        "caught up; keep it out of the folder's .stignore, then hand off"
+                    )
         me = syncthing.rest(environ, "/rest/system/status")["myID"]
         names = {
             device["deviceID"]: str(device.get("name") or device["deviceID"])
@@ -342,9 +346,33 @@ def _syncing(
                 back = f"{name} does not share it back, so it would not receive the log; share it on {name}"
                 refused = Marked((f"{holds}: {back}, then hand off",))
                 raise Refusal(*refused.marked("Its state", Written(str(shown["remoteState"]))))
-    except (KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError, ValueError):
         raise syncthing.Unreachable("Syncthing answers in a shape steward does not read") from None
-    return folder_id, sub.as_posix(), devices
+    return scan, devices
+
+
+def _carried(root: Path, here: str) -> dict[Path, list[Path]]:
+    """What of the root the next machine needs from this host, by area: this host's day files of the log, the
+    blobs, the vault and Claude's memory notes, never another file, such as a .DS_Store."""
+    log, store, vault = events.log_dir(root) / here, root / "state" / "blobs", root / "vault" / "agents.kdbx"
+    return {
+        log: list(log.glob("*.jsonl")),
+        store: [path for path in store.glob("*/*") if blobs.SHA256.fullmatch(path.name)],
+        vault.parent: [vault] if vault.is_file() else [],
+        root / "memory": [path for path in root.joinpath("memory").rglob("*.md") if path.name[0] != "."],
+    }
+
+
+def _indexed(tree: list[dict]) -> dict[str, tuple[int, int]]:
+    """Each entry of a `/rest/db/browse` tree by its path in it, with its size and its modification time in
+    whole seconds, as Syncthing's index holds it."""
+    found = {}
+    for entry in tree:
+        stamp = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", entry["modTime"]))
+        found[entry["name"]] = (int(entry["size"]), int(stamp.timestamp()))
+        below = _indexed(entry.get("children", []))
+        found |= {f"{entry['name']}/{name}": held for name, held in below.items()}
+    return found
 
 
 def _stop_watchers(root: Path) -> dict[str, str | None]:
@@ -374,26 +402,21 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
 
 
 def _done(root: Path, here: str, epoch: int, released: bool) -> set[str]:
-    """Which of handoff's own events (`OWN`) this host logged at `epoch`, so a run again writes none twice.
-    Once this host has `released` the lease at `epoch`, those it logged before its last release there,
-    whatever it logged since (a `steward note` takes no lease). Else, with a lease or with none (epoch 0),
-    those since it last did anything else there: any later event of this host's at that epoch but the
-    lease's release (and the floor its push reserves first, `log.reserved`) is new work, which a handoff then
-    hands off anew."""
-    if released:
-        query = (
-            "SELECT DISTINCT kind FROM events WHERE host = ?1 AND epoch = ?2 AND kind IN (?3, ?4) AND hlc < ("
-            "SELECT max(hlc) FROM events WHERE host = ?1 AND epoch = ?2 AND kind = 'lease.released')"
-        )
-    else:
-        query = (
-            "SELECT DISTINCT kind FROM events WHERE host = ?1 AND epoch = ?2 AND hlc > coalesce(("
-            "SELECT max(hlc) FROM events WHERE host = ?1 AND epoch = ?2"
-            " AND kind NOT IN (?3, ?4, 'log.reserved', 'lease.released')), '')"
-        )
+    """Which of handoff's own events (`OWN`) this host logged at `epoch` since it last did anything else
+    there, so a run again writes none twice: any other event of this host's at that epoch but the lease's
+    release (and the floor its push reserves first, `log.reserved`) is new work, which a handoff then hands
+    off anew. Once this host has `released` the lease at `epoch`, so at its last release there: its handoff
+    released it only with no other event between, and what it logged since counts not (a `steward note`
+    takes no lease)."""
+    query = (
+        "WITH mine AS (SELECT kind, hlc FROM events WHERE host = ?1 AND epoch = ?2 AND (NOT ?5 OR hlc < ("
+        "SELECT max(hlc) FROM events WHERE host = ?1 AND epoch = ?2 AND kind = 'lease.released'))) "
+        "SELECT DISTINCT kind FROM mine WHERE kind IN (?3, ?4) AND hlc > coalesce(("
+        "SELECT max(hlc) FROM mine WHERE kind NOT IN (?3, ?4, 'log.reserved', 'lease.released')), '')"
+    )
     connection = cache.refresh(root)
     try:
-        return {row["kind"] for row in connection.execute(query, (here, epoch, *OWN))} & set(OWN)
+        return {row["kind"] for row in connection.execute(query, (here, epoch, *OWN, released))}
     finally:
         connection.close()
 
@@ -409,8 +432,8 @@ def _fsync(root: Path, here: str) -> None:
             os.close(descriptor)
 
 
-def _synced(folder: str, sub: str, devices: dict[str, str], to: str | None, environ: dict[str, str]) -> None:
-    """Have Syncthing scan the project (`sub` of `folder`) for what handoff wrote, then wait, at most
+def _synced(scan: dict[str, str], devices: dict[str, str], to: str | None, environ: dict[str, str]) -> None:
+    """Have Syncthing scan the project (`scan`, `_syncing`'s) for what handoff wrote, then wait, at most
     SYNC_WAIT, until the folder is in sync toward each device: 100% complete, and no item or deletion left,
     as Syncthing counts 100% once the peer has the bytes, before it has applied them. Left, naming what is
     left, when it is not, or Syncthing fails: by then the lease is released."""
@@ -418,13 +441,12 @@ def _synced(folder: str, sub: str, devices: dict[str, str], to: str | None, envi
     names = ", ".join(sorted(devices.values()))
     behind: dict[str, str] = {}
     try:
-        scan = {"folder": folder, **({"sub": sub} if sub != "." else {})}
         syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
         deadline = time.monotonic() + SYNC_WAIT
         while True:
             behind = {}
             for device, name in devices.items():
-                shown = syncthing.rest(environ, "/rest/db/completion", folder=folder, device=device)
+                shown = syncthing.rest(environ, "/rest/db/completion", folder=scan["folder"], device=device)
                 completion, items = (
                     float(shown["completion"]),
                     int(shown["needItems"]) + int(shown["needDeletes"]),

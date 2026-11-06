@@ -33,6 +33,9 @@ UNLOCKED = (
 )
 # A token-shaped name, which no event may hold
 TOKEN = "ghp_" + "A1b2" * 9
+# The value a row of `set`, `get` or `show` gives the fake tools (`given`): token-shaped too, so the scrub
+# refuses any record it would reach
+SHAPED = "ghp_" + "S3cr" * 9
 # The agent's request for the entry the fake vault knows, as `secret run --env T=agents/app/api` sends it
 READ = {"reads": [{"entry": "agents/app/api", "field": "password"}], "lane": None}
 # The fake vault's entries (group, title, modified, notes), each holding VALUE as its password; and its export
@@ -61,18 +64,26 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
     keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
-    export; impostors of both first on PATH, which keep what they are given in `impostor` and must never run;
+    export, each entry's value VALUE or the one a row gives (`given`); it edits `agents/app/api` and adds
+    `agents/app/new`, keeping the line after the password in `written`; impostors of both first on PATH,
+    which keep what they are given in `impostor` and must never run;
     and a password prompt that fails the row if steward asks in-process. A session bus is set, which says
     nothing of the backend. No agent outlives the row."""
     configure(project, "secret-service")
-    trusted, argv = tmp_path / "trusted", tmp_path / "argv"
+    trusted, argv, value, written = (
+        tmp_path / "trusted",
+        tmp_path / "argv",
+        tmp_path / "value",
+        tmp_path / "written",
+    )
     trusted.mkdir()
+    given(tmp_path, VALUE)
     located(project, trusted)
     for tool in ("secret-tool", "keepassxc-cli"):
         write_script(fake_bin / tool, f'cat > "{tmp_path / "impostor"}"; exit 1')
     write_script(
         trusted / "secret-tool",
-        f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && printf %s "{VALUE}"',
+        f'echo "secret-tool $*" >> "{argv}"\n[ "$*" = "lookup Path /app/api" ] && cat "{value}"',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
     write_script(
@@ -80,9 +91,10 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'echo "keepassxc-cli $*" >> "{argv}"; env > "{tmp_path / "keepassxc-env"}"; IFS= read -r typed\n'
         f'[ "$(printf %s "$typed" | od -An -tx1 | tr -d " \\n")" = "{PASSWORD.encode().hex()}" ] || exit 1\n'
         'for last; do :; done; case "$1 $last" in\n'
-        f'"show agents/app/api"|"show agents/other/key") echo "{VALUE}";;\n'
-        f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; echo "{VALUE}";;\n'
-        f'show*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
+        f'"show agents/app/api"|"show agents/other/key") cat "{value}"; echo;;\n'
+        f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; cat "{value}"; echo;;\n'
+        f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
+        f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
     )
 
     def prompted(prompt):
@@ -101,6 +113,11 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     for pid in left:
         os.kill(pid, signal.SIGKILL)
     assert not left, "an agent outlived its row"
+
+
+def given(tmp_path, value=SHAPED):
+    """`value` as the fake tools' value of each entry they know, from now on."""
+    (tmp_path / "value").write_text(value)
 
 
 def configure(project, backend, prefix="agents/app/"):
@@ -240,19 +257,19 @@ class Terminal:
         os.close(slave)
         self.shown = b""
 
-    def asked(self):
-        """Wait until the password prompt shows, which getpass prints once echo is off."""
+    def asked(self, prompt=b"Password for "):
+        """Wait until the `prompt` shows, which getpass prints once echo is off."""
         deadline = time.monotonic() + TIMEOUT
-        while b"Password for " not in self.shown and time.monotonic() < deadline:
+        while prompt not in self.shown and time.monotonic() < deadline:
             if select.select([self.master], [], [], 0.05)[0]:
                 self.shown += os.read(self.master, 4096)
             elif (self.folder / "exit").exists():
                 break
-        assert b"Password for " in self.shown, self.done()
+        assert prompt in self.shown, self.done()
 
-    def type(self, text):
-        """Type `text` and Enter once the prompt shows."""
-        self.asked()
+    def type(self, text, prompt=b"Password for "):
+        """Type `text` and Enter once the `prompt` shows."""
+        self.asked(prompt)
         os.write(self.master, text.encode() + b"\n")
 
     def done(self):
@@ -567,27 +584,36 @@ def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, pr
     [
         {"reads": [{"entry": f"agents/app/{TOKEN}", "field": "password"}], "lane": None},
         {"list": f"agents/app/{TOKEN}", "lane": None},
+        {"write": f"agents/app/{TOKEN}", "value": VALUE, "lane": None},
     ],
-    ids=["run", "list"],
+    ids=["run", "list", "set"],
 )
 def test_the_agent_reads_nothing_when_the_log_refuses_the_event(vault, project, request_):
-    # The agent writes each request's event before any read: a name under the prefix that no event may hold
-    # refuses, and nothing is read, the export neither.
+    # The agent writes each request's event before any read or write: a name under the prefix that no event
+    # may hold refuses, and nothing is read or written, the export neither.
     configure(project, "keepassxc")
     with pytest.raises(SecretError):
         secret.KeePassXC(config.load(project)).answer(request_, lambda: True, time.monotonic() + secret.WAIT)
     assert not vault.exists()
 
 
-@pytest.mark.parametrize("request_", [READ, {"list": "agents/app", "lane": None}], ids=["run", "list"])
-def test_the_agent_reads_nothing_once_its_session_or_idle_hour_ended(vault, project, request_):
+@pytest.mark.parametrize(
+    "request_, answer",
+    [
+        (READ, {"values": []}),
+        ({"list": "agents/app", "lane": None}, {"names": []}),
+        ({"write": "agents/app/api", "value": VALUE, "lane": None}, {}),
+    ],
+    ids=["run", "list", "set"],
+)
+def test_the_agent_reads_nothing_once_its_session_or_idle_hour_ended(vault, project, request_, answer):
     # Once `live()` fails, as after the session's end or the idle hour, no keepassxc-cli call starts for a
-    # request, the list's export neither.
+    # request, the list's export and a write neither.
     configure(project, "keepassxc")
-    answer = secret.KeePassXC(config.load(project)).answer(
-        request_, lambda: False, time.monotonic() + secret.WAIT
+    assert (
+        secret.KeePassXC(config.load(project)).answer(request_, lambda: False, time.monotonic() + secret.WAIT)
+        == answer
     )
-    assert answer == ({"names": []} if "list" in request_ else {"values": []})
     assert not vault.exists()
 
 
@@ -1001,3 +1027,243 @@ def test_doctor_names_the_backend_and_where_it_finds_secret_tool(vault, project,
     configure(project, "keepassxc")
     named, tool = "keepassxc (secrets.backend): ", tmp_path / "trusted" / "keepassxc-cli"
     assert ("secret", "OK", f"{named}keepassxc-cli at {tool}") in checks()
+
+
+def secret_events(project):
+    return [event for event in kinds(project) if event["kind"].startswith("secret.")]
+
+
+@pytest.mark.parametrize(
+    "argv, error",
+    [
+        (
+            ["secret", "set", "agents/app/api", SHAPED],
+            "unrecognized arguments (1), which steward does not repeat: one may be a secret",
+        ),
+        (
+            ["secret", SHAPED],
+            "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
+            "withheld",
+        ),
+    ],
+    ids=["a value to set", "a usage error"],
+)
+def test_a_value_given_as_an_argument_is_refused_and_never_repeated(vault, project, argv, error):
+    # `secret set` takes its value on stdin alone: one given as an argument is refused before anything runs,
+    # and no usage error repeats what it was given when that may be a secret.
+    done = steward(*argv, cwd=project)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr.endswith(f": error: {error}\n") and SHAPED not in done.stderr
+    assert not vault.exists() and not secret_events(project)
+
+
+@pytest.mark.parametrize(
+    "entry, calls", [("agents/app/api", ["edit"]), ("agents/app/new", ["edit", "add"])], ids=["edit", "add"]
+)
+def test_set_writes_a_piped_value_through_the_agent_alone(vault, project, tmp_path, entry, calls):
+    # The owner pipes the value. The agent logs the write by name, then hands the value to keepassxc-cli on
+    # its stdin, after the vault's password: `edit -p` replaces the entry's password, keeping the old one in
+    # its history; an entry it cannot edit, as there is none, `add -p` makes. Neither the value nor the
+    # password reaches argv, steward's output or the log.
+    configure(project, "keepassxc")
+    with unlocked(project, tmp_path):
+        done = steward("secret", "set", entry, cwd=project, stdin=f"{SHAPED}\n")
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    assert (tmp_path / "written").read_text() == SHAPED
+    tried = "".join(keepassxc(project, call, "-p", entry) for call in calls)
+    assert vault.read_text() == keepassxc(project, "ls", "") + tried
+    [written] = secret_events(project)
+    assert (written["kind"], written["data"], written["actor"]) == ("secret.write", {"entry": entry}, "root")
+    assert SHAPED.encode() not in logged(project)
+    nowhere(tmp_path, done.stdout, done.stderr)
+
+
+def test_set_takes_a_value_typed_at_a_terminal_without_echo(vault, project, tmp_path):
+    configure(project, "keepassxc")
+    with unlocked(project, tmp_path), terminal(project, tmp_path, "secret", "set", "agents/app/api") as typed:
+        typed.type(SHAPED, prompt=b"Value: ")
+        assert typed.done() == (0, "", "")
+    assert (tmp_path / "written").read_text() == SHAPED
+    assert SHAPED.encode() not in typed.shown, "the value was echoed"
+
+
+ONE_LINE = "refused: the value must be one line of 1 to 65536 bytes, without a NUL"
+
+
+@pytest.mark.parametrize(
+    "backend, argv, stdin, refusal",
+    [
+        (
+            "secret-service",
+            ["agents/app/api"],
+            SHAPED,
+            "refused: `steward secret set` writes through keepassxc-cli; writes through Secret Service are "
+            "unverified",
+        ),
+        (
+            "keepassxc",
+            ["agents/app/api", "--field", "notes"],
+            SHAPED,
+            "refused: keepassxc-cli writes an entry's password only. The field: notes",
+        ),
+        ("keepassxc", ["agents/app/api"], "", ONE_LINE),
+        ("keepassxc", ["agents/app/api"], f"{SHAPED}\nmore\n", ONE_LINE),
+        ("keepassxc", ["agents/app/api"], "a" * 65537, ONE_LINE),
+    ],
+    ids=["secret-service", "another field", "empty", "two lines", "too long"],
+)
+def test_set_refuses_before_it_asks_the_agent(vault, project, backend, argv, stdin, refusal):
+    # With no agent, each refusal comes before the one a keepassxc write gets then: Secret Service, which
+    # steward does not write through; a field keepassxc-cli cannot write; a value it cannot take as one line.
+    configure(project, backend)
+    done = steward("secret", "set", *argv, cwd=project, stdin=stdin)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret set: {refusal}\n")
+    assert not vault.exists() and not secret_events(project)
+
+
+@pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])
+def test_get_writes_a_new_file_of_mode_600_and_logs_its_path(vault, project, tmp_path, backend):
+    # The value alone lands in the file, which the read's event names by its absolute path beside the entry,
+    # so doctor can flag it while it is left; no record holds the value.
+    configure(project, backend)
+    given(tmp_path)
+    with unlocked(project, tmp_path) if backend == "keepassxc" else contextlib.nullcontext():
+        done = steward("secret", "get", "agents/app/api", "--to-file", "out", cwd=project)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    out = project / "out"
+    assert (out.read_text(), stat.S_IMODE(out.stat().st_mode)) == (SHAPED, 0o600)
+    [read] = secret_events(project)
+    assert (read["kind"], read["data"]) == (
+        "secret.read",
+        {"reads": [{"entry": "agents/app/api", "field": "password"}], "file": str(out)},
+    )
+    assert SHAPED.encode() not in logged(project)
+
+
+@pytest.mark.parametrize("case", ["a file", "a link", "a read that refuses"])
+def test_get_never_writes_where_a_name_is_taken_and_leaves_no_file_when_its_read_refuses(
+    vault, project, tmp_path, case
+):
+    # O_EXCL: a file or a link, a dangling one too, at the path refuses before any event and any read, and
+    # nothing is written through the link. A read that refuses removes the file it made.
+    out, target = project / "out", tmp_path / "target"
+    if case == "a file":
+        out.write_text("kept")
+    if case == "a link":
+        out.symlink_to(target)
+    entry = "agents/app/gone" if case == "a read that refuses" else "agents/app/api"
+    done = steward("secret", "get", entry, "--to-file", str(out), cwd=project)
+    if case == "a read that refuses":
+        refusal = f"refused: secret-tool could not read it (exit 1). The entry: {entry}"
+        assert not os.path.lexists(out)
+    else:
+        refusal = f"refused: the file exists already; `--to-file` makes a new one. The file: {out}"
+        assert not vault.exists() and not secret_events(project) and not target.exists()
+        assert out.read_text() == "kept" if case == "a file" else out.is_symlink()
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret get: {refusal}\n")
+
+
+def revealed(project, *, tty_in=True, tty_out=True):
+    """`steward secret show agents/app/api --reveal` with stdin and stdout each a pseudo-terminal or not: its
+    exit status, what it showed on the terminal or stdout, and its stderr."""
+    master, slave = os.openpty()
+    pipes = {
+        "stdin": slave if tty_in else subprocess.DEVNULL,
+        "stdout": slave if tty_out else subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+    }
+    command = [CHECKOUT / "bin" / "steward", "secret", "show", "agents/app/api", "--reveal"]
+    try:
+        with subprocess.Popen(command, cwd=project, env=os.environ, **pipes) as child:
+            os.close(slave)
+            out, err = child.communicate(timeout=TIMEOUT)
+        shown = out or b""
+        with contextlib.suppress(OSError):  # EIO once the terminal has nothing more
+            while select.select([master], [], [], 0)[0] and (chunk := os.read(master, 4096)):
+                shown += chunk
+    finally:
+        os.close(master)
+    return child.returncode, shown, err.decode()
+
+
+@pytest.mark.parametrize(
+    "marker, tty_in, tty_out",
+    [
+        ("CLAUDECODE", True, True),
+        ("CODEX_THREAD_ID", True, True),
+        ("ORCA_PANE_KEY", True, True),
+        (None, False, True),
+        (None, True, False),
+    ],
+    ids=["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY", "stdin", "stdout"],
+)
+def test_show_refuses_under_an_agent_s_markers_or_without_two_terminals(
+    vault, project, tmp_path, monkeypatch, marker, tty_in, tty_out
+):
+    # Before any event and any read.
+    given(tmp_path)
+    if marker:
+        monkeypatch.setenv(marker, "1")
+    owners = "refused: the owner reveals a value at a terminal of their own, outside Orca and any agent"
+    refusal = (
+        f"{owners}. Agent markers: {marker}"
+        if marker
+        else f"{owners}, and stdin and stdout are not both a terminal"
+    )
+    status, shown, err = revealed(project, tty_in=tty_in, tty_out=tty_out)
+    assert (status, err) == (1, f"steward secret show: {refusal}\n")
+    assert SHAPED.encode() not in shown
+    assert not vault.exists() and not secret_events(project)
+
+
+@pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])
+def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tmp_path, backend):
+    # The `secret.reveal` event names the entry, never the value, which only the terminal shows.
+    configure(project, backend)
+    given(tmp_path)
+    with unlocked(project, tmp_path) if backend == "keepassxc" else contextlib.nullcontext():
+        status, shown, err = revealed(project)
+    assert (status, shown, err) == (0, f"{SHAPED}\r\n".encode(), "")
+    [reveal] = secret_events(project)
+    assert (reveal["kind"], reveal["data"]) == (
+        "secret.reveal",
+        {"reads": [{"entry": "agents/app/api", "field": "password"}]},
+    )
+    assert SHAPED.encode() not in logged(project)
+
+
+@pytest.mark.parametrize("found", ["a day file", "a blob", "a file left"])
+def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(vault, project, tmp_path, found):
+    # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
+    # it, by the file and the pattern alone; and a file `get --to-file` of this host wrote while it is there,
+    # not one another host's event names.
+    def scanned():
+        report = doctor.diagnose(None, dict(os.environ), project)
+        return [
+            (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "secret.scan"
+        ]
+
+    if found == "a day file":
+        path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}) + "\n")
+    if found == "a blob":
+        path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
+        path.parent.mkdir(parents=True)
+        path.write_text(f"KEY={TOKEN}\n")
+    if found != "a file left":
+        rotate = "which no write of steward's makes: rotate that secret, and remove it there"
+        assert scanned() == [("FAIL", f"{path} holds a secret-shaped string (GitHub token), {rotate}")]
+        return
+    theirs, out = project / "theirs", project / "out"
+    theirs.write_text("")
+    other = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
+    other.parent.mkdir(parents=True)
+    read = {"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}
+    other.write_text(json.dumps(read) + "\n")
+    assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
+    remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
+    assert scanned() == [("WARN", f"{remove}. The file: {out}")]
+    out.unlink()
+    [(status, detail)] = scanned()
+    assert status == "OK" and detail.endswith("and no file `secret get --to-file` left")

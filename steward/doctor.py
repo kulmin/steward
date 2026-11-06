@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, environment, events, lanecmd, lanes, log, orca, secret, syncthing, watch
+from steward import dispatch, environment, events, lanecmd, lanes, log, orca, scrub, secret, syncthing, watch
 from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
@@ -25,6 +25,9 @@ from steward.project import ProjectError, registered, registry_path, resolve
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
 MIN_GIT = (2, 32)
+# A JSON escape, which the secret scan reads as a line break: the letter of `\n` or `\u0041` right before a
+# token would keep a pattern's left guard from matching it (`events.strings`)
+ESCAPE = re.compile(rb"\\(?:u[0-9A-Fa-f]{4}|.)", re.DOTALL)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -107,6 +110,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     if config:
         check("secret", *_secret(config))
+        for status, *detail in _scan(config.root, environ):
+            check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
@@ -364,6 +369,54 @@ def _secret(config: Config) -> tuple[str, ...]:
         f"{tool} not found, so `steward secret {command}` refuses; secrets.{key} takes its absolute path"
     )
     return "FAIL", named + missing
+
+
+def _scan(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
+    """Each day file of the event log and each blob that holds a secret-shaped string, by its path and the
+    pattern alone: every write of steward's refuses one (`scrub.check`), so it came from outside steward. And
+    each file a `secret get --to-file` of this host wrote that is still there, by the path its event names."""
+    try:
+        own = events.log_dir(root) / events.host_id(root, environ, create=False)
+    except (events.EventError, OSError):  # no host id, so no event of this host's
+        own = None
+    logs = events.log_files(root)
+    stored = [
+        Path(fan_out.path, blob.name)
+        for fan_out in _entries(root / "state" / "blobs", dirs=True)
+        for blob in _entries(Path(fan_out.path), dirs=False)
+    ]
+    found, left = [], {}
+    for path in [*logs, *stored]:
+        try:
+            content = events.contents(path)
+        except OSError as error:
+            found.append(("WARN", f"{path} cannot be scanned for secrets: {error.strerror or error}"))
+            continue
+        if name := scrub.found(ESCAPE.sub(b"\n", content)):
+            rotate = "which no write of steward's makes: rotate that secret, and remove it there"
+            found.append(("FAIL", f"{path} holds a secret-shaped string ({name}), {rotate}"))
+        reads = (events.parsed(line) for line in content.splitlines() if b'"secret.read"' in line)
+        for event in reads if path.parent == own else ():
+            if events.fits(event, {"kind": str, "data": {"file": Path}}) and event["kind"] == "secret.read":
+                file = (event.get("data") or {}).get("file")
+                if file and os.path.lexists(file):
+                    left[file] = None
+    remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
+    found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in left]
+    scanned = f"{len(logs)} day files of the log and {len(stored)} blobs"
+    return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
+
+
+def _entries(directory: Path, *, dirs: bool) -> list[os.DirEntry]:
+    """The directories, or the regular files, in `directory`, never through a link; none when it is none."""
+    try:
+        with os.scandir(directory) as entries:
+            kept = [
+                entry for entry in entries if (entry.is_dir if dirs else entry.is_file)(follow_symlinks=False)
+            ]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return sorted(kept, key=lambda entry: entry.name)
 
 
 def _missing_worktrees(launches: dict[str, dict]) -> list[str]:

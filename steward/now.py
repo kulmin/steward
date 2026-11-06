@@ -90,10 +90,11 @@ def sections(
         for lane, record in lanes.records(root).items()
         if lane not in started and not record.get("retired")
     ]
-    from steward import pr  # which imports this module
+    from steward import checks, pr  # which import this module
 
     watchers = []
-    for name in watch.names():  # every one, as doctor names them: one that never ran here has no file (#174)
+    # Every one, as doctor names them: one that never ran here has no file (#174).
+    for name in watch.instances(root):
         row = monitors.get(name)
         beat, pid = (log.local(row["last_beat"], zone), row["pid"]) if row else ("-", "-")
         state = "running" if watch.running(root, name) else "stopped"
@@ -105,6 +106,7 @@ def sections(
         "Stopped, worktree kept": stopped,
         "Unfinished starts": unfinished,
         "Open PRs": pr.view(root, connection, now),
+        "Failing checks": checks.view(root, connection, zone),
         "Open lane questions": questions,
         "Overdue expectations": [
             f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"

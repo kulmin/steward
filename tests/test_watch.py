@@ -226,7 +226,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
         "watcher's tick": lambda: watch._attempt(
             "inbox", lambda: inbox._tick(project, dict(os.environ), 0.0)
         ),
-        "watcher's start": lambda: watch._watch(project, "inbox", 0.1, dict(os.environ)),
+        "watcher's start": lambda: watch._watch(project, "inbox", None, 0.1, dict(os.environ)),
         "delivery": lambda: inbox.deliver(project, os.environ, actor="root", pull=False),
         "kept Runs": lambda: inbox.keep(project, "run_a", True),
         "kept file": lambda: inbox.keep(project, "run_a", True),
@@ -573,7 +573,7 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
     monitor = {"host": events.host_id(project, environ, create=False), "cursor": None}
     file = cache.monitors_dir(project) / "expectations.json"
     with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
-        watch._emit(project, watch.WATCHERS["expectations"], "monitor:expectations", monitor, file)
+        watch._emit(project, watch.WATCHERS["expectations"], "monitor:expectations", None, monitor, file)
 
     rearmed = watching("expectations", project, LATER)
     assert rearmed.line().startswith("START expectations ")
@@ -753,6 +753,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "Unfinished starts\n"
         "  none\n"
         "Open PRs\n"
+        "  none\n"
+        "Failing checks\n"
         "  none\n"
         "Open lane questions\n"
         f"  lane_asks (waiting)  ask {ask_id(project, 'lane_asks')}: Merge now?\n"

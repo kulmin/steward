@@ -27,6 +27,8 @@ DEFAULT_DUE = {"author": "4h", "gate": "1h", "accept": "2h", "investigate": "2h"
 DEFAULT_ASK_WAIT = {"claude": 90, "codex": 5}
 DEFAULT_CODEX_EFFORT = "medium"
 DEFAULT_CHECKS_SETTLE = 60
+DEFAULT_CHECK_INTERVAL = 60  # seconds from one start of a project's own check to its next
+DEFAULT_CHECK_TIMEOUT = 30  # seconds one run of it may take
 
 # A repo or rule name becomes a path component (`src/<name>`, `rules/<name>.md`), so it can never climb out.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -51,10 +53,22 @@ class Repo:
 
 
 @dataclass(frozen=True)
+class Check:
+    """A project's own health check (`[[checks]]`), which `steward watch checks <group>` runs."""
+
+    name: str
+    group: str
+    command: tuple[str, ...]  # an argv, never run through a shell
+    interval: int  # seconds from one start to the next
+    timeout: int  # seconds a run may take before its process group is killed
+
+
+@dataclass(frozen=True)
 class Config:
     root: Path
     timezone: str
     repos: tuple[Repo, ...]
+    checks: tuple[Check, ...]
     backend: str
     agent: str
     claude_args: tuple[str, ...]
@@ -200,6 +214,27 @@ def load(root: Path) -> Config:
         if repos[-1].checks_settle < 0:
             raise table.error("checks_settle", f"must be 0 or more seconds, not {repos[-1].checks_settle}")
 
+    checks: list[Check] = []
+    for index, entry in enumerate(top.get("checks", list, [])):
+        table = _Table(path, f"checks[{index}].", entry)
+        tables.append(table)
+        name, group = table.get("name", str, ""), table.get("group", str, "")
+        for key, value in (("name", name), ("group", group)):
+            if not NAME.fullmatch(value):  # a line's subject and a watcher's file name
+                raise table.error(key, f"must be a name of letters, digits, '.', '_' and '-', not {value!r}")
+        if any(check.name == name for check in checks):
+            raise table.error("name", f"{name!r} is used by two checks")
+        named.append(("local/monitors/", table, "group", group))  # its runner's lock and monitor file
+        command = table.strings("command")
+        if not command or not command[0]:
+            raise table.error("command", "must name a program first")
+        seconds = {}
+        for key, default in (("interval", DEFAULT_CHECK_INTERVAL), ("timeout", DEFAULT_CHECK_TIMEOUT)):
+            seconds[key] = table.get(key, int, default)
+            if seconds[key] <= 0:
+                raise table.error(key, f"must be 1 or more seconds, not {seconds[key]}")
+        checks.append(Check(name, group, command, **seconds))
+
     dispatch = top.table("dispatch")
     plain = top.table("plain")
     secrets = top.table("secrets")
@@ -242,6 +277,7 @@ def load(root: Path) -> Config:
         root=root,
         timezone=timezone,
         repos=tuple(repos),
+        checks=tuple(checks),
         backend=dispatch.choice("backend", BACKENDS, "auto"),
         agent=dispatch.choice("agent", AGENTS, "claude"),
         claude_args=plain.strings("claude_args"),
@@ -292,6 +328,14 @@ timezone = "{local_timezone()}"
 # watch = false                 # true: `steward watch github` polls its open PRs
 # checks = []                   # the checks CI on a head must pass; none: every check seen must, once none
 # checks_settle = {DEFAULT_CHECKS_SETTLE}            # has appeared or completed for this many seconds
+
+# One [[checks]] entry per health check of the project's own, which `steward watch checks <group>` runs:
+# [[checks]]
+# name = "api"                  # the line's subject: ALERT api <the first line of its output>, CLEAR api
+# group = "prod"                # the runner that runs it
+# command = ["sh", "checks/api.sh"]  # an argv, run in the project root with stdin closed, never by a shell
+# interval = {DEFAULT_CHECK_INTERVAL}                 # seconds from one start to the next
+# timeout = {DEFAULT_CHECK_TIMEOUT}                  # seconds a run may take, then its group is killed
 
 [dispatch]
 backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain

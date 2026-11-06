@@ -224,8 +224,8 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
 
 def _watchers(root: Path) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads."""
-    names = watch.names()
     try:
+        names = watch.instances(root)
         stopped = [name for name in names if not watch.running(root, name)]
     except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
         return "WARN", *dispatch.parts(error)

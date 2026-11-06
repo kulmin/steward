@@ -482,7 +482,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "kept runs, read": (lambda: inbox.kept(root), [set()]),
         "inbox pull": (lambda: inbox.deliver(root, os.environ, actor="root"), None),
         "inbox delivery": (lambda: inbox.deliver(root, os.environ, actor="root", pull=False), None),
-        "watcher": (lambda: watch._watch(root, "inbox", 0.1, dict(os.environ)), None),
+        "watcher": (lambda: watch._watch(root, "inbox", None, 0.1, dict(os.environ)), None),
         "watcher's lock": (lambda: watch.running(root, "inbox"), None),  # never "stopped" for a link's target
         "watcher's file, read": (monitors, [[]]),
         "expectation's check": (

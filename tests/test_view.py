@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import html
 import http.client
+import itertools
 import json
 import os
 import re
@@ -355,6 +356,29 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
         assert "<td>running</td>" in fetch(viewer, "/monitors")[2]
     assert running["/"] != versions[1]["/"] and running["/monitors"] != versions[1]["/monitors"]
     assert running["/log"] == versions[1]["/log"]
+    # A check project.toml declares adds its group's runner to the pages that show watchers, the runner's
+    # beat included, and the Now page lists it while it fails: each follows project.toml, with no byte of log.
+    alert = {"check": "db", "group": "g", "text": "db down"}
+    events.append(
+        project, "check.alert", actor="monitor:checks", subject="check:db", data=alert, environ=os.environ
+    )
+    cache.refresh(project).close()
+    toml = (project / "project.toml").read_text()
+    entry = '\n[[checks]]\nname = "{}"\ngroup = "g"\ncommand = ["true"]\ninterval = 60\ntimeout = 5\n'
+    looks = [{page: version(viewer, page) for page in pages}]
+    (project / "project.toml").write_text(toml + entry.format("db") + entry.format("web"))
+    looks.append({page: version(viewer, page) for page in pages})
+    assert "<li>db  since " in fetch(viewer, "/")[2]
+    (watcher.parent / "checks g.json").write_text(json.dumps({"host": "h", "pid": 1, "last_beat": T0}))
+    cache.refresh(project).close()
+    looks.append({page: version(viewer, page) for page in pages})
+    (project / "project.toml").write_text(toml + entry.format("web"))
+    looks.append({page: version(viewer, page) for page in pages})
+    assert "<li>db  since " not in fetch(viewer, "/")[2]
+    changed = [
+        {page for page in pages if after[page] != before[page]} for before, after in itertools.pairwise(looks)
+    ]
+    assert changed == [{"/", "/monitors"}, {"/", "/monitors"}, {"/"}]
 
 
 def test_steward_view_prints_its_url_and_serves_until_interrupted(project):

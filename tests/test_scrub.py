@@ -186,10 +186,10 @@ def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(s
     data = text.encode()
     assert len(data) > 2**19
     tracemalloc.start()
-    start = time.monotonic()
+    start = time.process_time()  # the scan's own work, which no other process's load lengthens (#416)
     try:
         assert scan(data) is None
-        took, (_, peak) = time.monotonic() - start, tracemalloc.get_traced_memory()
+        took, (_, peak) = time.process_time() - start, tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
     assert took < 5

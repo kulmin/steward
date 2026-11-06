@@ -4920,7 +4920,28 @@ def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
     monkeypatch.setattr(resource, "setrlimit", failing)
     with pytest.raises(dispatch.Refused) as refused:
         dispatch.git("--version", cwd=Path("/"))
-    assert str(refused.value) == "git --version could not be set up in /: Exception occurred in preexec_fn."
+    assert (
+        str(refused.value)
+        == "git --version could not be set up in /: its heap bound could not be set (MemoryError)"
+    )
+
+
+@pytest.mark.parametrize("start", ["started", "refused"])
+def test_a_git_of_stewards_leaves_stewards_own_heap_limit_as_it_was(tmp_path, start):
+    # Each git of steward's starts with its heap bound, which steward sets on itself for the start alone
+    # (`dispatch.bounded`, #416): once the git has started, or its start was refused, steward's own limit is
+    # back, so no later child of steward's, an agent or Orca's CLI, starts with a git's bound.
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    resource.setrlimit(resource.RLIMIT_DATA, (dispatch.GIT_MEMORY * 2, hard))
+    try:
+        if start == "started":
+            assert dispatch.git("--version", cwd=Path("/")).startswith("git version ")
+        else:
+            with pytest.raises(dispatch.Refused, match="could not run in"):
+                dispatch.git("--version", cwd=tmp_path / "gone")
+        assert resource.getrlimit(resource.RLIMIT_DATA) == (dispatch.GIT_MEMORY * 2, hard)
+    finally:
+        resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
 
 
 @pytest.mark.parametrize(

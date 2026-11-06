@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -404,7 +405,7 @@ def git(
     try:  # its group too: the ssh or credential helper it started, which would outlive it
         with process.group(
             ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
-            preexec_fn=bounded,
+            starting=bounded,
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -417,7 +418,7 @@ def git(
                 raise Refusal(*named, f" in {cwd} gave no answer in {wait} s", *quoted) from None
     except OSError as error:
         raise Refusal(*named, f" could not run in {cwd}: {error.strerror}", *quoted) from None
-    except subprocess.SubprocessError as error:  # its setup in the child failed
+    except subprocess.SubprocessError as error:  # its start failed (`bounded`)
         raise Refusal(*named, f" could not be set up in {cwd}: ", Written(str(error)), *quoted) from None
     if check and child.returncode not in ok:
         said = (stderr.strip() or stdout.strip()).decode(errors="replace")
@@ -428,11 +429,33 @@ def git(
     return stdout.decode(errors=errors).removesuffix("\n")
 
 
-def bounded() -> None:
-    """Every git of steward's, in its child before git runs (`preexec_fn`): its heap bound (`heap`), save on a
-    host that refuses it, as XNU does."""
-    with contextlib.suppress(ValueError, OSError):
-        resource.setrlimit(resource.RLIMIT_DATA, heap())
+_STARTING = threading.Lock()  # holds `bounded`, from its set to its restore
+
+
+@contextlib.contextmanager
+def bounded() -> Iterator[bool]:
+    """Where every git of steward's starts: within it steward's own soft RLIMIT_DATA is its gits' heap bound
+    (`heap`), which a git started there keeps, as a child keeps every limit of the process that starts it,
+    and however it is left, steward's own is back. A `preexec_fn` would set the bound in the child instead,
+    but makes Python fork the whole of steward and run Python there, where without one it vforks: 2.8 ms of
+    CPU for each git against 0.95 (#416). One lock holds it, so no two starts, on any thread, interleave a
+    set and a restore. It yields whether the bound holds: a host may refuse it, as XNU does, and a git then
+    starts without it (`doctor`); any other failure to set it is the git's failure to be set up, as
+    SubprocessError."""
+    with _STARTING:
+        own = resource.getrlimit(resource.RLIMIT_DATA)
+        try:
+            resource.setrlimit(resource.RLIMIT_DATA, heap())
+        except (ValueError, OSError):  # XNU's refusal
+            own = None
+        except Exception as error:
+            unset = f"its heap bound could not be set ({type(error).__name__})"
+            raise subprocess.SubprocessError(unset) from None
+        try:
+            yield own is not None
+        finally:
+            if own is not None:
+                resource.setrlimit(resource.RLIMIT_DATA, own)
 
 
 def heap() -> tuple[int, int]:

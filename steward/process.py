@@ -174,21 +174,27 @@ class Cancelled(BaseException):
 
 
 @contextlib.contextmanager
-def group(argv: list[str], **options) -> Iterator[subprocess.Popen]:
+def group(
+    argv: list[str],
+    starting: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext,
+    **options,
+) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block. However the block is left (its end, an exception, a signal `leave` takes, `cancel`), the group of a
-    call that never finished (a leader the block has not reaped, or one whose `communicate` has not
-    returned) is SIGKILLed whole and its leader then reaped within REAP_WAIT seconds, never by draining its
-    pipes, which a process that left the group (a transport's `setsid` child) may hold open as long as it
-    lives; `leave` and `cancel` kill it at once, and the block's end reaps it. The group of a call that
-    finished is not signalled here: `Leader.communicate` has killed it whole if anything still held the
-    call's output, or else left it alone (git's credential cache, a daemon that closed that output). After
-    `cancel`, whatever the block raised or returned, it raises Cancelled."""
+    block, started within `starting` alone (`dispatch.bounded`, which sets the limits it keeps). However the
+    block is left (its end, an exception, a signal `leave` takes, `cancel`), the group of a call that never
+    finished (a leader the block has not reaped, or one whose `communicate` has not returned) is SIGKILLed
+    whole and its leader then reaped within REAP_WAIT seconds, never by draining its pipes, which a process
+    that left the group (a transport's `setsid` child) may hold open as long as it lives; `leave` and `cancel`
+    kill it at once, and the block's end reaps it. The group of a call that finished is not signalled here:
+    `Leader.communicate` has killed it whole if anything still held the call's output, or else left it alone
+    (git's credential cache, a daemon that closed that output). After `cancel`, whatever the block raised or
+    returned, it raises Cancelled."""
     global _held
     child, _held = None, []
     try:
         try:
-            child = Leader(argv, start_new_session=True, **options)
+            with starting():
+                child = Leader(argv, start_new_session=True, **options)
             _running.add(child)
         finally:  # a signal that landed while the leader started acts now that `leave` can end it
             held, _held = _held, None

@@ -213,7 +213,7 @@ def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatc
         resolve(None, os.environ, worktree)
     assert str(refused.value) == (
         f"git config --get remote.origin.url could not be set up in {worktree}: "
-        "Exception occurred in preexec_fn."
+        "its heap bound could not be set (MemoryError)"
     )
 
 

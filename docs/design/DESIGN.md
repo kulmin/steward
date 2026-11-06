@@ -2222,13 +2222,16 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
   group. For `keepassxc` the agent writes them. A refusal
   names the entry and the tool's exit code, never what the tool said. The viewer has a Secrets-access page.
 - `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file`
-  paths, on its `secret.scan` line. It FAILs for each day file of the event log, any host's, and each blob
-  that holds a secret-shaped string, naming the file and the pattern, never the string; a JSON escape there
-  reads as a line break, so the letter of a `\n` cannot hide a token from a pattern's left guard. It WARNs for
-  each file a `secret get --to-file` of this host wrote, by its event, while that file is still there. A
-  lane's own `<lane>.log` is not scanned. What it found in each file it keeps in `local/secret-scan.json`,
-  and it reads a file again only once its size, mtime or inode changed: a whole scan of some tens of MiB takes
-  seconds, and doctor runs at every wake of the coordinator. Every event and report write path scrubs secret-shaped strings and
+  paths, on its `secret.scan` line. It FAILs for each day file of the event log, any host's, each blob and
+  each lane's `<lane>.log` (its agent's output, where a command that prints a value leaves it) that holds a
+  secret-shaped string, naming the file and the pattern, never the string. It reads each file as stored and
+  again with each JSON escape read as a line break, so neither the letter of a `\n` nor an escape that is not
+  one hides a token from a pattern's left guard. It WARNs for each file a `secret get --to-file` of this host
+  wrote, by its event, while that file is still there, also when the event's path was too long for its line
+  and a blob holds it; and for each file or directory it cannot read, by its path. What it found in each file
+  it keeps in `local/secret-scan.json`, and it reads a file again only once its size, mtime or inode changed,
+  or the scrub's patterns did: a whole scan of some tens of MiB takes seconds, and doctor runs at every wake
+  of the coordinator. Every event and report write path scrubs secret-shaped strings and
   refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot

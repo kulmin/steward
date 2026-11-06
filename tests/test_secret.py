@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
 
-from steward import cli, config, doctor, events, lanes, process, secret
+from steward import cli, config, doctor, events, lanes, process, scrub, secret
 from steward.dispatch import Refusal
 from steward.scrub import SecretError
 
@@ -1256,45 +1256,98 @@ def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tm
     assert SHAPED.encode() not in logged(project)
 
 
-@pytest.mark.parametrize("found", ["a day file", "a blob", "a file left"])
-def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(vault, project, tmp_path, found):
+FOUND = ["a day file", "a blob", "an escape", "a lane log", "a new pattern", "a file left", "a long path"]
+
+
+def scanned(project):
+    """doctor's `secret.scan` lines, each its status and detail."""
+    report = doctor.diagnose(None, dict(os.environ), project)
+    return [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "secret.scan"
+    ]
+
+
+def clean(project):
+    [(status, detail)] = scanned(project)
+    return status == "OK" and detail.endswith("and no file `secret get --to-file` left")
+
+
+@pytest.mark.parametrize("found", FOUND)
+def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
+    vault, project, tmp_path, monkeypatch, found
+):
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
-    # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
-    # to a file scanned before. And a file `get --to-file` of this host wrote while it is there, not one
-    # another host's event names.
-    def scanned():
-        report = doctor.diagnose(None, dict(os.environ), project)
-        return [
-            (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "secret.scan"
-        ]
-
-    def clean():
-        [(status, detail)] = scanned()
-        return status == "OK" and detail.endswith("and no file `secret get --to-file` left")
-
-    rotate = "which no write of steward's makes: rotate that secret, and remove it there"
+    # it or what reads as an escape hides its first letter, by the file and the pattern alone, at every scan,
+    # also once the file is read no more; one appended to a file scanned before; one a lane's agent printed
+    # into its log; one of a pattern added since a scan saw the file clean. And a file `get --to-file` of this
+    # host wrote while it is there, however long its path, not one another host's event names.
+    rotate = "rotate that secret, and remove it there"
+    why = "which no write of steward's makes"
     if found == "a day file":
         path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"kind": "note", "data": {"text": "a"}}) + "\n")
-        assert clean()
+        assert clean(project)
         with path.open("a") as day:
             day.write(json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}) + "\n")
-    if found == "a blob":
+    if found in ("a blob", "an escape", "a new pattern"):
         path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
         path.parent.mkdir(parents=True)
+        path.write_text(
+            {"a blob": f"KEY={TOKEN}\n", "an escape": f"KEY=\\{TOKEN}\n"}.get(found, "KEY=new-shape\n")
+        )
+    if found == "a new pattern":
+        assert clean(project)
+        monkeypatch.setattr(scrub, "PATTERNS", (*scrub.PATTERNS, ("new key", re.compile(rb"new-shape"))))
+    if found == "a lane log":
+        path = project / "local" / "worktrees" / "lane_x.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"KEY={TOKEN}\n")
-    if found != "a file left":
-        flagged = [("FAIL", f"{path} holds a secret-shaped string (GitHub token), {rotate}")]
-        assert scanned() == flagged and scanned() == flagged
+        why = "which its lane's agent printed"
+    if found not in ("a file left", "a long path"):
+        pattern = "new key" if found == "a new pattern" else "GitHub token"
+        flagged = [("FAIL", f"{path} holds a secret-shaped string ({pattern}), {why}: {rotate}")]
+        assert scanned(project) == flagged and scanned(project) == flagged
         return
     theirs, out = project / "theirs", project / "out"
+    if found == "a long path":  # past MAX_LINE once in the event, which then holds it in a blob
+        out = project
+        while len(str(out)) < 3900:
+            out /= "d" * 200
+        out.mkdir(parents=True)
+        out /= "out"
+    assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
+    [read] = secret_events(project)
+    assert read["data"]["file"].startswith("blob:") == (found == "a long path")
     theirs.write_text("")
     other = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
     other.parent.mkdir(parents=True)
     other.write_text(json.dumps({"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}) + "\n")
-    assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
-    assert scanned() == [("WARN", f"{remove}. The file: {out}")] == scanned()
+    assert scanned(project) == [("WARN", f"{remove}. The file: {out}")] == scanned(project)
     out.unlink()
-    assert clean()
+    assert clean(project)
+
+
+@pytest.mark.parametrize("case", ["a kind-less line", "a fan-out", "a host's log"])
+def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(vault, project, case):
+    # A line of this host's without a kind is no read's, though it is scanned; a directory doctor cannot read
+    # is a WARN by its path. Neither stops doctor.
+    if case == "a kind-less line":
+        own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(json.dumps({"data": {"text": "secret.read", "file": TOKEN}}) + "\n")
+        why = "which no write of steward's makes: rotate that secret, and remove it there"
+        assert scanned(project) == [("FAIL", f"{own} holds a secret-shaped string (GitHub token), {why}")]
+        return
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 directory")
+    unread = (
+        (project / "state" / "blobs" / "ab") if case == "a fan-out" else events.log_dir(project) / "otherhost"
+    )
+    unread.mkdir(parents=True)
+    unread.chmod(0)
+    try:
+        assert scanned(project) == [("WARN", f"{unread} cannot be scanned for secrets: Permission denied")]
+    finally:
+        unread.chmod(0o755)

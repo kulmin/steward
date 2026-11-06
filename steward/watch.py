@@ -330,9 +330,9 @@ def _emit(root: Path, watcher: Watcher, actor: str, group: str | None, monitor: 
     finally:
         connection.close()
     for row in rows:
-        # Not SQLite's json_extract, which refuses data nested past its limit, as a lane may forge it: `json`
-        # reads back any data the cache stores (`cache._row`)
-        data = json.loads(row["data"]) if group else None
+        # Not SQLite's json_extract, which raises on data nested past its limit, as a lane may forge it, nor
+        # `json.loads`, which raises on one past the stack this call has left: `events.parsed` never raises
+        data = events.parsed(row["data"]) if group else None
         if group and not (isinstance(data, dict) and data.get("group") == group):
             continue
         line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"

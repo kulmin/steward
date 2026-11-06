@@ -293,7 +293,7 @@ def lab_log(root):
     ]
 
 
-def test_a_reconciled_steal_takes_its_commit_s_clock_so_what_the_old_holder_wrote_after_it_is_fenced(
+def test_a_reconciled_steal_takes_its_commit_s_clock_so_the_old_holder_s_later_events_are_fenced_not_its_own(
     lab, monkeypatch
 ):
     other = machine(lab, OTHER)
@@ -310,11 +310,36 @@ def test_a_reconciled_steal_takes_its_commit_s_clock_so_what_the_old_holder_wrot
         ("lease.taken", None, 0),
         ("lease.stolen", None, 0),
         ("pin.added", "stale", 1),
-        ("pin.added", "mid", 1),
+        ("pin.added", "mid", 0),  # written under the epoch before, by the host that took this one
         ("pin.added", "late", 0),
     ]
+    assert pins(lab.root) == ["mid", "late"]
     (stolen,) = read(lab.root, lambda connection: cache.query(connection, kind="lease.stolen"))
     assert f"hlc: {stolen['hlc']}" in commit(lab.origin)[1] and stolen["epoch"] == 2
+
+
+def pins(root):
+    """The texts of the pins the cache's `pins` table holds, in log order."""
+    return read(root, lambda connection: [row[0] for row in connection.execute("SELECT text FROM pins")])
+
+
+def test_a_change_reconciled_on_a_later_day_is_the_epoch_of_its_host_s_later_events_and_of_the_next_take(
+    lab, monkeypatch
+):
+    crashed(lab, monkeypatch)  # on 2026-11-01
+    nextday = {**os.environ, "STEWARD_CLOCK": "2026-11-02T00:00:00Z"}
+    for command in (("pin", "before"), ("lease", "show"), ("pin", "after"), ("lease", "show")):
+        assert steward(*command, cwd=lab.root, env=nextday).returncode == 0
+    git("update-ref", "-d", lease.REF, cwd=lab.origin)  # the ref deleted on origin
+    assert steward("lease", "take", cwd=lab.root, env=nextday).returncode == 0
+    epochs = {
+        event["data"]["text"]: event["epoch"]
+        for event in map(
+            json.loads, steward("log", "--kind", "pin", "--json", cwd=lab.root).stdout.splitlines()
+        )
+    }
+    assert (epochs, pins(lab.root)) == ({"before": 0, "after": 1}, ["before", "after"])
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1), ("lease.taken", host(lab.root), 2)]
 
 
 def test_a_change_another_host_replaced_before_it_was_logged_is_never_logged_and_fences_nothing(

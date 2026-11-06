@@ -5,10 +5,10 @@ is a commit whose message records its host, epoch and reason, and a release a co
 `released_at`. Each change pushes a commit whose parent is the current one, never forced, so of two racing
 changes origin takes exactly one and the other refuses. Every take, steal and release is also an event, which
 the cache's `lease` table is projected from; an event written under an older epoch than the lease before it
-is fenced (`cache.FENCED`). Each commit records its event's clock, and the next change's event is above it,
-so a change is after the one it replaced in log order whatever the hosts' clocks say. Every read but
-doctor's logs the changes of this host's at origin's tip that its log lacks, as their pushes would have
-(`current`). `hold` is the check of every command only the holder runs.
+is fenced (`cache.FENCED`) unless its own host took that lease. Each commit records its event's clock, and the
+next change's event is above it, so a change is after the one it replaced in log order whatever the hosts'
+clocks say. Every read but doctor's logs the changes of this host's at origin's tip that its log lacks, as
+their pushes would have (`current`). `hold` is the check of every command only the holder runs.
 """
 
 from __future__ import annotations
@@ -129,7 +129,9 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
     another host or no `hlc`: as every push reads first, an unlogged change of this host only follows its
     newest logged one, and one another host's change replaced is not logged, as that change's own event holds
     the state that followed it. A commit with no `hlc`, which no steward push makes, is a hand-made state with
-    no event to reconcile (#336). So a steady read is the ref's read alone."""
+    no event to reconcile (#336). So a steady read is the ref's read, its tip's message and the day files of
+    this host's log from the tip's clock's day to the one that holds its event (`_logged`): one when its push
+    logged it, the days to its reconcile when a later read did."""
     lease = read(source, url)
     pending, stop = [], lease
     while stop and stop.host == here and stop.hlc and not _logged(root, stop):
@@ -154,26 +156,30 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
 
 def _logged(root: Path, change: Lease) -> bool:
     """Whether the log of the host `change` names holds its event, fenced or not: in the day file of its
-    clock, where its push and its reconcile write it, the last line too, as an event there that lacks only its
-    newline is whole and the next append ends it in place, which no cache read counts."""
+    clock, where its push writes it, or a later one, the host's newest when its reconcile wrote it
+    (`events.append`), so only the files from its clock's day to the one that holds it are read. The last
+    line counts too, as an event there that lacks only its newline is whole and the next append ends it in
+    place, which no cache read counts."""
     names = ("host", "epoch", "taken_at", "released_at")
     mark, key = f'"hlc":"{change.hlc}"'.encode(), tuple(getattr(change, name) for name in names)
-    path = events.log_dir(root) / change.host / f"{Hlc.parse(change.hlc).date()}.jsonl"
-    try:
-        found = [
+    first = f"{Hlc.parse(change.hlc).date()}.jsonl"
+    for path in events.log_files(root):
+        if path.parent.name != change.host or path.name < first:
+            continue
+        found = (
             events.parsed(line)
             for line, _ in events.complete_lines(root, path, 0, last=True)
             if line and mark in line
-        ]
-    except FileNotFoundError:
-        return False
-    return any(
-        isinstance(event, dict)
-        and str(event.get("kind")).startswith("lease.")
-        and isinstance(event.get("data"), dict)
-        and tuple(event["data"].get(name) for name in names) == key
-        for event in found
-    )
+        )
+        if any(
+            isinstance(event, dict)
+            and str(event.get("kind")).startswith("lease.")
+            and isinstance(event.get("data"), dict)
+            and tuple(event["data"].get(name) for name in names) == key
+            for event in found
+        ):
+            return True
+    return False
 
 
 class Unheld(Refusal):

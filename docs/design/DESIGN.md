@@ -1891,7 +1891,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
     same way. No lease push is forced, so the owner's rule that pushes are never forced holds here too.
   - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
     `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
-    Each change is logged exactly once: the event passes every check (its size, secrets, its file) before
+    Each change is logged exactly once, but for one another host's change replaced before it was logged
+    (below): the event passes every check (its size, secrets, its file) before
     the push, and is written under the log's lock as the push lands. A push that errors after origin took
     it has won, also when another change is already stacked on it. However else a landed change's event
     goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
@@ -1900,33 +1901,46 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
     of origin's lease that names this host and that this host's log lacks, oldest first, as its push would
     have written it: from its commit's own message, at the epoch and the clock (`hlc`) the commit records.
     So it sorts where the push's own event would have, and an event of the old holder's written after a
-    reconciled steal is fenced as it would have been.
-    - Whether a change is logged is read from the host's log itself, in the day file of the change's clock,
-      counting a last line that lacks only its newline (the next append ends it in place), never from the
+    reconciled steal is fenced as it would have been, while this host's own events written between its
+    landed change and that read are applied, as they would have been (Fencing, below).
+    - Whether a change is logged is read from the host's log itself, in its day files from the one of the
+      change's clock on to the first that holds it, counting a last line that lacks only its newline (the next append ends it in place), never from the
       cache, which withholds that line. Only the host a change names logs it, and checks its log again
       under the lock first, so its own log is the one place the event can be and a lagging sync never makes
       a duplicate.
     - The walk is bounded: it goes back from the tip only while each commit names this host, records an
       `hlc` and is not logged. Every push reads first, so an unlogged change of this host only follows its
       newest logged one, and the walk ends there or at origin's newest commit of another host, whichever is
-      later. A steady read is the ref's read and its tip's message alone, however long the lease's history.
+      later. A steady read is the ref's read, its tip's message and the day files of this host's log from
+      the tip's clock's day to the one that holds its event, however long the lease's history: one file
+      when its push logged it, and when a later read reconciled it, the files of the days in between, each
+      one day's log.
     - A change that another host's change replaced before this host logged it (a take a steal followed, a
-      release another host's take followed) is not logged: the event of the change that replaced it holds
-      the state that followed, and the walk never reaches it.
+      release another host's take followed) is never logged: the event of the change that replaced it
+      holds the state that followed, and the walk never reaches it. Only the history lacks it: a replaced
+      take's epoch has no row in the `lease` table, and a replaced release leaves its lease's row without
+      `released_at`. The events its host wrote while it held the change stay under the epoch before and are
+      applied, as they would have been, and those written after the replacing change are fenced. Logging
+      it instead would fence the events written while it held.
     - A lease commit with no `hlc` was not made by steward (every steward push records one), so it has no
       event to reconcile. `doctor`, which writes nothing, only reads the ref.
     - A change's event has a clock above the clock the lease commit before it records, and above every
       clock in the logs, so a change sorts after the one it replaced and after every event its host has
       seen, whatever the hosts' clocks say. A reconciled event keeps the clock its push chose, which may be
-      below the host's events since, so the clock the next event starts from is the highest of the host's
-      last line with a clock and the lease events after it.
+      below the host's events since. It is written into the host's newest day file (or its clock's, when
+      that is newer), so the clock and epoch the next event starts from, on every host the log syncs to,
+      and the epoch the next take counts from, are the highest of the host's last line with a clock in that
+      file and the lease events after it, the reconciled one among them, whichever day its clock is on.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
     before each dispatch and merge check, and before each tick of a guarded watcher.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill
   requires the owner's explicit OK. It bumps the epoch like any take, and needs its reason.
 - **Fencing.** Every event carries the epoch current on its host when it was written (§3). An event whose
   epoch is below the epoch of the latest lease taken before it in log order (`lease.taken` or
-  `lease.stolen`) is *fenced*: it was written by a host that had not yet seen that lease. Every event the
+  `lease.stolen`) is *fenced* when another host took that lease: it was written by a host that had not yet
+  seen it. An event of the host that took it is never fenced by it, as that host held the lease when it
+  wrote it: its events written between its landed change and the read that logged it carry the epoch
+  before (`cache.UNDER`). Every event the
   taker has seen (origin's lease commit and the logs synced to it) sorts before the take, so is never
   fenced by it. An event of the old holder that the taker never saw is concurrent with the take, and its
   clock decides; fencing such an event is what a steal is for, by design: it is kept and shown fenced, never

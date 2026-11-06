@@ -165,7 +165,8 @@ def append(
     an event under an older one by (DESIGN §6.2). Its clock is above every one in the logs and `after`, a
     clock the caller saw elsewhere (the lease commit before a lease event's), unless it takes `at` as its own:
     a lease change's that origin holds already, whose commit records its clock (`lease.current`), so it sorts
-    where its push would have written it. `before` is called with the event as it will be written, under the
+    where its push would have written it, written into the host's newest day file (its clock's, when newer),
+    so `latest` reads its epoch. `before` is called with the event as it will be written, under the
     lock, once every check has passed and before anything is written: one that raises writes nothing (a lease
     event's push, so its commit records the event's own clock).
 
@@ -210,9 +211,9 @@ def append(
         clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
         if end is not None:
             clocks.append(clocks[0].tick(physical))
-        if at is not None:
-            clocks[-1] = at
         files = [directory / f"{hlc.date()}.jsonl" for hlc in clocks]
+        if at is not None:  # into the newest file, so `latest` reads its epoch, or its clock's when newer
+            clocks[-1], files[-1] = at, max(filter(None, (own, directory / f"{at.date()}.jsonl")))
         descriptors = {}
         try:
             for file in {*files, *([own] if end is not None else [])}:
@@ -663,7 +664,8 @@ def _newest(directory: Path) -> Path | None:
 def latest(root: Path) -> tuple[Hlc | None, int]:
     """The highest clock and the highest lease epoch in the logs of every host. Each host's clock and epoch
     only rise and its day files follow its clock, but for a lease change logged at its commit's clock (`at`),
-    so the highest are on the last whole lines of the host's newest file that has a clock (`_last_hlc`)."""
+    which goes into the newest one: so the highest are on the last whole lines of the host's newest file that
+    has a clock (`_last_hlc`)."""
     best, epoch = None, 0
     for host in host_dirs(root):
         for name in reversed(_days(host)):

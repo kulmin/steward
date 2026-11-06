@@ -75,12 +75,15 @@ SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 WAIT = 30.0
 INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
 # The lease epoch an event of `events` was written under: the highest of the leases taken before it in log
-# order. An event whose own epoch (0 for none steward writes) is below it is fenced (DESIGN §6.2): no
-# projection applied it (`_ingest`), no reader of current state reads it (`query`, and `NOT FENCED` in each
-# of their own statements), and `steward log`, `steward now` and the viewer mark it.
+# order, or 0 when its own host took that one, as it held the lease then. An event whose own epoch (0 for none
+# steward writes) is below it is fenced (DESIGN §6.2): no projection applied it (`_ingest`), no reader of
+# current state reads it (`query`, and `NOT FENCED` in each of their own statements), and `steward log`,
+# `steward now` and the viewer mark it.
 UNDER = (
-    "(SELECT coalesce(max(lease.epoch), 0) FROM lease JOIN events AS taken ON taken.id = lease.event"
-    " WHERE (taken.hlc, taken.host, taken.id) < (events.hlc, events.host, events.id))"
+    "coalesce((SELECT CASE lease.host WHEN events.host THEN 0 ELSE lease.epoch END FROM lease"
+    " JOIN events AS taken ON taken.id = lease.event"
+    " WHERE (taken.hlc, taken.host, taken.id) < (events.hlc, events.host, events.id)"
+    " ORDER BY lease.epoch DESC LIMIT 1), 0)"
 )
 FENCED = f"coalesce(CASE typeof(events.epoch) WHEN 'integer' THEN events.epoch END, 0) < {UNDER}"
 # What a watcher's file holds (`watch._save`), each field also None: the `monitors` row read from it.
@@ -410,13 +413,14 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
     first = (projected[0][3], projected[0][4], projected[0][0]) if projected else None
     if first and first < _last_projected(connection, {row[0] for row in new}):
         return False  # a late event (another host's, just synced) lands before projected ones: replay all
-    under = connection.execute("SELECT coalesce(max(epoch), 0) FROM lease").fetchone()[0]
+    newest = "SELECT epoch, host FROM lease ORDER BY epoch DESC LIMIT 1"
+    under = connection.execute(newest).fetchone() or (0, None)
     for row in projected:
-        if (row[5] if isinstance(row[5], int) else 0) < under:  # fenced (`FENCED`): never current state
+        if (row[5] if isinstance(row[5], int) else 0) < under[0] and row[4] != under[1]:  # fenced (`FENCED`)
             continue
         PROJECTIONS[row[7]](connection, json.loads(row[11]))
         if row[7].startswith("lease."):
-            under = connection.execute("SELECT coalesce(max(epoch), 0) FROM lease").fetchone()[0]
+            under = connection.execute(newest).fetchone() or (0, None)
     return True
 
 

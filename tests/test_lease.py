@@ -240,6 +240,25 @@ def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once
     assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
 
 
+def test_a_change_a_read_logged_while_its_push_was_in_flight_is_not_logged_again(lab, monkeypatch, capsys):
+    # The push runs with the log's lock free: so another process's read of this host's, once origin took the
+    # change and while its push is still in flight, logs it at once, and the push then logs it no more.
+    real, shown = dispatch.source_git, []
+
+    def read_meanwhile(source, *args, **options):
+        done = real(source, *args, **options)
+        if args[0] == "push":
+            shown.append(steward("lease", "show", cwd=lab.root).stdout)
+        return done
+
+    monkeypatch.setattr(dispatch, "source_git", read_meanwhile)
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(action="take", steal=False, reason="", project=None)
+    assert lease.run(action) == 0, capsys.readouterr().err
+    assert re.fullmatch(f"held by {host(lab.root)} since {SINCE} \\(epoch 1\\), here\n", *shown)
+    assert logged_leases(lab.root) == [("lease.taken", host(lab.root), 1)]
+
+
 class Stopped(BaseException):
     """A signal or a crash: what no `except` of steward's catches."""
 
@@ -649,6 +668,13 @@ def marked_in_the_viewer_log(root):
         viewer.server_close()
 
 
+def marked_in_lane_show(root):
+    """Whether `lane show` marks the fenced event in its text, and each event's `fenced` in its `--json`."""
+    text = steward("lane", "show", LANE, cwd=root).stdout
+    shown = json.loads(steward("lane", "show", LANE, "--json", cwd=root).stdout)["events"]
+    return "  lane.done (fenced)  " in text, [(event["kind"], event["fenced"]) for event in shown]
+
+
 # Each reader of current state: what the lab's host logs before the fenced event and after it, the fenced
 # event (its kind, actor and data), and what the reader gives with the fenced event left out.
 FENCED_READERS = {
@@ -697,6 +723,13 @@ FENCED_READERS = {
         ["lease.taken"],
     ),
     "viewer log": ([], ("pin.added", "root", {"text": "stale"}), [], marked_in_the_viewer_log, True),
+    "lane show": (
+        [("lane.started", {"lane": LANE, "kind": "author", "backend": "plain", "branch": "x"})],
+        ("lane.done", "root", {"outcome": "succeeded"}),
+        [],
+        marked_in_lane_show,
+        (True, [("lane.started", False), ("lane.done", True)]),
+    ),
 }
 
 

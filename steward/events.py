@@ -168,7 +168,9 @@ def append(
     where its push would have written it, written into the host's newest day file (its clock's, when newer),
     so `latest` reads its epoch. `before` is called with the event as it will be written, under the
     lock, once every check has passed and before anything is written: one that raises writes nothing (a lease
-    event's push, so its commit records the event's own clock).
+    change's, which takes the event's clock for its commit before the push, or checks it is not logged yet).
+    The lock is held for local work alone, never across a network call, so a writer bound by a deadline (the
+    secret agent's) waits on it only that long.
 
     Refuses (SecretError) when any field holds a secret-shaped string, and (EventError) when one holds NaN or
     an infinity, before anything is written. Fields of `data` that would take the line past MAX_LINE move to

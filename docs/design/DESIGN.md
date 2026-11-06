@@ -1541,7 +1541,9 @@ merged. **So the database is never synced.**
   forged one would take past 4 KB. A line whose own id is of another shape is invalid, and an id it names of
   another shape is none (a message then goes by its event's id).
 - **Local writers.** Processes on one host (root, lanes, watchers) append under `flock` on the host's log
-  directory, which covers both choosing the event's clock value and writing the line. Readers ignore a final
+  directory, which covers both choosing the event's clock value and writing the line (a lease change's
+  event takes its clock under one hold and is written under a later one, §6.2). The lock is held for local
+  work alone, never across a network call. Readers ignore a final
   line without a newline, because a writer may be mid-append, and Syncthing delivers files by atomic rename.
   An appender that finds such a line while holding the lock knows its writer died: it ends the fragment in
   place with a newline, so readers skip it as one invalid line (or read it, a whole event that lacked only
@@ -1896,7 +1898,11 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - Every take, steal and release is also written to the log as an event (`lease.taken`, `lease.stolen`,
     `lease.released`), carrying its lease's epoch, and the cache's `lease` table is projected from them.
     Each change steward pushed is logged exactly once, replaced since or not: the event passes every check
-    (its size, secrets, its file) before the push, and is written under the log's lock as the push lands. A push that errors after origin took
+    (its size, secrets, its file) and takes its clock under the log's lock before the push, with nothing
+    written, and once the push lands it is written at that clock as a reconcile writes it (below), checked
+    again under the lock, so whichever of the two comes first logs it. The push runs with the lock free: the
+    lock is held for local work alone, so a writer bound by a deadline (the secret agent's, §6.5) never waits
+    on a push, and this host's events written meanwhile are never fenced by its own change. A push that errors after origin took
     it has won, also when another change is already stacked on it. However else a landed change's event
     goes unwritten (a read-back that fails, a push that times out, a signal or a crash after the push, a
     write that fails), the next lease read reconciles it: `lease show`, `take` and `release`, and the
@@ -1964,8 +1970,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   current state from the events themselves: a lane's state (its phase, asks, replies and reads, which `now`,
   `lane check` and `watch lanes` read), the inbox's entries, deliveries and acknowledgements, the
   expectations a `lane.done` meets, the github watcher's transitions and the failing checks of `watch
-  checks`. Only what shows the log as it is reads fenced events (`steward log`, `lane show`, the viewer's
-  Log and lane pages), and the Orca pull, which logs a message only once whatever its epoch. The mirrors
+  checks`. Only what shows the log as it is reads fenced events, each marked `(fenced)` (`steward log`, `lane
+  show`, whose `--json` gives each event `fenced`, and the viewer's Log and lane pages), and the Orca pull, which logs a message only once whatever its epoch. The mirrors
   (`prs`, `monitors`) are not projected from events, so fencing does not touch them.
 - Taking the lease needs GitHub to be reachable, which dispatch and merge need anyway.
 
@@ -2193,7 +2199,9 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     `keepassxc-cli show -q -k <keyfile> -s -a <field> <vault> <entry>`. The agent checks `agent_prefix`
     itself. It writes each request's `secret.read` or `secret.list` event by name before the read, with the
     lane the caller names (§2's role rule, from the caller's environment and cwd, so no stronger than the
-    caller), and only for a request it takes up before that deadline: an event names reads the agent
+    caller), and only for a request it takes up before that deadline, under the log's lock, which no writer
+    holds across a network call (§3, a lease push included), so the event waits on local writes alone
+    and never on a push: an event names reads the agent
     attempted within its caller's deadline, not only those it delivered, and a read it names that the
     deadline cut off, during its call or before its start, was refused with the whole request. It returns
     the values of allowed entries alone, never the password or the key file.

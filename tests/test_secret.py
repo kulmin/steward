@@ -414,8 +414,13 @@ def test_unlock_then_a_keepassxc_read_delivers_the_value_and_never_the_password(
             "refused: the group is outside secrets.agent_prefix. The group: agents/other/. "
             "secrets.agent_prefix: agents/app/",
         ),
+        (
+            ["set", "agents/other/key"],
+            "refused: the entry is outside secrets.agent_prefix. The entry: agents/other/key. "
+            "secrets.agent_prefix: agents/app/",
+        ),
     ],
-    ids=["run", "list"],
+    ids=["run", "list", "set"],
 )
 def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
     vault, project, tmp_path, argv, refusal
@@ -425,9 +430,9 @@ def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
     configure(project, "keepassxc")
     with unlocked(project, tmp_path):
         configure(project, "keepassxc", "agents/")
-        done = steward("secret", *argv, cwd=project)
+        done = steward("secret", *argv, cwd=project, stdin=SHAPED)
     assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret {argv[0]}: {refusal}\n")
-    assert vault.read_text() == keepassxc(project, "ls", "")
+    assert vault.read_text() == keepassxc(project, "ls", "") and not (tmp_path / "written").exists()
     assert not (project / "ran").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
@@ -801,22 +806,37 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
             "agents/app/",
             "refused: the content holds a secret-shaped string (GitHub token)",
         ),
+        (
+            ["get", "personal/bank", "--to-file", "out"],
+            "agents/app/",
+            "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
+            "secrets.agent_prefix: agents/app/",
+        ),
+        (
+            ["set", "personal/bank"],
+            "agents/app/",
+            "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
+            "secrets.agent_prefix: agents/app/",
+        ),
     ],
     ids=[
         "run",
         "run with none set",
         "a prefix outside agents/",
         "run whose event the log refuses",
+        "get",
+        "set",
     ],
 )
 def test_a_name_outside_the_agent_prefix_is_refused_before_any_read(
     vault, project, tmp_path, argv, prefix, refusal
 ):
     configure(project, "secret-service", prefix)
-    said = f"steward secret run: {refusal.format(toml=project / 'project.toml')}\n"
-    done = steward("secret", *argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"', cwd=project)
+    said = f"steward secret {argv[0]}: {refusal.format(toml=project / 'project.toml')}\n"
+    command = [*argv, "--", "sh", "-c", f'touch "{tmp_path / "ran"}"'] if argv[0] == "run" else argv
+    done = steward("secret", *command, cwd=project, stdin=SHAPED)
     assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
-    assert not vault.exists() and not (tmp_path / "ran").exists()
+    assert not vault.exists() and not (tmp_path / "ran").exists() and not (project / "out").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
 
@@ -1088,6 +1108,7 @@ def test_set_takes_a_value_typed_at_a_terminal_without_echo(vault, project, tmp_
 
 
 ONE_LINE = "refused: the value must be one line of 1 to 65536 bytes, without a NUL"
+MARKERS = ["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY"]
 
 
 @pytest.mark.parametrize(
@@ -1163,16 +1184,16 @@ def test_get_never_writes_where_a_name_is_taken_and_leaves_no_file_when_its_read
     assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret get: {refusal}\n")
 
 
-def revealed(project, *, tty_in=True, tty_out=True):
-    """`steward secret show agents/app/api --reveal` with stdin and stdout each a pseudo-terminal or not: its
-    exit status, what it showed on the terminal or stdout, and its stderr."""
+def revealed(project, entry="agents/app/api", *, tty_in=True, tty_out=True):
+    """`steward secret show <entry> --reveal` with stdin and stdout each a pseudo-terminal or not: its exit
+    status, what it showed on the terminal or stdout, and its stderr."""
     master, slave = os.openpty()
     pipes = {
         "stdin": slave if tty_in else subprocess.DEVNULL,
         "stdout": slave if tty_out else subprocess.PIPE,
         "stderr": subprocess.PIPE,
     }
-    command = [CHECKOUT / "bin" / "steward", "secret", "show", "agents/app/api", "--reveal"]
+    command = [CHECKOUT / "bin" / "steward", "secret", "show", entry, "--reveal"]
     try:
         with subprocess.Popen(command, cwd=project, env=os.environ, **pipes) as child:
             os.close(slave)
@@ -1186,31 +1207,34 @@ def revealed(project, *, tty_in=True, tty_out=True):
     return child.returncode, shown, err.decode()
 
 
+OWNERS = "refused: the owner reveals a value at a terminal of their own, outside Orca and any agent"
+
+
 @pytest.mark.parametrize(
-    "marker, tty_in, tty_out",
+    "marker, tty_in, tty_out, entry, refusal",
     [
-        ("CLAUDECODE", True, True),
-        ("CODEX_THREAD_ID", True, True),
-        ("ORCA_PANE_KEY", True, True),
-        (None, False, True),
-        (None, True, False),
+        *((marker, True, True, "agents/app/api", f"{OWNERS}. Agent markers: {marker}") for marker in MARKERS),
+        (None, False, True, "agents/app/api", f"{OWNERS}, and stdin and stdout are not both a terminal"),
+        (None, True, False, "agents/app/api", f"{OWNERS}, and stdin and stdout are not both a terminal"),
+        (
+            None,
+            True,
+            True,
+            "agents/other/key",
+            "refused: the entry is outside secrets.agent_prefix. The entry: agents/other/key. "
+            "secrets.agent_prefix: agents/app/",
+        ),
     ],
-    ids=["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY", "stdin", "stdout"],
+    ids=[*MARKERS, "stdin", "stdout", "outside the prefix"],
 )
-def test_show_refuses_under_an_agent_s_markers_or_without_two_terminals(
-    vault, project, tmp_path, monkeypatch, marker, tty_in, tty_out
+def test_show_refuses_under_an_agent_s_markers_without_two_terminals_or_outside_the_prefix(
+    vault, project, tmp_path, monkeypatch, marker, tty_in, tty_out, entry, refusal
 ):
     # Before any event and any read.
     given(tmp_path)
     if marker:
         monkeypatch.setenv(marker, "1")
-    owners = "refused: the owner reveals a value at a terminal of their own, outside Orca and any agent"
-    refusal = (
-        f"{owners}. Agent markers: {marker}"
-        if marker
-        else f"{owners}, and stdin and stdout are not both a terminal"
-    )
-    status, shown, err = revealed(project, tty_in=tty_in, tty_out=tty_out)
+    status, shown, err = revealed(project, entry, tty_in=tty_in, tty_out=tty_out)
     assert (status, err) == (1, f"steward secret show: {refusal}\n")
     assert SHAPED.encode() not in shown
     assert not vault.exists() and not secret_events(project)

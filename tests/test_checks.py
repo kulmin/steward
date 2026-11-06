@@ -5,8 +5,8 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
-import tracemalloc
 from contextlib import closing
 
 import pytest
@@ -35,14 +35,11 @@ def transitions(root):
 
 
 def ticks(root, runs, seconds):
-    """Tick the runner in this process for `seconds`, as `steward watch checks` would; the most memory that
-    `tracemalloc` saw held between two ticks, while it traces."""
-    deadline, held = time.monotonic() + seconds, 0
+    """Tick the runner in this process for `seconds`, as `steward watch checks` would."""
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         checks._tick(root, dict(os.environ), 0.05, runs)
-        held = max(held, tracemalloc.get_traced_memory()[0])
         time.sleep(0.05)
-    return held
 
 
 def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a_restart(project, watching):
@@ -134,7 +131,7 @@ def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(proj
         return process.start_time(pid) is None
 
     try:
-        with closing(checks.Runs(project, "g")) as runs:
+        with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
             ticks(project, runs, 0.5)
             pids = [int((project / f"{name}.pid").read_text()) for name in ("child", "left")]
             ticks(project, runs, 2.0)
@@ -153,19 +150,45 @@ def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(proj
                     os.kill(pid, signal.SIGKILL)
 
 
-def test_a_check_that_floods_its_output_holds_only_its_summary_in_memory_and_is_judged_by_its_exit(project):
-    write_script(project / "flood.sh", "echo flood summary\nexec yes 0123456789abcdef0123456789abcdef")
-    write_script(project / "verbose.sh", "head -c 3000000 /dev/zero | tr '\\0' x\necho\ntouch said")
-    declare(project, ("flood", "g", "flood.sh", 60, 2), ("verbose", "g", "verbose.sh", 60, 2))
-    tracemalloc.start()
-    try:
-        with closing(checks.Runs(project, "g")) as runs:
-            held = ticks(project, runs, 3.0)  # a tick reads all it can, which it drops at once
-    finally:
-        tracemalloc.stop()
-    assert (project / "said").exists()  # all 3 MB, read well within its timeout
-    assert transitions(project) == [("check:flood", "check.alert", "timed out after 2 s: flood summary")]
-    assert held < 2**20, f"{held} bytes held for a check whose output floods"
+def test_a_check_that_floods_its_output_writes_a_bounded_file_and_is_judged_by_its_exit(project):
+    # 20 MB through a writer of its own, which sees its write past the bound fail: an exit of the check's
+    write_script(project / "flood.sh", "echo flood summary\nhead -c 20000000 /dev/zero || exit 7")
+    # 5 MB by the check's own shell, which a write past the bound does not kill: it goes on, and exits 0
+    write_script(
+        project / "verbose.sh", "x=$(head -c 5000000 /dev/zero | tr '\\0' x)\nprintf %s \"$x\"\ntouch said"
+    )
+    declare(project, ("flood", "g", "flood.sh", 60, 5), ("verbose", "g", "verbose.sh", 60, 5))
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        ticks(project, runs, 1.5)
+    assert (project / "said").exists()
+    assert transitions(project) == [("check:flood", "check.alert", "flood summary")]
+
+
+def test_a_check_is_judged_by_its_own_exit_while_the_runner_waits_on_the_cache(project):
+    write_script(project / "down.sh", "echo down; exit 1")
+    # past any pipe's buffer, once the runner waits
+    write_script(project / "verbose.sh", "sleep 0.5\nhead -c 300000 /dev/zero\ntouch said")
+    declare(project, ("down", "g", "down.sh", 60, 5), ("verbose", "g", "verbose.sh", 60, 2))
+    cache.refresh(project).close()
+    hold = "import sqlite3, sys, time\nc = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+    hold += "c.execute('BEGIN IMMEDIATE')\nprint('held', flush=True)\ntime.sleep(3)"
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        checks._tick(project, dict(os.environ), 0.05, runs)
+        runs.started["down"].child.wait()
+        holder = subprocess.Popen(
+            [sys.executable, "-c", hold, str(cache.path(project))], stdout=subprocess.PIPE, text=True
+        )
+        try:
+            assert holder.stdout.readline() == "held\n"  # another process's lock on the cache, for 3 s
+            began = time.monotonic()
+            checks._tick(project, dict(os.environ), 0.05, runs)  # judges down, waiting on that lock
+            assert time.monotonic() - began > 2
+            checks._tick(project, dict(os.environ), 0.05, runs)
+        finally:
+            holder.terminate()
+            holder.wait()
+    assert transitions(project) == [("check:down", "check.alert", "down")]  # verbose exited 0, past its 2 s
+    assert (project / "said").exists()
 
 
 def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_alerts(project):
@@ -179,10 +202,22 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
     )  # a line's cut
     declare(project, ("missing", "g", "missing.sh", 60, 5), ("cut", "g", "cut.sh", 60, 5))
     declare(project, ("split", "g", "split.sh", 60, 5))
-    with closing(checks.Runs(project, "g")) as runs:
+    # lines that end in a carriage return alone, past the bound
+    progress = "while [ $i -lt 600 ]; do printf 'progress %d\\r' $i; i=$((i+1)); done"
+    write_script(project / "cr.sh", f"printf 'error: db down\\r'\ni=0\n{progress}\nexit 1")
+    declare(project, ("cr", "g", "cr.sh", 60, 5))
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         ticks(project, runs, 1.5)
     said = {subject: text for subject, _, text in transitions(project)}
-    assert said.keys() == {"check:leak", "check:long", "check:missing", "check:cut", "check:split"}
+    assert said.keys() == {
+        "check:leak",
+        "check:long",
+        "check:missing",
+        "check:cut",
+        "check:split",
+        "check:cr",
+    }
+    assert said["check:cr"] == "error: db down"
     assert token[:8] not in said["check:leak"] and "withheld" in said["check:leak"]
     assert said["check:cut"] == "exited with status 1"
     assert "PRIVATE" not in said["check:split"] and "withheld" in said["check:split"]
@@ -190,36 +225,56 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
     assert said["check:missing"].startswith("cannot run: ") and "missing.sh" in said["check:missing"]
 
 
-def test_a_run_a_stop_kills_is_never_judged(project, monkeypatch):
+@pytest.mark.parametrize("stop", ["in-a-tick", "between-ticks", "none"])
+def test_the_runners_end_judges_each_run_that_ended_on_its_own_and_none_it_killed(project, monkeypatch, stop):
     write_script(project / "slow.sh", "sleep 30")
-    declare(project, ("slow", "g", "slow.sh", 60, 30))
+    write_script(project / "quick.sh", "echo quick is down; exit 1")
+    declare(project, ("slow", "g", "slow.sh", 60, 30), ("quick", "g", "quick.sh", 60, 30))
     monkeypatch.setattr(process, "cancelled", False)  # which `cancel` sets for good
-    with closing(checks.Runs(project, "g")) as runs:
-        ticks(project, runs, 0.2)
-        pid = runs.started["slow"].child.pid
-        process.cancel()  # a stop's, as the runner's SIGTERM handler calls it
-        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # killed, not yet reaped
-        with pytest.raises(process.Cancelled):
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        checks._tick(project, dict(os.environ), 0.05, runs)
+        quick, slow = (runs.started[name].child.pid for name in ("quick", "slow"))
+        os.waitid(os.P_PID, quick, os.WEXITED | os.WNOWAIT)  # exited on its own, not yet reaped
+        if stop != "none":  # else the watcher ends without one, as when its reader is gone
+            process.cancel()  # a stop's, as the runner's SIGTERM handler calls it
+            os.waitid(os.P_PID, slow, os.WEXITED | os.WNOWAIT)  # killed, not yet reaped
+        if stop == "in-a-tick":
             checks._tick(project, dict(os.environ), 0.05, runs)
-    assert transitions(project) == []
+    assert transitions(project) == [("check:quick", "check.alert", "quick is down")]
 
 
-def test_an_outcome_a_busy_cache_holds_back_is_written_once_at_the_next_tick(project, monkeypatch):
-    write_script(project / "down.sh", "echo down; exit 1")
+def test_an_outcome_a_busy_cache_holds_back_is_written_once_at_the_next_tick_or_at_the_stop(
+    project, monkeypatch, capsys
+):
+    write_script(project / "down.sh", "if [ -e up ]; then exit 0; fi\necho down; exit 1")
     declare(project, ("down", "g", "down.sh", 60, 5))
-    refresh, busy = cache.refresh, [cache.Busy("the cache was locked by another process")]
+    refresh, busy = cache.refresh, []
 
     def refreshing(*args, **options):
         if busy:
             raise busy.pop()
         return refresh(*args, **options)
 
-    with closing(checks.Runs(project, "g")) as runs:
+    def held_back(runs, times):
         checks._tick(project, dict(os.environ), 0.05, runs)
         runs.started["down"].child.wait()
-        monkeypatch.setattr(cache, "refresh", refreshing)
+        busy[:] = [cache.Busy("the cache was locked by another process")] * times
         with pytest.raises(cache.Busy):
             checks._tick(project, dict(os.environ), 0.05, runs)
+
+    monkeypatch.setattr(cache, "refresh", refreshing)
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        held_back(runs, 1)
         checks._tick(project, dict(os.environ), 0.05, runs)
         checks._tick(project, dict(os.environ), 0.05, runs)
     assert transitions(project) == [("check:down", "check.alert", "down")]
+    (project / "up").touch()
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        held_back(runs, 1)  # and the runner stops: its close writes it
+    assert transitions(project)[1:] == [("check:down", "check.clear", None)]
+    (project / "up").unlink()
+    capsys.readouterr()
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        held_back(runs, 2)  # busy at the stop too: said, and lost
+    assert "steward watch checks g: down: " in capsys.readouterr().err
+    assert len(transitions(project)) == 2

@@ -49,10 +49,10 @@ class Watcher:
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
     # Write the events of what changed, given the interval, which a tick that waits for a change scales, and
-    # what `owns` made of the root and the group: what one tick leaves to the next, which the watcher closes
-    # as it ends however it ends.
+    # what `owns` made of the root, the group and the environment: what one tick leaves to the next, which
+    # the watcher closes as it ends however it ends.
     tick: Callable[..., None]
-    owns: Callable[[Path, str | None], contextlib.AbstractContextManager] = lambda *_: (
+    owns: Callable[[Path, str | None, dict[str, str]], contextlib.AbstractContextManager] = lambda *_: (
         contextlib.nullcontext()
     )
     interval: float = INTERVAL  # the default seconds between its ticks
@@ -224,7 +224,7 @@ def _watch(root: Path, kind: str, group: str | None, interval: float, environ: d
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
-    owns = watcher.owns(root, group)  # first, so a group it refuses leaves no lock file behind
+    owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind
     lock = locked(_lock(root, name), top=events.local_dir(root), timeout=PROBED, cause=runs)
     with lock as alone, owns as owned:
         if not alone:

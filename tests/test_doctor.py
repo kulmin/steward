@@ -13,6 +13,7 @@ from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, watch
 from steward.dispatch import RESTORE
+from steward.project import register, registry_path
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
 FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
@@ -988,3 +989,53 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
     assert checked["status"] == status and detail in checked["detail"]
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
+
+
+GONE = "has its own, and the old file is gone"
+OTHER_HOST_ID = {
+    "has its own host id": "host-0123abcd\n",
+    "has an empty one": "",
+    "has a non-id": "-\n",
+    "has its id past the first 4 KiB": " " * 5000 + "host-0123abcd\n",
+    GONE: "host-0123abcd\n",
+}
+
+
+@pytest.mark.parametrize(
+    "other", [*OTHER_HOST_ID, "has none yet", "has none, before one with its own", "cannot be read"]
+)
+def test_doctor_warns_about_the_old_host_id_once_every_registered_root_has_its_own(project, tmp_path, other):
+    # The old file beside the registry is never deleted, as a root without its own host id still adopts it
+    # (#392): doctor says the owner may remove it only once none does, every root counted, and no more once
+    # the owner has. An empty or invalid one is no id of its own, nor one `host_id` does not read within its
+    # first line, and a root doctor cannot read (below a directory the owner cannot search, on a stale
+    # mount) is named, not a traceback (Python 3.11 and 3.12's `Path.exists` raises there).
+    old = registry_path(os.environ).with_name("host-id")
+    if other != GONE:
+        old.write_text("host-0123abcd\n")
+    (tmp_path / "other" / "local").mkdir(parents=True)
+    if other in OTHER_HOST_ID:
+        (tmp_path / "other" / "local" / "host-id").write_text(OTHER_HOST_ID[other])
+    register(tmp_path / "other", os.environ)
+    if other == "has none, before one with its own":  # the registry keeps its roots sorted
+        (tmp_path / "z" / "local").mkdir(parents=True)
+        (tmp_path / "z" / "local" / "host-id").write_text("host-0123abcd\n")
+        register(tmp_path / "z", os.environ)
+    if other == "cannot be read":
+        if os.geteuid() == 0:
+            pytest.skip("root searches a mode-000 directory")
+        (tmp_path / "other").chmod(0)
+    try:
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+    finally:
+        (tmp_path / "other").chmod(0o755)
+    checks = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "host-id"]
+    own = ("OK", (project / "local" / "host-id").read_text().strip())
+    said = {
+        "has its own host id": f"{old} is read no more: every registered root has its own local/host-id, so"
+        " the owner may remove it",
+        "cannot be read": f"{tmp_path / 'other'} cannot be read, so {old} is kept for it: [Errno 13]"
+        f" Permission denied: '{tmp_path / 'other' / 'local'}'",
+    }
+    assert checks == [own, *([("WARN", said[other])] if other in said else [])]
+    assert other == GONE or old.read_text() == "host-0123abcd\n"

@@ -20,7 +20,7 @@ from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
 from steward.init import UNMERGED, claude_memory, clones, made_by_steward, memory_overrides, root_git
 from steward.orcabackend import said
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, registered, registry_path, resolve
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
@@ -116,6 +116,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("memory", status, detail)
     if config:
         check("local", *_local(config.root))
+    if coordinator:  # an owner-side command, so it makes the host id where it is missing
+        for status, *detail in _host_id(config.root, environ):
+            check("host-id", status, *detail)
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
@@ -302,6 +305,43 @@ def _local(root: Path) -> tuple[str, str]:
     if syncthing.synced(local):
         return "WARN", f"a Syncthing folder may sync {local}; exclude it in that folder's .stignore"
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
+
+
+def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
+    """This host's id (`events.host_id`), and the old file beside the registry once every registered root has
+    its own, which reads as a host id, so none still adopts it. A root that cannot be read (a directory the
+    owner cannot search, a stale mount) keeps it, and says so."""
+    try:
+        found = [("OK", events.host_id(root, environ, create=True))]
+    except (events.EventError, OSError) as error:
+        found = [("FAIL", *dispatch.parts(error))]
+    old = registry_path(environ).with_name("host-id")
+    if not os.path.lexists(old):
+        return found
+    try:
+        roots = registered(environ)
+    except ProjectError:  # a registry steward cannot read, which `steward init` names
+        return found
+    adopted = True
+    for each in roots:
+        local = events.local_dir(each)
+        try:
+            text = events.first_line(local / "host-id", top=local)  # as `host_id` reads it
+        except FileNotFoundError:
+            text = ""
+        except OSError as error:
+            found.append(("WARN", f"{each} cannot be read, so {old} is kept for it: {error}"))
+            text = ""
+        adopted = adopted and bool(events.HOST_ID.fullmatch(text))
+    if adopted:
+        found.append(
+            (
+                "WARN",
+                f"{old} is read no more: every registered root has its own local/host-id, so the"
+                " owner may remove it",
+            )
+        )
+    return found
 
 
 def _secret(config: Config) -> tuple[str, ...]:

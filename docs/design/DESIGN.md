@@ -215,8 +215,8 @@ the same.
 **Runtime data.** Everything steward keeps for a project on this machine lives under the project root in
 `local/`, which is machine-local and never synced (§5, §6.3, decision 24): every lane's worktree, with a plain
 lane's log and MCP config (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the
-watcher state (`local/monitors/`), the cache (`local/cache/`) and the lock on what steward creates in Orca
-(`local/orca.lock`). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
+watcher state (`local/monitors/`), the cache (`local/cache/`), the lock on what steward creates in Orca
+(`local/orca.lock`) and the host id (`local/host-id`, §3). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
 for its lanes. Where host-wide items (heavy slots, dev-stack locks) live is open, for the owner when `heavy`
 lands: they bound the host's RAM across projects, which per-root slots would not, and the owner's rule allows
 nothing of steward outside a root (decision 24; PHASE-1B, Open questions). Everything that changes over time is
@@ -340,6 +340,10 @@ takes descriptors.
 - **Orca repos:** when Orca answers, the coordinator's `doctor` checks whether it has each `src/<repo>` clone
   as an Orca repo; a missing one is registered (`orca-ide repo add --path`), as `steward init` and `lane
   start` do, and one Orca refuses warns.
+- **Host id** (`host-id`): the coordinator's `doctor` names this host's id, making `local/host-id` when it is
+  missing (§3), and warns about the old file beside the registry once every registered root has its own that
+  reads as a host id, saying the owner may remove it; it names a root it cannot read, which keeps the old
+  file.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -1469,10 +1473,18 @@ merged. **So the database is never synced.**
   still orders its new events after the ones it has read, and on `resume` the new host's clock starts above
   the highest clock it has seen; clock skew between machines cannot reorder history. The day file is the
   UTC date of the event's clock, not of its wall time, so a host's files follow its clock even when the
-  wall clock steps back. The host id (`<hostname>-<8 hex>`) is generated once beside the registry, into
-  `$XDG_CONFIG_HOME/steward/host-id` when that is set and `~/.config/steward/host-id` otherwise. PHASE-1B's
-  B8 moves it to `<root>/local/host-id` (decision 24), adopting the old value from that same path so a host
-  keeps its log directory; an owner-side command creates the new file, and a lane never does.
+  wall clock steps back. The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
+  Where that is missing, the first owner-side command makes it (`init`, an event the coordinator or a watcher
+  appends, the coordinator's `doctor`): it writes and syncs the id to a new name, then links it in, as a link
+  never replaces a name, so no command finds the file empty or partial, a create cut off before the link (a
+  full disk, a kill) leaves none, and of two at once the loser reads the winner's file. So each name the file
+  has holds the whole id, and every command reads it whatever its link count: one cut off before it removes
+  its new name (`.host-id.<16 hex>`) leaves it, which nothing reads and the owner may remove. It adopts the id
+  the host had beside the registry, `$XDG_CONFIG_HOME/steward/host-id` when that is set and
+  `~/.config/steward/host-id` otherwise, so the host keeps its log directory, and generates one only without
+  it. That old file is never deleted, as another root may still adopt it; `doctor` warns once none needs it. A
+  lane never makes the file: without it, a lane reads the old id, writing nothing, and with neither, it
+  refuses, naming the coordinator's `steward doctor`.
 - **The cache.** The cache holds the tables below, at `<root>/local/cache/steward.db`. It is refreshed
   incrementally by remembering each file's byte offset and ingesting new lines, on start and on every CLI
   call and watcher tick, in a write transaction that waits on neither the disk (`synchronous=NORMAL`: the
@@ -2466,7 +2478,7 @@ owner's ruling of 2026-10-19.
     the cache is rebuilt from the logs and watcher state starts fresh. `steward doctor` reports `local/`, and
     the coordinator's fails on a lane this host launched and has not retired whose worktree is missing.
     Nothing of steward lives outside the root: the agent key file is at `<root>/local/keys/` (§6.5), and the
-    host id moves to `<root>/local/host-id` (PHASE-1B, B8). The named exceptions are the registry
+    host id at `<root>/local/host-id` (§3), whose old file beside the registry is read only to adopt it. The named exceptions are the registry
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
     `init.lock` beside it that guards it, and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service

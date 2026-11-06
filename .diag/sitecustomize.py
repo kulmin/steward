@@ -3,10 +3,11 @@
 
 import atexit
 import cProfile
+import time
 import os
 import sys
 
-_profile = cProfile.Profile()
+_profile = cProfile.Profile(time.process_time)
 _profile.enable()
 
 

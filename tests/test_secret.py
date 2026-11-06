@@ -1286,6 +1286,7 @@ FOUND = [
     "a colored lane log",
     "a Codex lane log",
     "a moved list's blob",
+    "a blob of JSON lines",
     "a line cut short",
     "a duplicate key",
     "an escaped color",
@@ -1329,10 +1330,11 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
     # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
     # to a file scanned before; one a lane's agent printed into its log, also right after a color or in a
-    # Codex lane's JSON lines; one in a moved list's blob, in a line cut short or behind a duplicate key; one
-    # right after a color, ESC or a C1 in a stored line, as the write path refuses it; one a pattern or a view
-    # added since a scan saw the file clean finds. And a file `get --to-file` of this host wrote while it is
-    # there, however long its path, not one another host's event names.
+    # Codex lane's JSON lines; one in a moved list's blob, in a blob of JSON lines, which is no one JSON value
+    # but starts as one, or in a line cut short or behind a duplicate key; one right after a color, ESC or a
+    # C1 in a stored line, as the write path refuses it; one a pattern or a view added since a scan saw the
+    # file clean finds. And a file `get --to-file` of this host wrote while it is there, however long its
+    # path, not one another host's event names.
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":
@@ -1360,6 +1362,10 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(items, ensure_ascii=False, separators=(",", ":")))
+    if found == "a blob of JSON lines":
+        path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps({"text": text}) + "\n" for text in ("a", f"a\n{TOKEN}")))
     if found in ("a blob", "a new pattern", "a new view"):
         path = project / "state" / "blobs" / "ab" / ("ab" + "0" * 62)
         path.parent.mkdir(parents=True)

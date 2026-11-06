@@ -33,21 +33,21 @@ PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
 # shows as nothing: a color (SGR, a CSI by ESC [ or its C1 character, ending in `m`), with the erase to its
 # right that grep prints after one (`CSI K`), and an OSC, a hyperlink (OSC 8) included, up to its BEL or ST.
 # Then every other string, a DCS, an SOS, a PM or an APC, with its payload (group 2): the letter or `_` that
-# ends most of their openers is a left guard's character. A payload runs past no lone ESC, no C1 character
-# and no line break, so an opener nothing ends (mojibake's U+009D, a closing quote's UTF-8 read as Latin-1)
-# is read up to the next one at most, and the scrub stays linear in its input. It reads on past a doubled
-# ESC, the one a tmux passthrough (`DCS tmux;`) wraps, and no opener starts right after an ESC, so no payload
-# is read twice. Then any other CSI or ESC sequence: a cursor move, an erase, a reset, a character set or a
-# mode. Every repeated group here and in PATTERNS is possessive or one character class, so no match keeps
-# backtrack state for each repetition. Two gaps stay (`found`): a token glued to a word character right
-# before a color is not matched, as without the color; and a token-shaped part of a word that a sequence
-# other than a color or an OSC splits off reads as a word of its own as a terminal shows it, so its write is
-# refused.
-_PAYLOAD, _END = rb"(?:[^\x07\x1b\n\xc2]++|\x1b\x1b|\xc2(?![\x80-\x9f]))*+", rb"(?:\x07|\x1b\\|\xc2\x9c)"
+# ends most of their openers is a left guard's character. A payload runs past no ESC, no C1 character and no
+# line break, so an opener nothing ends (mojibake's U+009D, a closing quote's UTF-8 read as Latin-1) is read
+# up to the next one at most, and the scrub stays linear in its input. Group 2's reads on past a doubled ESC,
+# the one a tmux passthrough (`DCS tmux;`) wraps, for `found` to read the sequences there (`_shown`); an OSC
+# ends at it, as a terminal ends it. No opener starts right after an ESC, so no payload is read twice. Then
+# any other CSI or ESC sequence: a cursor move, an erase, a reset, a character set or a mode. Every repeated
+# group here and in PATTERNS is possessive or one character class, so no match keeps backtrack state for each
+# repetition. Two gaps stay (`found`): a token glued to a word character right before a color is not matched,
+# as without the color; and a token-shaped part of a word that a sequence other than a color or an OSC splits
+# off reads as a word of its own as a terminal shows it, so its write is refused.
+_TEXT, _END = rb"[^\x07\x1b\n\xc2]++|\xc2(?![\x80-\x9f])", rb"(?:\x07|\x1b\\|\xc2\x9c)"
 CONTROL = re.compile(
-    rb"((?:\x1b\[|\xc2\x9b)(?:[0-?]*m|0?K)|(?:(?<!\x1b)\x1b\]|\xc2\x9d)%s%s)"
-    rb"|(?:(?<!\x1b)\x1b[PX^_]|\xc2[\x90\x98\x9e\x9f])(%s)%s"
-    rb"|(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]" % (_PAYLOAD, _END, _PAYLOAD, _END)
+    rb"((?:\x1b\[|\xc2\x9b)(?:[0-?]*m|0?K)|(?:(?<!\x1b)\x1b\]|\xc2\x9d)(?:%s)*+%s)"
+    rb"|(?:(?<!\x1b)\x1b[PX^_]|\xc2[\x90\x98\x9e\x9f])((?:%s|\x1b\x1b)*+)%s"
+    rb"|(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]" % (_TEXT, _END, _TEXT, _END)
 )
 
 
@@ -62,6 +62,16 @@ def replaced(pattern: re.Pattern[bytes], data: bytes, piece: Callable[[re.Match[
         start = end
     text += view[start:]
     return text
+
+
+def _shown(control: re.Match[bytes]) -> bytes:
+    """A CONTROL match as `found`'s second view reads it: group 1 as nothing, a string as its payload between
+    line breaks, read again for the sequences a tmux passthrough doubles the ESC of, and any other sequence
+    as a line break. A payload holds no lone ESC and no C1 character, so no string starts in it, and this
+    reads it at most twice."""
+    if control.lastindex == 1:
+        return b""
+    return b"\n%s\n" % replaced(CONTROL, control[2], _shown) if control.lastindex else b"\n"
 
 
 class SecretError(ValueError):
@@ -79,9 +89,7 @@ def found(content: bytes | str) -> str | None:
     stored. A str that is not UTF-8 (a surrogate) raises, as every write of it would, so a check refuses it
     first."""
     data = content.encode() if isinstance(content, str) else content
-    shown = replaced(
-        CONTROL, data, lambda control: b"" if control.lastindex == 1 else b"\n%s\n" % (control[2] or b"")
-    )
+    shown = replaced(CONTROL, data, _shown)
     views = [data]
     for view in (shown, replaced(CONTROL, data, lambda control: b"")):
         if view not in views:

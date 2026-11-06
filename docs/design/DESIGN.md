@@ -2239,29 +2239,37 @@ is #377. An agent unlocked before #374 still runs its old code: it refuses a `se
   as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
   writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
   and walks no parse, so no depth stops doctor. JSON text is a day file's, a Codex lane's log (`codex exec
-  --json`, by its launch record) and a blob that parses as a JSON array or object, as a moved field's that is
-  no text does; a Claude lane's log and every other blob are text, where a backslash is just a backslash. No
-  byte tells a moved list's blob from a text blob that is itself such JSON, so a token-shaped word right after
-  an escape in that text FAILs though its write passed: a FAIL asks the owner to look, the cheaper error than
-  a token unseen. `scrub.found` reads a text in three views, and finds a token any of them shows: as it is; as
-  a terminal shows it, a color (SGR), the erase to its right that grep prints after one and an OSC (a
-  hyperlink's included) as nothing, so a color's final letter right before a token hides it from no left
-  guard, and a color or a link inside a word still reads as that word, every other string (a DCS, an SOS, a PM
-  or an APC) as its payload between line breaks, so the letter or `_` that ends its opener hides no token at
-  the payload's start, and any other control sequence, a cursor move, a line erase or a reset, as a line
-  break, so text a terminal shows apart reads apart; and with every control sequence removed, so a token that
-  a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode (`ESC [ ? 25 l`), a cursor move or a string splits reads
-  whole, as every character of it is stored. Each sequence is read by ESC or by its C1 character. A string's
-  payload runs past no lone ESC, no C1 character and no line break, and reads on past a doubled ESC, the one a
-  tmux passthrough (`DCS tmux;`) wraps; no string starts right after an ESC, so no payload is read twice.
+  --json`, by its launch record) and a blob whose first byte past JSON whitespace is `[` or `{`, as a moved
+  field's that is no text does, told without building a parse; a Claude lane's log and every other blob are
+  text, where a backslash is just a backslash. No byte tells a moved list's blob from a text blob that is
+  itself such JSON or only starts like it (JSON lines, a TOML table's `[name]`), so a token-shaped word right
+  after an escape in that text FAILs though its write passed, and stays a FAIL, as a blob is never removed: a
+  FAIL asks the owner to look, the cheaper error than a token unseen. `scrub.found` reads a text in three
+  views, and finds a token any of them shows: as it is; as a terminal shows it, a color (SGR), the erase to
+  its right that grep prints after one and an OSC (a hyperlink's included) as nothing, so a color's final
+  letter right before a token hides it from no left guard, and a color or a link inside a word still reads as
+  that word, every other string (a DCS, an SOS, a PM or an APC) as its payload between line breaks, so the
+  letter or `_` that ends its opener hides no token at the payload's start, and any other control sequence, a
+  cursor move, a line erase or a reset, as a line break, so text a terminal shows apart reads apart; and with
+  every control sequence removed, so a token that a reset (`tput sgr0`'s `ESC ( B ESC [ m`), a mode
+  (`ESC [ ? 25 l`), a cursor move or a string splits reads whole, as every character of it is stored. Each
+  sequence is read by ESC or by its C1 character. A string's payload runs past no ESC, no C1 character and no
+  line break, but a DCS's, an SOS's, a PM's or an APC's reads on past a doubled ESC, the one a tmux
+  passthrough (`DCS tmux;`) wraps, and the second view reads that payload again, so a color or a string tmux
+  wraps reads as one, and a token after it reads apart; an OSC ends at a doubled ESC, as a terminal ends it.
+  No string starts right after an ESC or inside a payload, so the scrub reads each payload at most twice.
   Every repeated group of the scrub is possessive or one character class, so the scrub stays linear in its
   input. Each view is built in one buffer, never from a list of its pieces, and is no longer than the text, so
-  the scrub holds at most two copies of it: its traced peak is about 2 bytes for each byte read on every
-  shape, where a piece for each match took 9 bytes on a colored `git log -p` and 45 on sequences back to back.
-  Doctor's decoded view is built the same way, so its scan holds about 3. Two gaps stay: a token glued to a
-  word character right before a color change is not matched, as it is not without the color; and a
-  token-shaped part of a word that another sequence than a color or an OSC splits off (a character set's
-  `ESC ( B`, say) reads as a word of its own in the second view, so its write is refused.
+  the scrub holds at most two copies of it: its traced peak is 0.2 to 2.25 bytes for each byte read on every
+  shape measured, where a piece for each match took 9 bytes on a colored `git log -p` and 45 on sequences back
+  to back. Doctor's scan of a file holds at most one more copy beside its text, its decoded view, built the
+  same way: it reads a day file's lines one at a time, and only in this host's, and tells a blob's kind by its
+  first byte, so it peaks at 2 to 3.1 bytes for each byte read on every shape measured, and above that only by
+  the paths its `secret.read` events name (4.1 on a file of nothing else), where a list of a file's lines took
+  14.5 bytes on 2-byte lines and a parse to tell a blob's kind 17 to 25. A row holds each worst shape under 4.
+  Two gaps stay: a token glued to a word character right before a color change is not matched, as it is not
+  without the color; and a token-shaped part of a word that another sequence than a color or an OSC splits off
+  (a character set's `ESC ( B`, say) reads as a word of its own in the second view, so its write is refused.
   It WARNs for each file a `secret get --to-file` of
   this host wrote, by its event, while that file is still there, also when the event's path was too long for
   its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other

@@ -100,7 +100,9 @@ def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(proj
 # APC, an SOS, a PM), by ESC or by its C1 character, a tmux passthrough of a hyperlink and of a color, which
 # doubles each ESC it wraps, `tput sgr0`'s reset, a character set's designation, a mode a progress bar or a
 # shell sets, a keypad mode and a cursor move. And at the start of every string's payload, where the letter or
-# `_` that ends a DCS's, an SOS's or an APC's opener guards the token in the text as it is.
+# `_` that ends a DCS's, an SOS's or an APC's opener guards the token in the text as it is. And inside a
+# string, after a sequence there: a color or a string a tmux passthrough wraps, and a color after a doubled
+# ESC that cuts an OSC short, which a terminal ends at the first ESC.
 ESC, ST = chr(0x1B), chr(0x9C)
 SEQUENCES = [
     *(f"here:{each}" for each in (f"{ESC}[31m", f"{ESC}[38;5;196m", f"{chr(0x9B)}1m", f"{ESC}(B", f"{ESC}c")),
@@ -121,6 +123,7 @@ SPLITS = [
     *(f"{ESC}(B{ESC}[m", f"{ESC}(B", f"{ESC}[?25l", f"{ESC}[?2004h", f"{ESC}=", f"{ESC}[1C"),
 ]
 OPENERS = [f"{ESC}{each}" for each in "]PX^_"] + [chr(code) for code in (0x9D, 0x90, 0x98, 0x9E, 0x9F)]
+INSIDE = [f"{ESC}Ptmux;{ESC}{ESC}[31m", f"{ESC}Ptmux;{ESC}{ESC}_", f"{ESC}]0;title{ESC}{ESC}[m"]
 
 
 @pytest.mark.parametrize("secret", SECRETS.values(), ids=SECRETS.keys())
@@ -130,6 +133,7 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
         **{each: each + secret for each in SEQUENCES},
         **{each: secret[:6] + each + secret[6:] for each in SPLITS},
         **{opener + end: opener + secret + end for opener in OPENERS for end in (f"{ESC}\\", chr(7), ST)},
+        **{each: each + secret + f"{ESC}\\" for each in INSIDE},
     }
     for sequence, text in texts.items():
         try:
@@ -147,7 +151,8 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
 # letters or of nbsp, and a key header's long run of words, where a repeated group's backtrack state grew
 # memory to some 140 and 50 bytes for each byte read. Text dense with control sequences, where a view built
 # from a piece for each match took 9 (a colored `git log -p`) to 45 bytes (sequences back to back), and as
-# much in doctor's view of a JSON line with each sequence escaped.
+# much in doctor's view of a JSON line with each sequence escaped. And doctor's scan of a JSON array of short
+# lines, where a list of the file's lines took 11 bytes for each byte read, and a parse to tell its kind 17.
 QUOTE = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
 LOG = f"{ESC}[1mdiff --git a/x.py b/x.py{ESC}[m\n{ESC}[36m@@ -1 +1 @@{ESC}[m def f():\n"
 LOG += f"{ESC}[31m-    return 1{ESC}[m\n{ESC}[32m+{ESC}[m{ESC}[32m    return 2{ESC}[m\n"
@@ -168,6 +173,10 @@ WORST = {
     "doctor's view of escaped colors": (
         lambda data: doctor._scanned(data, decoded=True, own=False)["found"],
         '{"text": "' + "\\u001b[1mA" * 2**16 + '"}\n',
+    ),
+    "doctor's scan of a JSON array of short lines": (
+        lambda data: doctor._scanned(data, decoded=None, own=True)["found"],
+        "[" + "[],\n" * 2**17 + "[]]",
     ),
 }
 

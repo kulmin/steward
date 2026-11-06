@@ -1606,9 +1606,10 @@ phase 1b; phase 1 skips every lease check, §2).
   own inline style and script.
 - A vendored `marked.min.js` renders report Markdown, falling back to `<pre>` (v1 shows `<pre>` only).
 - Pages refresh themselves when what they show changes, polling `/api/version`: the bytes of log the cache
-  has ingested and, for the pages that show them, the text of the blobs shown (Lane and Report; a blob syncs
-  apart from its event), the report sections still waiting for theirs (Reports) and the state of this
-  host's watchers (Now and Monitors). No page's version walks the blob store.
+  has ingested, every text the page's render reads from a blob or a field (a blob syncs apart from its
+  event), and, for the pages that show them, the report sections still waiting for theirs (Reports) and the
+  state of this host's watchers (Now and Monitors). The version renders the page and keeps what it read, so
+  no list of a page's blobs can drift from the page, and no version walks the blob store.
 
 **Pages:**
 - **Now:** the `steward now` content, with links.

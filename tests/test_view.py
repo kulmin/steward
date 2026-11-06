@@ -288,10 +288,16 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
     # A blob that syncs apart from its event, a lane's brief and a report's section here, changes the pages
     # that show it as it lands, and the Reports page once a refresh indexes the section, with no byte of log.
     late = "Synced late: the timeout."
-    started(project, "lane_late", spec=late)
+    rule, summary, question = (f"Synced late: the {name}." for name in ("rule", "report", "question"))
+    started(project, "lane_late", spec=late, rules=[("rule", rule)])
+    done = {"outcome": "succeeded", "body": blobs.put(project, summary.encode())}
+    lane(project, "lane_late", "lane.done", done)
+    started(project, "lane_asks")
+    lane(project, "lane_asks", "lane.ask", {"question": blobs.put(project, question.encode()), "options": []})
     ident = written(project, "write", "--kind", "record", "--title", "Late")
     written(project, "append", ident, stdin=late)
-    blobs.path(project, blobs.ref(late.encode()).removeprefix(blobs.PREFIX)).unlink()
+    for text in (late, rule, summary, question):
+        blobs.path(project, blobs.ref(text.encode()).removeprefix(blobs.PREFIX)).unlink()
     cache.refresh(project).close()
     shown = ("/lanes/lane_late", f"/reports/{ident}", "/reports")
     missing = {page: version(viewer, page) for page in shown}
@@ -301,6 +307,12 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
     assert all(late in fetch(viewer, page)[2] for page in shown[:2])
     cache.refresh(project).close()
     assert version(viewer, "/reports") != landed["/reports"]
+    # So does every other text a page reads, each landing on its own: a lane's rule snippet and report, and
+    # an open question on the Now page.
+    for page, text in (("/lanes/lane_late", rule), ("/lanes/lane_late", summary), ("/", question)):
+        before = version(viewer, page)
+        blobs.put(project, text.encode())
+        assert version(viewer, page) != before and text in fetch(viewer, page)[2], text
     # A blob no page shows (an attachment that lands after its event) or a Syncthing temp file changes none.
     every = (*PAGES, *shown)
     settled = {page: version(viewer, page) for page in every}

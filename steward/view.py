@@ -3,9 +3,9 @@
 It listens on 127.0.0.1 only, answers GET alone, and reads the cache through a `mode=ro` connection, so no
 page can write. Pages are rendered on the server with one inline stylesheet and show what `steward now` and
 `steward log` compute, every piece of text HTML-escaped and every time in the project's time zone. A page
-reloads itself when its `/api/version` changes: the bytes of log the cache has ingested and, for the pages
-that show them, the text of the blobs it shows, the report sections still waiting for theirs and its
-watchers' state.
+reloads itself when its `/api/version` changes: the bytes of log the cache has ingested, every text its
+render reads through `now.text`, and, for the pages that show them, the report sections still waiting for
+their blob and its watchers' state.
 """
 
 from __future__ import annotations
@@ -118,45 +118,6 @@ def _table(headers: Iterable[str], rows: Iterable[Iterable[object]]) -> Html:
     return Html(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
 
 
-def _version(root: Path, connection: sqlite3.Connection, page: str) -> str:
-    """What changes whenever what `page` shows does: the bytes of log ingested; the text of each blob it shows
-    (`_blobs`), read as the page reads it, since a blob syncs apart from its event; on the Reports page, the
-    sections waiting for their blob, which a refresh indexes without a byte of log (`report.arrived`); and,
-    if it shows them, this host's watcher files and whether each watcher runs (every watcher tick saves a new
-    beat, so another page would reload on each; one that ended beats no more)."""
-    offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
-    shown: list[object] = [now.text(root, ref) for ref in _blobs(connection, page)]
-    if page == "/reports":
-        shown.append(connection.execute("SELECT count(*) FROM unindexed").fetchone()[0])
-    if page in WATCHER_PAGES:
-        rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
-        shown.append([(name, rows.get(name), watch.running(root, name)) for name in watch.names()])
-    return f"{offsets}-{hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:12]}"
-
-
-def _blobs(connection: sqlite3.Connection, page: str) -> list[object]:
-    """The blob refs `page` shows: a lane's report, brief and rule snippets; a report's sections."""
-    if page.startswith("/lanes/"):
-        lane = urllib.parse.unquote(page.removeprefix("/lanes/"))
-        row = connection.execute("SELECT * FROM lanes WHERE id = ?", (lane,)).fetchone()
-        return (
-            []
-            if row is None
-            else [row["summary"], row["spec_blob"], *(rule.get("blob") for rule in _rules(row))]
-        )
-    if page.startswith("/reports/"):
-        ident = urllib.parse.unquote(page.removeprefix("/reports/"))
-        row = connection.execute("SELECT * FROM reports WHERE id = ?", (ident,)).fetchone()
-        return [] if row is None else report.sections(row)
-    return []
-
-
-def _rules(row: sqlite3.Row) -> list[dict]:
-    """A lane's rule snippets, from its lane.started, which synced in: foreign input."""
-    listed = events.parsed(row["rules"])
-    return [rule for rule in listed if isinstance(rule, dict)] if isinstance(listed, list) else []
-
-
 class Viewer(http.server.ThreadingHTTPServer):
     """The viewer of one project: its pages read the cache, never the logs, and never write."""
 
@@ -196,26 +157,52 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         url = urllib.parse.urlsplit(self.path)
         query = {key: values[-1] for key, values in urllib.parse.parse_qs(url.query).items()}
-        status = 200
         try:
             with contextlib.closing(self.server.connect()) as connection:
                 if url.path == "/api/version":
-                    version = _version(self.server.root, connection, query.get("page", ""))
+                    *_, version = self._render(connection, query.get("page", ""), {})
                     self._send(200, "application/json", json.dumps({"version": version}).encode())
                     return
-                version = _version(self.server.root, connection, url.path)
-                try:
-                    title, body = self._page(connection, url.path, query)
-                except NotFound:
-                    status, title, body = 404, "Not found", Html(f"<p>No page {_html(url.path)}.</p>")
-                except log.UsageError as error:
-                    status, title, body = 400, "Bad filter", Html(f"<p>{_html(error)}</p>")
+                status, title, body, version = self._render(connection, url.path, query)
         except (*lanecmd.ERRORS, ValueError) as error:
             status, title, version = 500, "Error", "-"
             body = Html(f"<p>The cache could not be read: {_html(lanecmd.recordable(*parts(error)))}</p>")
         self._send(
             status, "text/html", self._document(title, body, version), {"Content-Security-Policy": POLICY}
         )
+
+    def _render(
+        self, connection: sqlite3.Connection, path: str, query: dict[str, str]
+    ) -> tuple[int, str, Html, str]:
+        """The page at `path`: its status, title, body and version, which changes whenever what it shows does.
+        The version is the bytes of log ingested; every text the render read through `now.text`, as read,
+        since a blob syncs apart from its event; on the Reports page, the sections waiting for their blob,
+        which a refresh indexes without a byte of log (`report.arrived`); and, if it shows them, this host's
+        watcher files and whether each watcher runs (every watcher tick saves a new beat, so another page
+        would reload on each; one that ended beats no more). All but the texts are read before the render,
+        so a change during it reloads the page."""
+        offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
+        shown: list[object] = []
+        if path == "/reports":
+            shown.append(connection.execute("SELECT count(*) FROM unindexed").fetchone()[0])
+        if path in WATCHER_PAGES:
+            rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
+            shown.append(
+                [(name, rows.get(name), watch.running(self.server.root, name)) for name in watch.names()]
+            )
+        texts: list[str] = []
+        token = now.SHOWN.set(texts)
+        status = 200
+        try:
+            title, body = self._page(connection, path, query)
+        except NotFound:
+            status, title, body = 404, "Not found", Html(f"<p>No page {_html(path)}.</p>")
+        except log.UsageError as error:
+            status, title, body = 400, "Bad filter", Html(f"<p>{_html(error)}</p>")
+        finally:
+            now.SHOWN.reset(token)
+        shown.append(texts)
+        return status, title, body, f"{offsets}-{hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:12]}"
 
     def _page(self, connection: sqlite3.Connection, path: str, query: dict[str, str]) -> tuple[str, Html]:
         if path == "/":
@@ -296,7 +283,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if row["summary"]:
             parts.append(f"<h2>Report</h2><pre>{_html(now.text(self.server.root, row['summary']))}</pre>")
         parts.append(f"<h2>Brief</h2><pre>{_html(now.text(self.server.root, row['spec_blob']))}</pre>")
-        rules = _rules(row)
+        listed = events.parsed(row["rules"])  # a synced lane.started's: foreign input
+        rules = [rule for rule in listed if isinstance(rule, dict)] if isinstance(listed, list) else []
         parts.append("<h2>Rule snippets</h2>")
         for rule in rules:
             name = rule.get("name") or "-"

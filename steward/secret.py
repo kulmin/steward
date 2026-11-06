@@ -266,6 +266,7 @@ def _get(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             request = {"reads": [{"entry": args.entry, "field": "password"}], "file": path}
             [value] = _values(root, project, environ, request)
             file.write(os.fsencode(value))
+            file.flush()  # here, so a write that fails removes the file
         except BaseException:
             with contextlib.suppress(OSError):
                 if os.path.samestat(os.fstat(descriptor), os.lstat(path)):  # never one put in its place

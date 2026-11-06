@@ -1911,7 +1911,9 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
       next append ends it in place), never from the cache, which withholds that line. Only the host a change names logs it, and checks its log again
       under the lock first, so its own log is the one place the event can be and a lagging sync never makes
       a duplicate.
-    - The walk reads this host's changes alone: git's own filter (`git log --grep '^host: <id>$'`) goes back
+    - The walk reads this host's changes alone: git's own filter (`git log --basic-regexp --grep '^host: <id>$'
+      --encoding=UTF-8`, whose syntax and encoding are named, and a push's commit names no `encoding`
+      either, so neither the owner's `grep.patternType` nor an `i18n.*` changes what is matched or read) goes back
       from the tip, so no other host's commit reaches steward, and the walk stops at the first change of
       this host's that its log holds, or at one with no `hlc`. Every push reads first, so an unlogged change
       of this host only follows its newest logged one. Each unlogged change's kind is read from its parent's

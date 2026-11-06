@@ -5,6 +5,7 @@ import argparse
 import http.client
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -243,7 +244,7 @@ class Stopped(BaseException):
     """A signal or a crash: what no `except` of steward's catches."""
 
 
-def crashed(lab, monkeypatch, second=0, steal=False):
+def crashed(lab, monkeypatch, second=0, steal=False, reason="dead"):
     """The lab's machine takes the lease (or steals it) at `second`, and its process stops once the push has
     landed, before the event is written."""
 
@@ -255,7 +256,7 @@ def crashed(lab, monkeypatch, second=0, steal=False):
         patch.setenv("STEWARD_CLOCK", f"2026-11-01T00:00:{second:02d}Z")
         patch.chdir(lab.root)
         with pytest.raises(Stopped):
-            lease.run(argparse.Namespace(action="take", steal=steal, reason="dead", project=None))
+            lease.run(argparse.Namespace(action="take", steal=steal, reason=reason, project=None))
 
 
 @pytest.mark.parametrize("reader", ["show", "take", "release", "hold"])
@@ -453,16 +454,23 @@ def test_a_host_that_never_logged_a_change_reads_its_own_alone_however_many_othe
     lab, monkeypatch
 ):
     here, other = host(lab.root), machine(lab, OTHER)
+    # The owner's config changes neither what the walk matches nor how a message reads
+    with (pathlib.Path(os.environ["HOME"]) / ".gitconfig").open("a") as config_file:
+        config_file.write("[grep]\n\tpatternType = fixed\n[i18n]\n\tcommitEncoding = latin1\n")
     assert steward("lease", "take", cwd=other, env=at(1)).returncode == 0
     assert steward("lease", "release", cwd=other, env=at(2)).returncode == 0
-    crashed(lab, monkeypatch, second=5)  # epoch 2, after the release it read: its log holds no change
-    stack(
-        lab.origin,
-        [lease.Lease("", OTHER, 2 + n, "lab", T0, None, f"{1793491210000 + n}-0000") for n in range(1, 201)],
-    )
+    crashed(lab, monkeypatch, second=5, reason="réunion")  # epoch 2, after the release: its log holds none
+    # Each names this host only where no anchored line does: in a host id it begins, and a reason it ends
+    near = [
+        lease.Lease("", f"{here}-0", 2 + n, f"x host: {here}", T0, None, f"{1793491210000 + n}-0000")
+        for n in range(1, 201)
+    ]
+    stack(lab.origin, near)
     # The ref's read, this host's change and its parent's; then the ref's read and this host's change
     assert [messages_read(lab, monkeypatch) for _ in range(2)] == [3, 2]
     assert logged_leases(lab.root) == [("lease.taken", here, 2)]
+    shown = json.loads(steward("log", "--kind", "lease", "--json", cwd=lab.root).stdout)
+    assert shown["data"]["reason"] == "réunion"
 
 
 def test_every_change_of_this_host_s_its_log_lacks_is_logged_once_however_many(lab):

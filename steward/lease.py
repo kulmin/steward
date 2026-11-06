@@ -164,14 +164,17 @@ def _own(source: Path, tip: Lease, here: str) -> Iterator[tuple[Lease | None, st
     """The commits of origin's lease ref from `tip` back whose message names the host `here`, newest first,
     each as `_parsed` reads it with its first parent's SHA (empty for none): found by git's own filter, so no
     other host's commit reaches Python, and read in pages of 1, 2, 4 and on, only as far back as the caller
-    goes, so a steady read reads one."""
+    goes, so a steady read reads one. The pattern's syntax and the message's encoding are named, so no
+    `grep.patternType` or `i18n.*` of the owner's changes what is matched or read."""
     skip, count = 0, 1
     while True:
         listed = dispatch.source_git(
             source,
             "log",
             "-z",
+            "--basic-regexp",
             f"--grep=^host: {here}$",
+            "--encoding=UTF-8",
             f"--skip={skip}",
             "-n",
             str(count),
@@ -359,10 +362,18 @@ def _push(source: Path, url: str, new: Lease, parent: Lease | None, zone: zonein
     message = new.message()
     scrub.check(message)  # origin keeps it
     tree = dispatch.source_git(source, "mktree")  # the empty tree
-    identity = ("-c", "user.name=steward", "-c", f"user.email=steward@{new.host}")
+    # No `encoding` header of the owner's `i18n.commitEncoding`: every reader takes the message as UTF-8
+    settings = (
+        "-c",
+        "user.name=steward",
+        "-c",
+        f"user.email=steward@{new.host}",
+        "-c",
+        "i18n.commitEncoding=UTF-8",
+    )
     after = ("-p", parent.commit) if parent else ()
     commit = dispatch.source_git(
-        source, *identity, "commit-tree", "--no-gpg-sign", *after, tree, stdin=message
+        source, *settings, "commit-tree", "--no-gpg-sign", *after, tree, stdin=message
     )
     push = ("push", "--quiet", "--no-signed", "--recurse-submodules=no")
     try:

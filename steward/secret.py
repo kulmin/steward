@@ -2,15 +2,15 @@
 (§6.5).
 
 A value passes only through a pipe into a steward process and on to the one place its command puts it: `run`'s
-command's environment, `get`'s new file, `show`'s terminal, or for `set` the agent and the tool's stdin. Never
-argv, steward's other output, the log or a refusal, which name an entry and never its value. Each tool is one
-found where the caller's PATH has no say (`located`). No steward process a lane starts asks for the vault's
-password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could fake the prompt. So
-`keepassxc-cli` runs only in the agent the owner starts at their own terminal (`unlock`), which holds the
-password, what it read of project.toml and its own environment, and answers each request on a socket only the
-owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so it runs
-as it would on its own: the same process, terminal and process group, every signal reaching it once, and its
-exit status steward's; but a script without a `#!` line refuses: Python's `os.execvpe`, unlike glibc's
+command's environment or a file only it holds, `get`'s new file, `show`'s terminal, or for `set` the agent and
+the tool's stdin. Never argv, steward's other output, the log or a refusal, which name an entry and never its
+value. Each tool is one found where the caller's PATH has no say (`located`). No steward process a lane starts
+asks for the vault's password: a lane chooses that process's PATH, its interpreter and LD_PRELOAD, so it could
+fake the prompt. So `keepassxc-cli` runs only in the agent the owner starts at their own terminal (`unlock`),
+which holds the password, what it read of project.toml and its own environment, and answers each request on a
+socket only the owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so
+it runs as it would on its own: the same process, terminal and process group, every signal reaching it once,
+and its exit status steward's; but a script without a `#!` line refuses: Python's `os.execvpe`, unlike glibc's
 `execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
 """
 
@@ -21,6 +21,7 @@ import contextlib
 import csv
 import ctypes
 import errno
+import fcntl
 import getpass
 import io
 import json
@@ -33,6 +34,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Iterator
@@ -73,10 +75,21 @@ def configure(parser: argparse.ArgumentParser) -> None:
     run = actions.add_parser(
         "run",
         parents=[global_options()],
-        help="run a command with vault entries in its environment",
-        description="Exec <cmd> with each entry's field (password unless named) in its environment.",
+        help="run a command with vault entries in its environment or in files it inherits",
+        description="Exec <cmd> with each entry's field (password unless named) in its environment, or for "
+        "--file in a file of mode 600 that no name on disk reaches, the path it reads it at in NAME.",
     )
-    run.add_argument("--env", action="append", required=True, type=_binding, metavar="NAME=<entry>[:field]")
+    run.add_argument("--env", action="append", default=[], type=_binding, metavar="NAME=<entry>[:field]")
+    run.add_argument(
+        "--file",
+        action="append",
+        default=[],
+        type=_binding,
+        metavar="NAME=<entry>[:field]",
+        help="the value in a file the command inherits, at /dev/fd/<n> in NAME: a program that closes the "
+        "descriptors it inherits, as ssh does, or hands the path to one that does not inherit them, finds "
+        "nothing there, so give ssh its key through ssh-agent",
+    )
     run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
     listed = actions.add_parser(
         "list", parents=[global_options()], help="list a group's entry names and modified times, no values"
@@ -118,6 +131,8 @@ class _Command(argparse.Action):
             parser.error("the command must follow --, which ends steward's options")
         if not values[1]:  # which no PATH and no file could exec
             parser.error("the command's name is empty")
+        if not (namespace.env or namespace.file):  # every option comes before the `--`
+            parser.error("the following arguments are required: --env or --file")
         setattr(namespace, self.dest, values[1:])
 
 
@@ -163,14 +178,25 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     included: so the run's one event, naming every entry, is written before the first read, by steward for
     Secret Service and by the agent for keepassxc. A failure of a read itself or of the exec itself can still
     refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG,
-    for example."""
+    for example. Each `--file` value goes into a file of mode 600 in `<root>/local/secret/`, which no lane's
+    sandbox may write, made before any read and reached by no name on disk: O_TMPFILE never names it, and
+    where the filesystem or the system (macOS) lacks that, mkstemp's random name, which a leftover or a reused
+    PID never meets, is unlinked at once. The command inherits it at /dev/fd/<n>, so it ends with the last
+    process holding it, whatever ends that, and nothing is left to remove."""
     project = config.load(root)
-    for _, entry, _ in args.env:
+    bindings = [*args.env, *args.file]
+    for _, entry, _ in bindings:
         _allowed(project.agent_prefix, entry, "entry")
-    values = _values(root, project, environ, {"reads": [{"entry": e, "field": f} for _, e, f in args.env]})
+    files = [tempfile.TemporaryFile(dir=_folder(root)) for _ in args.file]  # noqa: SIM115 - open to the exec
+    values = _values(root, project, environ, {"reads": [{"entry": e, "field": f} for _, e, f in bindings]})
     env = dict(environ)
-    for (name, _, _), value in zip(args.env, values, strict=True):
+    for (name, _, _), value in zip(args.env, values[: len(args.env)], strict=True):
         env[name] = value
+    for (name, _, _), file, value in zip(args.file, files, values[len(args.env) :], strict=True):
+        file.write(os.fsencode(value))
+        file.seek(0)  # which writes what the buffer holds
+        # An inheritable copy, sharing that offset, above 0-2: one of those closed stays closed for <cmd>
+        env[name] = f"/dev/fd/{fcntl.fcntl(file.fileno(), fcntl.F_DUPFD, 3)}"
     for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
         signal.signal(number, signal.SIG_DFL)
     try:

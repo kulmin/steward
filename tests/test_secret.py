@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import getpass
 import json
 import os
@@ -782,13 +783,97 @@ def test_an_exec_failure_is_refused_in_steward_s_words(vault, project, tmp_path,
 
 
 def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
-    # Started with fd 1 closed, steward neither writes to it nor ends in a traceback: the command runs.
-    script = f'printf %s "$T" > "{tmp_path / "got"}"'
+    # Started with fd 1 closed, steward neither writes to it nor ends in a traceback: the command runs, with
+    # fd 1 still closed, and a `--file` value on a descriptor of its own, never the free fd 1.
+    got = tmp_path / "got"
+    script = f'printf %s "$T" > "{got}"; cat "$F" >> "{got}"; '
+    script += (
+        f'if {{ true 9>&1; }} 2>/dev/null; then touch "{got}1"; fi'  # a dup of fd 1 fails while it is closed
+    )
     steward_run = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--env", "T=agents/app/api"]
-    command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--", "sh", "-c", script]
-    done = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)
+    command = ["sh", "-c", 'exec "$@" >&-', "sh", *steward_run, "--file", "F=agents/app/api", "--"]
+    done = subprocess.run(
+        [*command, "sh", "-c", script], cwd=project, capture_output=True, text=True, timeout=TIMEOUT
+    )
     assert (done.returncode, done.stderr) == (0, "")
-    assert (tmp_path / "got").read_text() == VALUE
+    assert got.read_text() == 2 * VALUE and not (tmp_path / "got1").exists()
+
+
+@pytest.mark.parametrize("o_tmpfile", [True, False], ids=["O_TMPFILE", "mkstemp and unlink, as on macOS"])
+def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(
+    vault, project, monkeypatch, capfd, o_tmpfile
+):
+    # Each `--file` value is in a file of mode 600 the command inherits on a descriptor above 0-2, read from
+    # its start and at the path in its NAME, as often as it likes, beside an `--env` value of the same entry.
+    # The file is in local/secret/, outside every root a Codex lane may write (test_lanes pins those), and no
+    # name reaches it while the command runs, so nothing is left once it ends. Without O_TMPFILE, as on macOS,
+    # mkstemp names it until the unlink that follows. A leftover of a dead run and a folder named for the
+    # run's PID stay as they were, and stop nothing. The exec is faked, so it runs in-process.
+    folder = project / "local" / "secret"
+    (folder / str(os.getpid())).mkdir(mode=0o700, parents=True)
+    (folder / str(os.getpid()) / "0").write_text("a dead run's")
+    (folder / "tmpdeadrun").write_text("a dead run's")
+    left = sorted(path.relative_to(folder) for path in folder.rglob("*"))
+    monkeypatch.setattr(tempfile, "_O_TMPFILE_WORKS", o_tmpfile)
+    seen = {}
+
+    def execed(file, argv, env):
+        descriptor = int(env["K"].removeprefix("/dev/fd/"))
+        seen["fd"], seen["inherited"] = descriptor, os.get_inheritable(descriptor)
+        seen["read"] = (
+            os.read(descriptor, 1 << 16) + Path(env["K"]).read_bytes() + Path(env["K"]).read_bytes()
+        )
+        seen["T"], seen["mode"] = env["T"], stat.S_IMODE(os.stat(env["K"]).st_mode)
+        seen["where"] = os.readlink(f"/proc/self/fd/{descriptor}")
+        seen["named"] = sorted(path.relative_to(folder) for path in folder.rglob("*"))
+        os.close(descriptor)
+        raise FileNotFoundError(errno.ENOENT, "faked")
+
+    monkeypatch.setattr(os, "execvpe", execed)
+    bindings = ["--env", "T=agents/app/api", "--file", "K=agents/app/api"]
+    assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
+    assert capfd.readouterr() == (
+        "",
+        "steward secret run: refused: the command could not be exec'd (ENOENT). The command: cmd\n",
+    )
+    assert seen.pop("fd") > 2 and seen.pop("inherited")
+    where = Path(seen.pop("where"))
+    assert where.parent == folder.resolve() and where.name.endswith(" (deleted)")
+    assert where.name.startswith("#" if o_tmpfile else "tmp")  # which of the two made it
+    assert seen == {"read": 3 * VALUE.encode(), "T": VALUE, "mode": 0o600, "named": left}
+    assert sorted(path.relative_to(folder) for path in folder.rglob("*")) == left
+    assert (folder / "tmpdeadrun").read_text() == "a dead run's"
+    assert VALUE.encode() not in logged(project)
+
+
+@pytest.mark.parametrize("during", ["the read", "the command"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL], ids=["TERM", "KILL"])
+def test_no_end_of_a_run_leaves_its_file(vault, project, tmp_path, during, number):
+    # The command reads the value from the descriptor it inherits and at its path. A SIGTERM or a SIGKILL of
+    # steward during the read, when its file is made, or of the command steward became, leaves no file in
+    # local/secret/, and no value anywhere but the command.
+    pid, ready, got = tmp_path / "pid", tmp_path / "ready", tmp_path / "got"
+    if during == "the read":
+        write_script(
+            tmp_path / "trusted" / "secret-tool", f'echo $$ > "{pid}"; touch "{ready}"; exec sleep 60'
+        )
+    script = f'cat <&"${{K#/dev/fd/}}" > "{got}"; cat "$K" >> "{got}"; touch "{ready}"; '
+    script += "while :; do sleep 0.05; done"
+    command = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--file", "K=agents/app/api", "--"]
+    pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    with subprocess.Popen([*command, "sh", "-c", script], cwd=project, env=os.environ, **pipes) as child:
+        soon(lambda: ready.exists() or child.poll() is not None)  # a run that refuses ends at once
+        assert ready.exists(), "the run did not reach its read or its command"
+        child.send_signal(number)
+        out, err = child.communicate(timeout=TIMEOUT)
+    if during == "the read":
+        with contextlib.suppress(ProcessLookupError):  # the lookup SIGKILLed steward leaves
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+    else:
+        assert got.read_bytes() == 2 * VALUE.encode()
+    assert child.returncode == -number
+    assert not list((project / "local" / "secret").iterdir())
+    assert VALUE.encode() not in out + err + logged(project)
 
 
 @pytest.mark.parametrize(
@@ -796,6 +881,12 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
     [
         (
             ["run", "--env", "A=agents/app/api", "--env", "B=personal/bank"],
+            "agents/app/",
+            "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
+            "secrets.agent_prefix: agents/app/",
+        ),
+        (
+            ["run", "--env", "A=agents/app/api", "--file", "B=personal/bank"],
             "agents/app/",
             "refused: the entry is outside secrets.agent_prefix. The entry: personal/bank. "
             "secrets.agent_prefix: agents/app/",
@@ -832,6 +923,7 @@ def test_a_closed_stdout_still_runs_the_command(vault, project, tmp_path):
     ],
     ids=[
         "run",
+        "run --file",
         "run with none set",
         "a prefix outside agents/",
         "run whose event the log refuses",
@@ -868,7 +960,7 @@ def test_secret_service_refuses_a_field_but_the_password(vault, project, tmp_pat
 def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
     # argparse drops the first `--` of a plain positional's values, which would run `git log -- p` as
     # `git log p`: so a command must follow the `--` that ends steward's options, and gets every argument.
-    # A usage error, as an entry no event can hold, an empty command name or no `--env`, comes before any
+    # A usage error, as an entry no event can hold, an empty command name or no binding, comes before any
     # event and any read.
     write_script(tmp_path / "show", f'printf "%s\\n" "$@" > "{tmp_path / "got"}"')
     command = [str(tmp_path / "show"), "log", "--", "p"]
@@ -882,7 +974,7 @@ def test_the_command_follows_the_dash_dash_as_given(vault, project, tmp_path):
             "argument --env: takes an <entry>[:field] in UTF-8",
         ),
         ([*bound, "--", ""], "the command's name is empty"),
-        (["--", *command], "the following arguments are required: --env"),
+        (["--", *command], "the following arguments are required: --env or --file"),
     ]:
         done = steward("secret", "run", *argv, cwd=project)
         assert (done.returncode, done.stdout) == (2, "")

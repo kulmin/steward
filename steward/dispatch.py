@@ -771,6 +771,13 @@ def _fetch(source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...]
     source_git(source, *fetch, url, ("+", *remote, ":", *ref), remote=url, writes=[ref], registrations=True)
 
 
+def origin_tips(source: Path, url: str) -> list[str]:
+    """The tip of every ref origin has, at `url` (`origin_url`), asked of origin itself, never read from the
+    remote-tracking refs, which a lane may write and a push by URL leaves stale (#122, #407)."""
+    listed = source_git(source, "ls-remote", url, remote=url).split("\n")
+    return sorted({line.partition("\t")[0] for line in listed if line})
+
+
 def pr_branch(source: Path, url: str, pr: int) -> str:
     """The branch on `origin` whose tip is PR #`pr`'s head: the branch a lane with `pr` works on, a gate
     excepted. Read from origin, never fetched: no ref moves before the start has checked the name

@@ -1056,7 +1056,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     written = []
     with contextlib.suppress(watch.Refused):  # a commit only the fake repo has, which steward never reads
         watch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data)
+            lab.root, time.time() + 3600, lane, record, [], lambda kind, text, **data: written.append(data)
         )
     assert not marker.exists()
 
@@ -1082,7 +1082,7 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     written = []
     with pytest.raises(watch.Refused, match="holds a link"):
         watch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind)
+            lab.root, time.time() + 3600, lane, record, [], lambda kind, *_, **data: written.append(kind)
         )
     assert ran == [] and written == []
 
@@ -1095,7 +1095,9 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     record, written = lanes.record(lab.root, lane), []
-    watch._unpushed(lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text))
+    watch._unpushed(
+        lab.root, time.time() + 3600, lane, record, [], lambda kind, text, **data: written.append(text)
+    )
     assert len(written) == 1 and written[0].startswith("1 commits not pushed")
 
 
@@ -1146,6 +1148,29 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     (line,) = capsys.readouterr().err.splitlines()
     assert line.startswith(f"steward watch lanes: {lane}: no tmux server of steward's answered"), line
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"]
+
+
+@pytest.mark.parametrize(
+    ("how", "said"),
+    [
+        # A push by a URL other than origin's, as a lane's https fallback when its ssh push fails, moves no
+        # remote-tracking ref.
+        (lambda lab, branch: ("push", "--quiet", f"file://{lab.origin}", f"HEAD:refs/heads/{branch}"), False),
+        # A remote-tracking ref holds what origin lacks: a lane may write any.
+        (lambda lab, branch: ("update-ref", f"refs/remotes/origin/{branch}", "HEAD"), True),
+    ],
+    ids=["pushed-by-url", "tracked-not-pushed"],
+)
+def test_unpushed_is_what_origin_lacks_whatever_the_remote_tracking_refs_say(plain, how, said):
+    # UNPUSHED says the lane's commits that origin holds at none of its refs, asked of origin (#407).
+    lab = plain
+    lab.set_behaviour("git commit --quiet --allow-empty -m local")
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    lane = lab.started("--kind", "author", "--branch", "steward/work", env=old)
+    lab.wait_unlocked(lane, "lane.exited")
+    git(*how(lab, "steward/work"), cwd=Path(lanes.record(lab.root, lane)["worktree"]))
+    watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"] * said
 
 
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):

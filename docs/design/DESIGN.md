@@ -1331,7 +1331,9 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, and `UNPUSHED` once per head when
-  its oldest commit no remote has is 30 minutes old. It prints `PROMPT` when the agent of a lane not settled,
+  its oldest commit origin holds at none of its refs is 30 minutes old: asked of origin (`ls-remote`, at most
+  once per lane in 5 minutes, and only while origin's tips as last asked leave such commits), never the
+  remote-tracking refs, which a push by URL leaves stale (#407). It prints `PROMPT` when the agent of a lane not settled,
   one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
   terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
   from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it

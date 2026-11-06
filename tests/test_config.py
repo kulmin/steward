@@ -27,6 +27,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),
         (CHECK + CHECK, "checks[1].name"),
         (CHECK.replace('group = "g"', 'group = "../g"'), "checks[0].group"),
+        # One lock and monitor file on a case-folding filesystem, as macOS's
+        (CHECK + CHECK.replace('"api"', '"web"').replace('"g"', '"G"'), "checks[1].group"),
         (CHECK.replace('["./api.sh"]', '"./api.sh"'), "checks[0].command"),
         (CHECK.replace('["./api.sh"]', "[]"), "checks[0].command"),
         (CHECK + "interval = 0\n", "checks[0].interval"),
@@ -48,6 +50,7 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "keepassxc-cli-relative",
         "check-name-twice",
         "check-group-path",
+        "check-groups-fold-alike",
         "check-command-string",
         "check-command-empty",
         "check-interval-zero",

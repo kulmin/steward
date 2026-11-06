@@ -320,23 +320,21 @@ def _emit(root: Path, watcher: Watcher, actor: str, group: str | None, monitor: 
     """Print the watcher's events after its cursor, a grouped one's of its group alone, moving the cursor past
     each once it is printed."""
     kinds = list(watcher.tags)
-    grouped = " AND json_extract(data, '$.group') = ?" if group else ""
     connection = cache.refresh(root)
     try:
         rows = connection.execute(
             f"SELECT * FROM events WHERE actor = ? AND host = ? AND kind IN ({','.join('?' * len(kinds))})"
-            f"{grouped} AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
-            (
-                actor,
-                monitor["host"],
-                *kinds,
-                *([group] if group else []),
-                *(monitor["cursor"] or ("", "", "")),
-            ),
+            " AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
+            (actor, monitor["host"], *kinds, *(monitor["cursor"] or ("", "", ""))),
         ).fetchall()
     finally:
         connection.close()
     for row in rows:
+        # Not SQLite's json_extract, which refuses data nested past its limit, as a lane may forge it: `json`
+        # reads back any data the cache stores (`cache._row`)
+        data = json.loads(row["data"]) if group else None
+        if group and not (isinstance(data, dict) and data.get("group") == group):
+            continue
         line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
         print(log.shown(line), flush=True)
         monitor["cursor"], monitor["last_event"] = [row["hlc"], row["host"], row["id"]], row["id"]

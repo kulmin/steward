@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import io
 import itertools
 import json
 import os
@@ -17,7 +18,7 @@ from contextlib import closing
 import pytest
 from helpers import CHECKOUT, steward, write_script
 
-from steward import cache, checks, process
+from steward import cache, checks, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
@@ -167,6 +168,25 @@ def test_a_runner_takes_one_declared_group_and_only_a_group_watcher_takes_one(pr
     assert not (cache.monitors_dir(project) / "checks nope.lock").exists()
     assert steward("watch", "checks", cwd=project).returncode == 2
     assert steward("watch", "inbox", "g", cwd=project).returncode == 2
+
+
+def test_a_runner_prints_its_groups_line_past_one_nested_deeper_than_sqlite_reads(project):
+    # A lane on this host may append a line under MAX_LINE that SQLite's JSON functions refuse as too deep:
+    # chosen by them, every tick of the group raised there and its cursor never moved past it.
+    environ = dict(os.environ)
+    data = {"check": "api", "group": "g", "text": "down"}
+    real = events.append(
+        project, "check.alert", actor="monitor:checks", subject="check:api", data=data, environ=environ
+    )
+    deep = {"check": "x", "group": "h", "deep": json.loads("[" * 1100 + "]" * 1100)}
+    forged = {**real, "id": events.ulid(0), "hlc": "1000000000000-0000", "subject": "check:x", "data": deep}
+    with next((events.log_dir(project) / real["host"]).glob("*.jsonl")).open("a") as log:
+        log.write(json.dumps(forged) + "\n")
+    monitor = {"host": real["host"], "cursor": None}
+    file = cache.monitors_dir(project) / "checks g.json"
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file)
+    assert printed.getvalue() == "ALERT api down\n"
 
 
 def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(project):

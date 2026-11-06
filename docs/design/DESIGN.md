@@ -1427,8 +1427,9 @@ and never repeats an unchanged state:
 **The check runner (phase 1b, #397).**
 - A project declares its own health checks in `project.toml`, one `[[checks]]` entry each: `name` (unique
   among the checks), `group`, `command` (an argv, never run through a shell), `interval` (seconds from one
-  start to the next, 60 by default) and `timeout` (seconds a run may take, 30 by default). A duplicate name
-  or a bad value refuses, and an unknown key warns in doctor, as in every other table.
+  start to the next, 60 by default) and `timeout` (seconds a run may take, 30 by default). A duplicate name,
+  two groups that differ in case alone (one runner's files on a case-folding filesystem, as macOS's) or a bad
+  value refuses, and an unknown key warns in doctor, as in every other table.
 - `steward watch checks <group>` runs the checks of one group, one runner per group per project on this
   host: its lock, monitor file and `START` line are named `checks <group>`, which is also how doctor, `now`
   and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every

@@ -52,6 +52,15 @@ def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):
         config.load(tmp_path)
 
 
+def test_one_rule_under_two_kinds_and_a_repo_named_like_a_rule_load(tmp_path):
+    # One name under two kinds is one rules/<name>.md, and src/app is not rules/App.md (#405)
+    (tmp_path / "project.toml").write_text(
+        '[[repos]]\nname = "app"\nslug = "o/a"\n[rules]\nauthor = ["style", "App"]\ngate = ["style"]'
+    )
+    loaded = config.load(tmp_path)
+    assert (loaded.rules["author"], loaded.rules["gate"]) == (("style", "App"), ("style",))
+
+
 def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):
     (project / "project.toml").write_text('ci_jobs = ["check"]\n[dispatch]\nlease = true\n')
     report = doctor.diagnose(str(project), dict(os.environ), project)

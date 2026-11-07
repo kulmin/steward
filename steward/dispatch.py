@@ -23,6 +23,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from steward import events, process
 from steward.config import Config, Repo
@@ -326,7 +327,7 @@ def git(
     env: Mapping[str, str] | None = None,
     errors: str = "replace",
     stdin: str = "",
-    remote: str | None = None,
+    remote: str | Literal[True] | None = None,
     ok: tuple[int, ...] = (0,),
     wait: int | None = None,
     quiet: bool = False,
@@ -345,7 +346,9 @@ def git(
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
     `remote.origin.url`, with origin as the promisor, so a partial clone's lazy fetch asks that URL by these
-    settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); it
+    settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); or,
+    `True`, by the remotes the repository's own config names, the owner's, whatever name they give origin,
+    for the owner's own git in their checkout (resume's submodule update). It
     allows https, ssh and file, and runs against steward's own common directory (`source_git`, `lane_git`,
     `add_worktree`'s checkout), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
     owner's `pack.threads`, so it stays within `heap` (#230). The owner's global and system config applies,
@@ -353,7 +356,8 @@ def git(
     before 2.36 never matches, and
     git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
     URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
-    picks its URL or transport. It asks no one: no terminal for ssh to ask on, with git's prompt and every
+    picks its URL or transport, but on a `True` call, which goes by the repository's config as the owner's own
+    git there does. It asks no one: no terminal for ssh to ask on, with git's prompt and every
     askpass off. It goes by https or ssh, or to a local repository, whatever transport the owner's config
     names. No call waits on anything for long, a file a lane made neither (a FIFO a lane-written
     `include.path`, its index, a `.gitattributes` or a tree's registration names, #141): each runs in a
@@ -399,7 +403,8 @@ def git(
         whole = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
     else:
         whole = ("transfer.unpackLimit=1",)
-    settings = (*OFF, f"remote.origin.url={remote}", *whole, "pack.threads=3") if remote else OFF
+    asked = (f"remote.origin.url={remote}",) if isinstance(remote, str) else ()
+    settings = (*OFF, *asked, *whole, "pack.threads=3") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
@@ -801,13 +806,19 @@ def origin_url(common: Path, slug: str) -> str:
     """GitHub's URL of the repo `slug`, by the transport of origin's first URL in the config of the repository
     whose git directory is `common`, https or ssh: the one thing of that config, which a lane may write
     (#122, #128), that picks what steward asks. Nothing else of it reaches git or a refusal. Of several URLs,
-    the first, which git fetches from."""
+    the first, which git fetches from; none refuses, naming the command that sets one."""
+    config = common / "config"
     urls = git(
-        "config", "--file", str(common / "config"), "-z", "--get-all", "remote.origin.url", cwd=Path("/")
+        "config", "--file", str(config), "-z", "--get-all", "remote.origin.url", cwd=Path("/"), ok=(0, 1)
     )
+    if not urls:  # git exits 1, saying nothing, where the key is not there
+        raise Refused(
+            f"{config} names no URL for origin, which steward asks GitHub by; set GitHub's, `git config "
+            f"--file {config} remote.origin.url https://github.com/{slug}.git`"
+        )
     url = urls.partition("\0")[0]
     if GITHUB_REMOTE.fullmatch(url) is None:
-        raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
+        raise Refusal(f"origin's URL in {config} is no https or ssh URL of GitHub's")
     return f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
 
 

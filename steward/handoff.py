@@ -367,8 +367,9 @@ def _syncing(
     or ID, or every connected one. Refused, before anything of the project changes, unless Syncthing can carry
     what handoff writes: a folder that sends this host's changes and is not paused (`_folder`), that Syncthing
     says syncs each file the next machine needs (`_carried`), shared with a connected device that shares it
-    back."""
+    back; and unless steward's block of `.stignore` leaves out what it means to (`unlinked`)."""
     holds = f"the Syncthing folder that holds {root}"
+    unlinked(root, {repo.name for repo in project.repos})
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:
@@ -393,6 +394,19 @@ def _syncing(
     except SHAPE:
         raise syncthing.Unreachable(UNREAD) from None
     return scan, devices
+
+
+def unlinked(project: Path, repos: set[str]) -> None:
+    """Refused where the project's `src`, its `local` or a `src/<repo>` of `repos` is a link, by lstat:
+    steward's block of `.stignore` excludes each by its path (DESIGN §6.3), and Syncthing follows no link, so
+    what the link leads to syncs by its own path, where it is in the folder, which no line excludes."""
+    for path in (project / "src", project / "local", *(project / "src" / name for name in sorted(repos))):
+        if _is(stat.S_ISLNK, path, follow=False):
+            raise Refused(
+                f"{path} is a link, and steward's block of .stignore excludes it by that path alone, so what "
+                "it leads to would sync by its own; replace the link with a directory, what it leads to "
+                "moved there"
+            )
 
 
 def _folder(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict]:

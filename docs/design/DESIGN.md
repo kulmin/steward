@@ -229,7 +229,8 @@ A lane may write `state/`, and a Claude lane any directory of the owner's, `loca
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
 opened in the one above it and never through a link (`events.beneath`, #227): `O_NOFOLLOW` guards only a
 path's last name. The root and `local/` are opened as they resolve, since the owner may link either
-elsewhere, and so is steward's config directory, whose files sit in it directly. A link on the way refuses as
+elsewhere (though `resume` and `handoff` refuse a linked `local/`, as `.stignore` excludes it by its path
+alone, §6.3), and so is steward's config directory, whose files sit in it directly. A link on the way refuses as
 one at the file's own name does: steward's cause and remedy first, and where the link leads only after them,
 behind `It leads to:`, `Written`. Some writers take paths alone, so they walk first, to refuse a link there
 then, and go by path after it, where a link swapped in after the walk still leads them:
@@ -2063,7 +2064,12 @@ keeps there) gets its own exclusion too: the generator excludes every directory,
 `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
-so it still syncs without its `.git`, as `syncthing.excluded` has it. What a project's root syncs is one definition in
+so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name
+under `~/Projects`, and Syncthing follows no link: it syncs what a link leads to by that target's own path,
+which no line excludes. So `resume` refuses, before the block is written, where any project's `src`, `local`
+or listed `src/<repo>` is a link, by lstat, steward's own project too, and `handoff` refuses so for its
+project (`handoff.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
+link to exclude where it leads. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
 writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
 matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
@@ -2556,7 +2562,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    or refused here the same way.
 5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
    writer); the owner merges one at their own terminal.
-6. **Syncthing.** Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
+6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
+   §6.3's block excludes each by its path alone (`handoff.unlinked`, resume's step 4 too); then
+   Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is
    no receive-only or receive-encrypted one) and is not paused; Syncthing itself says it syncs each file the
@@ -2687,18 +2695,23 @@ epoch, and that the owner corrects the cause on this machine.
    here, and kept when this host holds it already. A held lease refuses with its holder and epoch, naming
    `steward handoff` there and `--steal --reason "<the owner's words>"`.
 4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
-   (§6.3) first, before step 1, then make the root's own local repository where it is not here, as
+   (§6.3) first, before step 1, refused where a project's `src`, `local` or listed `src/<repo>` is a link
+   (§6.3), then make the root's own local repository where it is not here, as
    Syncthing never carries it and Orca hosts the coordinator in it (`init`'s), then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. A
    clone goes into a dot-name beside `src/<name>`, which the block excludes, and becomes it whole by a rename
    in that one directory, so one cut off leaves no checkout, which the next run deletes; a link at that
    name, which steward never makes, refuses instead, and so does what the delete could not remove, naming
-   the bits to restore;
-   one there already has its default branch fetched into its remote-tracking ref through steward's own git
+   the bits to restore; the clone names its remote `origin` (`--origin`), as every read after it does,
+   whatever the owner's `clone.defaultRemoteName`. A checkout whose config names no URL for origin refuses,
+   naming the `git config` command that sets GitHub's (`dispatch.origin_url`), and one whose origin has
+   several URLs, as the git there reads its config, refuses as ambiguous, since git resolves a submodule's
+   relative URL against the last of them; one there already has its default branch fetched into its remote-tracking ref through steward's own git
    directory, by the SHA origin lists for exactly `refs/heads/<branch>` (a refspec's source would take a
    `refs/tags/refs/heads/<branch>` where origin lacks the branch); each submodule, and each of its own, is
    initialised and checked out at the commit it records by the owner's own `git submodule update --init` in
-   that checkout, so git registers it in their config by their settings and its own rules (their fork's url,
+   that checkout, with no remote URL of steward's, so a relative URL resolves against the remote their git
+   picks, whatever its name, and git registers it in their config by their settings and its own rules (their fork's url,
    their `submodule.active` pathspec, their includes), and steward copies no key, but for each the owner
    keeps as it is, given to that git by no path, as its init would turn one they turned off on again,
    which resume leaves alone and names, with why, by the owner's settings as their git reads them (every config file it reads, each include and conditional include

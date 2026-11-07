@@ -341,7 +341,9 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on Linux
     and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
     (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and unless the scan reaches
-    the root, as no block would exclude what resume makes in a root it does not. Each `[[repos]]` checkout is
+    the root, as no block would exclude what resume makes in a root it does not, nor where a project's `src`,
+    `local` or `src/<repo>` is a link, as the block excludes each by its path alone (`handoff.unlinked`),
+    steward's own project too. Each `[[repos]]` checkout is
     then cloned or fetched in step 4 (`_repo`)."""
     projects = Path(environ.get("HOME") or Path.home()) / "Projects"
     shared = Path(handoff._folder(root, environ)[1]["path"]).expanduser()
@@ -370,6 +372,8 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
                 f"steward cannot read the repos of {found / 'project.toml'}: ", *parts(error)
             ) from None
         blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
+    for at, names in blocks.items():  # each path the block excludes is the one steward writes to
+        handoff.unlinked(projects / at, names)
     others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
     _ignored(projects / ".stignore", blocks, others)
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
@@ -484,8 +488,8 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
     steward never makes, refuses, and so does what the delete could not remove. The clone is bounded by its
     progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
     checkout = root / "src" / repo.name
-    # Handoff's probe of whether a checkout is cloned here, past its link; a rename onto anything else that is
-    # there (a file, a link to nothing) fails, so it is never replaced
+    # Handoff's probe of whether a checkout is cloned here, a link at `src` or here refused before it
+    # (`handoff.unlinked`); a rename onto anything else that is there (a file) fails, so it is never replaced
     if not handoff._is(stat.S_ISDIR, checkout):
         url = f"https://github.com/{repo.slug}.git"
         staging = checkout.with_name(syncthing.STAGING.format(repo.name))
@@ -499,7 +503,8 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
         if handoff._is(bool, staging, follow=False):  # anything there still, as a mode is never 0
             left = f"{staging} holds what a clone cut off left, which steward could not delete"
             raise Refusal(*Denied((left,), str(staging)).then(", or move it away"))
-        clone = ("clone", "--no-recurse-submodules", url, str(staging))
+        # Named origin, as every read after it names it, whatever the owner's `clone.defaultRemoteName`
+        clone = ("clone", "--no-recurse-submodules", "--origin", "origin", url, str(staging))
         dispatch.git(*clone, cwd=checkout.parent, remote=url, grows=staging)
         _written(checkout, stat.S_IFDIR, lambda: os.rename(staging, checkout))
         _say(f"cloned: {checkout}")
@@ -509,16 +514,23 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
 def _repo(root: Path, repo: config.Repo) -> None:
     """One `[[repos]]` checkout, cloned when it is not here (`_cloned`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
-    submodules initialised and updated but for those the owner keeps as they are (`_submodules`), and its
-    `setup` run. Its fetch and submodule updates are bounded by the growth of its git directory, which holds
-    its submodules' (`modules/`), and each repository either makes is whole, as the owner's git needs it
-    (`dispatch.git`'s `grows`)."""
+    submodules initialised and updated but for those the owner keeps as they are (`_submodules`), refused
+    first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are bounded by
+    the growth of its git directory, which holds its submodules' (`modules/`), and each repository either
+    makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`)."""
     checkout = _cloned(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
     url = dispatch.origin_url(common, repo.slug)
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
     dispatch._fetch(checkout, url, *refs, grows=common)
+    # Git resolves a submodule's relative URL against origin's last URL, which of several is no clear choice
+    if len(urls := _config(checkout, r"^remote\.origin\.url$")) > 1:
+        raise Refused(
+            f"origin has {len(urls)} URLs in the config git reads in {checkout}, so which one a submodule's "
+            f"relative URL resolves against is ambiguous; keep one, `git -C {checkout} config --show-origin "
+            "--get-all remote.origin.url` naming the file of each"
+        )
     _submodules(checkout, common)
     if not repo.setup:
         return
@@ -538,7 +550,8 @@ def _submodules(checkout: Path, common: Path) -> None:
     """The submodules of the checkout `checkout`, whose git directory is `common`: each initialised and
     checked out at the commit it records by the owner's own git there, which registers it in their config as
     their own `git submodule update --init` does, by their settings (a fork's url, a `submodule.active`
-    pathspec, an include), bounded by the growth of `common`; then each of theirs the same way, as git's
+    pathspec, an include, the remote a relative URL resolves against, whatever its name), with no remote URL
+    of steward's, bounded by the growth of `common`; then each of theirs the same way, as git's
     `--recursive` goes; but for each the owner keeps as it is, which resume leaves alone and names, with why,
     as git's init would turn one they turned off on again. By the owner's settings, as their git in
     `checkout` reads them (`_config`): one they turned off (`submodule.<name>.active` false, or
@@ -582,8 +595,7 @@ def _submodules(checkout: Path, common: Path) -> None:
     if not updated:
         return
     paths = ((":(literal)", Written(path)) for path in updated)
-    origin = next((url for _, url in _config(checkout, r"^remote\.origin\.url$")), None)  # git's first
-    git("submodule", "update", "--init", "--", *paths, remote=origin, grows=common)
+    git("submodule", "update", "--init", "--", *paths, remote=True, grows=common)
     for path in updated:  # each of theirs, by its own git, which reads its own config, the owner's settings
         sub = checkout / path
         if os.path.lexists(sub / ".gitmodules"):

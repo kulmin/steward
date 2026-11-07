@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 import pytest
 from helpers import ORCA_FAKES, write_script
 from lanefixtures import COORDINATOR, build, git
-from test_handoff import FakeSyncthing
+from test_handoff import FakeSyncthing, linked
 from test_lease import OTHER, SINCE, commit, host
 
 from steward import cache, cli, dispatch, events, handoff, init, lease, project
@@ -571,7 +571,21 @@ def moved(lab, *names):
 
 
 @pytest.mark.parametrize(
-    "state", ["cloned", "fetched", "decoy", "included", "moved", "owners", "setup", "unlooked", "file"]
+    "state",
+    [
+        "cloned",
+        "fetched",
+        "decoy",
+        "included",
+        "moved",
+        "owners",
+        "setup",
+        "unlooked",
+        "file",
+        "renamed",
+        "unnamed",
+        "mirrored",
+    ],
 )
 def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_runs_its_setup(
     lab, taker, capsys, state
@@ -579,10 +593,30 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     app = taker / "src" / "app"
     submodule(lab)
     fork = f"file://{lab.tmp / 'fork.git'}"
-    if state in ("fetched", "decoy"):  # here already, its submodule not initialised, behind origin
+    if state in ("fetched", "decoy", "unnamed", "mirrored"):  # here already, its submodule not initialised
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
-        git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)
-    if state == "fetched":  # which the owner points at their fork in a file their config includes
+        git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)  # behind origin
+    if state == "unnamed":  # the owner named origin otherwise: refused by the command that names it again
+        git("remote", "rename", "origin", "upstream", cwd=app)
+        config = app / ".git" / "config"
+        set_url = f"git config --file {config} remote.origin.url https://github.com/kulmin/app.git"
+        assert resume(capsys, code=1).err == (
+            f"steward resume: {config} names no URL for origin, which steward asks GitHub by; set GitHub's, "
+            f"`{set_url}`{AGAIN}\n"
+        )
+        git(*set_url.split()[1:], cwd=app)  # which then passes
+    elif state == "mirrored":  # a second URL, against which git would resolve a submodule's relative URL
+        git("remote", "set-url", "--add", "origin", f"file://{lab.tmp / 'mirror'}", cwd=app)
+        assert resume(capsys, code=1).err == (
+            f"steward resume: origin has 2 URLs in the config git reads in {app}, so which one a submodule's "
+            f"relative URL resolves against is ambiguous; keep one, `git -C {app} config --show-origin "
+            f"--get-all remote.origin.url` naming the file of each{HELD}{AGAIN}\n"
+        )
+        assert not (app / "sub" / "inside").exists()
+        return
+    elif state == "renamed":  # the owner's git names a clone's remote otherwise
+        git("config", "--global", "clone.defaultRemoteName", "upstream", cwd=lab.tmp)
+    elif state == "fetched":  # which the owner points at their fork in a file their config includes
         git("clone", "--quiet", "--bare", str(lab.tmp / "sub.git"), str(lab.tmp / "fork.git"), cwd=lab.tmp)
         (lab.tmp / "owner.inc").write_text(f'[submodule "sub"]\n\turl = {fork}\n')
         git("config", "include.path", str(lab.tmp / "owner.inc"), cwd=app)
@@ -621,7 +655,7 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     locked = lab.projects / "locked"
     if state == "unlooked":
         locked.mkdir(mode=0)
-    elif state == "file":  # the arbiter's place, held by what is no checkout: nothing is cloned over it
+    elif state == "file":  # the arbiter's place, a link, which the block excludes by its path alone
         app.parent.mkdir(exist_ok=True)
         app.symlink_to(lab.tmp / "nowhere")
     try:
@@ -637,10 +671,7 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         )
         return
     if state == "file":
-        assert said.err == (
-            f"steward resume: {app} is a link, not a directory, so steward writes nothing over it; move it "
-            f"away{again}\n"
-        )
+        assert said.err == f"steward resume: {linked(app)}{again}\n"
         assert app.is_symlink() and not (lab.tmp / "nowhere").exists()
         return
     if state == "unlooked":
@@ -663,6 +694,10 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         git("status", cwd=each)
         git("log", "--patch", "--all", cwd=each)
     assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+    if (
+        state == "renamed"
+    ):  # origin, as each read of steward's names it, and the submodule's as the owner's git
+        assert (git("remote", cwd=app), git("remote", cwd=app / "sub")) == ("origin", "upstream")
     if state == "fetched":  # cloned from the owner's fork, as their git reads it, which stays theirs
         assert git("config", "remote.origin.url", cwd=app / "sub") == fork
         assert git("config", "submodule.sub.url", cwd=app) == fork
@@ -675,12 +710,12 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
     submodule(lab)
     # Each setting as the owner's git reads it, from a file their config includes too
     included = lab.tmp / "owner.inc"
+    if state in ("unmatched", "branch", "local"):  # beside another, which this run updates: that one alone
+        add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
+        git(*add, f"file://{lab.tmp / 'inner.git'}", "two", cwd=lab.seed)
+        git("commit", "--quiet", "-m", "with two", cwd=lab.seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
     if state in ("off", "unmatched"):  # here already, never initialised, which the owner turned off
-        if state == "unmatched":  # beside another, which the owner's submodule.active matches: updated alone
-            add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
-            git(*add, f"file://{lab.tmp / 'inner.git'}", "two", cwd=lab.seed)
-            git("commit", "--quiet", "-m", "with two", cwd=lab.seed)
-            git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
         if state == "off":  # by a conditional include of theirs
             included.write_text('[submodule "sub"]\n\tactive = false\n')
@@ -841,7 +876,15 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
             "nested": ["!/project/src/legacy/**"],
             # a name of the class above it, the suffix's own too, proves no class: each other such file is
             # the `!` line's
-            "suffix": [".git", *TREE, "x.db-wal", ".db-wal", "*.db-shm", "!/project/other.db-wal"],
+            "suffix": [
+                ".git",
+                *TREE,
+                "x.db-wal",
+                "*x.db-wal",
+                ".db-wal",
+                "*.db-shm",
+                "!/project/other.db-wal",
+            ],
             "checkout": ["!/keep/repo/**"],
         }[state]
         written = "".join(f"{line}\n" for line in lines).encode() + pair
@@ -882,12 +925,16 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
     assert path.read_bytes() == written
 
 
-@pytest.mark.parametrize("state", ["staging", "src", "stignore", "left"])
+@pytest.mark.parametrize("state", ["staging", "src", "local", "stignore", "left"])
 def test_a_resume_writes_nothing_over_or_through_what_it_did_not_make_and_names_the_fix(
     lab, taker, capsys, state
 ):
-    src, kept = taker / "src", lab.tmp / "kept"
-    kept.mkdir()
+    # What a link at `src` or steward's own `local` leads to is in ~/Projects, where Syncthing would carry it
+    src, kept = taker / "src", (lab.projects if state in ("src", "local") else lab.tmp) / "kept"
+    at = {"staging": src / ".app.clone", "src": src, "local": lab.projects / "steward" / "local"}.get(state)
+    if state in ("src", "local") and at.exists():
+        at.rename(kept)
+    kept.mkdir(exist_ok=True)
     (kept / "x").write_text("x\n")
     if state == "left":  # a clone cut off left a directory it cannot delete from
         locked = src / ".app.clone" / "objects"
@@ -906,29 +953,25 @@ def test_a_resume_writes_nothing_over_or_through_what_it_did_not_make_and_names_
         resume(capsys)  # its bits back: deleted, then cloned
         assert (src / "app" / ".git").is_dir() and not staging.exists()
         return
-    at = {"staging": src / ".app.clone", "src": src, "stignore": lab.projects / ".stignore"}[state]
-    if state == "staging":  # where a clone cut off leaves its dot-name, a link, as Syncthing may carry one
-        at.symlink_to(kept)
-    elif state == "src":
-        src.rmdir()
-        at.symlink_to(lab.tmp / "nowhere")
-    else:
+    if state == "stignore":
+        at = lab.projects / ".stignore"
         at.mkdir()
-    said = resume(capsys, code=1).err
-    over = "so steward writes nothing over it; move it away"
-    assert (
-        said
-        == f"steward resume: {at} "
-        + {
-            "staging": "is a link, which steward never makes there, so it neither deletes it nor clones "
-            "there; move it away",
-            "src": f"is a link, not a directory, {over}",
-            "stignore": f"is a directory, not a file, {over}",
-        }[state]
-        + f"{AGAIN}\n"
-    )
-    assert (kept / "x").read_text() == "x\n"
-    (at.rmdir if state == "stignore" else at.unlink)()  # moved away: a run again goes on
+    else:  # at a clone's dot-name, as Syncthing may carry a link there, or at what the block excludes
+        at.symlink_to(kept)
+    said = {
+        "staging": f"{at} is a link, which steward never makes there, so it neither deletes it nor clones "
+        "there; move it away",
+        "src": linked(at),
+        "local": linked(at),
+        "stignore": f"{at} is a directory, not a file, so steward writes nothing over it; move it away",
+    }[state]
+    assert resume(capsys, code=1).err == f"steward resume: {said}{AGAIN}\n"
+    assert os.listdir(kept) == ["x"]  # nothing cloned or written through it
+    if state in ("src", "local"):  # the link replaced by what it leads to: a run again goes on
+        at.unlink()
+        kept = kept.rename(at)
+    else:  # moved away
+        (at.rmdir if state == "stignore" else at.unlink)()
     resume(capsys)
     assert (kept / "x").read_text() == "x\n" and (src / "app" / ".git").is_dir()
 

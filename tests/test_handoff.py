@@ -194,6 +194,14 @@ def refused(capsys, *args):
     return capsys.readouterr().err
 
 
+def linked(at):
+    """Handoff's and resume's refusal of a link at a path steward's block of `.stignore` excludes."""
+    return (
+        f"{at} is a link, and steward's block of .stignore excludes it by that path alone, so what it leads "
+        "to would sync by its own; replace the link with a directory, what it leads to moved there"
+    )
+
+
 def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_the_sync(
     lab, syncthing, capsys
 ):
@@ -649,6 +657,16 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     assert said.endswith(". The device: nobody\n")
     shutil.rmtree(isolated_env / ".config" / "syncthing")
     assert "Syncthing's config.xml is not found" in refused(capsys)
+    assert unchanged(lab)
+
+
+def test_a_handoff_refuses_before_any_change_on_a_linked_local_which_the_stignore_excludes_by_its_path(
+    lab, syncthing, capsys
+):
+    local, elsewhere = lab.root / "local", lab.tmp / "elsewhere"
+    local.rename(elsewhere)
+    local.symlink_to(elsewhere)
+    assert refused(capsys) == f"steward handoff: {linked(local)}; `steward handoff` again is safe\n"
     assert unchanged(lab)
 
 

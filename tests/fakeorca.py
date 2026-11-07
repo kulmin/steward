@@ -23,11 +23,12 @@ before it acknowledges, reads or waits.
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
 orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
 directory. `wait`: a `check --wait` past its timeout answers only once that file, keyed by the check's pid,
-exists, which the row writes. `rm`: `worktree rm`'s background removal starts only once a `worktree list` left
-the tree out as one it removes; `scan`: Orca finds a new tree only once a `worktree show` refused it. The fake
-writes those two itself, keyed by the tree's directory name. `worker-start` records when it answered, as its
-dispatch's `answered` (`time.time()`), so a row ordered by FAKE_ORCA_START_DELAY can tell that load lost
-that order.
+exists, which the row writes; `start`: `worker-start` answers only once the row wrote it, keyed by the task.
+`rm`: `worktree rm`'s background removal starts only once a `worktree list` left the tree out as one it
+removes, or the tree's git directory is gone, as when steward took the tree first; `scan`: Orca finds a new
+tree only once a `worktree show` refused it. The fake writes those two itself, keyed by the tree's directory
+name. `worker-start` records when it answered, as its dispatch's `answered` (`time.time()`), so a row ordered
+by FAKE_ORCA_START_DELAY can tell that load lost that order.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -43,9 +44,9 @@ FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) wi
 saying what follows its `: `, if anything, under a code of its own that steward takes as any failure (the
 recorded code, `dispatch_not_found`, is what `worker-stop` answers for a dispatch it has no record of, as
 Orca's does). FAKE_ORCA_RM_FAILS fails `worktree rm`, which answers at once and removes the tree in the
-background, FAKE_ORCA_RM_DELAY seconds later and once the file that
-FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it is done, and `worktree list`
-leaving it out until then. FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
+background once the file that FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it
+is done, and `worktree list` leaving it out until then.
+FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
 the terminal, as Orca does `retained` for one it counts as taken over: `terminal show` answers it as live
 until `terminal close` closes it, and then as exited, as Orca shows one the operator closed; with
 FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot. FAKE_ORCA_CLOSE_FAILS
@@ -336,15 +337,14 @@ def worktree_rm(args):
         null = os.open(os.devnull, os.O_RDWR)
         for descriptor in (0, 1, 2):  # so the caller, reading the answer, never waits for this
             os.dup2(null, descriptor)
-        # Orca's removal, FAKE_ORCA_RM_DELAY seconds late, as under a load or behind Orca's queue (orca-ide
-        # 1.4.223). When git finds no such tree, Orca takes it for an orphan and prunes the repo, every tree
-        # whose directory is gone; else it deletes the branch that was checked out there, as it read it when
-        # it answered, once a remote branch holds all of it. A removal git refuses just fails.
+        # Orca's removal, late as under a load or behind Orca's queue (orca-ide 1.4.223), once the gate and
+        # FAKE_ORCA_AWAIT let it. When git finds no such tree, Orca takes it for an orphan and prunes the
+        # repo, every tree whose directory is gone; else it deletes the branch that was checked out there, as
+        # it read it when it answered, once a remote branch holds all of it. A removal git refuses just fails.
         common = gitdir.parent.parent
         try:
-            time.sleep(float(os.environ.get("FAKE_ORCA_RM_DELAY", 0)))
             gate = os.environ.get("FAKE_ORCA_RM_GATE")
-            while (gate and not os.path.exists(gate)) or not awaited("rm", path.name):
+            while (gate and not os.path.exists(gate)) or (not awaited("rm", path.name) and gitdir.exists()):
                 time.sleep(0.02)
             removal = subprocess.run(
                 ["git", "worktree", "remove", "--force", str(path)], cwd=common, capture_output=True
@@ -473,6 +473,8 @@ def worker_start(argv, args):
         }
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
     time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
+    while not awaited("start", args["task"]):
+        time.sleep(0.02)
     with state() as data:
         data["dispatches"][dispatch]["answered"] = time.time()
     result = fixture("worker-start")["result"] | {

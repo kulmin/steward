@@ -1759,10 +1759,11 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
 def test_the_inbox_watcher_holds_the_run_while_the_first_lanes_worker_starts(orca, watching, monkeypatch):
     # A start records its Run once its task is made, before `worker-start` waits for the agent to take its
     # brief, so the watcher already waits on the Run when that agent sends with `orca-ide` directly, as
-    # Orca's preamble tells it to, and Orca wakes no one for it (#25).
+    # Orca's preamble tells it to, and Orca wakes no one for it (#25). worker-start answers only once the row
+    # saw the watcher wait (#433).
     lab = orca
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_DELAY", "3")
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "start")
     watcher = watching("inbox", lab.root, interval=0.2)
     assert watcher.line() == "START inbox -"
     start = subprocess.Popen(
@@ -1775,8 +1776,12 @@ def test_the_inbox_watcher_holds_the_run_while_the_first_lanes_worker_starts(orc
     )
     start.stdin.write("Do the thing.")
     start.stdin.close()
-    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run")
-    assert start.poll() is None  # still in `worker-start`
+    try:
+        lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run")
+        assert start.poll() is None  # still in `worker-start`
+    finally:
+        for task in fake_orca(lab)["tasks"]:
+            (lab.orca / f"await.start.{task}").touch()
     assert start.wait(timeout=30) == 0, start.stderr.read()
 
 

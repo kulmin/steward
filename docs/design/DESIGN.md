@@ -2207,9 +2207,10 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     is (`refused: the vault at <path> is not a KeePass database`), steward reading those bytes and never
     more of the vault; and an empty key file, by its size alone, never a read, as the key file is a secret.
     So every check that needs no password and reads nothing secret comes before the prompt (#423). A vault
-    damaged past its signature (a header cut short, a version `keepassxc-cli` does not read) and a key file
-    that does not load past being empty (an XML one whose hash or version fails) still refuse after it, as
-    telling them needs more of the vault or the key file itself. It asks once, without echo, checks the
+    damaged past its signature (a header cut short, a version `keepassxc-cli` does not read, a cipher it does
+    not know: `Unsupported cipher`) and a key file that does not load past being empty (an XML one whose hash
+    or version fails, or with no version or data it cannot decode: `Unexpected key file data!`) still refuse
+    after it, whatever the password, as telling them needs more of the vault or the key file itself. It asks once, without echo, checks the
     password with `keepassxc-cli ls`, binds and listens on the socket, and only then forks the agent and says
     `unlocked`. The agent holds the password in memory only, with what `unlock` read of `project.toml`:
     `agent_prefix`, the tool's path and the vault's. So a later edit of `project.toml` neither widens the

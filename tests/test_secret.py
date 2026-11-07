@@ -96,7 +96,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     )
     (tmp_path / "export.csv").write_text(EXPORT)
     for path, data in (
-        (project / "vault" / "agents.kdbx", secret.KDBX * 2),
+        (project / "vault" / "agents.kdbx", bytes.fromhex("03d9a29a67fb4bb5 01000400")),  # KDBX 4.1's header
         (project / "local" / "keys" / "agents.keyx", b"key"),
     ):
         path.parent.mkdir(exist_ok=True)
@@ -1110,7 +1110,9 @@ def test_unlock_that_leads_its_own_session_refuses_before_the_prompt(vault, proj
         "socket: a link",
         "vault: absent",
         "vault: a FIFO",
-        "vault: not a KeePass database",
+        "vault: empty",
+        "vault: KeePass 1",
+        "vault: the signature's first 4 bytes alone",
         "key file: absent",
         "key file: unreadable",
         "key file: empty",
@@ -1124,7 +1126,8 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
     # §6.5's table; then anything but a socket at the socket's name, a link by `lstat` and never through it;
     # and the vault and its key file, each by its cause, where only keepassxc-cli's exit 1 after the prompt
     # showed them, whatever the password: absent, unopenable or no regular file (a FIFO, opened without
-    # blocking), a vault without KDBX's signature (an empty one) and an empty key file. No prompt shows
+    # blocking), a vault without KDBX's 8-byte signature (an empty one, a KeePass 1 database's, which differs
+    # in its fifth byte, and a file of the first 4 alone) and an empty key file. No prompt shows
     # (OWNER's raises) and no keepassxc-cli runs. A chdir a sandbox's rule refuses is faked (EPERM); the rest
     # is real.
     configure(project, "keepassxc")
@@ -1132,6 +1135,11 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
     kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
     sock = folder / secret.SOCKET
     keys = "copy this machine's key file there, mode 600"
+    headers = {
+        "vault: empty": b"",
+        "vault: KeePass 1": bytes.fromhex("03d9a29a65fb4bb5"),
+        "vault: the signature's first 4 bytes alone": bytes.fromhex("03d9a29a"),
+    }
     refusals = {
         "cwd: unreadable": "refused: steward cannot open the directory it runs in, to come back to it from "
         "the agent's folder; run this from a directory it can read and search. The system said: [Errno 13] "
@@ -1147,8 +1155,9 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
         "vault: absent": f"refused: there is no vault at {kdbx}; put the vault there, then unlock again",
         "vault: a FIFO": f"refused: steward cannot open the vault at {kdbx}. The system said: [Errno 22] not "
         f"a regular file: '{kdbx}'",
-        "vault: not a KeePass database": f"refused: the vault at {kdbx} is not a KeePass database; put the "
-        "vault there",
+        **dict.fromkeys(
+            headers, f"refused: the vault at {kdbx} is not a KeePass database; put the vault there"
+        ),
         "key file: absent": f"refused: there is no key file at {key}; {keys}, then unlock again",
         "key file: unreadable": f"refused: steward cannot open the key file at {key}. The system said: "
         f"[Errno 13] Permission denied: '{key}'",
@@ -1171,8 +1180,10 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
         os.mkfifo(kdbx)
     elif check == "key file: unreadable":
         key.chmod(0)
-    else:  # empty
-        (kdbx if check.startswith("vault") else key).write_bytes(b"")
+    elif check in headers:
+        kdbx.write_bytes(headers[check])
+    else:  # an empty key file
+        key.write_bytes(b"")
     try:
         with terminal(project, tmp_path, "secret", "unlock", prompt=False, **settings) as session:
             assert session.done() == (1, "", f"steward secret unlock: {refusals[check]}\n")

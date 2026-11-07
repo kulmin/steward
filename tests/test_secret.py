@@ -22,8 +22,8 @@ import pytest
 from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
 from lanefixtures import build
 
-from steward import cli, config, doctor, events, lanes, process, scrub, secret
-from steward.dispatch import Refusal
+from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
+from steward.dispatch import RESTORE, Refusal
 from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
@@ -587,6 +587,70 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault,
         assert cli.main(["secret", "lock"]) == 0
         served.result()
     assert capfd.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("command", "cause"),
+    [
+        ("lock", "read-only"),
+        ("lock", "another user's"),
+        ("lock", "a file in its place"),
+        ("unlock", "a file in its place"),
+        ("lock", "a file above it"),
+        ("lock", "a parent without the owner's bits"),
+    ],
+)
+def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
+    vault, project, tmp_path, monkeypatch, capfd, command, cause
+):
+    # `local/secret/` holds the agent's lock and socket, mode 700: where steward cannot make it so, lock and
+    # unlock refuse by the cause with its fix, before any socket and any prompt, never with the system's
+    # error alone. A read-only file system and another user's folder refuse chmod (EROFS, EPERM) on Linux
+    # and macOS alike, which no row makes without root, so those are faked; the rest are real.
+    configure(project, "keepassxc")
+    local, folder = project / "local", project / "local" / "secret"
+    made = f"refused: steward cannot make {folder} a folder of mode 700"
+    refusals = {
+        "read-only": f"{made}: its file system is read-only here, as a Codex lane's sandbox makes it; run "
+        "this where it can be written, as at the owner's own terminal",
+        "another user's": f"{made}: another user owns it; give it back to yours (`chown`), or remove it, and "
+        "steward makes it anew",
+        "a file in its place": f"{made}: it, or a folder above it, is not a directory; move that away, and "
+        "steward makes the folder anew",
+        "a parent without the owner's bits": f"{made}; make {local}{RESTORE}. The system said: [Errno 13] "
+        f"Permission denied: '{folder}'",
+    }
+    refusals["a file above it"] = refusals["a file in its place"]
+    if cause in ("read-only", "another user's"):
+        chmod, code = os.chmod, errno.EROFS if cause == "read-only" else errno.EPERM
+
+        def refused(path, mode, **flags):
+            if Path(path) == folder:
+                raise OSError(code, os.strerror(code), str(path))
+            chmod(path, mode, **flags)
+
+        monkeypatch.setattr(os, "chmod", refused)
+    local.mkdir(exist_ok=True)
+    moved, mode = project / "local-moved", stat.S_IMODE(local.stat().st_mode)
+    if cause == "a file in its place":
+        folder.write_text("")
+    if cause == "a file above it":
+        local.rename(moved)
+        local.write_text("")
+    if cause == "a parent without the owner's bits":
+        local.chmod(0o500)
+    try:
+        if command == "unlock":
+            with terminal(project, tmp_path, "secret", "unlock", prompt=False) as session:
+                assert session.done() == (1, "", f"steward secret unlock: {refusals[cause]}\n")
+        else:
+            assert cli.main(["secret", "lock"]) == 1
+            assert capfd.readouterr() == ("", f"steward secret lock: {refusals[cause]}\n")
+    finally:  # what the row changed, back
+        if cause == "a file above it":
+            local.unlink()
+            moved.rename(local)
+        local.chmod(mode)
 
 
 def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, project, tmp_path):
@@ -1397,6 +1461,77 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
     }
     assert vault.read_text().count(shown) == 2
     assert [event["kind"] for event in kinds(project)].count("secret.read") == 2
+
+
+@contextlib.contextmanager
+def held_vault(project):
+    """The vault's lock held, as a live agent or an unlock at its prompt holds it, and its folder."""
+    folder = secret._folder(project)
+    with watch.locked(folder / secret.LOCK, top=events.local_dir(project), cause="", timeout=0) as held:
+        assert held
+        yield folder
+
+
+def test_a_caller_the_agent_s_full_queue_turns_away_tries_again_for_wait_seconds_then_is_refused(
+    vault, project, monkeypatch
+):
+    # The agent takes one connection at a time. Once its listen queue is full, the system refuses the next
+    # connect, Linux with EAGAIN: the caller tries again until WAIT seconds have passed, then is refused by
+    # that cause with its fix, never the system's error.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "WAIT", 2)
+    with (
+        held_vault(project) as folder,
+        socket.socket(socket.AF_UNIX) as agent,
+        socket.socket(socket.AF_UNIX) as queued,
+    ):
+        with secret._within(folder):
+            agent.bind(secret.SOCKET)
+            agent.listen(0)  # which the one connection never accepted fills
+            queued.connect(secret.SOCKET)
+        started = time.monotonic()
+        with pytest.raises(Refusal) as refused:
+            secret._asked(project, READ)
+        waited = time.monotonic() - started
+    assert str(refused.value) == (
+        "refused: the agent took no connection in 2 seconds, as other callers' requests fill its queue or an "
+        "unlock is still at its prompt; try again once those are done, with fewer callers at once"
+    )
+    assert 2 <= waited < 2 + 5
+
+
+def test_a_caller_refused_while_the_vault_s_lock_is_held_connects_once_the_agent_listens(
+    vault, project, monkeypatch
+):
+    # A socket nothing listens on refuses a connect (ECONNREFUSED), as a killed agent leaves one behind; so
+    # does a full queue on macOS (XNU's `unp_connect`). Only the vault's lock tells them apart: while it is
+    # held, by an agent or by an unlock at its prompt yet to replace that socket, the caller tries again, and
+    # is answered once the agent listens at the socket's name.
+    configure(project, "keepassxc")
+    looked, held = threading.Event(), watch.held
+
+    def looking(*args, **kwargs):
+        looked.set()
+        return held(*args, **kwargs)
+
+    monkeypatch.setattr(watch, "held", looking)
+    with held_vault(project) as folder, socket.socket(socket.AF_UNIX) as agent, ThreadPoolExecutor() as pool:
+        with secret._within(folder), socket.socket(socket.AF_UNIX) as killed:
+            killed.bind(secret.SOCKET)  # closed without a listen, as a killed agent's is
+            agent.bind("next.sock")
+        agent.listen()
+        agent.settimeout(TIMEOUT)
+
+        def started():
+            assert looked.wait(TIMEOUT), "the caller never found the lock held"
+            os.rename(folder / "next.sock", folder / secret.SOCKET)
+            with agent.accept()[0] as connection:
+                secret._received(connection, time.monotonic() + TIMEOUT)
+                connection.sendall(json.dumps({"values": [VALUE]}).encode())
+
+        served = pool.submit(started)
+        assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
+        served.result()
 
 
 def test_a_request_s_reads_share_its_deadline(vault, project, tmp_path):

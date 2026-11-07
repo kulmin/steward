@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
@@ -382,13 +382,15 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it."""
+    """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it. A
+    folder that cannot be prepared refuses first, so the socket is never looked for in one (`_folder`)."""
     from steward import watch  # which imports every backend
 
+    folder = _folder(root)
     with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
         _asked(root, {"lock": True})
     cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
-    with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
+    with watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
         if not free:
             raise Refusal(
                 "refused: the agent did not end, or an unlock is still at its prompt; ending the session "
@@ -474,17 +476,40 @@ class NoAgent(Refusal):
     """No agent answers at the socket: the vault is locked."""
 
 
-@contextlib.contextmanager
-def _connected(root: Path) -> Iterator[socket.socket]:
-    """A client connected to the agent's socket, waiting WAIT seconds at most; NoAgent when none answers."""
-    with socket.socket(socket.AF_UNIX) as client:
+def _connected(root: Path) -> socket.socket:
+    """A client connected to the agent's socket; NoAgent when none answers. A connection the system refuses
+    while the vault's lock is held finds an agent busy, or an unlock at its prompt over a killed agent's
+    socket: a full queue of callers refuses with EAGAIN on Linux and, on macOS (XNU's `unp_connect`), with
+    ECONNREFUSED, as a socket nothing listens on does, so only the lock tells the two apart. That connection
+    is tried again until WAIT seconds have passed, then refused by its cause (#419)."""
+    from steward import watch  # which imports every backend
+
+    folder, by = root / "local" / "secret", time.monotonic() + WAIT
+    cause = "steward cannot look at the vault's lock, so it cannot tell whether the agent runs"
+    while True:
+        client = socket.socket(socket.AF_UNIX)
         client.settimeout(WAIT)
         try:
-            with _within(root / "local" / "secret"):
+            with _within(folder):
                 client.connect(SOCKET)
-        except (FileNotFoundError, ConnectionRefusedError):
+            return client
+        except FileNotFoundError:
+            client.close()
             raise NoAgent(LOCKED) from None
-        yield client
+        except (BlockingIOError, ConnectionRefusedError):
+            client.close()
+            if not watch.held(folder / LOCK, top=events.local_dir(root), cause=cause):  # a killed agent's
+                raise NoAgent(LOCKED) from None
+        except BaseException:
+            client.close()
+            raise
+        if time.monotonic() >= by:
+            raise Refusal(
+                f"refused: the agent took no connection in {WAIT} seconds, as other callers' requests fill "
+                "its queue or an unlock is still at its prompt; try again once those are done, with fewer "
+                "callers at once"
+            )
+        time.sleep(0.05)
 
 
 def _asked(root: Path, request: dict, files: int = 0) -> dict:
@@ -599,8 +624,8 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
         pass
     os.close(null)
     cause = "steward cannot take the vault's lock, so it starts no agent"
-    with (
-        watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=0) as held,
+    with (  # retried as long as a caller's look at it (`_connected`) holds it
+        watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED) as held,
         socket.socket(socket.AF_UNIX) as listener,
     ):
         if not held:
@@ -631,10 +656,34 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
 
 
 def _folder(root: Path) -> Path:
-    """`<root>/local/secret/`, mode 700, one made before by anyone of the owner's uid as well."""
+    """`<root>/local/secret/`, mode 700, one made before by anyone of the owner's uid as well; else refused by
+    its cause, on Linux and macOS alike: a read-only file system (EROFS), a file in its place or in a
+    folder's above it (EEXIST, ENOTDIR), another user's folder (EPERM: only a folder's owner may chmod it),
+    and any other cause, a permission bit's above all, in `watch.refused`'s form (#417)."""
+    from steward import watch  # which imports every backend
+
     folder = root / "local" / "secret"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(folder, 0o700)
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+    except OSError as error:
+        cause = f"refused: steward cannot make {folder} a folder of mode 700"
+        if error.errno == errno.EROFS:
+            raise Refusal(
+                f"{cause}: its file system is read-only here, as a Codex lane's sandbox makes it; run this "
+                "where it can be written, as at the owner's own terminal"
+            ) from None
+        if error.errno in (errno.EEXIST, errno.ENOTDIR):
+            raise Refusal(
+                f"{cause}: it, or a folder above it, is not a directory; move that away, and steward makes "
+                "the folder anew"
+            ) from None
+        if error.errno == errno.EPERM:
+            raise Refusal(
+                f"{cause}: another user owns it; give it back to yours (`chown`), or remove it, and steward "
+                "makes it anew"
+            ) from None
+        raise Refusal(*watch.refused(cause, events.local_dir(root), error)) from None
     return folder
 
 

@@ -217,16 +217,13 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(lab,
         return
     said = resume(capsys, code=1).err
     tool = f"steward resume: {lab.tool}, the tool's own checkout,"
+    again = "; `steward resume` again is safe"
     assert said == {
         "detached": f"{tool} is on no branch, so steward cannot tell what to pull; put its commits on a "
-        f"branch "
-        "(`git switch -c <name>`), or switch to the branch that holds them; `steward resume` again is safe\n",
-        "unknown": f"steward resume: origin has no branch of the name {lab.tool}'s is, so steward "
-        f"cannot tell "
-        "what to pull; push it; `steward resume` again is safe. Its branch: mine\n",
-        "install": "steward resume: the tool's `install` exited 3; correct what it said above; `steward "
-        "resume` "
-        "again is safe\n",
+        f"branch (`git switch -c <name>`), or switch to the branch that holds them{again}\n",
+        "unknown": f"steward resume: origin has no branch of the name {lab.tool}'s is, so steward cannot "
+        f"tell what to pull; push it{again}. Its branch: mine\n",
+        "install": f"steward resume: the tool's `install` exited 3; correct what it said above{again}\n",
     }.get(state, said)
     assert untaken(lab) and not installs(lab)
     if state == "diverged":
@@ -274,47 +271,35 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     finally:
         if state == "unlooked":
             (taker / "memory" / "deep").chmod(0o755)
-    holder = host(lab.root)
+    holder, again = host(lab.root), "; `steward resume` again is safe"
+    unbrought = f"Syncthing has not brought {holder}'s release of the lease (epoch 1) here yet, so what it"
     if state in ("unneeded", "steal", "offline"):
         warned = {
             "unneeded": None,
-            "steal": f"WARN: sync: Syncthing has not brought {holder}'s release of the lease (epoch 1) "
-            f"here yet, "
-            "so what it wrote last may be missing; taken over without it, by --steal\n",
-            "offline": "WARN: sync: peer shares the folder and is offline, so what it wrote since may "
-            "not be here\n",
+            "steal": f"WARN: sync: {unbrought} wrote last may be missing; taken over without it, by "
+            "--steal\n",
+            "offline": "WARN: sync: peer shares the folder and is offline, so what it wrote since may not be "
+            "here\n",
         }[state]
         assert warned is None or warned in said.out
         return
-    again = "; `steward resume` again is safe"
-    assert (
-        said.err
-        == {
-            "vault": "steward resume: a Syncthing conflict copy of the vault is there; merge it at your "
-            "own terminal "
-            f"with `keepassxc-cli merge -s {taker}/vault/agents.kdbx <the copy>`, and archive the "
-            f"copy{again}. The "
-            f"copy: {taker}/vault/agents.{copy}.kdbx\n",
-            "copy": "steward resume: a Syncthing conflict copy is there, as two machines wrote one "
-            "file; merge it into "
-            f"that file, then remove the copy{again}. The copy: {taker}/memory/notes.{copy}.md\n",
-            "needed": f"steward resume: Syncthing has not brought {taker}/rules/new.md here yet, which "
-            f"this machine "
-            f"needs; wait until Syncthing has synced the folder{again}\n",
-            "release": f"steward resume: Syncthing has not brought {holder}'s release of the lease "
-            f"(epoch 1) here yet, "
-            f"so what it wrote last may be missing; wait until it has synced, or, if {holder} is gone "
-            f"for good, only "
-            "with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
-            + f"{again}\n",
-            "unlooked": f"steward resume: steward cannot look at {taker}/memory/deep (Permission "
-            f"denied), so it "
-            f"cannot tell what is there; make it readable by you{again}\n",
-            "paused": f"steward resume: the Syncthing folder that holds {taker} is paused, so it syncs "
-            f"nothing; "
-            f"resume it in Syncthing{again}\n",
-        }[state]
-    )
+    steal = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
+    expected = {
+        "vault": "steward resume: a Syncthing conflict copy of the vault is there; merge it at your own "
+        f"terminal with `keepassxc-cli merge -s {taker}/vault/agents.kdbx <the copy>`, and archive the copy"
+        f"{again}. The copy: {taker}/vault/agents.{copy}.kdbx\n",
+        "copy": "steward resume: a Syncthing conflict copy is there, as two machines wrote one file; merge "
+        f"it into that file, then remove the copy{again}. The copy: {taker}/memory/notes.{copy}.md\n",
+        "needed": f"steward resume: Syncthing has not brought {taker}/rules/new.md here yet, which this "
+        f"machine needs; wait until Syncthing has synced the folder{again}\n",
+        "release": f"steward resume: {unbrought} wrote last may be missing; wait until it has synced, or, if "
+        f"{holder} is gone for good, {steal}{again}\n",
+        "unlooked": f"steward resume: steward cannot look at {taker}/memory/deep (Permission denied), so it "
+        f"cannot tell what is there; make it readable by you{again}\n",
+        "paused": f"steward resume: the Syncthing folder that holds {taker} is paused, so it syncs nothing; "
+        f"resume it in Syncthing{again}\n",
+    }[state]
+    assert said.err == expected
     assert untaken(lab) or state == "release"
 
 
@@ -417,7 +402,7 @@ def submodule(lab):
     git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
 
 
-@pytest.mark.parametrize("state", ["cloned", "fetched", "setup", "unlooked"])
+@pytest.mark.parametrize("state", ["cloned", "fetched", "setup", "unlooked", "file"])
 def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_runs_its_setup(
     lab, taker, capsys, state
 ):
@@ -432,8 +417,11 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     locked = lab.projects / "locked"
     if state == "unlooked":
         locked.mkdir(mode=0)
+    elif state == "file":  # the arbiter's place, held by what is no checkout: nothing is cloned over it
+        app.parent.mkdir(exist_ok=True)
+        app.symlink_to(lab.tmp / "nowhere")
     try:
-        said = resume(capsys, code=1 if state in ("setup", "unlooked") else 0)
+        said = resume(capsys, code=1 if state in ("setup", "unlooked", "file") else 0)
     finally:
         if state == "unlooked":
             locked.chmod(0o755)
@@ -444,6 +432,13 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
             f"Its setup: "
             f"{setup}\n"
         )
+        return
+    if state == "file":
+        assert said.err == (
+            f"steward resume: {app} is there and is no directory (Not a directory), so steward clones "
+            f"nothing over it; move it away{again}\n"
+        )
+        assert app.is_symlink() and not (lab.tmp / "nowhere").exists()
         return
     if state == "unlooked":
         assert said.err == (

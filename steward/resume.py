@@ -351,7 +351,14 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
         dispatch.delete(Path(events.real(staging)))  # what a clone cut off left, never through a link
         clone = ("clone", "--quiet", "--no-recurse-submodules", url, str(staging))
         dispatch.git(*clone, cwd=checkout.parent, remote=url)
-        os.rename(staging, checkout)
+        # Onto a file, or a link that leads nowhere, which the stat past it found no directory: refused
+        try:
+            os.rename(staging, checkout)
+        except OSError as error:
+            raise Refused(
+                f"{checkout} is there and is no directory ({error.strerror}), so steward clones nothing over "
+                "it; move it away"
+            ) from None
         _say(f"cloned: {checkout}")
     return checkout
 

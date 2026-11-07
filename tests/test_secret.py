@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
+from helpers import CHECKOUT, TIMEOUT, limited, old_host_id, steward, write_script
 from lanefixtures import build
 
 from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
@@ -236,8 +236,9 @@ signal.pause()
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
 # the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
 # closed descriptors, a working directory of the row's, a send of descriptors that the system refuses with
-# the errno given, or a chdir into the path given that a sandbox's rule refuses (EPERM). Its argv holds the
-# row's tmp_path, by which the vault fixture finds an agent.
+# the errno given or that meets the open-file limit, lowered at its call to the descriptors open then, or a
+# chdir into the path given that a sandbox's rule refuses (EPERM). Its argv holds the row's tmp_path, by which
+# the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -261,6 +262,14 @@ if "unsent" in settings:
     def unsent(*args):
         raise OSError(settings["unsent"], os.strerror(settings["unsent"]))
     socket.send_fds = unsent
+if settings.get("full"):
+    import resource, socket
+    def full(*args, send=socket.send_fds):
+        free = os.dup(2)
+        os.close(free)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (free, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+        return send(*args)
+    socket.send_fds = full
 if "cwd" in settings:
     os.chdir(settings["cwd"])
 if "unreached" in settings:
@@ -850,53 +859,42 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
                 chmod(each, 0o700)
 
 
-# `steward` (argv[2]) with its open-file limit lowered to the descriptors open at its step's own call
-# (argv[1]): the making of its first unix socket, or the open of "." after it. The system then refuses that
-# call with EMFILE, and every one after it until a descriptor is closed, as at a real limit.
-LIMITED = """
-import os, resource, runpy, socket, sys
-
-step, sys.argv, unix, lowered = sys.argv[1], sys.argv[2:], [], []
-
-def limited(event, args):
-    if event == "socket.__new__" and args[1] == socket.AF_UNIX:
-        unix.append(event)
-    at = event == "socket.__new__" if step == "socket" else event == "open" and args[0] == "."
-    if unix and at and not lowered:
-        lowered.append(event)
-        free = os.dup(2)  # the lowest free descriptor, the one the call would take
-        os.close(free)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (free, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
-
-sys.addaudithook(limited)
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
+RECEIVED = (
+    "refused: not every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no "
+    "room for them; raise that limit or run with fewer descriptors open"
+)
 
 
-@pytest.mark.parametrize("step", ["socket", "cwd"])
-def test_at_the_open_file_limit_the_socket_and_the_working_directory_each_refuse_as_their_own_step(
-    vault, project, step
+@pytest.mark.parametrize(
+    "where, refusal",
+    [
+        (
+            "socket.socket.__init__",
+            "refused: steward cannot make a socket to reach the agent. The system said: [Errno 24] Too many "
+            "open files",
+        ),
+        (
+            "steward.secret._within",
+            "refused: steward cannot open the directory it runs in, to come back to it from the agent's "
+            "folder. The system said: [Errno 24] Too many open files: '.'",
+        ),
+        ("socket.recv_fds", RECEIVED),
+    ],
+    ids=["socket", "cwd", "receive"],
+)
+def test_at_the_open_file_limit_each_step_to_the_agent_and_back_refuses_as_its_own(
+    vault, project, tmp_path, where, refusal
 ):
-    # At the open-file limit, making the socket and opening the working directory to come back to each
-    # refuse as their own step, with the system's words (DESIGN §6.5): a refusal imports no module and opens
-    # no file to word itself, which the limit would refuse too, since all it needs is loaded before the first
-    # step (#417). A fresh `steward`, whose refusals have loaded nothing yet, meets the limit at the step.
+    # At the open-file limit, making the socket, opening the working directory to come back to and receiving
+    # the agent's descriptors each refuse as their own step, with the system's words (DESIGN §6.5): a refusal
+    # imports no module and opens no file to word itself, which the limit would refuse too, since all it
+    # needs is loaded before the first step (#417, #425): `socket.recv_fds` imports `array` when called. A
+    # fresh `steward`, whose refusals have loaded nothing yet, meets the limit at the step's own call.
     configure(project, "keepassxc")
-    refusals = {
-        "socket": "refused: steward cannot make a socket to reach the agent. The system said: [Errno 24] Too "
-        "many open files",
-        "cwd": "refused: steward cannot open the directory it runs in, to come back to it from the agent's "
-        "folder. The system said: [Errno 24] Too many open files: '.'",
-    }
-    run = ["secret", "run", "--env", "T=agents/app/api", "--", "true"]
-    done = subprocess.run(
-        [sys.executable, "-X", "utf8", "-c", LIMITED, step, str(CHECKOUT / "bin" / "steward"), *run],
-        capture_output=True,
-        text=True,
-        cwd=project,
-        timeout=TIMEOUT,
-    )
-    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret run: {refusals[step]}\n")
+    run = ["secret", "run", "--file", "T=agents/app/api", "--", "true"]
+    with unlocked(project, tmp_path) if where == "socket.recv_fds" else contextlib.nullcontext():
+        done = limited("call", where, *run, cwd=project)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret run: {refusal}\n")
 
 
 def test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads():
@@ -1455,28 +1453,32 @@ def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_pat
 
 
 @pytest.mark.parametrize(
-    "count, cap, unsent, refusal",
+    "count, cap, settings, refusal",
     [
-        (secret.FILES, secret.FILES, None, "the command could not be exec'd (ENOENT). The command: cmd"),
-        (secret.FILES + 1, secret.FILES, None, f"a run takes {secret.FILES} --file bindings at most"),
-        (254, 254, None, "the agent could not send the files (EINVAL)"),
-        (2, secret.FILES, errno.EMSGSIZE, "the agent could not send the files (EMSGSIZE)"),
+        (secret.FILES, secret.FILES, {}, "the command could not be exec'd (ENOENT). The command: cmd"),
+        (2, secret.FILES, {"full": True}, "the command could not be exec'd (ENOENT). The command: cmd"),
+        (secret.FILES + 1, secret.FILES, {}, f"a run takes {secret.FILES} --file bindings at most"),
+        (254, 254, {}, "the agent could not send the files (EINVAL)"),
+        (2, secret.FILES, {"unsent": errno.EMSGSIZE}, "the agent could not send the files (EMSGSIZE)"),
     ],
     ids=[
         "the stated maximum",
+        "the agent at its open-file limit",
         "one more",
         "more than one message carries, the maximum raised",
         "a send macOS refuses, faked",
     ],
 )
 def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_it_cannot_send(
-    vault, project, tmp_path, monkeypatch, capfd, count, cap, unsent, refusal
+    vault, project, tmp_path, monkeypatch, capfd, count, cap, settings, refusal
 ):
     # The agent sends every `--file`'s descriptor with its answer, which carries no more than the system's
     # limit for one message (Linux's SCM_MAX_FD, 253). A run takes a stated maximum, well below it: one more
     # is refused before any event and any read. An answer the agent cannot send, as one past that limit or
     # one macOS refuses (EMSGSIZE where it exceeds the socket's buffer, faked), is refused by the system's
-    # reason, never left as no answer. The exec is faked, so it runs in-process.
+    # reason, never left as no answer. An agent at its open-file limit when it sends still sends them: the
+    # send imports nothing then (`socket.send_fds` imports `array` when called, #425). The exec is faked, so
+    # it runs in-process.
     configure(project, "keepassxc")
     monkeypatch.setattr(secret, "FILES", cap)
     seen = []
@@ -1489,7 +1491,7 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
 
     monkeypatch.setattr(os, "execvpe", execed)
     bindings = [part for n in range(count) for part in ("--file", f"K{n}=agents/app/api")]
-    with unlocked(project, tmp_path, **({"unsent": unsent} if unsent else {})):
+    with unlocked(project, tmp_path, **settings):
         assert cli.main(["secret", "run", *bindings, "--", "cmd"]) == 1
     assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
     assert seen == ([VALUE] * count if refusal.startswith("the command") else [])
@@ -1544,14 +1546,13 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
             for fd in held:
                 os.close(fd)
     refusal = (
-        "not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though its "
-        "open-file limit leaves room for them"
+        "refused: not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though "
+        "its open-file limit leaves room for them"
         if cut == "room, faked"
-        else "not every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no "
-        "room for them; raise that limit or run with fewer descriptors open"
+        else RECEIVED
     )
     assert (ran, still) == (1, [])
-    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
+    assert capfd.readouterr() == ("", f"steward secret run: {refusal}\n")
 
 
 UNHELD = (

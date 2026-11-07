@@ -23,7 +23,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
+from steward import blobs, cache, clock, events, lanes, log, orca, plain, watch
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import OrcaBackend, said
 from steward.project import resolve
@@ -86,15 +86,15 @@ def run(args: argparse.Namespace) -> int:
         # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
         unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
-            why = lanecmd.recordable(*why)
+            why = log.recordable(*why)
             print(log.shown(f"steward inbox {args.action}: Orca's Run {orca_run}: {why}"), file=sys.stderr)
         connection = cache.refresh(root)
         try:
             pending = _deliveries(root, connection, pending=True)
         finally:
             connection.close()
-    except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.inert(f"steward inbox {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward inbox {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     for data, entries in pending:
         if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
@@ -106,7 +106,7 @@ def run(args: argparse.Namespace) -> int:
         except (blobs.BlobError, OSError) as error:
             held = f"{data['id']} held back until its blob syncs (drain again)"
             print(
-                log.shown(f"steward inbox {args.action}: {held}: {lanecmd.recordable(*parts(error))}"),
+                log.shown(f"steward inbox {args.action}: {held}: {log.recordable(*parts(error))}"),
                 file=sys.stderr,
             )
             continue
@@ -190,7 +190,7 @@ def _pull(
             held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks, spare)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(
-            log.shown(f"steward: the Orca inbox: {lanecmd.recordable(*said(error))}"),
+            log.shown(f"steward: the Orca inbox: {log.recordable(*said(error))}"),
             file=sys.stderr,
             flush=True,
         )
@@ -241,7 +241,7 @@ def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | No
     (`Marked`): steward's words, `why`'s among them, naming the live lanes that report there
     (`lanes.orca_runs`), or, for a kept Run with none, what the owner can do (`_remedy`), given the Run Orca
     says this terminal coordinates (`mine`, None when it did not say); only then what Orca said, behind the
-    markers `why` holds (`said`, `coordinates`), `Written`, so `lanecmd.recordable` withholds it and keeps
+    markers `why` holds (`said`, `coordinates`), `Written`, so `log.recordable` withholds it and keeps
     the rest."""
     who = f"{', '.join(names)} report there" if names else "it is kept with no live lane"
     return Marked((f"{who}, and this process cannot pull it: ", *why)).then(_remedy(run, names, mine))
@@ -387,7 +387,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spar
             spare.close()
     for run in unpulled:
         if _SAID.get(run) != remedies[run]:
-            data = {"text": lanecmd.recordable(*unpulled[run])}  # which may hold what Orca said
+            data = {"text": log.recordable(*unpulled[run])}  # which may hold what Orca said
             events.append(
                 root, "inbox.nopull", actor="monitor:inbox", subject=f"run:{run}", data=data, environ=environ
             )

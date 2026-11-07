@@ -463,7 +463,7 @@ def planted(path: Path | str, whose: Literal["steward", "owner"] = "steward") ->
     whether or not it resolves: the line is chosen by `readlink` alone, never a stat through the link, which
     may block on a hung mount or start an automount (#266). The target is the one part of the line that is
     `Written`, behind its marker after the remedy (`Marked`), so it never reads as a step of steward's, and a
-    secret-shaped one withholds that alone (`lanecmd.recordable`), never the path or the remedy (`REMEDY`)."""
+    secret-shaped one withholds that alone (`log.recordable`), never the path or the remedy (`REMEDY`)."""
     from steward.dispatch import Marked, Planted, Written  # which imports this module
 
     remedy = (

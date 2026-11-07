@@ -20,7 +20,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, events, lanecmd, lanes, log, plain, watch
+from steward import blobs, cache, clock, config, events, lanes, log, plain, watch
 from steward.dispatch import Refused, parts
 from steward.lanes import as_text
 from steward.project import resolve
@@ -40,8 +40,8 @@ def run(args: argparse.Namespace) -> int:
             found = sections(root, connection, zone, environ)
         finally:
             connection.close()
-    except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.inert(f"steward now: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward now: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     show(found)
     return 0
@@ -168,8 +168,8 @@ def run_pin(args: argparse.Namespace) -> int:
         events.append(
             root, "pin.added", actor="root", subject=f"pin:{ident}", data=data, environ=environ, inline=inline
         )
-    except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.inert(f"steward pin: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward pin: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     print(ident)
     return 0
@@ -192,8 +192,8 @@ def run_unpin(args: argparse.Namespace) -> int:
             raise Refused(f"no pin {args.id}")
         data = {"id": args.id}
         events.append(root, "pin.removed", actor="root", subject=f"pin:{args.id}", data=data, environ=environ)
-    except (*lanecmd.ERRORS, ValueError) as error:
-        print(log.inert(f"steward unpin: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward unpin: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     return 0
 

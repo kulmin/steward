@@ -29,7 +29,7 @@ ORCA_FAKES = {
     "stateful": f'exec "{sys.executable}" -X utf8 -I -S -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
     f'import fakeorca" "{CHECKOUT / "tests"}" "$@"',
 }
-# A secret-shaped string, and how `lanecmd.recordable` opens a reason it withholds from what it did not write.
+# A secret-shaped string, and how `log.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9
 WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
 # Words of Orca's, git's or the system's shaped as a step of steward's, U+00A0 for their spaces (#322, #356)
@@ -110,6 +110,39 @@ def fed_after(fifo, seconds):
     finally:
         stop.set()
         feeder.join()
+
+
+# `steward` as bin/steward runs it (argv[3:]), its open-file limit lowered once, at the `argv[1]` ("call" or
+# "return") of the function `argv[2]` (its module's name, then its qualified name), to the descriptors open
+# then: the system refuses every later call that takes one with EMFILE, as at a real limit. It imports nothing
+# of steward's first, so what steward has not loaded by then, it cannot load.
+LIMITED = """
+import os, resource, runpy, sys
+
+event, where, sys.argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+
+def limited(frame, happened, arg):
+    if happened == event and f"{frame.f_globals.get('__name__')}.{frame.f_code.co_qualname}" == where:
+        sys.setprofile(None)
+        free = os.dup(2)  # the lowest free descriptor, the one the next call would take
+        os.close(free)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (free, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+
+sys.setprofile(limited)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def limited(event, where, *args, cwd=None, env=None):
+    """`steward *args`, as `steward` runs it, at the open-file limit LIMITED sets at `event` of `where`."""
+    return subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", LIMITED, event, where, CHECKOUT / "bin" / "steward", *args],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env={**os.environ, **(env or {})},
+        timeout=TIMEOUT,
+    )
 
 
 # `bounded_call`'s script: `call`, steward's, with every git's heap bound at 64 MiB, printing what it raised.

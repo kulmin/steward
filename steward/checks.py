@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from steward import cache, config, events, lanecmd, log, plain, process, watch
+from steward import cache, config, events, log, plain, process, watch
 from steward.dispatch import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
@@ -244,10 +244,10 @@ def failing(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
 
 def view(root: Path, connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
     """`steward now`'s checks that project.toml declares and that fail now, each with its summary and since
-    when, from the events alone: no runner need run. A summary shows no secret (`lanecmd.recordable`)."""
+    when, from the events alone: no runner need run. A summary shows no secret (`log.recordable`)."""
     declared = {check.name for check in config.load(root).checks}
     return [
-        lanecmd.recordable(f"{name}  since {log.local(row['ts'], zone)}: ", Written(row["text"] or ""))
+        log.recordable(f"{name}  since {log.local(row['ts'], zone)}: ", Written(row["text"] or ""))
         for name, row in sorted(failing(connection).items())
         if name in declared
     ]

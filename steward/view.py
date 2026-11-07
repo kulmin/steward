@@ -25,7 +25,7 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, now, report, watch
+from steward import cache, clock, config, events, lanes, log, now, report, watch
 from steward.dispatch import parts
 from steward.project import resolve
 
@@ -164,9 +164,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._send(200, "application/json", json.dumps({"version": version}).encode())
                     return
                 status, title, body, version = self._render(connection, url.path, query)
-        except (*lanecmd.ERRORS, ValueError) as error:
+        except (*log.ERRORS, ValueError) as error:
             status, title, version = 500, "Error", "-"
-            body = Html(f"<p>The cache could not be read: {_html(lanecmd.recordable(*parts(error)))}</p>")
+            body = Html(f"<p>The cache could not be read: {_html(log.recordable(*parts(error)))}</p>")
         self._send(
             status, "text/html", self._document(title, body, version), {"Content-Security-Policy": POLICY}
         )
@@ -486,8 +486,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         viewer = Viewer(root, environ, args.port)
-    except (*lanecmd.ERRORS, ValueError, OverflowError) as error:  # OverflowError: a port beyond 0-65535
-        print(log.inert(f"steward view: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError, OverflowError) as error:  # OverflowError: a port beyond 0-65535
+        print(log.inert(f"steward view: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     print(f"http://{HOST}:{viewer.server_address[1]}/", flush=True)
     with viewer, contextlib.suppress(KeyboardInterrupt):

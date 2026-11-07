@@ -110,3 +110,33 @@ def fed_after(fifo, seconds):
     finally:
         stop.set()
         feeder.join()
+
+
+# `bounded_call`'s script: `call`, steward's, with every git's heap bound at 64 MiB, printing what it raised.
+BOUNDED_CALL = """
+import os, sys
+sys.path.insert(0, sys.argv.pop(1))
+from pathlib import Path
+from steward import dispatch, project
+dispatch.GIT_MEMORY = 64 << 20
+try:
+    {call}
+except Exception as error:
+    print(f"{{type(error).__name__}}: {{error}}", end="")
+"""
+
+
+def bounded_call(call, *args):
+    """What `call`, Python on `sys.argv[1:]` (`args`), raised, run in a Python of its own with the heap bound
+    of every git of steward's at 64 MiB; "" when it raised nothing. `dispatch.bounded` sets that bound on the
+    process that starts each git, for the start, and a test's own process, at some 80 MiB, would have its
+    allocations refused there: a fresh one uses some 14 MiB."""
+    script = BOUNDED_CALL.format(call=call)
+    child = subprocess.run(
+        [sys.executable, "-c", script, CHECKOUT, *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+    )
+    assert child.returncode == 0 and child.stderr == "", child.stderr
+    return child.stdout

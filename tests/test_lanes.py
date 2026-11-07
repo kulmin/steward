@@ -29,6 +29,7 @@ from helpers import (
     GITHUB_TOKEN,
     TIMEOUT,
     WITHHELD,
+    bounded_call,
     chained,
     fed_after,
     old_host_id,
@@ -4874,17 +4875,15 @@ def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, heap, by)
     assert str(refused.value) == f"{common / 'refs'} holds a link{FOUND}. The link: {at}"
 
 
-def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_bound(lab, heap, monkeypatch):
+def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_bound(lab, heap):
     # A lane may make its registration's HEAD, no link, a sparse file of any size, which `worktree list`, as
     # every git that resolves each tree's HEAD, reads to its end (#216): that git fails at its heap bound, in
     # one line, never taking the host's memory.
-    monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
     dispatch.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
     os.truncate(Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD", 256 << 20)
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch._local(lab.source, "x", "main")
-    assert "Out of memory" in str(refused.value) and "\n" not in str(refused.value), refused.value
+    refused = bounded_call("dispatch._local(Path(sys.argv[1]), 'x', 'main')", lab.source)
+    assert refused.startswith("Failed: ") and "Out of memory" in refused and "\n" not in refused, refused
 
 
 def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
@@ -4912,8 +4911,9 @@ def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
 
 
 def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
-    # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
-    # refuses (a MemoryError there), refuses in one line, never a traceback (#216).
+    # Steward sets each git's heap bound on itself just before the git starts (`dispatch.bounded`): a failure
+    # there other than a host's refusal, as a MemoryError, refuses that git in one line, never a traceback,
+    # and the git never starts (#216).
     def failing(which, limits):
         raise MemoryError
 

@@ -17,6 +17,7 @@ and its exit status steward's; but a script without a `#!` line refuses: Python'
 from __future__ import annotations
 
 import argparse
+import array  # noqa: F401 - socket.recv_fds and send_fds import it late; here, before any step
 import contextlib
 import csv
 import ctypes

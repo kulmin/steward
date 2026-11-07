@@ -6,7 +6,7 @@ import sys
 import types
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, limited, steward
 
 from steward import __version__, cli
 
@@ -197,3 +197,53 @@ def test_every_command_and_action_declares_who_runs_it():
             assert set(command.access.values()) <= {cli.READ, cli.WRITE, cli.LANE}, command.name
         else:
             assert command.access in (cli.READ, cli.WRITE, cli.LANE), command.name
+
+
+@pytest.mark.parametrize(
+    "event, where, argv, env, code, said",
+    [
+        (
+            "return",
+            "steward.cli._refusal",
+            ["pin", "x"],
+            {"STEWARD_LANE": "lane_1"},
+            1,
+            "steward pin: refused: this command writes to {project}, so only its coordinator runs it, at or "
+            "below its root but outside its local/, and the role here is lane (STEWARD_LANE=lane_1). "
+            + cli.SCRATCH,
+        ),
+        (
+            "call",
+            "steward.cli.Dispatched.error",
+            ["log", "x"],
+            {},
+            2,
+            "usage: steward [-h] [--version] [--project <dir>] <command> ...\nsteward: error: unrecognized "
+            "arguments (1), which steward does not repeat: one may be a secret",
+        ),
+        (
+            "call",
+            "steward.log.parse_since",
+            ["log", "--since", "soon"],
+            {},
+            2,
+            "steward log: --since takes a duration (90m, 2h, 1d) or an ISO date or time, not 'soon'",
+        ),
+        (
+            "call",
+            "steward.events.append",
+            ["note", "x"],
+            {},
+            1,
+            "steward note: [Errno 24] Too many open files: '{project}/local'",
+        ),
+    ],
+    ids=["refusal", "usage error", "log", "note"],
+)
+def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, where, argv, env, code, said):
+    # A refusal imports no module and opens no file to word itself, which the open-file limit would refuse
+    # too: what it needs is loaded before the command's first step (#425). A fresh `steward` meets the limit
+    # at the call that refuses, or the one whose refusal it then words: a write's, a usage error's, `log`'s
+    # and `note`'s, whose step the limit refuses itself.
+    done = limited(event, where, *argv, cwd=project, env=env)
+    assert (done.returncode, done.stdout, done.stderr) == (code, "", said.format(project=project) + "\n")

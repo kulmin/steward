@@ -50,7 +50,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.log import trimmed
+from steward.log import trimmed, withheld
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
@@ -783,7 +783,6 @@ def fitted(*parts: str) -> str:
     right before it (the scrub's guards read one character), so each text between two CUTs gives up a
     character at its cut ends until the scrub reads none (`log.trimmed`). An unbounded part is cut outside the
     lane lock (`_run`)."""
-    from steward.lanecmd import withheld  # which imports this module
 
     def fit(chars, room: int) -> int:  # how many of `chars`, from the first, fit `room` bytes
         return sum(1 for _ in itertools.takewhile(room.__ge__, itertools.accumulate(map(_size, chars))))

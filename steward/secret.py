@@ -762,7 +762,7 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     the caller has no say; the folder; an agent or another unlock holding the lock; the working directory and
     the chdir into the folder, each as its step (`_within`); anything but a socket at the socket's name, by
     `lstat` alone (`events.planted`), so a `lock` during the prompt still finds no socket or a killed agent's;
-    the vault and its key file (`_readable`), a vault without KDBX's signature and an empty key file. After
+    the vault (`_readable`) and its KDBX signature, then the key file (`_readable`) and its size. After
     it come only the password's check, which refuses too for a vault damaged past its signature or a key
     file that does not load, as neither is read further here; then the socket's and the agent's making,
     which refuse there only for what no look before can foresee: a name planted at the socket's during the

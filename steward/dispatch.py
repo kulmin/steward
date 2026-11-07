@@ -24,11 +24,14 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from steward import events, process
 from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
+
+if TYPE_CHECKING:  # which imports this module
+    from steward.lanes import Lane
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # A fetch that writes no ref but those its refspecs name: no tag, no FETCH_HEAD, no submodule's
@@ -251,6 +254,12 @@ class DispatchBackend(abc.ABC):
         agent, and clears it only on a refusal that confirms nothing started; while it is set, the worktree
         may hold the agent's work. A `lane retire` meanwhile waits for the dispatch or supervisor it must
         stop, never finding none and removing a tree an agent uses."""
+
+    @abc.abstractmethod
+    def deliverable(self, lane: str, kind: str) -> Lane:
+        """The lane's state, refused as `send` and `reply` refuse before they send anything when nothing
+        could reach it with a `kind` (`lane.message`, `lane.reply`), by what its record and the log show; so
+        `handoff --park` asks it of every lane before it tells any. The caller may hold the lane's lock."""
 
     @abc.abstractmethod
     def send(self, lane: str, text: str) -> str:
@@ -847,8 +856,8 @@ def resolve_target(
     (`pr_branch`). `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round
     takes over as they are, once the PR's branch is that branch and the tip holds all of `origin`'s. `at`: the
     commit a parked lane's `branch`, or a parked gate's PR, is at on origin (`lane redispatch`), with or
-    without `pr`, refused unless the fetched tip, the one checked out, is exactly it. Nothing in the source
-    checkout's branches changes here."""
+    without `pr`, refused unless the fetched tip, the one checked out, is exactly it; one without `pr` keeps
+    the `base` it started from. Nothing in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
         _fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
@@ -878,7 +887,8 @@ def resolve_target(
             moved = moved.marked("The branch", name).marked("Its head", Written(remote))
             raise Refusal(*moved.marked("The head", Written(at)))
         if adopt is None:
-            return Target(remote, branch, None, "pr-branch", url, _local(source, branch, branch))
+            kept = base if pr is None else None  # a parked lane's, which a PR has in its own
+            return Target(remote, branch, kept, "pr-branch", url, _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
             refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
@@ -1781,6 +1791,7 @@ def preamble(
         checkout = f"{target.sha} (detached: the exact head under review)"
     elif target.mode == "pr-branch":
         checkout = f"branch {target.branch} at {target.sha}" + ("; `git push` updates the PR" if pr else "")
+        checkout += f", from origin/{target.base}" if target.base else ""
     else:
         checkout = f"new branch {target.branch} at origin/{target.base} ({target.sha})"
     lines = [

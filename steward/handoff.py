@@ -146,7 +146,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) ->
     elif released:  # once, by this host's own handoff
         _say(f"lease: {held.line(zone)}")
     else:
-        _say(lease.release(root, source, url, held, environ, zone))
+        _say(lease.release(root, source, url, held, environ, zone, _vouching(root)))
     _synced(scan, devices, to, environ)
     _say("handed off: the next machine takes over with `steward resume`")
 
@@ -159,7 +159,7 @@ def _checked(
     anything, once every check that parking cannot change has passed: each live lane's brief (`_live`), and
     steps 2, 5 and 6; then every check runs, in order. Returns what `_syncing` does."""
     if park:
-        live = _live(root)
+        live = _live(root, environ)
         _code(root, project)
         _vault(root)
         _syncing(root, project, to, environ)
@@ -170,6 +170,21 @@ def _checked(
     _resources(root, environ)
     _vault(root)
     return _syncing(root, project, to, environ)
+
+
+def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
+    """What the release vouches for (DESIGN §6.6): each lane still parked, with the digest of its start
+    (`lanecmd.digested`), of this host's parks, from its launch record, and of the parked lanes the lease's
+    last release vouched for (`lanecmd.vouched`), which each later release carries on until a redispatch."""
+    records = lanes.records(root).items()
+    found = lanecmd.vouched(root) | {
+        lane: launch["started"] for lane, launch in records if launch.get("parked") and launch.get("started")
+    }
+    return tuple(
+        (lane, digest)
+        for lane, digest in sorted(found.items())
+        if (state := lanes.read(root, lane)) and state.status == "parked"
+    )
 
 
 def _say(line: str) -> None:
@@ -243,18 +258,31 @@ def _lanes(root: Path) -> None:
     _say("lanes: every lane is settled and retired, or parked")
 
 
-def _live(root: Path) -> list[str]:
-    """Each live lane of this host's that `--park` has not told yet, each refused, by name, unless the brief a
-    redispatch starts it again from can be read here (`lanecmd.briefed`)."""
+def _live(root: Path, environ: dict[str, str]) -> list[str]:
+    """Each live lane of this host's that `--park` has not told yet, each refused, by name, unless its record
+    and the log show it can be parked: the start its record holds the digest of is in the log, with a brief
+    that can be read here (`lanecmd.briefed`), which a redispatch starts it again from, so an older steward's
+    record, which holds none, refuses; and, but for a gate, it can be told (`deliverable`)."""
     live = []
     for lane, launch in lanes.records(root).items():
         state = lanes.read(root, lane)
         if launch.get("retired") or launch.get("parking") or state is None or state.status in lanes.TERMINAL:
             continue
         unbriefed = "; no redispatch could start it again, so let it finish and retire it, then hand off"
-        lanecmd.briefed(root, lane, unbriefed)
+        lanecmd.briefed(root, lane, launch.get("started"), unbriefed)
+        if launch["kind"] != "gate":
+            try:
+                lanecmd._owner_backend(root, lane, environ).deliverable(lane, "lane.message")
+            except Refused as error:
+                raise _untold(lane, error) from None
         live.append(lane)
     return live
+
+
+def _untold(lane: str, error: Refused) -> Refusal:
+    """The refusal of a park that cannot tell the lane, by what `error`, its backend's refusal, says."""
+    cannot = Marked((f"lane {lane} cannot be told to park: ",)).then(*parts(error))
+    return Refusal(*cannot.then(f"; retire it with `steward lane retire {lane}` instead, then hand off"))
 
 
 def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
@@ -271,9 +299,7 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
             try:
                 lanecmd._owner_backend(root, lane, environ).send(lane, PARK)
             except Refused as error:
-                cannot = Marked((f"lane {lane} cannot be told to park: ",)).then(*parts(error))
-                remedy = f"; retire it with `steward lane retire {lane}` instead, then hand off"
-                raise Refusal(*cannot.then(remedy)) from None
+                raise _untold(lane, error) from None
             _say(f"lanes: told {lane} to park")
         lanes.update_record(root, lane, parking=True)
     # Each to park and not past: not retired, or retired by its park, cut off before its `lane.parked`; and

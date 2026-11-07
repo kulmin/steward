@@ -718,9 +718,10 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
     report(project, "lane_done", "lane.done", {"outcome": "succeeded", "body": "ok"})
     # A lane `handoff --park` parked, with the command that starts it again, and one started again already:
-    # root's park and redispatch, as a lane's own counts as none
+    # root's park and redispatch, as a lane's own counts as none; and one the log names by no lane id, which a
+    # lane wrote, with no command
     root = {**os.environ, "STEWARD_CLOCK": T0}
-    for lane in ("lane_parked", "lane_redone"):
+    for lane in ("lane_parked", "lane_redone", "x;touch PWNED;y"):
         report(project, lane, "lane.started", {"lane": lane, **started})
         report(project, lane, "lane.retired", {})
         lanes.append(project, lane, "lane.parked", {"head": "ab" * 20}, root, by="root")
@@ -766,6 +767,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_kept  author  steward/x: 2 commits are not pushed\n"
         "Parked, to re-dispatch\n"
         "  lane_parked  author  steward/x at abababababab: steward lane redispatch lane_parked\n"
+        "  'x;touch PWNED;y'  author  steward/x at abababababab: no lane id steward writes, so no command\n"
         "Unfinished starts\n"
         "  none\n"
         "Open PRs\n"

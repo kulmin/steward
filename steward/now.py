@@ -15,6 +15,7 @@ import argparse
 import contextvars
 import datetime
 import os
+import shlex
 import sqlite3
 import sys
 import zoneinfo
@@ -87,8 +88,15 @@ def sections(
         elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
             head = (state.parked or {}).get("head") if state else None
             at = f" at {head[:12]}" if isinstance(head, str) else ""
+            # A command names a lane id alone: any other id is the log's text, which a lane may write
+            named = lanes.NAME.fullmatch(row["id"])
+            then = (
+                f"steward lane redispatch {row['id']}"
+                if named
+                else "no lane id steward writes, so no command"
+            )
             parked.append(
-                f"{row['id']}  {row['kind']}  {where(row)}{at}: steward lane redispatch {row['id']}"
+                f"{row['id'] if named else shlex.quote(row['id'])}  {row['kind']}  {where(row)}{at}: {then}"
             )
         else:
             settled.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}")

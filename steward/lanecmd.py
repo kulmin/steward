@@ -6,9 +6,11 @@ import argparse
 import contextlib
 import datetime
 import functools
+import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -536,6 +538,31 @@ def start(
             redone = (redispatched.preamble,) if redispatched else ()
             parts = (preamble, dispatch.contract(args.kind), *redone, spec, *(text for _, text in rules))
             brief = blobs.put(root, dispatch.compose(*parts).encode())
+            due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
+            # Named by their hash and stored by the append once the event fits, so a refused one leaves none
+            # of them behind (#379).
+            contents = (*([json.dumps(argv).encode()] if argv else []), spec.encode())
+            contents += tuple(text.encode() for _, text in rules)
+            started = {
+                "lane": lane,
+                **refs,
+                "slug": repo.slug,
+                "head": target.sha,
+                "base": target.base,
+                "branch": target.branch,
+                "worktree": str(worktree),
+                "backend": chosen,
+                "agent": agent,
+                "model": args.model,
+                "effort": args.effort,
+                "session": session,
+                **({"argv": blobs.ref(contents[0])} if argv else {}),
+                "spec": blobs.ref(spec.encode()),
+                "brief": brief,
+                "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
+                "due_at": due_at,
+            }
+            # `started`: the digest of the start a park vouches for (`digested`), which no lane can write here
             lanes.update_record(
                 root,
                 lane,
@@ -544,35 +571,13 @@ def start(
                 session=session,
                 argv=argv,
                 brief=brief,
+                started=digested(started),
             )
-            due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
-            # Named by their hash and stored by the append once the event fits, so a refused one leaves none
-            # of them behind (#379).
-            contents = (*([json.dumps(argv).encode()] if argv else []), spec.encode())
-            contents += tuple(text.encode() for _, text in rules)
             lanes.append(
                 root,
                 lane,
                 "lane.started",
-                {
-                    "lane": lane,
-                    **refs,
-                    "slug": repo.slug,
-                    "head": target.sha,
-                    "base": target.base,
-                    "branch": target.branch,
-                    "worktree": str(worktree),
-                    "backend": chosen,
-                    "agent": agent,
-                    "model": args.model,
-                    "effort": args.effort,
-                    "session": session,
-                    **({"argv": blobs.ref(contents[0])} if argv else {}),
-                    "spec": blobs.ref(spec.encode()),
-                    "brief": brief,
-                    "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
-                    "due_at": due_at,
-                },
+                started,
                 environ,
                 by="root",
                 inline=STARTED_INLINE,  # too long even with fields in blobs: refused, nothing runs without it
@@ -1487,17 +1492,7 @@ def _retire(
             elif not head:
                 try:
                     # Work is what its removal deletes (`_work`); a tree with submodules is refused first.
-                    # The repo the lane started on, whatever project.toml says now; an older steward's
-                    # record names none, so project.toml's for its repo, while it still has one.
-                    slug = launch.get("slug")
-                    try:
-                        slug = slug or _repo(config.load(root), launch["repo"]).slug
-                    except (UsageError, ConfigError) as error:
-                        raise Refusal(
-                            f"lane {lane}'s record names no GitHub repo, and project.toml has none for "
-                            f"{launch['repo']}: ",
-                            *dispatch.parts(error),
-                        ) from None
+                    slug = _slug(root, lane, launch)
                     source = root / "src" / launch["repo"]
                     _no_submodules(source, lane, launch, slug)
                     head, work, said = _work(source, launch, slug)
@@ -1515,7 +1510,7 @@ def _retire(
                     reasons.append(dispatch.parts(error))
         tip = None
         if park and not reasons:  # after every check of the tree: its HEAD is the one checked
-            tip, unparked = _on_branch(root / "src" / launch["repo"], lane, launch, head)
+            tip, unparked = _on_branch(root, lane, launch, head)
             reasons += [unparked] if unparked else []
         if not reasons:
             reasons = [("could not remove ", *what) for what in _remove(root, lane, backend, launch, head)]
@@ -1567,12 +1562,25 @@ def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
     return run
 
 
+def _slug(root: Path, lane: str, launch: dict) -> str:
+    """The GitHub repo the lane started on, whatever project.toml says now; an older steward's record names
+    none (#125), so project.toml's for its repo, while it still has one. Else refused, naming the lane."""
+    try:
+        return launch.get("slug") or _repo(config.load(root), launch["repo"]).slug
+    except (UsageError, ConfigError) as error:
+        raise Refusal(
+            f"lane {lane}'s record names no GitHub repo, and project.toml has none for {launch['repo']}: ",
+            *dispatch.parts(error),
+        ) from None
+
+
 def _on_branch(
-    source: Path, lane: str, launch: dict, head: str | None
+    root: Path, lane: str, launch: dict, head: str | None
 ) -> tuple[str | None, tuple[str, ...] | None]:
     """What a park (`_retire`) records of the lane, its agent stopped and its tree checked, at its HEAD as
-    checked, `head`: origin's tip of its branch, by the exact ref, fetched as a start fetches it, once that
-    tip holds `head`; a gate's `head`, which it gates detached. Else None, and why the park refuses."""
+    checked, `head`: origin's tip of its branch, by the exact ref, fetched from its repo (`_slug`) as a start
+    fetches it, once that tip holds `head`; a gate's `head`, which it gates detached. Else None, and why the
+    park refuses."""
     if head is None:
         unread = f"steward cannot read lane {lane}'s HEAD, so it cannot tell whether origin holds it; "
         return None, (
@@ -1582,8 +1590,9 @@ def _on_branch(
     if not (branch := launch.get("branch")):
         return head, None
     must, name = f"origin's branch of lane {lane} must hold its HEAD for a park: ", Written(branch)
+    source = root / "src" / launch["repo"]
     try:
-        url = dispatch.origin_url(dispatch.common_dir(source), launch["slug"])
+        url = dispatch.origin_url(dispatch.common_dir(source), _slug(root, lane, launch))
         dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         tip = dispatch.source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         held = dispatch._contains(source, tip, head)
@@ -1601,7 +1610,33 @@ def _on_branch(
 # its root `lane.started`'s (`briefed`).
 PARKED = {"head": str, "report": str}
 # What `redispatch` reads of a root `lane.started`, each also None, as `start` writes it
-STARTED = {**dict.fromkeys(("repo", "branch", "head", "model", "effort"), str), "pr": int, "issue": int}
+STARTED = {
+    **dict.fromkeys(("repo", "branch", "base", "head", "model", "effort"), str),
+    "pr": int,
+    "issue": int,
+}
+VOUCHED = "parked"  # in `local/`: each lane the lease's last release vouched for, with its digest (`resume`)
+
+
+def digested(started: Mapping) -> str:
+    """The digest of what a redispatch starts a lane from, of all its `lane.started` holds (DESIGN §2): its
+    kind, agent and brief, and each field of STARTED, as canonical JSON. `start` records it on the launch
+    record, and the release of `handoff --park` carries it to the next machine in the lease
+    (`lease.Lease`)."""
+    fields = {key: started.get(key) for key in ("kind", "agent", "spec", *STARTED)}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def vouched(root: Path) -> dict[str, str]:
+    """Lane id → digest (`digested`) of each parked lane the lease's last release vouched for, as `steward
+    resume` read it from the lease commit it checked and wrote it in `local/`, which no lane writes: none
+    before a resume."""
+    top = events.local_dir(root)
+    try:
+        text = events.contents(top / VOUCHED, whose="steward", top=top).decode()
+    except FileNotFoundError:
+        return {}
+    return dict(line.split(" ") for line in text.splitlines())
 
 
 def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
@@ -1634,19 +1669,23 @@ class Redispatch(NamedTuple):
     head: str  # the commit its branch, or a gate's PR, must be at on origin (`resolve_target`'s `at`)
 
 
-def briefed(root: Path, lane: str, remedy: str) -> tuple[dict, str]:
-    """The lane's first `lane.started` of root's, and the brief it names, read from its blob, whose content
-    the store checks against its hash: what a redispatch starts the lane again from, never what a lane wrote
-    (DESIGN §2). Refused, naming the lane, then `remedy`, when there is no such event or its brief cannot be
-    read here."""
+def briefed(root: Path, lane: str, digest: str | None, remedy: str) -> tuple[dict, str]:
+    """The lane's `lane.started` whose `digested` is `digest`, the one its start wrote, and the brief it
+    names, read from its blob, whose content the store checks against its hash: what a redispatch starts the
+    lane again from, never what a lane wrote, which may be a start of root's in form, backdated (DESIGN §2).
+    Refused, naming the lane, then `remedy`, when there is no such event or its brief cannot be read here."""
     rows = lanes.history(root, lane)
     started = next(
-        (lanes.event_data(row) for row in rows if row["kind"] == "lane.started" and row["actor"] == "root"),
+        (
+            data
+            for row in rows
+            if row["kind"] == "lane.started" and digested(data := lanes.event_data(row)) == digest
+        ),
         None,
     )
     try:
         if started is None or not isinstance(started.get("spec"), str):
-            raise Refused("no `lane.started` of root's names its brief")
+            raise Refused("no `lane.started` in the log here is the start steward recorded of it")
         return started, blobs.get(root, started["spec"]).decode(errors="surrogateescape")
     except (Refused, blobs.BlobError) as error:
         unread = Marked((f"lane {lane}'s brief cannot be read here: ",)).then(*dispatch.parts(error))
@@ -1657,13 +1696,18 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     """Start a fresh lane in place of a parked one, on this machine, from what root recorded of it in the log
     (DESIGN §2): its kind, repo, PR, issue, agent, model, effort and brief, from its `lane.started`, the model
     and effort unless `--model` and `--effort` name others; after the redispatch preamble, which names the
-    report its `lane.parked` records; on its branch, a PR's read from origin (`pr_branch`), at exactly the
-    head that event records, or the one `--head` names; a gate on the head its brief names, which `--head`
-    cannot change; in a fresh worktree (`start`), recorded on the parked lane (`lane.redispatched`). Under its
-    lock, so one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
+    report its `lane.parked` records; on its branch, from its base, a PR's read from origin (`pr_branch`), at
+    exactly the head that event records, or the one `--head` names; a gate on the head its brief names, which
+    `--head` cannot change; in a fresh worktree (`start`), recorded on the parked lane (`lane.redispatched`).
+    Only a lane the lease's last release vouched for (`vouched`), from the start whose digest it carries, as
+    a lane may write the log. Under its lock, so one redispatch of it runs at a time here; the lease lets one
+    machine at a time start lanes."""
     if args.head is not None and not dispatch.SHA.fullmatch(args.head):
         raise UsageError(f"--head must be a full commit SHA, not {args.head!r}")
     old = lanes.resolve(root, args.lane, owner=False)
+    if not lanes.NAME.fullmatch(old):  # before its lock, a file of its name, and any line that names it
+        named = Marked(("steward redispatches only a lane id it writes, which this is not",))
+        raise Refusal(*named.marked("The id", Written(shlex.quote(old))))
     with lanes.locked(root, old):
         state = _lane(root, old)
         if state.redispatched_as:
@@ -1676,7 +1720,14 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
                 f"lane {old} is {state.status}, not parked, so nothing of it waits for a redispatch; start a "
                 "lane for its work with `steward lane start`"
             )
-        started, spec = briefed(root, old, "; once Syncthing has brought it, redispatch the lane again")
+        if (digest := vouched(root).get(old)) is None:
+            raise Refused(
+                f"lane {old} is no lane the lease's last release vouched for as parked, so steward starts "
+                "nothing from it; start a lane for its work with `steward lane start`"
+            )
+        started, spec = briefed(
+            root, old, digest, "; once Syncthing has brought it, redispatch the lane again"
+        )
         parked, kind = state.parked, started.get("kind")
         # As steward writes each: the agent, which a plain start runs, one of steward's own
         if not (
@@ -1713,7 +1764,13 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
             "model": args.model or started.get("model"),
             "effort": args.effort or started.get("effort"),
         }
-        options |= {"base": None, "resume": None, "agent_stopped": False, "due": None, "spec": None}
+        options |= {
+            "base": started.get("base"),
+            "resume": None,
+            "agent_stopped": False,
+            "due": None,
+            "spec": None,
+        }
         return start(root, argparse.Namespace(**options), environ, Redispatch(old, spec, resumed, head))
 
 

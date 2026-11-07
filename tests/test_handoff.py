@@ -3,6 +3,7 @@ a stand-in for the vault's agent, never GitHub, a real device or the owner's Syn
 at the first failure before anything changes, then the watchers stop, the vault locks, the log is flushed,
 the `handoff` event is written and the lease released at its epoch, and the sync is waited for, bounded."""
 
+import dataclasses
 import datetime
 import json
 import os
@@ -34,6 +35,7 @@ from steward import (
     lease,
     orca,
     process,
+    resume,
     secret,
     watch,
 )
@@ -1038,13 +1040,25 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
 
 # What each case leaves that parking cannot change, which `--park` refuses before it tells any lane: a dirty
 # tool checkout (step 2), a conflict copy of the vault (5), a `--to` device that shares nothing (6), and a
-# second live lane whose brief is not in the store
+# second live lane, by its record and the log: its brief not in the store, its record an older steward's,
+# with no digest of its start and no repo (`unrecorded`, before #125), its agent exited before it had a
+# session, its tmux new-session unanswered, or, on Orca, never dispatched
 BEFORE = {
     "code": "has changes git has not committed",
     "vault": "a Syncthing conflict copy of the vault is there",
     "device": "no device of that name or ID shares the Syncthing folder that holds",
     "unbriefed": "'s brief cannot be read here: no blob ",
+    "unrecorded": "'s brief cannot be read here: no `lane.started` in the log here is the start steward "
+    "recorded of it",
+    "exited": " cannot be told to park: lane {lane} exited before its agent had a session, so nothing can "
+    "resume it",
+    "unresolved": " cannot be told to park: lane {lane}'s supervisor, whose tmux new-session gave no answer, "
+    "may still start, so nothing is sent",
+    "undispatched": " cannot be told to park: lane {lane} was never dispatched to an Orca worker from this "
+    "host",
 }
+UNTOLD = "; retire it with `steward lane retire {lane}` instead, then hand off"
+UNPARKED = "; no redispatch could start it again, so let it finish and retire it, then hand off"
 
 
 @pytest.mark.parametrize("state", BEFORE)
@@ -1055,23 +1069,37 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
     told = [lab.started("--kind", "author")]
     monkeypatch.setattr(handoff, "PARK_WAIT", 1)
     try:
+        if state not in ("code", "vault", "device"):
+            told.append(second := lab.started("--kind", "author", spec="Do the other thing."))
+            # Its supervisor on record, so no write of the start's comes after a case's
+            lab.wait(lambda: (lanes.record(lab.root, second).get("supervisor") or {}).get("pid"))
+            path = lanes.record_path(lab.root, second)
+            record = json.loads(path.read_text())
         if state == "unbriefed":
-            told.append(lab.started("--kind", "author", spec="Do the other thing."))
             sha = blobs.ref(b"Do the other thing.").removeprefix(blobs.PREFIX)
             (lab.root / "state" / "blobs" / sha[:2] / sha).unlink()
+        elif state == "unrecorded":
+            path.write_text(
+                json.dumps({key: record[key] for key in record if key not in ("slug", "started")})
+            )
+        elif state == "exited":
+            lanes.update_record(lab.root, second, exited=True, session=None)
+        elif state == "unresolved":
+            lanes.update_record(lab.root, second, supervisor={"tmux": "steward-x"})
+        elif state == "undispatched":
+            lanes.update_record(lab.root, second, backend="orca")
         elif state == "code":
             (lab.tool / "README").write_text("changed\n")
         elif state == "vault":
             (lab.root / "vault").mkdir(exist_ok=True)
             (lab.root / "vault" / "agents.sync-conflict-20261106-120000-PEERPEE.kdbx").write_bytes(b"kdbx")
         said = refused(capsys, "--park", *(["--to", "no-such-device"] if state == "device" else []))
-        assert BEFORE[state] in said
-        if state == "unbriefed":
-            assert said.startswith(f"steward handoff: lane {told[1]}'s brief cannot be read here: ")
-            assert said.endswith(
-                "; no redispatch could start it again, so let it finish and retire it, then hand off; "
-                "`steward handoff` again is safe\n"
-            )
+        if len(told) == 2:  # named, with its remedy
+            assert said.startswith(f"steward handoff: lane {told[1]}{BEFORE[state].format(lane=told[1])}")
+            remedy = UNPARKED if state in ("unbriefed", "unrecorded") else UNTOLD.format(lane=told[1])
+            assert said.endswith(f"{remedy}; `steward handoff` again is safe\n")
+        else:
+            assert BEFORE[state] in said
         assert unchanged(lab)
         for lane in told:  # each still live, untold, its tree there
             assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
@@ -1112,6 +1140,46 @@ def test_a_park_cut_off_after_its_retire_is_recorded_parked_once_by_a_run_again(
         (parked,) = logged(lab, "lane.parked")
         assert parked["data"] == {"head": tip, "report": None}
     assert f"lanes: parked lane_1 at {tip}\n" in capsys.readouterr().out
+
+
+def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_toml_names(
+    lab, syncthing, monkeypatch, capsys
+):
+    lab.set_behaviour(
+        "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
+        "git commit --quiet --allow-empty -m wip && git push --quiet origin HEAD\n"
+        "steward lane done --outcome succeeded --body parked\n"
+    )
+    lane = lab.started("--kind", "author")
+    lab.wait(lambda: (lanes.record(lab.root, lane).get("supervisor") or {}).get("pid"))
+    path = lanes.record_path(lab.root, lane)  # as an older steward's names none (#125)
+    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "slug"}))
+    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    try:
+        assert "the inbox: 1 entries are not delivered yet" in refused(capsys, "--park")  # its done report
+        (parked,) = logged(lab, "lane.parked")
+        assert parked["data"]["head"] == git("rev-parse", f"steward/{lane.lower()}", cwd=lab.origin)
+    finally:
+        stop(lab)
+
+
+def test_a_handoffs_release_vouches_for_each_lane_still_parked_its_own_and_those_it_took_over(lab, syncthing):
+    # Parked: lane_1 by this host, lane_2 and lane_3 on the machine before, whose release vouched for them;
+    # lane_3 redispatched since, here
+    environ, digests = dict(os.environ), {}
+    for lane in ("lane_1", "lane_2", "lane_3"):
+        started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "agent": "claude"}
+        lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+        lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+        lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20}, environ, by="root")
+        digests[lane] = lanecmd.digested(started)
+    record = {"backend": "plain", "kind": "author", "repo": "app", "retired": True, "parked": "ab" * 20}
+    lanes.write_record(lab.root, "lane_1", record | {"started": digests["lane_1"]})
+    took = lease.Lease("", OTHER, 1, "", "2026-11-08T00:00:00Z", "2026-11-08T00:00:00Z")
+    resume._vouch(lab.root, dataclasses.replace(took, parked=tuple(digests.items())[1:]))
+    lanes.append(lab.root, "lane_3", "lane.redispatched", {"as": "lane_4"}, environ, by="root")
+    assert cli.main(["handoff"]) == 0
+    assert f"parked: lane_1:{digests['lane_1']} lane_2:{digests['lane_2']}" in commit(lab.origin)[1]
 
 
 @pytest.mark.parametrize("state", ["untellable", "unread"])

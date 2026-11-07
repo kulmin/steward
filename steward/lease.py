@@ -32,6 +32,7 @@ from steward.project import resolve
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
+DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`lanecmd.digested`)
 TAKE = "take it with `steward lease take`"
 
 
@@ -46,6 +47,9 @@ class Lease:
     taken_at: str
     released_at: str | None = None
     hlc: str | None = None  # its event's clock: none on a commit not steward's own push made
+    # Of a release by `handoff --park`: each lane parked, with its start's digest, which a redispatch on the
+    # next machine starts only from (`lanecmd.vouched`), as no lane writes the lease
+    parked: tuple[tuple[str, str], ...] = ()
 
     def line(self, zone: zoneinfo.ZoneInfo) -> str:
         if self.released_at:
@@ -62,6 +66,7 @@ class Lease:
             "taken_at": self.taken_at,
             "released_at": self.released_at,
             "hlc": self.hlc,
+            "parked": " ".join(f"{lane}:{digest}" for lane, digest in self.parked) or None,
         }
         lines = (f"{key}: {value}" for key, value in fields.items() if value is not None)
         return f"steward lease: epoch {self.epoch}, {state}\n\n" + "\n".join(lines) + "\n"
@@ -116,7 +121,13 @@ def _parsed(sha: str, message: str) -> Lease | None:
         return None
     if hlc is not None and Hlc.parse(hlc) is None:
         return None
-    return Lease(sha, host, int(epoch), fields.get("reason", ""), taken, fields.get("released_at"), hlc)
+    parked = tuple(tuple(entry.split(":")) for entry in fields.get("parked", "").split())
+    if not all(
+        len(pair) == 2 and lanes.NAME.fullmatch(pair[0]) and DIGEST.fullmatch(pair[1]) for pair in parked
+    ):
+        return None
+    reason, released = fields.get("reason", ""), fields.get("released_at")
+    return Lease(sha, host, int(epoch), reason, taken, released, hlc, parked)
 
 
 class _Logged(Exception):
@@ -381,11 +392,18 @@ def take(
 
 
 def release(
-    root: Path, source: Path, url: str, lease: Lease, environ: dict[str, str], zone: zoneinfo.ZoneInfo
+    root: Path,
+    source: Path,
+    url: str,
+    lease: Lease,
+    environ: dict[str, str],
+    zone: zoneinfo.ZoneInfo,
+    parked: tuple[tuple[str, str], ...] = (),
 ) -> str:
     """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
-    `handoff`, which releases the epoch its `handoff` event carries."""
-    new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)), hlc=None)
+    `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`."""
+    released = clock.iso(clock.now(environ))
+    new = dataclasses.replace(lease, commit="", released_at=released, hlc=None, parked=parked)
     return _change(root, source, url, "lease.released", new, lease, environ, zone)
 
 

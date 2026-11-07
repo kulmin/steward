@@ -105,6 +105,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     checked = _synced(root, project, args.steal, environ)
     epoch, previous = _lease(root, project, args, environ, zone, checked)
     try:
+        _vouch(root, previous)
         init._repository(root)  # this machine's own, which Syncthing never carries: Orca hosts the root in it
         for repo in project.repos:
             _repo(root, repo)
@@ -344,6 +345,18 @@ def _lease(
         raise _held(error, epoch) from None
     # Another host's change came after it, so this host holds none
     raise Refusal(*Marked(parts(lease.refusal(mine, zone))).then(remedy))
+
+
+def _vouch(root: Path, previous: lease.Lease | None) -> None:
+    """Step 3's last part: record in `local/`, which no lane writes, the lanes that `previous`, the lease
+    change step 3 took over from, by exact ref and compare-and-swap, vouched for as parked, each with its
+    start's digest, the only lanes and starts `lane redispatch` starts again (`lanecmd.vouched`); none after
+    any change but a release of `handoff --park`'s. Anew on each run, from the same change."""
+    parked = previous.parked if previous else ()
+    path, top = events.local_dir(root) / lanecmd.VOUCHED, events.local_dir(root)
+    text = "".join(f"{lane} {digest}\n" for lane, digest in parked)
+    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=top))
+    _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
 
 
 def _projects(root: Path, environ: dict[str, str]) -> None:

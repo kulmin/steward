@@ -270,10 +270,11 @@ class OrcaBackend(DispatchBackend):
             raise Refused(f"lane {lane} was never dispatched to an Orca worker from this host")
         return record
 
-    def _deliverable(self, lane: str, kind: str) -> Lane:
+    def deliverable(self, lane: str, kind: str) -> Lane:
         state = self._lane(lane, dispatched=False)  # the dispatch is the launch record's (`_dispatched`)
         if state.status in lanes.TERMINAL:
             raise Refused(f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now")
+        self._dispatched(lane)
         return state
 
     # `send` and `reply` hold the lane's lock from the check through the Orca send to the event, so two
@@ -283,7 +284,7 @@ class OrcaBackend(DispatchBackend):
     def send(self, lane: str, text: str) -> str:
         scrub.check(text)
         with lanes.locked(self.root, lane):
-            self._deliverable(lane, "lane.message")
+            self.deliverable(lane, "lane.message")
             record = self._dispatched(lane)
             subject = _subject("steward lane send", text)
             message = self._orca(
@@ -296,7 +297,7 @@ class OrcaBackend(DispatchBackend):
     def reply(self, lane: str, ask: str, text: str) -> str:
         scrub.check(text)
         with lanes.locked(self.root, lane):
-            state = self._deliverable(lane, "lane.reply")
+            state = self.deliverable(lane, "lane.reply")
             if state.reply_to(ask) is not None:
                 raise Refused(f"ask {ask} of lane {lane} already has a reply")
             message = self._orca(orca.reply, run=self._dispatched(lane)["run"], ask_id=ask, body=text)

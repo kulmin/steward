@@ -1076,15 +1076,21 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `monitor:<name>` for a watcher's. A lane's events are its own word, about itself: its status and what
   `steward now` shows of it, never an owner action's target, which comes from the launch record (above). The
   one owner action that runs where no launch record of the lane is, `lane redispatch` on the next machine
-  (§6.6), starts an agent only from events of root's: the lane's first `lane.started` of root's gives the
-  kind, repo, PR, issue, branch, agent, model, effort and the brief, by its blob, whose content the store
-  checks against its hash; its `lane.parked` gives the head and the report; a PR lane's branch is the PR's,
-  read from origin (`pr_branch`), and every head is checked against origin's before it is checked out.
-  `lane.parked` and `lane.redispatched` count only from root, everywhere (`lanes.ROOT_KINDS`): one of a lane's
-  actor is no event, so no lane makes itself parked, or another lane started in its place. The limit, as the
-  coordinator ruled for B12 (#435): a lane that writes the synced log or the blobs past steward's commands can
-  write a line whose actor is `root`, which steward does not tell from root's own, so a redispatch trusts it
-  as root's; the head and the PR's branch are still origin's.
+  (§6.6), starts an agent only for a lane the lease vouches for, as no lane writes the lease: `lane start`
+  records on the launch record the digest of its `lane.started` (`lanecmd.digested`: the kind, repo, PR,
+  issue, branch, base, head, agent, model, effort and the brief's blob, as canonical JSON); the release of
+  `handoff --park` carries each parked lane's id and that digest in its lease commit (`parked`, §6.2); and
+  `steward resume` records the set it read from the lease commit it took over from, by exact ref and CAS
+  (§6.6 step 3), in `local/`, which no lane writes. A redispatch refuses, by name, a lane not in that set,
+  and starts one from the `lane.started` whose digest it carries, refusing one with none in the log here,
+  so a start a lane wrote with root's actor and a backdated clock is never the one taken. The brief comes
+  from that start's blob, whose content the store checks against its hash; the lane's `lane.parked` gives
+  the head and the report; a PR lane's branch is the PR's, read from origin (`pr_branch`), and every head is
+  checked against origin's before it is checked out. `lane.parked` and `lane.redispatched` count only from
+  root, everywhere (`lanes.ROOT_KINDS`): one of a lane's actor is no event, so no lane makes itself parked,
+  or another lane started in its place. A command steward prints names a lane id alone (`lanes.NAME`): `steward
+  now`'s re-dispatch list shows any other id the log names quoted, with no command, `lane redispatch`
+  refuses one, quoted, before its lock, and a `lane.redispatched` naming one names no lane.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -1244,6 +1250,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
     relaunch. Authenticated delivery is a later decision.
+  - A redispatch starts an agent only for a lane the lease's release vouched for, from the start whose
+    digest it carries (above), and lanes never write the lease: no command of steward's a lane runs pushes
+    `refs/steward/lease`, and no lane is briefed to. A lane that pushes it itself, with the owner's GitHub
+    credentials, which a lane's `git push` uses, could write a release that vouches for a lane and a start
+    it wrote in the log, and so have its own brief redispatched as a Claude lane on the next machine.
+    Protecting `refs/steward/*` on GitHub, so only the owner's machines' steward may update them, would close
+    it; that is a repository setting the owner decides.
   - A lane, Claude or Codex, can move any local ref of the repo, `main`, tags and other lanes' branches
     included: a Claude lane has no sandbox, and a Codex lane's sandbox writes the repo's whole `refs` and
     `logs`, and its `reftable` in a reftable-format repo (`git_dirs`). The grant is not narrowed to the lane's
@@ -1307,7 +1320,7 @@ scripts move to the project skill and plugins.
 | Today | Becomes |
 | --- | --- |
 | worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
-| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: the brief its root `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, an effort with no model on Orca, naming `--model`, and a lane redispatched already (`lane.redispatched` on it, as `lane start --resume` records `resumed_by`) |
+| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, an effort with no model on Orca, naming `--model`, and a lane redispatched already (`lane.redispatched` on it, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
 | `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
@@ -1950,7 +1963,9 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   (`no lease arbiter`).
   - A lease is a commit, with the empty tree, whose message records host (the host id, §3), epoch, reason
     and `taken_at`, one `key: value` line each, and `hlc`, the clock of its event; a release is a commit
-    after it that records `released_at` too. They are unsigned, as no key prompt may stop a take.
+    after it that records `released_at` too, and a release by `handoff` `parked` too: each lane still parked,
+    as `<lane id>:<digest of its start>`, which a redispatch on the next machine starts only from (§2). They
+    are unsigned, as no key prompt may stop a take.
   - Each take is a new lease, one epoch above both origin's lease and the highest epoch the logs hold, so
     epochs only grow, through a ref deleted on origin or an arbiter moved to an ops repo added later; a
     first take creates the ref at epoch 1. Taking it
@@ -2588,8 +2603,12 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 1. **Lanes.** Every lane must be finished: worker_done processed and retired, in the log and on this host's
    launch records. A live, stopped or unretired lane refuses, named with its status; a parked one passes.
    Alternatively, with `--park`, step 1 first parks each live lane of this host's, the one step that changes
-   anything, safe to make again, once every check that parking cannot change has passed: each live lane's
-   brief can be read (§2), and steps 2, 5 and 6, `--to`'s device too; then every check runs, in order. Each
+   anything, safe to make again, once every check that parking cannot change has passed: for each live lane,
+   by its launch record and the log, the start its record holds the digest of is in the log here with a
+   brief that can be read (§2), which an older steward's record holds none of, and, but for a gate, it can
+   be told (its backend's `deliverable`: on plain, its supervisor answered and its agent, if exited, had a
+   session; on Orca, it was dispatched), so no lane is told while another refuses; and steps 2, 5 and 6,
+   `--to`'s device too; then every check runs, in order. Each
    live lane but a gate is told once (`steward lane send`, recorded on its launch record) to push its WIP to
    its branch, write its report and finish; handoff waits, at most 600 s, until each lane told has settled,
    then parks each as `lane retire` retires it: its agent stopped, its tree clean and pushed, and its HEAD
@@ -2682,7 +2701,9 @@ Only then does it act, each step safe to run again:
     synced, or written for the first time, as the first event of a new day is, refuses with the event
     logged, so a run again finishes.
 11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
-    `handoff` event. `run.ended` and `handoff` are each written once for the work this host did at the
+    `handoff` event, vouching for each lane still parked (`parked`, §6.2): this host's parks, by the digest
+    of the start on each one's launch record, and those the lease's last release vouched for, as `resume`
+    recorded them, until a redispatch starts one. `run.ended` and `handoff` are each written once for the work this host did at the
     epoch before them, with no lease (epoch 0) too: a run again writes neither while this host has logged nothing else since, but the release and the clock
     floor its push reserves (`log.reserved`); once this host released the lease, so at the release: its own
     handoff released it only with nothing else of this host's between them, whatever it logged since (a
@@ -2765,7 +2786,10 @@ epoch, and that the owner corrects the cause on this machine.
    here, and kept when this host holds it already. The CAS expects exactly the lease commit step 2 checked,
    never one read again, so a change that lands on origin between the two refuses the take, naming that the
    lease changed after the check; a run again checks it again. A held lease refuses with its holder and epoch, naming
-   `steward handoff` there and `--steal --reason "<the owner's words>"`.
+   `steward handoff` there and `--steal --reason "<the owner's words>"`. Then resume records, in `local/`,
+   the parked lanes and starts that the lease change it took over from vouched for (§2), read from that
+   commit, the one the CAS expected; none after a change that is no release of `handoff`'s. Each run records
+   it anew, from the same commit.
 4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
    (§6.3) first, before step 1, refused where a project's `src`, `local` or listed `src/<repo>` is a link
    (§6.3), then make the root's own local repository where it is not here, as
@@ -2820,7 +2844,7 @@ epoch, and that the owner corrects the cause on this machine.
    whose data holds a key of a type steward never writes there counts as no run event, named in a warning
    (its host's log, its id and the key), so nothing of it reaches what resume writes.
 8. **Report.** Print `steward now`, whose re-dispatch list (`Parked, to re-dispatch`) names each parked
-   lane with its `steward lane redispatch` command. Root then runs `steward lane redispatch <old lane>` for
+   lane with its `steward lane redispatch` command, for a lane id alone (§2). Root then runs `steward lane redispatch <old lane>` for
    each parked lane (the stored brief, the resume preamble and the pushed branch, in a fresh worktree) and
    arms the monitors as the `steward-coordinator` skill says.
 

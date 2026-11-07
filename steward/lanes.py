@@ -177,7 +177,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         elif kind == "lane.parked":
             lane.parked = data
         elif kind == "lane.redispatched":
-            lane.redispatched_as = as_text(data.get("as"))
+            # A lane id alone, which steward prints in a command (`lanecmd.redispatch`)
+            lane.redispatched_as = found if NAME.fullmatch(found := as_text(data.get("as")) or "") else None
         elif kind == "lane.dispatched":
             lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
@@ -377,7 +378,8 @@ RECORD = {
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
     "worktree": {str, Path},
     # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`lanecmd._retire`)
-    **dict.fromkeys(("session", "brief", "resumed_by", "removing", "parked"), str),
+    # `started`: the digest of its `lane.started` (`lanecmd.digested`), which a park vouches for
+    **dict.fromkeys(("session", "brief", "resumed_by", "removing", "parked", "started"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     "tmp": [Path],

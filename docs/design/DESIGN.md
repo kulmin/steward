@@ -2736,7 +2736,9 @@ epoch, and that the owner corrects the cause on this machine.
    remedies.
 3. **Lease.** Take it by CAS. A held lease refuses unless `--steal` is used with the owner's OK. It is taken
    by `lease take`'s own path (`lease.take`), through the arbiter's checkout, cloned first where it is not
-   here, and kept when this host holds it already. A held lease refuses with its holder and epoch, naming
+   here, and kept when this host holds it already. The CAS expects exactly the lease commit step 2 checked,
+   never one read again, so a change that lands on origin between the two refuses the take, naming that the
+   lease changed after the check; a run again checks it again. A held lease refuses with its holder and epoch, naming
    `steward handoff` there and `--steal --reason "<the owner's words>"`.
 4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
    (§6.3) first, before step 1, refused where a project's `src`, `local` or listed `src/<repo>` is a link

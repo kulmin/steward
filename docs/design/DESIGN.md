@@ -2056,8 +2056,8 @@ hold it. On a machine whose `~/Projects` already syncs (phase 4b), the tool's ow
 `install`, so `/steward/src/steward` is added to `.stignore` by hand (or the folder is paused) before that
 one clone. A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
-`.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git`, its
-listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
+`.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
+makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
@@ -2650,7 +2650,8 @@ machine.
    here, and kept when this host holds it already. A held lease refuses with its holder and epoch, naming
    `steward handoff` there and `--steal --reason "<the owner's words>"`.
 4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
-   (§6.3) first, before step 1, then
+   (§6.3) first, before step 1, then make the root's own local repository where it is not here, as
+   Syncthing never carries it and Orca hosts the coordinator in it (`init`'s), then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. A
    clone goes into a dot-name beside `src/<name>`, which the block excludes, and becomes it whole by a rename
    in that one directory, so one cut off leaves no checkout, which the next run deletes; a link at that
@@ -2678,7 +2679,8 @@ machine.
    terminal is still bound to it, unless a `run.ended` of it follows its start (its handoff's, whose release
    failed), when a new one starts. The old run is the previous holder's at its epoch, the lease change this
    host's take follows; it is recorded ended (`run.ended`) unless the log holds a `run.ended` of it already,
-   its own handoff's or a resume's.
+   its own handoff's or a resume's: the run a `run.ended` names in its data, as a resume's names the run it
+   took over from, else the run of the host that writes it, as a handoff's.
 8. **Report.** Print `steward now` and the re-dispatch list. Root then runs
    `steward lane redispatch <old lane>` for each parked lane (the stored brief, the resume preamble and the
    pushed branch, in a fresh worktree) and arms the monitors as the `steward-coordinator` skill says.

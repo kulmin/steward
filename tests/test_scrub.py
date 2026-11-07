@@ -157,41 +157,63 @@ QUOTE = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
 LOG = f"{ESC}[1mdiff --git a/x.py b/x.py{ESC}[m\n{ESC}[36m@@ -1 +1 @@{ESC}[m def f():\n"
 LOG += f"{ESC}[31m-    return 1{ESC}[m\n{ESC}[32m+{ESC}[m{ESC}[32m    return 2{ESC}[m\n"
 WORST = {
-    "mojibake": (scrub.found, f"she said {QUOTE}the release is ready{QUOTE} and left " * 40000),
-    "string payload": (scrub.found, f"{ESC}]" + "a" * 2**21),
-    "C1 string payload of nbsp": (scrub.found, chr(0x9F) + chr(0xA0) * 2**20),
-    "key header run": (scrub.found, "-----BEGIN " + "RSA " * 2**19),
+    "mojibake": (scrub.found, lambda n: f"she said {QUOTE}the release is ready{QUOTE} and left " * 1250 * n),
+    "string payload": (scrub.found, lambda n: f"{ESC}]" + "a" * 2**16 * n),
+    "C1 string payload of nbsp": (scrub.found, lambda n: chr(0x9F) + chr(0xA0) * 2**15 * n),
+    "key header run": (scrub.found, lambda n: "-----BEGIN " + "RSA " * 2**14 * n),
     "doubled ESC before openers": (
         scrub.found,
-        "".join(f"{ESC}{each}" + f"{ESC}{ESC}{each}" * 2**17 for each in "P]"),
+        lambda n: "".join(f"{ESC}{each}" + f"{ESC}{ESC}{each}" * 2**12 * n for each in "P]"),
     ),
-    "ESC P back to back": (scrub.found, f"{ESC}P" * 300000),
-    "CSI back to back": (scrub.found, f"{ESC}[" * 300000),
-    "a color before every letter": (scrub.found, f"{ESC}[1mA" * 2**17),
-    "ls --color": (scrub.found, f"{ESC}[01;34msrc{ESC}[0m  {ESC}[01;32mrun.sh{ESC}[0m\n" * 2**14),
-    "git log -p --color": (scrub.found, LOG * 5000),
+    "ESC P back to back": (scrub.found, lambda n: f"{ESC}P" * 9375 * n),
+    "CSI back to back": (scrub.found, lambda n: f"{ESC}[" * 9375 * n),
+    "a color before every letter": (scrub.found, lambda n: f"{ESC}[1mA" * 2**12 * n),
+    "ls --color": (
+        scrub.found,
+        lambda n: f"{ESC}[01;34msrc{ESC}[0m  {ESC}[01;32mrun.sh{ESC}[0m\n" * 2**9 * n,
+    ),
+    "git log -p --color": (scrub.found, lambda n: LOG * 156 * n),
     "doctor's view of escaped colors": (
         lambda data: doctor._scanned(data, decoded=True, own=False)["found"],
-        '{"text": "' + "\\u001b[1mA" * 2**16 + '"}\n',
+        lambda n: '{"text": "' + "\\u001b[1mA" * 2**11 * n + '"}\n',
     ),
     "doctor's scan of a JSON array of short lines": (
         lambda data: doctor._scanned(data, decoded=None, own=True)["found"],
-        "[" + "[],\n" * 2**17 + "[]]",
+        lambda n: "[" + "[],\n" * 2**12 * n + "[]]",
     ),
 }
 
 
-@pytest.mark.parametrize(("scan", "text"), WORST.values(), ids=WORST.keys())
-def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(scan, text):
-    data = text.encode()
+@pytest.mark.parametrize(("scan", "shape"), WORST.values(), ids=WORST.keys())
+def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(scan, shape):
+    def took(data):
+        start = time.process_time()  # this process's CPU time, to which a wait while descheduled adds nothing
+        assert scan(data) is None
+        return time.process_time() - start
+
+    part, data = shape(1).encode(), shape(32).encode()
     assert len(data) > 2**19
+    # 32 times the text takes some 32 times the time when the scan is linear and some 1024 times when it
+    # is quadratic, and a scan that copies the text built so far at each match lies between. The bound of
+    # 85 is chosen to sit between the two, with room on each side on the host where it was measured
+    # (#420). A ratio of the scan's own times, not a number of seconds. Contention, a slower clock, or a
+    # cache that other processes share only lengthen a scan, so each time is the least of up to 3 pairs,
+    # passing at the first under the bound. A first scan warms up, so a first call's cost lowers no ratio.
+    # Untraced, as the tracing's own cost for each allocation would hide some of that growth
+    took(part)
+    parts, fulls = [], []
+    for _ in range(3):
+        parts.append(took(part))
+        fulls.append(took(data))
+        if min(fulls) < 85 * min(parts):
+            break
+    else:
+        pytest.fail(f"{parts=} {fulls=}")
     tracemalloc.start()
-    start = time.process_time()  # the scan's own work, which no other process's load lengthens (#416)
     try:
         assert scan(data) is None
-        took, (_, peak) = time.process_time() - start, tracemalloc.get_traced_memory()
+        _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert took < 5
     # Each view is built in one buffer and is no longer than the text: the scrub holds two, doctor one more
     assert peak < 4 * len(data)

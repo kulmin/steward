@@ -1,12 +1,169 @@
-"""Whether a Syncthing folder syncs a path, read from the `.stfolder` markers and the `.stignore` files."""
+"""Syncthing: what steward's own rules sync of a project (`excluded`, DESIGN §6.3), whether a folder syncs a
+path, read from the `.stfolder` markers and the `.stignore` files, and its REST API (`rest`), the one way
+steward asks Syncthing anything (DESIGN §6.6)."""
 
 from __future__ import annotations
 
-from pathlib import Path
+import http.client
+import ipaddress
+import json
+import os
+import ssl
+import sys
+import urllib.parse
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Collection, Mapping
+from pathlib import Path, PurePosixPath
 
 from steward import events
+from steward.dispatch import Marked, Refusal, Written
 
 WILDCARDS = frozenset("*?[]{}\\")
+TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
+# A GUI that listens on every address is asked at its loopback one
+UNSPECIFIED = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
+# §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and
+# each file that ends in a suffix (`**/*<suffix>`)
+TREE = (
+    "node_modules",
+    "dist",
+    ".turbo",
+    ".angular",
+    ".nx",
+    "coverage",
+    ".pnpm-store",
+    "target",
+    ".venv",
+    "__pycache__",
+)
+SUFFIXES = (".db-wal", ".db-shm")
+GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other than `str.lower` does alone
+
+
+def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
+    """Whether steward's own sync rules (DESIGN §6.3) keep `path`, relative to a project's root whose
+    `[[repos]]` are named `repos`, out of Syncthing: a whole-tree exclusion (`TREE`, `SUFFIXES`), or the
+    project's block, its `local`, each repo's clone under `src/` and every `.git`, the root's own included.
+    The one definition of what steward syncs: `.stignore`'s generation writes it as lines, and handoff needs
+    each file it leaves (§6.6 step 6). Each name is compared as Syncthing's matcher compares it (`folded`):
+    steward's own are lowercase, so the path's and the repos' alone are folded."""
+    parts = [folded(part) for part in path.parts]
+    return (
+        not {".git", *TREE}.isdisjoint(parts)
+        or folded(path.name).endswith(SUFFIXES)
+        or parts[:1] == ["local"]
+        or (len(parts) > 1 and parts[0] == "src" and parts[1] in {folded(repo) for repo in repos})
+    )
+
+
+def folded(name: str, fold: bool = False) -> str:
+    """`name` as Syncthing's matcher compares a pattern and a path: lowercased for a `(?i)` pattern (`fold`)
+    and for every pattern on macOS, where they are always case-insensitive (stignore(5)); else as it is, as on
+    Linux. The one case rule of each comparison steward makes of whether Syncthing carries a path. Lowered as
+    Go's `strings.ToLower` lowers it, each character alone, by its one-character mapping: so with no final
+    sigma, which `str.lower` writes at a word's end, and U+0130 to `i` (`GO_LOWER`), the one character
+    `str.lower` lowers to two."""
+    if fold or sys.platform == "darwin":
+        return "".join(char.lower() for char in name.translate(GO_LOWER))
+    return name
+
+
+class Unreachable(Refusal):
+    """Syncthing cannot be asked: its config.xml is not found or not read, its GUI listens on no loopback
+    address, or it does not answer as its REST API does."""
+
+
+def _config_file(environ: Mapping[str, str]) -> Path | None:
+    """Syncthing's own config.xml, found as Syncthing finds it by default (lib/locations,
+    `darwinConfigDataDir` and `unixConfigDir`, at v2.1.7, d6d0181, as at v1.27.0 and main): on macOS in
+    `~/Library/Application Support/Syncthing`; on Linux in `$XDG_CONFIG_HOME/syncthing` when that is set, then
+    `~/.config/syncthing` (where an install before 1.27 keeps it), each only when it holds one, else in
+    `$XDG_STATE_HOME/syncthing` when that is an absolute path, else in `~/.local/state/syncthing`. Each is
+    cleaned as Go's `filepath.Join` cleans it, lexically (`os.path.normpath`), so a `..` drops the name before
+    it whether that is there or a link, and looked at by lstat, as Syncthing does, so a link to nothing is the
+    one found, and reading it refuses. Only one not there is passed by: one steward cannot look at refuses,
+    naming its path and cause, so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
+    home = Path(environ.get("HOME") or Path.home())
+    if sys.platform == "darwin":
+        found = [home / "Library" / "Application Support" / "Syncthing"]
+    else:
+        config, state = environ.get("XDG_CONFIG_HOME"), Path(environ.get("XDG_STATE_HOME", ""))
+        found = [Path(config, "syncthing")] if config else []
+        state = state if state.is_absolute() else home / ".local" / "state"
+        found += [home / ".config" / "syncthing", state / "syncthing"]
+    for file in (Path(os.path.normpath(folder / "config.xml")) for folder in found):
+        try:
+            file.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Unreachable(
+                f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell which "
+                "config.xml Syncthing keeps; make it readable by you"
+            ) from None
+        return file
+    return None
+
+
+def rest(
+    environ: Mapping[str, str],
+    path: str,
+    *,
+    post: bool = False,
+    timeout: float = TIMEOUT,
+    **query: str,
+) -> object:
+    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer). The API
+    key is read from config.xml for this call alone and sent only to a loopback address, never printed,
+    logged or put in argv; a GUI that listens on any other address refuses, naming it. Unreachable for
+    whatever stops the call, within `timeout`."""
+    file = _config_file(environ)
+    if file is None:
+        raise Unreachable("Syncthing's config.xml is not found, so steward cannot ask Syncthing")
+    try:
+        gui = ElementTree.parse(file).getroot().find("gui")
+        address, key = gui.findtext("address", "").strip(), gui.findtext("apikey", "").strip()
+        tls = gui.get("tls") == "true"
+    except (OSError, ElementTree.ParseError, AttributeError) as error:
+        cannot = Marked((f"steward cannot read Syncthing's {file}",))
+        raise Unreachable(*cannot.marked("The system said", Written(str(error)))) from None
+    host, _, port = address.rpartition(":")
+    host = UNSPECIFIED.get(host.strip("[]"), host.strip("[]"))
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not (loopback and port.isdigit() and key):
+        refused = Marked(
+            ("Syncthing's GUI address is no loopback address with an API key, so steward sends it no key",)
+        )
+        raise Unreachable(*refused.marked("Its address", Written(address)))
+    if tls:  # Syncthing's own certificate, self-signed, on a loopback address
+        connection = http.client.HTTPSConnection(
+            host, int(port), timeout=timeout, context=ssl._create_unverified_context()
+        )
+    else:
+        connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
+    called = f"{'POST' if post else 'GET'} {path}"
+    try:
+        target = f"{path}?{urllib.parse.urlencode(query)}" if query else path
+        connection.request("POST" if post else "GET", target, headers={"X-API-Key": key})
+        answer = connection.getresponse()
+        body = answer.read()
+    except (OSError, http.client.HTTPException) as error:
+        silent = Marked((f"Syncthing does not answer {called}",))
+        raise Unreachable(*silent.marked("The system said", Written(str(error)))) from None
+    finally:
+        connection.close()
+    if answer.status != 200:
+        said = Written(body.decode(errors="replace").strip())
+        raise Unreachable(
+            *Marked((f"Syncthing answered {called} with HTTP {answer.status}",)).marked("It said", said)
+        )
+    try:
+        return json.loads(body) if body.strip() else None
+    except ValueError:
+        raise Unreachable(f"Syncthing answered {called} with no JSON") from None
 
 
 def synced(path: Path) -> bool:
@@ -38,7 +195,7 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
             return False
         pattern, include, fold = _strip_prefixes(line)
         if include:
-            if _may_reach(pattern, parts):
+            if _may_reach(pattern, parts, fold):
                 return False
         elif _excludes(pattern, parts, fold):
             excluded = True
@@ -57,15 +214,14 @@ def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
 def _excludes(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
     if WILDCARDS & set(pattern):
         return False
-    if fold:
-        pattern, parts = pattern.lower(), tuple(part.lower() for part in parts)
+    pattern, parts = folded(pattern, fold), tuple(folded(part, fold) for part in parts)
     if pattern.startswith("/"):
         names = tuple(pattern.strip("/").split("/"))
         return parts[: len(names)] == names
     return "/" not in pattern and pattern in parts
 
 
-def _may_reach(pattern: str, parts: tuple[str, ...]) -> bool:
+def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
     """Whether an include could re-include `parts`, an ancestor of it, or something below it."""
     if not pattern.startswith("/"):
         return True
@@ -73,7 +229,7 @@ def _may_reach(pattern: str, parts: tuple[str, ...]) -> bool:
     for name in pattern.strip("/").split("/"):
         if WILDCARDS & set(name):
             break
-        literal.append(name.lower())
-    lowered = [part.lower() for part in parts]
-    shorter = min(len(literal), len(lowered))
-    return literal[:shorter] == lowered[:shorter]
+        literal.append(folded(name, fold))
+    names = [folded(part, fold) for part in parts]
+    shorter = min(len(literal), len(names))
+    return literal[:shorter] == names[:shorter]

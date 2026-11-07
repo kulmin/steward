@@ -56,6 +56,19 @@ def test_a_lane_worktree_resolves_by_its_github_remote(tmp_path, url):
     assert resolve(None, os.environ, clone(tmp_path / "worktree", url)).root == root
 
 
+def test_a_lane_worktree_resolves_by_its_first_github_remote_as_configured(tmp_path):
+    # The owner's `insteadOf` may send GitHub's URL elsewhere (ssh.github.com:443), and a push mirror may
+    # follow it: the slug is the first URL's, as configured
+    root = make_project(tmp_path / "project", slug="o/app")
+    worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
+    for setting in (
+        ["remote", "set-url", "--add", "origin", "git@github.com:o/mirror"],
+        ["config", "url.ssh://git@ssh.github.com:443/.insteadOf", "git@github.com:"],
+    ):
+        subprocess.run(["git", "-C", str(worktree), *setting], check=True)
+    assert resolve(None, os.environ, worktree).root == root
+
+
 def test_a_moved_project_resolves_at_its_new_root(tmp_path):
     old = make_project(tmp_path / "old", slug="o/app")
     new = old.rename(tmp_path / "new")
@@ -212,7 +225,7 @@ def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatc
     with pytest.raises(ProjectError) as refused:
         resolve(None, os.environ, worktree)
     assert str(refused.value) == (
-        f"git config --get remote.origin.url could not be set up in {worktree}: "
+        f"git config -z --get-all remote.origin.url could not be set up in {worktree}: "
         "its heap bound could not be set (MemoryError)"
     )
 

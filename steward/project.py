@@ -188,10 +188,12 @@ def _common_dir(path: Path) -> Path | None:
 
 
 def remote_slug(cwd: Path) -> str | None:
-    """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout. A byte of its
-    URL that is not UTF-8 is replaced, so it names no registered repo."""
-    url = _git(cwd, "config", "--get", "remote.origin.url", errors="replace")
-    match = GITHUB_REMOTE.fullmatch((url or "").strip())
+    """The GitHub owner/name of the cwd's `origin` remote, or None outside a GitHub checkout: of its first URL
+    as configured, which `insteadOf` may send elsewhere (`ssh.github.com:443`, a mirror), never the last one,
+    which `git config --get` reads (a push mirror's). A byte of it that is not UTF-8 is replaced, so it names
+    no registered repo."""
+    urls = _git(cwd, "config", "-z", "--get-all", "remote.origin.url", errors="replace")
+    match = GITHUB_REMOTE.fullmatch((urls or "").partition("\0")[0].strip())
     return match.group(1) if match else None
 
 

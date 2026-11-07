@@ -1,0 +1,38 @@
+{
+  "id": "0c6f4f0e-6d0e-4c43-9a37-2f3e7c1d5b90",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_664158d4-59cf-4455-9fe9-02e588553189",
+        "ptyId": "c36233c7-0431-4b36-8add-4e3c2818c8e0::/orca/workspaces/steward/s5probe-81fc62@@09501e2c",
+        "incarnationId": "7388f0ae-af05-414f-b7f0-8709b5c57935",
+        "orphaned": false,
+        "worktreeId": "c36233c7-0431-4b36-8add-4e3c2818c8e0::/orca/workspaces/steward/s5probe-81fc62",
+        "worktreePath": "/orca/workspaces/steward/s5probe-81fc62",
+        "branch": "refs/heads/kulmin/s5probe",
+        "tabId": "73e21300-2b84-4098-824e-84c2c8ae368f",
+        "leafId": "6d5441b7-61ec-4529-b07f-aa9c0c57ab0b",
+        "title": "s5probe worker",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1792063146969,
+        "preview": "> ",
+        "executionHostId": "local",
+        "agentIdentity": "claude"
+      }
+    ],
+    "hostScope": {
+      "hostIds": ["local"],
+      "omittedHostIds": []
+    },
+    "topologyRevisions": {
+      "c36233c7-0431-4b36-8add-4e3c2818c8e0::/orca/workspaces/steward/s5probe-81fc62": 3
+    },
+    "totalCount": 1,
+    "truncated": false
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

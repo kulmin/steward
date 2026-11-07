@@ -593,8 +593,12 @@ def _submodules(checkout: Path, common: Path) -> None:
             why = "the owner's submodule.active does not match it"
         elif mode != "checkout" and not (fresh and mode in ("merge", "rebase")):  # git checks those out
             named = "a command" if mode.startswith("!") else mode
-            setter = "the owner set" if update in modes else "its .gitmodules sets"
-            why = f"{setter} its update to {named}"
+            if update not in modes:
+                why = f"{gitmodules} sets its update to {named}"
+            elif mode == declared.get(update):  # the value git's --init copies, as a first resume runs it
+                why = f"git's --init copied its update, {named}, from {gitmodules} into the owner's config"
+            else:
+                why = f"the owner's config sets its update to {named}"
         elif fresh or not (why := _kept(sub, sha)):
             updated.append(path)
             continue

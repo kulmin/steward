@@ -712,7 +712,8 @@ def test_a_handoff_finds_the_folder_that_syncthing_names_in_another_case(lab, fo
 
 
 @pytest.mark.parametrize(
-    "where", ["darwin", "dangling", "config", "legacy", "relative", "state", "unspecified"]
+    "where",
+    ["darwin", "dangling", "config", "cleaned", "cleaned-link", "legacy", "relative", "state", "unspecified"],
 )
 def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_address(
     lab, syncthing, isolated_env, monkeypatch, where
@@ -726,15 +727,23 @@ def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_addres
         "darwin": ("Library/Application Support/Syncthing", ".config/syncthing"),
         "dangling": (".config/syncthing", ".local/state/syncthing"),
         "config": ("config/syncthing", ".config/syncthing"),  # $XDG_CONFIG_HOME's first, wherever it is
+        "cleaned": ("config/syncthing", ".config/syncthing"),  # its `..` removed lexically, as Go's Join does
+        "cleaned-link": ("config/syncthing", "elsewhere/config/syncthing"),  # even after a link
         "legacy": (".config/syncthing", ".local/state/syncthing"),  # then ~/.config's, of before 1.27
         "relative": (".local/state/syncthing", "state/syncthing"),  # a relative $XDG_STATE_HOME is not used
         "state": ("state/syncthing", ".local/state/syncthing"),
         "unspecified": (".config/syncthing", ".local/state/syncthing"),
     }[where]
     monkeypatch.setattr(sys, "platform", "darwin" if where == "darwin" else "linux")
-    monkeypatch.setenv(
-        "XDG_CONFIG_HOME", str(home / ("config" if where in ("config", "legacy") else ".config"))
-    )
+    xdg = {
+        "config": "config",
+        "legacy": "config",
+        "cleaned": "gone/../config",
+        "cleaned-link": "link/../config",
+    }
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / xdg.get(where, ".config")))
+    (home / "elsewhere" / "deep").mkdir(parents=True)  # link/.. is elsewhere past the link, but home cleaned
+    (home / "link").symlink_to(home / "elsewhere" / "deep")
     monkeypatch.setenv("XDG_STATE_HOME", {"relative": "state", "state": str(home / "state")}.get(where, ""))
     monkeypatch.chdir(home)
     config = home / ".config" / "syncthing" / "config.xml"

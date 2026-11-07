@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import os
 import ssl
 import sys
 import urllib.parse
@@ -78,9 +79,10 @@ def _config_file(environ: Mapping[str, str]) -> Path | None:
     `~/Library/Application Support/Syncthing`; on Linux in `$XDG_CONFIG_HOME/syncthing` when that is set, then
     `~/.config/syncthing` (where an install before 1.27 keeps it), each only when it holds one, else in
     `$XDG_STATE_HOME/syncthing` when that is an absolute path, else in `~/.local/state/syncthing`. Each is
-    looked at by lstat, as Syncthing does, so a link to nothing is the one found, and reading it refuses. Only
-    one not there is passed by: one steward cannot look at refuses, naming its path and cause, so an older
-    config.xml beyond it is never asked in its place (DESIGN §6.6)."""
+    cleaned as Go's `filepath.Join` cleans it, lexically (`os.path.normpath`), so a `..` drops the name before
+    it whether that is there or a link, and looked at by lstat, as Syncthing does, so a link to nothing is the
+    one found, and reading it refuses. Only one not there is passed by: one steward cannot look at refuses,
+    naming its path and cause, so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
     home = Path(environ.get("HOME") or Path.home())
     if sys.platform == "darwin":
         found = [home / "Library" / "Application Support" / "Syncthing"]
@@ -89,7 +91,7 @@ def _config_file(environ: Mapping[str, str]) -> Path | None:
         found = [Path(config, "syncthing")] if config else []
         state = state if state.is_absolute() else home / ".local" / "state"
         found += [home / ".config" / "syncthing", state / "syncthing"]
-    for file in (folder / "config.xml" for folder in found):
+    for file in (Path(os.path.normpath(folder / "config.xml")) for folder in found):
         try:
             file.lstat()
         except FileNotFoundError:

@@ -2515,12 +2515,13 @@ Syncthing's own `config.xml`, found as Syncthing's `lib/locations` finds it by d
 as at v1.27.0 and main): on Linux in `$XDG_CONFIG_HOME/syncthing` when that is set, then
 `~/.config/syncthing` (where an install before 1.27 keeps it), each only when it holds one, else in
 `$XDG_STATE_HOME/syncthing` when that is an absolute path, else in `~/.local/state/syncthing`; on macOS in
-`~/Library/Application Support/Syncthing`. Each is looked at by lstat, as Syncthing does, so a link to
-nothing is the one found and refuses; one steward cannot look at refuses, naming its path and cause. It is
-read for each call alone, and the key is sent only to a loopback address (one that listens on every address
-is asked at its loopback one); any other address refuses, naming it. The key is never printed, logged or put
-in argv. Each call has a 5 s bound (a scan 120 s), so an offline or unreachable Syncthing refuses, never
-hangs.
+`~/Library/Application Support/Syncthing`. Each is cleaned as Go's `filepath.Join` cleans it, lexically,
+so a `..` drops the name before it whether that is there or a link, and looked at by lstat, as Syncthing
+does, so a link to nothing is the one found and refuses; one steward cannot look at refuses, naming its path
+and cause. It is read for each call alone, and the key is sent only to a loopback address (one that listens
+on every address is asked at its loopback one); any other address refuses, naming it. The key is never
+printed, logged or put in argv. Each call has a 5 s bound (a scan 120 s), so an offline or unreachable
+Syncthing refuses, never hangs.
 
 `steward resume [--steal --reason …]` runs on the machine taking over:
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed.

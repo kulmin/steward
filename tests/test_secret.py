@@ -619,7 +619,6 @@ READ_ONLY = (
     "written, as at the owner's own terminal"
 )
 STEPS = [
-    ("lock", "socket: another errno"),
     ("run", "prepare: a link"),
     ("run", "prepare: a link, as Python 3.11 reads it"),
     ("lock", "prepare: read-only"),
@@ -630,7 +629,6 @@ STEPS = [
     ("lock", "prepare: a parent without the owner's bits"),
     ("lock", "prepare: another errno"),
     ("lock", "cwd: unreadable"),
-    ("lock", "cwd: another errno"),
     ("lock", "chdir: absent"),
     ("lock", "chdir: a file in its place"),
     ("lock", "chdir: EPERM"),
@@ -663,16 +661,18 @@ def is_dir_311(path):
 def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
     vault, project, tmp_path, monkeypatch, capfd, command, case
 ):
-    # DESIGN §6.5's table, a case per line: each step on the way to the agent (making the socket, preparing
-    # `local/secret/`, opening the working directory to come back to, the chdir into the folder, the
-    # connect, coming back, the send and the receive) refuses by the step and only the cause the code
-    # checks, an errno, a link or an owner's uid, with a fix that is safe wherever it is given, never with
-    # the system's error alone. An errno the code does not tell apart gives the step and the system's words,
-    # no cause and no fix. Lock meets every step but preparing first, through its ask; unlock prepares before
-    # any connect, so it shows the file causes of preparing, and an owner-side `run --file` on Secret
-    # Service, in-process, the link's, on this Python and as 3.11's `Path.is_dir` reads it (an EACCES raised
-    # where 3.14's gives False). What needs root or a sandbox, or a fault, is faked: an errno (`refused_on`,
-    # a socket class), and another user's uid as steward's own; the rest are real.
+    # DESIGN §6.5's table, a case per line: each step on the way to the agent (preparing `local/secret/`,
+    # opening the working directory to come back to, the chdir into the folder, the connect, coming back,
+    # the send and the receive) refuses by the step and only the cause the code checks, an errno, a link or
+    # an owner's uid, with a fix that is safe wherever it is given, never with the system's error alone. An
+    # errno the code does not tell apart gives the step and the system's words, no cause and no fix; making
+    # the socket and opening the working directory meet one at a real open-file limit
+    # (`test_at_the_open_file_limit_...`). Lock meets every step but preparing first, through its ask;
+    # unlock prepares before any connect, so it shows the file causes of preparing, and an owner-side
+    # `run --file` on Secret Service, in-process, the link's, on this Python and as 3.11's `Path.is_dir`
+    # reads it (an EACCES raised where 3.14's gives False). What needs root or a sandbox, or a fault, is
+    # faked: an errno (`refused_on`, a socket class), and another user's uid as steward's own; the rest are
+    # real.
     configure(project, "secret-service" if command == "run" else "keepassxc")
     local, folder, cwd = project / "local", project / "local" / "secret", project / "dark"
     sock, moved, elsewhere = folder / secret.SOCKET, project / "local-moved", project / "elsewhere"
@@ -696,8 +696,6 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         "said: [Errno 1] Operation not permitted"
     )
     refusals = {
-        "socket: another errno": "refused: steward cannot make a socket to reach the agent. The system said: "
-        "[Errno 24] Too many open files",
         "prepare: a link": f"{made}{linked}{inner}",
         "prepare: a link, as Python 3.11 reads it": f"{made}{linked}{inner}",
         "prepare: read-only": f"{made}{READ_ONLY}",
@@ -709,7 +707,6 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         "prepare: a parent without the owner's bits": f"{made}{denied}",
         "prepare: another errno": f"{made}. The system said: [Errno 5] Input/output error: '{folder}'",
         "cwd: unreadable": f"{opened}{searched}. The system said: [Errno 13] Permission denied: '.'",
-        "cwd: another errno": f"{opened}. The system said: [Errno 24] Too many open files: '.'",
         "chdir: a file in its place": f"{reach}{file}",
         "chdir: EPERM": f"{reach}{ruled}: '{folder}'",
         "chdir: another user's": f"{reach}{other}",
@@ -737,11 +734,6 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         listener.listen()
 
     class Faulty(socket.socket):
-        def __init__(self, *args, **flags):
-            if step == "socket":
-                raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
-            super().__init__(*args, **flags)
-
         def connect(self, address):
             if case == "connect: EPERM":
                 raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
@@ -789,8 +781,6 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         monkeypatch.setenv("STEWARD_PROJECT", str(project))
         cwd.mkdir(mode=0o300)
         monkeypatch.chdir(cwd)
-    if case == "cwd: another errno":
-        refused_on(monkeypatch, "open", ".", errno.EMFILE)
     if step == "come back":  # its bits taken after the open, which needs them too, or a fault
         refused_on(monkeypatch, "fchdir", None, errno.EACCES if cause == "unsearchable" else errno.EIO)
     if case == "chdir: EPERM":
@@ -841,6 +831,55 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         for each in (elsewhere, folder, cwd):  # what a link leads into first; never through `is_dir`, faked
             if os.path.isdir(each) and not each.is_symlink():
                 chmod(each, 0o700)
+
+
+# `steward` (argv[2]) with its open-file limit lowered to the descriptors open at its step's own call
+# (argv[1]): the making of its first unix socket, or the open of "." after it. The system then refuses that
+# call with EMFILE, and every one after it until a descriptor is closed, as at a real limit.
+LIMITED = """
+import os, resource, runpy, socket, sys
+
+step, sys.argv, unix, lowered = sys.argv[1], sys.argv[2:], [], []
+
+def limited(event, args):
+    if event == "socket.__new__" and args[1] == socket.AF_UNIX:
+        unix.append(event)
+    at = event == "socket.__new__" if step == "socket" else event == "open" and args[0] == "."
+    if unix and at and not lowered:
+        lowered.append(event)
+        free = os.dup(2)  # the lowest free descriptor, the one the call would take
+        os.close(free)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (free, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+
+sys.addaudithook(limited)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("step", ["socket", "cwd"])
+def test_at_the_open_file_limit_the_socket_and_the_working_directory_each_refuse_as_their_own_step(
+    vault, project, step
+):
+    # At the open-file limit, making the socket and opening the working directory to come back to each
+    # refuse as their own step, with the system's words (DESIGN §6.5): a refusal imports no module and opens
+    # no file to word itself, which the limit would refuse too, since all it needs is loaded before the first
+    # step (#417). A fresh `steward`, whose refusals have loaded nothing yet, meets the limit at the step.
+    configure(project, "keepassxc")
+    refusals = {
+        "socket": "refused: steward cannot make a socket to reach the agent. The system said: [Errno 24] Too "
+        "many open files",
+        "cwd": "refused: steward cannot open the directory it runs in, to come back to it from the agent's "
+        "folder. The system said: [Errno 24] Too many open files: '.'",
+    }
+    run = ["secret", "run", "--env", "T=agents/app/api", "--", "true"]
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", LIMITED, step, str(CHECKOUT / "bin" / "steward"), *run],
+        capture_output=True,
+        text=True,
+        cwd=project,
+        timeout=TIMEOUT,
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret run: {refusals[step]}\n")
 
 
 def test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads():

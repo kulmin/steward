@@ -43,10 +43,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
-from steward import config, environment, events, lanes, lease, log, process
+# `watch` and `lanecmd`, which import every backend, load here, before any step: a refusal at the open-file
+# limit can load no module to word itself (#417)
+from steward import config, environment, events, lanes, lease, log, process, watch
 from steward.config import Config, ConfigError
 from steward.dispatch import SCRUBBED_NAMES, SCRUBBED_PREFIXES, Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
+from steward.lanecmd import recordable
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
 
@@ -249,8 +252,6 @@ def run(args: argparse.Namespace) -> int:
         actions = {"set": _set, "get": _get, "show": _show, "list": _list, "unlock": _unlock, "lock": _lock}
         return actions[args.action](root, args, environ)
     except (Refused, ProjectError, ConfigError, EventError, SecretError, OSError, ValueError) as error:
-        from steward.lanecmd import recordable  # which imports every backend
-
         print(log.inert(f"steward secret {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
         return 1
 
@@ -444,8 +445,6 @@ def _unmarked(environ: dict[str, str], owners: str) -> None:
 def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Each entry under the group with its modified time, which the agent reads through `keepassxc-cli`:
     Secret Service has no search by group. Names are the vault's words, so a secret-shaped one is withheld."""
-    from steward.lanecmd import recordable  # which imports every backend
-
     project, group = config.load(root), args.group.rstrip("/")
     _allowed(project.agent_prefix, f"{group}/", "group")
     if project.secret_backend != "keepassxc":
@@ -460,8 +459,6 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it. The
     agent is asked first, so a folder that cannot be prepared (`_folder`) still lets a live one end."""
-    from steward import watch  # which imports every backend
-
     with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
         _asked(root, {"lock": True})
     cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
@@ -587,8 +584,6 @@ def _connected(root: Path) -> socket.socket:
 def _cause(folder: Path, step: str, error: OSError | None) -> tuple:
     """The first line of CAUSES that holds for `step` and `error` (None: a link found before the step), its
     check of `folder` made only when the line is reached."""
-    from steward import watch  # which imports every backend
-
     name = None if error is None else errno.errorcode.get(error.errno, "")
     looked = "steward cannot look at the vault's lock, so it cannot tell whether the agent runs"
     held = functools.cache(lambda: watch.held(folder / LOCK, top=folder.parent, cause=looked))
@@ -625,8 +620,6 @@ def _refusal(
     (DESIGN §6.5's table), found here unless given, on Linux and macOS alike: the step's words, then the
     line's cause and fix, then the system's words where the line says so; NoAgent where it says no agent
     runs."""
-    from steward import watch  # which imports every backend
-
     *_, fix, said = line or _cause(folder, step, error)
     if fix == LOCKED:
         return NoAgent(LOCKED)
@@ -767,8 +760,6 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     or another unlock holding the lock. The agent then holds `KeePassXC`, made here: so the prefix, the tool
     and the vault it uses are those of now, whatever project.toml says later; and the lock, as the child
     never leaves the block it was forked in."""
-    from steward import watch  # which imports every backend
-
     owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
     _unmarked(environ, owners)
     if not os.isatty(0):

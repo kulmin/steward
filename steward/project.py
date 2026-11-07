@@ -210,7 +210,7 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
     try:
         with process.group(
             ["git", *args],
-            preexec_fn=bounded,
+            starting=bounded,
             cwd=cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -223,6 +223,6 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
                 raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
     except OSError:
         return None
-    except subprocess.SubprocessError as error:  # its setup in the child failed
+    except subprocess.SubprocessError as error:  # its start failed (`bounded`)
         raise ProjectError(f"git {' '.join(args)} could not be set up in {cwd}: {error}") from None
     return out if child.returncode == 0 else None

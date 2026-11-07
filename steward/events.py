@@ -341,7 +341,12 @@ def _identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one
     directory. So it never equals a path that exists, and an unreadable one compares no looser than its
-    text did."""
+    text did. A path that resolves now is its file's own, as the kernel follows its links at this call, with
+    no names below: what its real path's stat gives, without the walk of every name `realpath` makes in
+    Python, which every `planted` check runs (#416)."""
+    with contextlib.suppress(OSError):
+        stat = os.stat(path)
+        return (stat.st_dev, stat.st_ino), ()
     at = Path(real(path))
     for up in (at, *at.parents):
         try:

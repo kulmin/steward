@@ -12,8 +12,8 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 FIXTURES = CHECKOUT / "tests" / "fixtures"
 # The most a steward command a test runs may take unless the row says otherwise: about eight times the slowest
 # whole row in CI (7.7 s), and short enough that a command that hangs fails by name inside CI's 15-minute job,
-# whose suite takes up to about 9 min 30 s on a slow runner, rather than have the job cancelled with no row
-# named (#284, #312, #347).
+# whose suite takes up to about 11 min 30 s on a slow runner, rather than have the job cancelled with no row
+# named (#284, #312, #347, #416).
 TIMEOUT = 60
 # The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, answer it in a
 # byte that is not UTF-8, or hang; or be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the
@@ -110,3 +110,33 @@ def fed_after(fifo, seconds):
     finally:
         stop.set()
         feeder.join()
+
+
+# `bounded_call`'s script: `call`, steward's, with every git's heap bound at 64 MiB, printing what it raised.
+BOUNDED_CALL = """
+import os, sys
+sys.path.insert(0, sys.argv.pop(1))
+from pathlib import Path
+from steward import dispatch, project
+dispatch.GIT_MEMORY = 64 << 20
+try:
+    {call}
+except Exception as error:
+    print(f"{{type(error).__name__}}: {{error}}", end="")
+"""
+
+
+def bounded_call(call, *args):
+    """What `call`, Python on `sys.argv[1:]` (`args`), raised, run in a Python of its own with the heap bound
+    of every git of steward's at 64 MiB; "" when it raised nothing. `dispatch.bounded` sets that bound on the
+    process that starts each git, for the start, and a test's own process, at some 80 MiB, would have its
+    allocations refused there: a fresh one uses some 14 MiB."""
+    script = BOUNDED_CALL.format(call=call)
+    child = subprocess.run(
+        [sys.executable, "-c", script, CHECKOUT, *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+    )
+    assert child.returncode == 0 and child.stderr == "", child.stderr
+    return child.stdout

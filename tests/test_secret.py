@@ -619,6 +619,9 @@ READ_ONLY = (
     "written, as at the owner's own terminal"
 )
 STEPS = [
+    ("lock", "socket: another errno"),
+    ("run", "prepare: a link"),
+    ("run", "prepare: a link, as Python 3.11 reads it"),
     ("lock", "prepare: read-only"),
     ("unlock", "prepare: a file in its place"),
     ("unlock", "prepare: a file above it"),
@@ -632,7 +635,7 @@ STEPS = [
     ("lock", "chdir: a file in its place"),
     ("lock", "chdir: EPERM"),
     ("lock", "chdir: another user's"),
-    ("lock", "chdir: a link another user made"),
+    ("lock", "chdir: a link"),
     ("lock", "chdir: the folder without the owner's bits"),
     ("lock", "chdir: another errno"),
     ("lock", "connect: absent"),
@@ -645,19 +648,32 @@ STEPS = [
 ]
 
 
+def is_dir_311(path):
+    """Python 3.11's `Path.is_dir`: an OSError but ENOENT, ENOTDIR, EBADF and ELOOP raises, where 3.14's
+    returns False, so a mkdir with `exist_ok` over a link into a folder it cannot search raises EACCES."""
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            raise
+        return False
+
+
 @pytest.mark.parametrize(("command", "case"), STEPS, ids=[case for _, case in STEPS])
 def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
     vault, project, tmp_path, monkeypatch, capfd, command, case
 ):
-    # DESIGN §6.5's table, a case per line: each step on the way to the agent (preparing `local/secret/`,
-    # opening the working directory to come back to, the chdir into the folder, the connect, coming back,
-    # the send and the receive) refuses by the step and only the cause the code checks, an errno or an
-    # owner's uid, with a fix that is safe wherever it is given, never with the system's error alone. An
-    # errno the code does not tell apart gives the step and the system's words, no cause and no fix. Lock
-    # meets every step but preparing first, through its ask, and unlock prepares before any connect, so
-    # unlock shows the file causes of preparing. What needs root or a sandbox, or a fault, is faked: an
-    # errno (`refused_on`, a socket class), and another user's uid as steward's own; the rest are real.
-    configure(project, "keepassxc")
+    # DESIGN §6.5's table, a case per line: each step on the way to the agent (making the socket, preparing
+    # `local/secret/`, opening the working directory to come back to, the chdir into the folder, the
+    # connect, coming back, the send and the receive) refuses by the step and only the cause the code
+    # checks, an errno, a link or an owner's uid, with a fix that is safe wherever it is given, never with
+    # the system's error alone. An errno the code does not tell apart gives the step and the system's words,
+    # no cause and no fix. Lock meets every step but preparing first, through its ask; unlock prepares before
+    # any connect, so it shows the file causes of preparing, and an owner-side `run --file` on Secret
+    # Service, in-process, the link's, on this Python and as 3.11's `Path.is_dir` reads it (an EACCES raised
+    # where 3.14's gives False). What needs root or a sandbox, or a fault, is faked: an errno (`refused_on`,
+    # a socket class), and another user's uid as steward's own; the rest are real.
+    configure(project, "secret-service" if command == "run" else "keepassxc")
     local, folder, cwd = project / "local", project / "local" / "secret", project / "dark"
     sock, moved, elsewhere = folder / secret.SOCKET, project / "local-moved", project / "elsewhere"
     chmod = os.chmod  # the row's own, as it may fake the system's
@@ -672,12 +688,18 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
     other = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
     file = ": it, or a folder above it, is not a directory; move that away, and steward makes the folder anew"
     denied = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: '{folder}'"
+    linked = f": it is a link, so steward does not use it: {events.REMEDY}. It leads to: "
+    inner = elsewhere / "inner"
     ruled = (
         ": the system does not permit it (EPERM), which no permission bit or flag gives here, as a sandbox "
         "such as a Codex lane's refuses it; run this outside one, as at the owner's own terminal. The system "
         "said: [Errno 1] Operation not permitted"
     )
     refusals = {
+        "socket: another errno": "refused: steward cannot make a socket to reach the agent. The system said: "
+        "[Errno 24] Too many open files",
+        "prepare: a link": f"{made}{linked}{inner}",
+        "prepare: a link, as Python 3.11 reads it": f"{made}{linked}{inner}",
         "prepare: read-only": f"{made}{READ_ONLY}",
         "prepare: a file in its place": f"{made}{file}",
         "prepare: a file above it": f"{made}{file}",
@@ -691,10 +713,9 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         "chdir: a file in its place": f"{reach}{file}",
         "chdir: EPERM": f"{reach}{ruled}: '{folder}'",
         "chdir: another user's": f"{reach}{other}",
-        "chdir: a link another user made": f"{reach}{denied}",
+        "chdir: a link": f"{reach}{linked}{elsewhere}",
         "chdir: the folder without the owner's bits": f"{reach}{denied}",
-        "chdir: another errno": f"{reach}. The system said: [Errno 40] Too many levels of symbolic links: "
-        f"'{folder}'",
+        "chdir: another errno": f"{reach}. The system said: [Errno 5] Input/output error: '{folder}'",
         "connect: EPERM": f"{connect}{ruled}",
         "connect: another errno": f"{connect}. The system said: [Errno 13] Permission denied",
         "come back: unsearchable": f"{back}{searched}. The system said: [Errno 13] Permission denied",
@@ -716,6 +737,11 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         listener.listen()
 
     class Faulty(socket.socket):
+        def __init__(self, *args, **flags):
+            if step == "socket":
+                raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+            super().__init__(*args, **flags)
+
         def connect(self, address):
             if case == "connect: EPERM":
                 raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
@@ -742,7 +768,7 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
     if case == "prepare: another user's":
         uid = os.geteuid() + 1
         monkeypatch.setattr(os, "geteuid", lambda: uid)
-    if case in ("chdir: another user's", "chdir: a link another user made"):  # its owner, as root made it
+    if case == "chdir: another user's":  # its owner, as root made it
         lstat = os.lstat
 
         def foreign(path, *args, **flags):
@@ -771,11 +797,17 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         refused_on(monkeypatch, "chdir", folder, errno.EPERM)
     if case in ("chdir: another user's", "chdir: the folder without the owner's bits"):
         folder.mkdir(mode=0)
-    if cause == "a link another user made":  # which chown would follow
+    if case == "chdir: a link":  # to a folder of the owner's that steward cannot search
         elsewhere.mkdir(mode=0)
         folder.symlink_to(elsewhere)
+    if step == "prepare" and cause.startswith("a link"):  # into one, which 3.14's `is_dir` reads as none
+        inner.mkdir(parents=True)
+        elsewhere.chmod(0)
+        folder.symlink_to(inner)
+    if cause == "a link, as Python 3.11 reads it":
+        monkeypatch.setattr(Path, "is_dir", is_dir_311)
     if case == "chdir: another errno":
-        folder.symlink_to(folder)
+        refused_on(monkeypatch, "chdir", folder, errno.EIO)
     if case == "connect: another errno":
         with secret._within(folder), socket.socket(socket.AF_UNIX) as killed:
             killed.bind(secret.SOCKET)
@@ -785,6 +817,14 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         if command == "unlock":
             with terminal(project, tmp_path, "secret", "unlock", prompt=False) as session:
                 assert session.done() == (1, "", f"steward secret unlock: {refusals[case]}\n")
+        elif command == "run":
+            assert (
+                cli.main(["secret", "run", "--file", "K=agents/app/api", "--", "true"]),
+                capfd.readouterr(),
+            ) == (
+                1,
+                ("", f"steward secret run: {refusals[case]}\n"),
+            )
         elif case in refusals:
             assert (cli.main(["secret", "lock"]), capfd.readouterr()) == (
                 1,
@@ -798,9 +838,47 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
             local.unlink()
             moved.rename(local)
         chmod(local, mode)
-        for each in (folder, cwd, elsewhere):
-            if each.is_dir() and not each.is_symlink():
+        for each in (elsewhere, folder, cwd):  # what a link leads into first; never through `is_dir`, faked
+            if os.path.isdir(each) and not each.is_symlink():
                 chmod(each, 0o700)
+
+
+def test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads():
+    # DESIGN §6.5's two tables, of the steps on the way to the agent and of the causes each refuses by, are
+    # secret.STEPS and secret.CAUSES, which every refusal on the way reads (`secret._refusal`), so the two
+    # cannot drift: a cell of their first columns that differs, or a line more on either side, fails here.
+    def rows(header):
+        lines = [line.strip() for line in design]
+        at = lines.index(header) + 2  # past the header and its rule
+        found = []
+        while lines[at].startswith("| "):
+            found.append(lines[at].removeprefix("| ").removesuffix(" |").split(" | "))
+            at += 1
+        return found
+
+    def checked(errnos, check):
+        named = " or ".join(f"`{each}`" for each in errnos or ()) or "any other errno"
+        return check if errnos is None else f"{named}, and {check}" if check else named
+
+    def fixed(fix, said):
+        shown = fix if fix == secret.BITS else f"``{fix.format(wait=secret.WAIT)}``" if fix else ""
+        return ", then ".join(part for part in (shown, "the system's words" if said else "") if part)
+
+    design = (CHECKOUT / "docs" / "design" / "DESIGN.md").read_text().splitlines()
+    words = [
+        [name, f"``{said.format(folder='<folder>', socket='<socket>')}``"]
+        for name, said in secret.STEPS.items()
+    ]
+    causes = [
+        [
+            "every step" if steps == tuple(secret.STEPS) else "; ".join(steps),
+            checked(errnos, check),
+            fixed(fix, said),
+        ]
+        for steps, errnos, check, fix, said in secret.CAUSES
+    ]
+    assert [row[:2] for row in rows("| Step | Its words | What it does |")] == words
+    assert [row[:3] for row in rows("| Steps | Checked | Cause and fix | Why they hold | Case |")] == causes
 
 
 @pytest.mark.parametrize(

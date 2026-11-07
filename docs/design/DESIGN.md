@@ -2248,7 +2248,8 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     place or in place of `local/` (`ENOTDIR`), and any other cause, a permission bit above all, in the one
     form of a lock's refusal. Only the step that reaches the folder, its `chdir`, is read so: a working
     directory steward cannot open to come back to, and a socket it cannot connect to (`EACCES` on its own
-    bits), each refuse as that step, then the system's words behind their marker.
+    bits; `EPERM`, which no bit gives, named as a sandbox's rule, as a Codex lane's gives it), each refuse
+    as that step, then the system's words behind their marker.
   - **A connection the system refuses** while the vault's lock is held finds an agent that is busy, or an
     unlock at its prompt over a killed agent's socket, never a locked vault (#419). A full listen queue of
     callers refuses a connect with `EAGAIN` on Linux and, on macOS (XNU's `unp_connect`), with

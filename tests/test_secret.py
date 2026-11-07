@@ -628,6 +628,7 @@ READ_ONLY = (
         ("unlock", "a file in its place"),
         ("unlock", "a file above it"),
         ("lock", "a parent without the owner's bits"),
+        ("lock", "a connect a sandbox's rule refuses"),
     ],
 )
 def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
@@ -638,7 +639,9 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
     # agent to end, never with the system's error alone. A read-only file system refuses chmod with EROFS,
     # and EPERM comes from another user's folder, which only its owner shows, or from a sandbox's rule or an
     # immutable flag on one's own, on Linux and macOS alike: those are faked (`chmod_refused`, and another
-    # user's uid as steward's own), as no row makes them without root; the rest are real.
+    # user's uid as steward's own), as no row makes them without root; the rest are real. Lock's connect to
+    # the agent is a step of its own, and one a sandbox's rule refuses (EPERM, as a Codex lane's gives it,
+    # faked too) refuses as that step, never as the folder's cause.
     configure(project, "keepassxc")
     local, folder = project / "local", project / "local" / "secret"
     made = f"refused: steward cannot make {folder} a folder of mode 700"
@@ -654,6 +657,10 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
         "steward makes the folder anew",
         "a parent without the owner's bits": f"{made}; make {local}{RESTORE}. The system said: [Errno 13] "
         f"Permission denied: '{folder}'",
+        "a connect a sandbox's rule refuses": f"refused: steward cannot connect to {folder / secret.SOCKET}, "
+        "the agent's socket: the system does not permit it (EPERM), as a sandbox such as a Codex lane's "
+        "refuses it; run this outside one, as at the owner's own terminal. The system said: [Errno 1] "
+        "Operation not permitted",
     }
     refusals["a file above it"] = refusals["a file in its place"]
     if cause in ("read-only", "another user's", "the owner's, which a sandbox's rule refuses"):
@@ -670,6 +677,14 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
         local.write_text("")
     if cause == "a parent without the owner's bits":
         local.chmod(0o500)
+    if cause == "a connect a sandbox's rule refuses":
+
+        class Sandboxed(socket.socket):
+            def connect(self, address):
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+        folder.mkdir()
+        monkeypatch.setattr(socket, "socket", Sandboxed)
     try:
         if command == "unlock":
             with terminal(project, tmp_path, "secret", "unlock", prompt=False) as session:

@@ -482,7 +482,8 @@ def _connected(root: Path) -> socket.socket:
     ECONNREFUSED, as a socket nothing listens on does, so only the lock tells the two apart. That connection
     is tried again until WAIT seconds have passed, then refused by its cause (#419). A folder that is absent
     holds no agent; one its chdir cannot reach refuses by its cause, as one `_folder` cannot prepare
-    (`_unfit`); a socket it cannot connect to otherwise refuses as that step, with the system's words."""
+    (`_unfit`); a socket it cannot connect to otherwise refuses as that step (an EPERM naming a sandbox's
+    rule, which gives it), then the system's words."""
     from steward import watch  # which imports every backend
 
     folder, by = root / "local" / "secret", time.monotonic() + WAIT
@@ -512,6 +513,11 @@ def _connected(root: Path) -> socket.socket:
             raise NoAgent(LOCKED)
         if not isinstance(refused, (BlockingIOError, ConnectionRefusedError)):
             reach = f"refused: steward cannot connect to {folder / SOCKET}, the agent's socket"
+            if refused.errno == errno.EPERM:  # which no bit of the socket's gives: a rule, as a sandbox's
+                reach += (
+                    ": the system does not permit it (EPERM), as a sandbox such as a Codex lane's refuses "
+                    "it; run this outside one, as at the owner's own terminal"
+                )
             raise Refusal(*Marked((reach,)).marked("The system said", Written(str(refused))))
         if not watch.held(folder / LOCK, top=events.local_dir(root), cause=cause):  # a killed agent's
             raise NoAgent(LOCKED)

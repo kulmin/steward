@@ -193,19 +193,23 @@ def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(s
 
     part, data = shape(1).encode(), shape(32).encode()
     assert len(data) > 2**19
-    # 32 times the text takes some 32 times the time when the scan is linear (17 to 42 measured), and up to
-    # 180 times when each match copies the text built so far (doubled ESC; 250 with two copies), so the
-    # bound is some twice the one and half the other. A ratio of the scan's own times, not a number of
-    # seconds, so it holds on a slow runner and a fast one alike (#420). Contention, a slower clock, or a
-    # cache that other processes share only lengthen a scan, so each time is the least of up to 3 pairs,
-    # passing at the first under the bound. A first scan warms up, so a first call's cost lowers no ratio.
-    # Untraced, as the tracing's own cost for each allocation would hide some of that growth
+    # 32 times the text takes some 32 times the time when the scan is linear, and more when each match
+    # copies the text built so far. Measured on an i7-11800H under load from other processes (#420): a
+    # linear first pair up to 47.6 and a deciding ratio up to 37.9, one copy on doubled ESC deciding at 118
+    # to 150 (1.4 to 1.8 times the bound), two copies at 232. A ratio of the scan's own times, not a number
+    # of seconds. Contention, a slower clock, or a cache that other processes share only lengthen a scan, so
+    # each time is the least of up to 3 pairs, passing at the first under the bound. A first scan warms up,
+    # so a first call's cost lowers no ratio. Untraced, as the tracing's own cost for each allocation would
+    # hide some of that growth
     took(part)
-    parts, fulls = [took(part)], [took(data)]
-    while min(fulls) >= 85 * min(parts) and len(parts) < 3:
+    parts, fulls = [], []
+    for _ in range(3):
         parts.append(took(part))
         fulls.append(took(data))
-    assert min(fulls) < 85 * min(parts), (parts, fulls)
+        if min(fulls) < 85 * min(parts):
+            break
+    else:
+        pytest.fail(f"{parts=} {fulls=}")
     tracemalloc.start()
     try:
         assert scan(data) is None

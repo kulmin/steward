@@ -1879,8 +1879,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
   are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` (before each tick), `lease
-  take` without `--steal`, `lease release` and `secret set` (#374, the one vault write), before it reads the
-  value; release and tag commands take the check when they land. `init` is the only command that
+  take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault write), before it
+  reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
@@ -2041,9 +2041,16 @@ one clone. A git checkout under `~/Projects` that is not a registered project (a
 keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
 `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git`, its
 listed `src/<repo>` clones and `local`, it excludes just the `.git` directory of each other nested checkout,
-so the reference code still syncs without its `.git`. No live `.git` syncs, including the nested ones such
-as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b), `doctor`'s
-`root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it there.
+so the reference code still syncs without its `.git`. What a project's root syncs is one definition in
+steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
+writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
+matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
+macOS, where Syncthing's patterns always are, else only for a `(?i)` pattern, so a reference code's `Dist/`
+is excluded on a Mac and synced on Linux, as Syncthing does; lowered as Go's `strings.ToLower` lowers, each
+character alone (U+0130 to `i`, no final sigma). No live `.git` syncs, including the
+nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
+`doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
+there.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).
@@ -2443,21 +2450,122 @@ unlocked before #377 sends no file for a `run --file`, which the caller refuses,
 
 ### 6.6 `steward handoff` and `steward resume`
 
-`steward handoff [--to <device>] [--park]` runs on the machine giving up the lease. It refuses at the
-first failed check and prints the reason:
-1. **Lanes.** Every lane must be finished: worker_done processed and retired. Alternatively, with `--park`,
-   live lanes are told (`steward lane send`) to push their WIP to their branch, write their report and finish.
-   They are then recorded `parked`, with branch, head, brief and report, for re-dispatch.
-2. **Code.** Every checkout listed in `project.toml`, plus the tool repo, is clean or pushed. A dirty main
-   checkout or an unpushed branch refuses.
-3. **Inbox.** The run inbox is drained and ACKed, and the run is recorded as ended.
-4. **Monitors.** Every `steward watch` on this host is stopped and its final cursor logged.
-5. **Local resources.** Lanes' dev stacks, containers and browser pages are stopped (the cleanup rules).
-6. **Vault.** The vault is saved, with no conflict copies.
-7. **Flush.** The log is fsynced, then a `handoff` event is written.
-8. **Lease.** The lease is released (CAS on the ref).
-9. **Sync.** Steward waits until Syncthing reports `~/Projects` 100% complete toward the target device
-   (Syncthing REST `/rest/db/completion`), then prints the summary.
+`steward handoff [--to <device>] [--park]` runs on the machine giving up the lease, and refuses with the
+LEASE line on any other (§6.2), so nothing of it runs on a non-holder. Every run, a run again after any
+refusal or failure too, runs every check first, in this order, each against the truth at that moment (origin, Orca and Syncthing, each asked then, never a view kept
+from before), and refuses at the first that fails, naming what fails and the remedy, before it changes
+anything. A check that cannot reach its truth refuses too, with a remedy:
+1. **Lanes.** Every lane must be finished: worker_done processed and retired, in the log and on this host's
+   launch records. A live, stopped or unretired lane refuses, named with its status. Alternatively, with
+   `--park` (B12; until then `--park` refuses by name), live lanes are told (`steward lane send`) to push
+   their WIP to their branch, write their report and finish. They are then recorded `parked`, with branch,
+   head, brief and report, for re-dispatch.
+2. **Code.** Every checkout listed in `project.toml` that is cloned here, plus the tool repo, is clean (no
+   change git has not committed, untracked files too) and origin holds its HEAD, a branch's or a detached
+   one: HEAD is in the history of a branch that `git ls-remote` reads on origin then, never of a
+   remote-tracking ref, which a branch deleted or moved on origin since the last fetch leaves behind. A tip
+   the checkout lacks is fetched first, with no ref written, so a checkout only behind origin passes. A dirty
+   checkout, a head no branch on origin holds or an origin that cannot be asked refuses, named, and so does
+   one git cannot see all of (`git status` only warns of a directory it cannot open; the warning refuses,
+   with what git said) or whose HEAD names no commit git can read (git reads a branch it cannot open as one
+   with no commit yet): its cause, that HEAD's ref cannot be read, which may be a mode or permission problem,
+   with the remedy to make the ref readable, or, if the repository has no commit yet, to make one and push it,
+   never to remove it, which would lose the commits an unreadable branch hides. Each, the
+   tool repo too, is read through steward's own git directory for it and asked of GitHub at its slug, never
+   by what its own config, which a lane may write, names: the tool repo at the slug of the project that
+   lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`. A tool checkout
+   anywhere else, or one its project does not list, refuses, named, with that layout as the remedy. A
+   checkout with no git repository (no `.git`, as an archive copy has), the tool's in or out of that layout
+   or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone, so git never reads the
+   repository of a directory above it; the ops or primary repo's checkout the lease check, which reads it
+   first, refuses so. A `.git` steward cannot look up, as in a checkout it cannot search, may be there, so
+   it refuses with that cause instead, as every read of a checkout's git directory does.
+3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
+   (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.
+4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's
+   supervisor (`plain.running`), an Orca lane's terminal, which one `terminal list` call shows, however many
+   lanes are on record; an Orca that does not answer refuses. `lane retire` stops both, so this check finds
+   what a retire with `--agent-stopped` left. B12 adds a parked lane's state, and `heavy` its slots and
+   locks with the dev stacks, containers and browser pages it starts (the cleanup rules), each then stopped
+   or refused here the same way.
+5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
+   writer); the owner merges one at their own terminal.
+6. **Syncthing.** Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
+   the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
+   the project's path in it is found here, before any change; the folder sends this host's changes (it is
+   no receive-only or receive-encrypted one) and is not paused; Syncthing itself says it syncs each file the
+   next machine needs. That is each regular file of the root that steward's own sync rules leave to
+   Syncthing, by the one definition §6.3's `.stignore` is generated from (`syncthing.excluded`), so a file
+   steward starts to sync is checked with no change here: `project.toml`, `rules/`, the log, the blobs, the
+   vault, memory, the reference code, `archive/` and `drop/` alike. Only what steward never reads is left
+   out: a name that starts with a dot (a `.DS_Store`, steward's staging files, Syncthing's own; `init` writes
+   the root's `.gitignore` anew) and a Syncthing conflict copy, which doctor asks the owner to merge (step 5
+   refuses the vault's). Once Syncthing has scanned the project (`/rest/db/scan`), one listing of each
+   top-level area's index (`/rest/db/browse`, the root's own entries alone at `levels=0`), however many files
+   it holds, holds each at its size and modification time here, else Syncthing ignores it or holds only
+   another device's copy, as only its own matcher knows what its patterns, their order, `#include` and the
+   filesystem's case ignore; and the device
+   `--to` names (by its name or ID), or with no `--to` at least one device that shares the folder, is
+   connected, and each device the sync waits for shares the folder back (`/rest/db/completion`'s
+   `remoteState` is `valid`).
+
+**What steward cannot look at is never absent.** Every probe of the filesystem handoff makes decides from a
+definite answer: nothing there is absent, and any other error refuses, naming the path and its cause, with
+the remedy to make it readable, so no run skips what it could not see. The probes: whether a checkout is
+cloned here (past its link), whether the tool's project lists it (its `project.toml`), Syncthing's own
+`config.xml` in each place `syncthing.rest` looks for it, so an older one beyond is never asked in its
+place, whether a path Syncthing names for a folder is a directory, the vault's conflict copies and
+`local/monitors/`'s watcher locks (each a listing), the walk of the root for what the next machine needs, in
+each directory it enters, and each file it finds there; git's own, as step 2 says. The helpers whose reads the checks rely on that
+still read what steward cannot look at as absent (the launch records, the Runs kept, the log's host
+directories) are checked first: `local/`, the log's directory and `local/lanes/` can be listed, and each
+launch record and `local/monitors/inbox.kept` opened, else handoff refuses so; step 7 lists
+`local/monitors/` before anything changes.
+
+Only then does it act, each step safe to run again:
+7. **Monitors.** Every `steward watch` on this host, found by the lock it holds in `local/monitors/`, not by
+   `project.toml` (a `checks` group removed since it started still runs), is stopped, by the SIGTERM a
+   Monitor's stop sends, on which each logs its final cursor (`monitor.stopped`); handoff waits for its lock
+   to be free. The inbox is checked again, as a watcher may have delivered an entry before it stopped.
+8. **Vault.** The vault's agent is locked (`secret lock`), so no unlocked agent outlives the lease on this
+   host.
+9. **Run.** The coordinator's run is recorded as ended (`run.ended`, naming the Orca Run of this host's
+   latest Orca lane, if any).
+10. **Flush.** A `handoff` event is written, carrying the lease's epoch, `--to` and each stopped watcher's
+    final cursor, then this host's log, each day file and its directory, is fsynced, so no power loss after
+    the release loses it, and, still before the release, Syncthing is asked as in step 6, one scan and one
+    listing of this host's log, whether its index holds each day file as it is now: one ignored since it
+    synced, or written for the first time, as the first event of a new day is, refuses with the event
+    logged, so a run again finishes.
+11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
+    `handoff` event. `run.ended` and `handoff` are each written once for the work this host did at the
+    epoch before them, with no lease (epoch 0) too: a run again writes neither while this host has logged nothing else since, but the release and the clock
+    floor its push reserves (`log.reserved`); once this host released the lease, so at the release: its own
+    handoff released it only with nothing else of this host's between them, whatever it logged since (a
+    `steward note` takes no lease).
+12. **Sync.** Steward asks Syncthing to scan the project (`/rest/db/scan`), so what handoff wrote is in its
+    index, then waits, at most 600 s, until `/rest/db/completion` reports the folder in sync toward each
+    device: 100% complete with no item and no deletion left (`needItems`, `needDeletes`), as Syncthing
+    reports 100% once the peer has the bytes, before it applied them. It prints the summary. A failure after
+    the release (Syncthing gone, or the wait over) prints what is left. A run again makes every step anew,
+    1–12, with a lease or none: it writes `run.ended` and `handoff` again only once this host logged
+    something else at the epoch since (step 11), as a watcher it stops again does, and a lease its own
+    `handoff` released it does not release again, so a watcher or an unlocked agent that a command without
+    the lease started after the release (`steward watch lanes`, `steward secret unlock`) is stopped again
+    before it says handed off.
+
+**Syncthing's REST API** is reached only through `syncthing.rest`. It reads the GUI address and API key from
+Syncthing's own `config.xml`, found as Syncthing's `lib/locations` finds it by default (at v2.1.7, d6d0181,
+as at v1.27.0 and main): on Linux in `$XDG_CONFIG_HOME/syncthing` when that is set, then
+`~/.config/syncthing` (where an install before 1.27 keeps it), each only when it holds one, else in
+`$XDG_STATE_HOME/syncthing` when that is an absolute path, else in `~/.local/state/syncthing`; on macOS in
+`~/Library/Application Support/Syncthing`. Each is cleaned as Go's `filepath.Join` cleans it, lexically,
+so a `..` drops the name before it whether that is there or a link, and looked at by lstat, as Syncthing
+does, so a link to nothing is the one found and refuses; one steward cannot look at refuses, naming its path
+and cause. It is read for each call alone, and the key is sent only to a loopback address (one that listens
+on every address is asked at its loopback one); any other address refuses, naming it. The key is never
+printed, logged or put in argv. Each call has a 5 s bound (a scan 120 s), so an offline or unreachable
+Syncthing refuses, never hangs.
 
 `steward resume [--steal --reason …]` runs on the machine taking over:
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed.

@@ -29,6 +29,8 @@ from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# A fetch that writes no ref but those its refspecs name: no tag, no FETCH_HEAD, no submodule's
+FETCH = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
 # Environment the agent never inherits: Orca's (so a lane never acts as the Orca terminal it was
 # started from) and the agent markers `doctor` reads (so the lane detects its own agent, not the
 # coordinator's).
@@ -470,12 +472,28 @@ def common_dir(source: Path) -> Path:
     """The git common directory of the checkout `source`: its `.git`, or the directory a `.git` file names
     (`--separate-git-dir`). Read by a git that runs nothing (`git`) and reads the repository's config, as no
     other git of steward's on a lane's repository does (`own_common`), and never through a link a lane made
-    (`planted`)."""
+    (`planted`). A checkout with no repository refuses, named (`repository`)."""
+    repository(source)
     if cause := planted(source):
         raise Refusal(*cause)
     return Path(
         git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source, errors="surrogateescape")
     )
+
+
+def repository(checkout: Path) -> None:
+    """Refuses, naming it and the remedy, a checkout with no `.git`: git there reads no repository, or that of
+    a directory above it. A `.git` steward cannot look up, as in a checkout it cannot search, may be there,
+    so it refuses with its cause instead."""
+    try:
+        os.lstat(checkout / ".git")
+    except FileNotFoundError:
+        raise Refused(
+            f"{checkout} has no .git, so it is no checkout of a git repository; replace it with a clone of "
+            "its repository"
+        ) from None
+    except OSError as error:
+        raise Refused(f"{checkout / '.git'} cannot be read as git reads it ({error.strerror})") from None
 
 
 def own_common(source: Path) -> Path:
@@ -701,6 +719,7 @@ def source_git(
     writes: Iterable[tuple[str, ...]] = (),
     registrations: bool = False,
     stdin: str = "",
+    quiet: bool = False,
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
     never through a link a lane made there, nor on the way to a ref of `writes` or its reflog, nor, for a git
@@ -708,7 +727,9 @@ def source_git(
     own = {"GIT_COMMON_DIR": str(own_common(source))}
     if cause := planted(source, *writes, registrations=registrations):
         raise Refusal(*cause)
-    return git(*args, cwd=source, check=check, env=own, errors=errors, remote=remote, stdin=stdin)
+    return git(
+        *args, cwd=source, check=check, env=own, errors=errors, remote=remote, stdin=stdin, quiet=quiet
+    )
 
 
 @dataclass(frozen=True)
@@ -792,8 +813,7 @@ def _fetch(source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...]
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
     gets what its boundary needs."""
-    fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-    source_git(source, *fetch, url, ("+", *remote, ":", *ref), remote=url, writes=[ref], registrations=True)
+    source_git(source, *FETCH, url, ("+", *remote, ":", *ref), remote=url, writes=[ref], registrations=True)
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:

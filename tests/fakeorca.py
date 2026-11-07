@@ -42,8 +42,13 @@ until `terminal close` closes it, and then as exited, as Orca shows one the oper
 FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot. FAKE_ORCA_CLOSE_FAILS
 fails `terminal close` as Orca does one that cannot confirm the process stopped, and leaves the terminal;
 FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when it did not kill the PTY.
-`terminal show` shows a live terminal's last lines as `preview`, and an `agentWait` while the last of them is
-Claude Code's question to proceed, as Orca shows one it reads from the screen, stamped with when it began.
+`terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
+`truncated` when there are more, as orca-ide 1.4.245 does; `terminal-list.json` follows that version's
+source, not a recording, since recording it would read the owner's Orca: the runtime's listing answers
+`terminals` (a summary of each, as `terminal show` answers one), `hostScope`, `topologyRevisions`,
+`totalCount` and `truncated`. `terminal show` shows a live terminal's last lines as `preview`, and an
+`agentWait` while the last of them is Claude Code's question to proceed, as Orca shows one it reads from the
+screen, stamped with when it began.
 FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
 and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
@@ -539,6 +544,15 @@ def terminal_show(args):
     ok(result)
 
 
+def terminal_list(args):
+    with state() as data:
+        live = [value for value in data["dispatches"].values() if not value.get("closed")]
+    template = fixture("terminal-list")["result"]
+    row, limit = template["terminals"][0], int(args.get("limit", 200))
+    rows = [row | {"handle": value["terminal"], "worktreePath": value["worktree"]} for value in live]
+    ok(template | {"terminals": rows[:limit], "totalCount": len(rows), "truncated": len(rows) > limit})
+
+
 def terminal_close(args):
     if os.environ.get("FAKE_ORCA_CLOSE_FAILS"):
         said = f"Terminal {args['terminal']} close failed to confirm the PTY stopped (live). The PTY is live."
@@ -748,6 +762,7 @@ def main():
         "orchestration worker-list": worker_list,
         "orchestration worker-stop": worker_stop,
         "orchestration worker-release": worker_release,
+        "terminal list": terminal_list,
         "terminal show": terminal_show,
         "terminal close": terminal_close,
         "orchestration send": send,

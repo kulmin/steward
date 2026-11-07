@@ -2049,8 +2049,12 @@ machine-local, so `install`, `init` and `resume` register every `project.toml` f
 regenerate the blocks before anything is cloned (`resume` from B11, the other two once `~/Projects` syncs,
 phase 4b); steward's own block is always written, even before its project exists. The scan that finds them
 is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git`, a
-`node_modules` or a `src/` anywhere, so a `project.toml` inside a project, a checkout or a `src/` is not
-another project, and a directory it cannot list refuses, never read as empty. A project or a checkout with a
+`node_modules` or a `src/` anywhere, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
+`.syncthing.*.tmp`: `syncthing.own`, the one definition the needed set reads too), so a `project.toml` inside a
+project, a checkout or a `src/` is not another project, nor is the old copy Syncthing's versioning keeps of one
+under `.stversions/`, and a directory it cannot list refuses, never read as empty. Each `project.toml` it
+finds is read by `config.load`, so each of its values is checked for its type and form as that project's own
+commands check it, and one that fails refuses, naming its file and key. A project or a checkout with a
 line break in any name of its path under `~/Projects`, an ancestor's too, refuses, as no `.stignore` line can
 hold it. On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before
 `install`, so `/steward/src/steward` is added to `.stignore` by hand (or the folder is paused) before that
@@ -2621,18 +2625,26 @@ code and its new: when step 1 changes the tool's commit, resume runs again from 
 arguments, in a fresh process on the new code, as every step is safe to make again. Each git that moves a
 whole repository (a clone, a fetch, a submodule update) is bounded by its progress, never by a total, and
 never by what git says, which it leaves silent for a quiet fetch, a small one or a submodule's: one whose
-git directory has not grown for 120 s refuses, naming the step and the repo, any growth of its objects and
-packs, a pack in progress too, starts that span again, and a slow one that progresses runs to its end. Each
+git directory has not changed at all for 120 s refuses, naming the step and the repo; any change starts that
+span again, of the bytes of its objects and packs, a pack in progress too, up or down, as the owner's gc may
+delete there meanwhile, or of its newest mtime, and a slow one that progresses runs to its end. A phase that
+writes nothing there for that span refuses too, as a known limit: index-pack's delta resolution of a very
+large clone, the connectivity check, the server's counting of objects, and a submodule's checkout of its
+tree, which `submodule update` writes outside the git directory. Each
 repository and submodule it makes is whole, with no filter, so the owner's git works in it as in any clone.
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
 anything is written, resume refuses unless the Syncthing folder that holds the root (handoff's lookup) is
 `~/Projects` itself (§6.1), as no other folder reads that `.stignore`, refuses a root its bounded scan does
-not reach (one under a `src/`, say), which no block would exclude, and refuses an owner's line above
-steward's block that, by Syncthing's first matching line, decides a path the block excludes other than as
-ignored (an include that could reach it, or an `#include`), naming the file, the line and the fix. A
-refusal once this host holds the lease says so, with its epoch, and that the owner corrects the cause on this
-machine.
+not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
+about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
+requires: each whole-tree name and suffix wherever it is, each project's block and each other checkout, each
+with all below it. A probe it does not provably ignore refuses, naming the file, the line that decides it and
+the fix: an owner's include above the block, which may reach a nested `.git` wherever it points, or an
+`#include`, which steward does not follow, is moved below the block, where it loses nothing the block does
+not exclude; a checkout whose name ends in a space, which no line can hold as Syncthing trims each, is
+renamed. A refusal once this host holds the lease, from the moment its take's push lands, says so, with its
+epoch, and that the owner corrects the cause on this machine.
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed. The tool's checkout, where
    handoff's step 2 requires it, is fast-forwarded to its branch on origin, read through steward's own git
    directory and asked of GitHub at its slug; `install` runs when its commit is not the one this host last
@@ -2664,7 +2676,8 @@ machine.
    the bits to restore;
    one there already has its default branch fetched into its remote-tracking ref through steward's own git
    directory; each submodule is registered in the repository's own config too, so the owner's git sees it
-   initialised; and `setup` runs on every run, as each step does.
+   initialised, by each key the owner has not set there, so their own (a fork's url, `active = false`)
+   stands; and `setup` runs on every run, as each step does.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
    owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a
@@ -2685,7 +2698,9 @@ machine.
    failed), when a new one starts. The old run is the previous holder's at its epoch, the lease change this
    host's take follows; it is recorded ended (`run.ended`) unless the log holds a `run.ended` of it already,
    its own handoff's or a resume's: the run a `run.ended` names in its data, as a resume's names the run it
-   took over from, else the run of the host that writes it, as a handoff's.
+   took over from, else the run of the host that writes it, as a handoff's. A run event of the synced logs
+   whose data holds a key of a type steward never writes there counts as no run event, named in a warning
+   (its host's log, its id and the key), so nothing of it reaches what resume writes.
 8. **Report.** Print `steward now` and the re-dispatch list. Root then runs
    `steward lane redispatch <old lane>` for each parked lane (the stored brief, the resume preamble and the
    pushed branch, in a fresh worktree) and arms the monitors as the `steward-coordinator` skill says.

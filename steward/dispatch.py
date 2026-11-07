@@ -84,8 +84,8 @@ GIT_WAIT = 60  # seconds a git of steward's may take (`git`)
 # threads (`git`). A host may refuse it (`heap`).
 GIT_MEMORY = 2 << 30
 CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktree`)
-# And the span a git that moves a whole repository, a clone, a fetch or a submodule update, may go while the
-# bytes under its git directory do not grow (`git`'s `grows`): however long it takes while it progresses
+# And the span a git that moves a whole repository, a clone, a fetch or a submodule update, may go while its
+# git directory does not change at all (`git`'s `grows`): however long it takes while it progresses
 GIT_STALL = 120
 CHECKOUT = Path(__file__).resolve().parent.parent
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
@@ -359,11 +359,12 @@ def git(
     `include.path`, its index, a `.gitattributes` or a tree's registration names, #141): each runs in a
     process group of its own and refuses once `wait` seconds pass (`GIT_WAIT`, or `CHECKOUT_WAIT` for the
     checkout that writes a lane's whole tree, `add_worktree`), or, for a git that moves a whole repository,
-    once `GIT_STALL` seconds pass in which the bytes under `grows`, its git directory or a clone's whole
-    destination, did not grow (`_bytes`: its objects and packs, a pack in progress too, which git writes as
-    they come, whatever it says), so one that progresses runs to its end, however long, and one that stalls
-    refuses; nor does it outlive its call, however it is left (`process.group`). Nor does any read a file a
-    lane made endless to its end: each, and what it runs, takes at most `heap`, past which it fails at once
+    once `GIT_STALL` seconds pass in which `grows`, its git directory or a clone's whole destination, did not
+    change at all (`_changed`: the bytes of its objects and packs, a pack in progress too, which git writes as
+    they come, whatever it says, up or down, as the owner's gc may delete there meanwhile, and its newest
+    mtime), so one that progresses runs to its end, however long, and one that stalls refuses; nor does it
+    outlive its call, however it is left (`process.group`). Nor does any read a file a lane made endless to
+    its end: each, and what it runs, takes at most `heap`, past which it fails at once
     (#216), or, on a host that refuses that bound, runs without it (#229). One that exits with a code not `ok`
     refuses as `Failed`, git's words behind a marker. A git that cannot be set up refuses in one line too. A
     `quiet` call refuses as `Warned` on whatever git says on stderr, even when it succeeds, in git's own
@@ -393,7 +394,7 @@ def git(
     # repository (`grows`), which asks origin for all it needs and whose settings reach each git it runs, a
     # submodule's fetch too, which would then take the filter: what it makes is whole, as the owner's git
     # needs it. Each pack it gets stays a pack, which index-pack writes as it comes, where unpack-objects
-    # writes an object only once the whole of it is here (`_bytes`).
+    # writes an object only once the whole of it is here (`_changed`).
     if grows is None:
         whole = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
     else:
@@ -428,7 +429,8 @@ def git(
             stderr=subprocess.PIPE,
             env={**environment, **(env or {}), **fixed},
         ) as child:
-            grown = _bytes(grows) if grows else 0  # retried while that grows: `communicate` loses no output
+            # Retried while that changes: `communicate` loses no output
+            last = _changed(grows) if grows else None
             while True:
                 try:
                     stdout, stderr = child.communicate(
@@ -438,10 +440,10 @@ def git(
                 except subprocess.TimeoutExpired:
                     if grows is None:
                         raise Refusal(*named, f" in {cwd} gave no answer in {wait} s", *quoted) from None
-                    if (size := _bytes(grows)) <= grown:
-                        stalled = f" in {cwd} made no progress in {GIT_STALL} s: {grows} did not grow"
+                    if (now := _changed(grows)) == last:
+                        stalled = f" in {cwd} made no progress in {GIT_STALL} s: {grows} did not change"
                         raise Refusal(*named, stalled, *quoted) from None
-                    grown = size
+                    last = now
     except OSError as error:
         raise Refusal(*named, f" could not run in {cwd}: {error.strerror}", *quoted) from None
     except subprocess.SubprocessError as error:  # its start failed (`bounded`)
@@ -455,18 +457,20 @@ def git(
     return stdout.decode(errors=errors).removesuffix("\n")
 
 
-def _bytes(top: Path) -> int:
-    """The bytes of the files under `top`, a git directory or a clone's, by one walk that follows no link:
-    what a git that moves a whole repository writes there as it progresses (`git`'s `grows`), its loose
-    objects, its packs, the one it receives (`objects/pack/tmp_pack_*`) and its submodules' (`modules/`). A
-    file gone, or one steward cannot look at, as the walk reaches it counts nothing: a pack renamed whole
-    counts under its new name."""
-    total = 0
-    for at, _, files in os.walk(top):
-        for name in files:
+def _changed(top: Path) -> tuple[int, int]:
+    """The bytes of the files under `top`, a git directory or a clone's, and the newest mtime of it and all in
+    it, by one walk that follows no link: what changes as a git that moves a whole repository progresses
+    (`git`'s `grows`), its loose objects, its packs, the one it receives (`objects/pack/tmp_pack_*`) and its
+    submodules' (`modules/`). A file gone, or one steward cannot look at, as the walk reaches it counts
+    nothing: a pack renamed whole counts under its new name."""
+    total, newest = 0, 0
+    for at, directories, files in os.walk(top):
+        for name, counted in ((".", 0), *((name, 0) for name in directories), *((name, 1) for name in files)):
             with contextlib.suppress(OSError):
-                total += os.lstat(os.path.join(at, name)).st_size
-    return total
+                found = os.lstat(os.path.join(at, name))
+                total += found.st_size * counted
+                newest = max(newest, found.st_mtime_ns)
+    return total, newest
 
 
 _STARTING = threading.Lock()  # holds `bounded`, from its set to its restore

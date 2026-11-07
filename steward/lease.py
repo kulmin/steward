@@ -247,6 +247,15 @@ class Unheld(Refusal):
     """The LEASE line of a command only the holder runs, on a host that does not hold the lease."""
 
 
+class Landed(Refusal):
+    """A refusal once a change landed on origin, at its `epoch`: the write of its event here failed (`_once`),
+    which the next read writes (`current`)."""
+
+    def __init__(self, epoch: int, *parts: str):
+        super().__init__(*parts)
+        self.epoch = epoch
+
+
 def refusal(lease: Lease | None, zone: zoneinfo.ZoneInfo) -> Unheld:
     if lease is None:
         return Unheld(f"LEASE: no machine holds it, as origin has no {REF}: {TAKE}")
@@ -328,7 +337,7 @@ def _act(
         if not held or lease.host != here:
             raise refusal(lease, zone)
         return release(root, source, url, lease, environ, zone)
-    return take(root, source, url, lease, args.reason, steal=args.steal, environ=environ, zone=zone)
+    return take(root, source, url, lease, args.reason, steal=args.steal, environ=environ, zone=zone)[0]
 
 
 def take(
@@ -341,14 +350,15 @@ def take(
     steal: bool,
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
-) -> str:
+) -> tuple[str, int]:
     """Take the lease after `lease`, origin's now (`current`), for this host, by a push that only a
     fast-forward passes: `lease take` and `resume`. One held here already is kept; one held elsewhere only a
-    `steal` takes, else it refuses with the LEASE line. Returns the line that says what it did."""
+    `steal` takes, else it refuses with the LEASE line. Returns the line that says what it did and the epoch
+    this host holds."""
     here = events.host_id(root, environ, create=True)
     held = lease is not None and not lease.released_at
     if held and lease.host == here:
-        return f"{lease.line(zone)}, here already"
+        return f"{lease.line(zone)}, here already", lease.epoch
     if held and not steal:
         raise refusal(lease, zone)
     # Each take is a new lease; a steal takes one held elsewhere
@@ -357,7 +367,8 @@ def take(
     # ops repo added later, never starts the epochs again under the ones already logged
     epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
     new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
-    return _change(root, source, url, "lease.stolen" if held else "lease.taken", new, lease, environ, zone)
+    kind = "lease.stolen" if held else "lease.taken"
+    return _change(root, source, url, kind, new, lease, environ, zone), epoch
 
 
 def release(
@@ -379,7 +390,8 @@ def _change(
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
 ) -> str:
-    """Log and push `new`, the change `kind` after `lease`, origin's now; returns the line that says so."""
+    """Log and push `new`, the change `kind` after `lease`, origin's now; returns the line that says so. A
+    refusal once the push landed is `Landed`."""
     # The event passes every check and takes its clock under the log's lock, and that clock is written as the
     # floor of this host's later ones (`events.append`'s `reserve`), so a change whose event would refuse
     # never reaches origin, the commit records the event's own clock, and this host's events written while it
@@ -390,7 +402,10 @@ def _change(
     reserved = _log(root, kind, new, environ, after=after, reserve=lease.epoch if lease else 0)
     new = dataclasses.replace(new, hlc=reserved["hlc"])
     _push(root, source, url, new, lease, environ, zone)
-    _once(root, kind, new, environ)
+    try:
+        _once(root, kind, new, environ)
+    except (events.EventError, OSError) as error:
+        raise Landed(new.epoch, *parts(error)) from None
     return f"{'released' if new.released_at else 'took'} the lease: {new.line(zone)}"
 
 

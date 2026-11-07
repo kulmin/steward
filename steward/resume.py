@@ -64,6 +64,8 @@ WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's
 BEGIN = b"// steward: its block begins; steward writes it anew from each project.toml under ~/Projects"
 END = b"// steward: its block ends; every line outside the block is the owner's, kept as it is"
 KINDS = {stat.S_IFDIR: "a directory", stat.S_IFREG: "a file", stat.S_IFLNK: "a link"}
+# The types of the data keys of a `run.started` and a `run.ended` that steward reads (`_run`)
+SHAPES = {"run": (str, type(None)), "backend": (str,), "host": (str,), "epoch": (int,)}
 _say = handoff._say
 T = TypeVar("T")
 
@@ -101,7 +103,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     if _tool(root, environ):
         _again(args)
     _synced(root, project, args.steal, environ)
-    taken, previous = _lease(root, project, args, environ, zone)
+    epoch, previous = _lease(root, project, args, environ, zone)
     try:
         init._repository(root)  # this machine's own, which Syncthing never carries: Orca hosts the root in it
         for repo in project.repos:
@@ -116,11 +118,16 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         _run(root, project, previous, environ)
         _report(root, zone, environ)
     except watch.ERRORS as error:
-        if taken is None:
+        if epoch is None:
             raise
-        # The lease is this host's from here on, so the owner corrects what refused here, not where it was
-        held = f"; this host holds the lease now (epoch {taken.epoch}): correct that on this machine"
-        raise Refusal(*Marked(parts(error)).then(held)) from None
+        raise _held(error, epoch) from None
+
+
+def _held(error: Exception, epoch: int) -> Refusal:
+    """`error` as a refusal once this host holds the lease, at `epoch`: the lease is this host's from then on,
+    so the owner corrects what refused here, not where it was."""
+    held = f"; this host holds the lease now (epoch {epoch}): correct that on this machine"
+    return Refusal(*Marked(parts(error)).then(held))
 
 
 def _tool(root: Path, environ: dict[str, str]) -> bool:
@@ -212,7 +219,7 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
     copies = sorted(
         path
         for path, relative in handoff.walk(root, repos)
-        if ".sync-conflict-" in relative.name and not syncthing.excluded(relative, repos)
+        if syncthing.CONFLICT in relative.name and not syncthing.excluded(relative, repos)
     )
     if copies:
         two = "a Syncthing conflict copy is there, as two machines wrote one file; merge it into that file"
@@ -288,29 +295,40 @@ def _lease(
     args: argparse.Namespace,
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
-) -> tuple[lease.Lease | None, lease.Lease | None]:
+) -> tuple[int | None, lease.Lease | None]:
     """Step 3: take the lease by compare-and-swap (`lease.take`), kept when this host holds it already. One
-    held elsewhere refuses with its holder and epoch, unless the owner's `--steal`. Returns this host's lease
-    and the lease change it took over from, the parent of its lease commit, whose holder's run step 7 records
-    as ended: None for each with no arbiter, and for the change with no change before it."""
+    held elsewhere refuses with its holder and epoch, unless the owner's `--steal`. Returns the epoch this
+    host holds and the lease change it took over from, the parent of its lease commit, whose holder's run
+    step 7 records as ended: None for each with no arbiter, and for the change with no change before it.
+    Each refusal once its push landed says this host holds the lease (`_held`), but where another host's
+    change came after it, as this host then holds none."""
     if (arbiter := _arbiter(root, project)) is None:
         _say("lease: none, as project.toml names no ops or primary repo")
         return None, None
     source, url = arbiter
     here = events.host_id(root, environ, create=True)
+    remedy = f"; hand it off there with `steward handoff`, or, if that machine is gone for good, {STEAL}"
     try:
         held = lease.current(root, source, url, here, environ)
         reason = args.reason or "resume"
-        took = lease.take(root, source, url, held, reason, steal=args.steal, environ=environ, zone=zone)
-        _say(f"lease: {took}")
-        mine = lease.current(root, source, url, here, environ)
-        if mine is None or mine.host != here or mine.released_at:  # another host's change came first
-            raise lease.refusal(mine, zone)
+        took, epoch = lease.take(
+            root, source, url, held, reason, steal=args.steal, environ=environ, zone=zone
+        )
     except lease.Unheld as error:
-        remedy = f"; hand it off there with `steward handoff`, or, if that machine is gone for good, {STEAL}"
         raise Refusal(*Marked(parts(error)).then(remedy)) from None
-    parent = dispatch.source_git(source, "rev-list", "--parents", "--max-count=1", mine.commit).split()[1:]
-    return mine, lease._commit(source, parent[0]) if parent else None
+    except lease.Landed as error:
+        raise _held(error, error.epoch) from None
+    _say(f"lease: {took}")
+    try:
+        mine = lease.current(root, source, url, here, environ)
+        if mine is not None and mine.host == here and not mine.released_at:
+            listed = ("rev-list", "--parents", "--max-count=1", mine.commit)
+            parent = dispatch.source_git(source, *listed).split()[1:]
+            return epoch, lease._commit(source, parent[0]) if parent else None
+    except watch.ERRORS as error:
+        raise _held(error, epoch) from None
+    # Another host's change came after it, so this host holds none
+    raise Refusal(*Marked(parts(lease.refusal(mine, zone))).then(remedy))
 
 
 def _projects(root: Path, environ: dict[str, str]) -> None:
@@ -341,22 +359,14 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
-    for found in roots:
+    for found in roots:  # each validated whole, as its own commands read it, refusing by file and key
         try:
-            listed = config.read(found).get("repos")
+            names = {repo.name for repo in config.load(found).repos}
         except ConfigError as error:
             raise Refusal(
                 f"steward cannot read the repos of {found / 'project.toml'}: ", *parts(error)
             ) from None
-        names = (
-            {repo.get("name") for repo in listed if isinstance(repo, dict)}
-            if isinstance(listed, list)
-            else ()
-        )
-        relative = PurePosixPath(*found.relative_to(projects).parts)
-        blocks.setdefault(relative, set()).update(
-            n for n in names if isinstance(n, str) and config.NAME.fullmatch(n)
-        )
+        blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
     others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
     _ignored(projects / ".stignore", blocks, others)
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
@@ -366,7 +376,8 @@ def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
     """The project roots under `projects` (each directory that holds a project.toml) and the other git
     checkouts there (each that holds a `.git` and no project.toml), by one walk, bounded: it enters neither,
     since a project's root holds its own (§5) and a checkout is excluded whole, nor a `.git`, a `node_modules`
-    or a `src/` anywhere (`STOPS`). A directory steward cannot list refuses (`handoff._unlooked`), and so does
+    or a `src/` anywhere (`STOPS`), nor Syncthing's own (`syncthing.own`), whose `.stversions` keeps old
+    copies of projects. A directory steward cannot list refuses (`handoff._unlooked`), and so does
     a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
     no `.stignore` line can hold one."""
     roots, others = [], []
@@ -377,7 +388,7 @@ def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
         elif ".git" in (*directories, *files) and at != projects:
             others.append(at)
         else:
-            directories[:] = sorted(name for name in directories if name not in STOPS)
+            directories[:] = sorted(n for n in directories if n not in STOPS and not syncthing.own(n))
             continue
         directories[:] = []
         # Each name of its path under ~/Projects is in its .stignore line, an ancestor's too
@@ -395,9 +406,13 @@ def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[Pur
     marker lines (`BEGIN`, `END`) written anew, by a rename, never through a link, and every other line the
     owner's, kept byte for byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block,
     so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair refuse,
-    naming the fix; so does anything there but a file, and, before anything is written, an owner's line
-    above the block that Syncthing's first match lets decide a path the block excludes (`syncthing.decides`,
-    `blocked`) other than as ignored."""
+    naming the fix; so does anything there but a file. Before it is written, the whole file it will be is
+    read as Syncthing's first match reads it (`syncthing.decides`) against one probe of each exclusion §6.3
+    requires: each whole-tree name and suffix wherever it is, each project's block (`blocked`) and each
+    other checkout, each with all below it. A probe the file does not provably ignore refuses, naming the
+    line that decides it, an owner's above the block, as the block ignores each probe; or, where none
+    does, the checkout whose name no line can hold, as Syncthing reads each line without the spaces at its
+    ends."""
     if (other := _other(path, stat.S_IFREG)) is not None:
         raise other
     try:
@@ -421,14 +436,25 @@ def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[Pur
             "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
             "and steward writes it anew"
         )
-    above = [line.decode(errors="surrogateescape") for line in lines[: begins[0]]] if begins else []
-    for excluded in syncthing.blocked(blocks):  # by the owner's lines above the block alone, each as it is
-        if (decided := syncthing.decides(above, excluded.parts)) is not None and not decided[1]:
-            before = (
-                f"{path} line {decided[0] + 1}, above steward's block, may let {path.parent / excluded} back "
-                "into the sync, as Syncthing's first matching line decides; move that line below the block"
+    read = [line.decode(errors="surrogateescape") for line in text.split(b"\n")]
+    probes = [
+        *((str(path.parent / each), each.parts, False) for each in [*syncthing.blocked(blocks), *others]),
+        *((f"each {name} under {path.parent}", (name,), True) for name in (".git", *syncthing.TREE)),
+        *((f"each *{end} file under {path.parent}", (f"x{end}",), True) for end in syncthing.SUFFIXES),
+    ]
+    for what, names, anywhere in probes:
+        if (decided := syncthing.decides(read, names, anywhere)) is not None and decided[1]:
+            continue
+        if decided is None or decided[0] >= (begins[0] if begins else 0):  # the block's own line is no match
+            raise Refused(
+                f"no line of {path} can exclude {what}, as Syncthing reads each line without the spaces at "
+                "its ends; rename it so no space ends its name"
             )
-            raise Refusal(*Marked((before,)).marked("The line", Written(above[decided[0]].strip())))
+        before = (
+            f"{path} line {decided[0] + 1}, above steward's block, may let {what} back into the sync, as "
+            "Syncthing's first matching line decides; move that line below the block"
+        )
+        raise Refusal(*Marked((before,)).marked("The line", Written(read[decided[0]].strip())))
     _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=path.parent))
 
 
@@ -487,13 +513,20 @@ def _repo(root: Path, repo: config.Repo) -> None:
     dispatch._fetch(checkout, url, *refs, grows=common)
     dispatch.source_git(checkout, "submodule", "update", "--init", "--recursive", remote=url, grows=common)
     # Its init registers each submodule in steward's own config, which no git of the owner's reads: the same,
-    # by value, in the repository's, so theirs sees each as initialised too, as it is
+    # by value, in the repository's, so theirs sees each as initialised too, as it is, but for each key the
+    # owner set there, which stands as they set it (their fork's url, `active = false`)
     own, shared = (str(path / "config") for path in (dispatch.own_common(checkout), common))
-    found = dispatch.git(
-        "config", "--file", own, "-z", "--get-regexp", r"^submodule\.", cwd=Path("/"), ok=(0, 1)
-    )
-    for key, _, value in (entry.partition("\n") for entry in found.split("\0") if entry):
-        dispatch.git("config", "--file", shared, Written(key), Written(value), cwd=Path("/"))
+
+    def submodules(file: str) -> dict[str, str]:
+        found = dispatch.git(
+            "config", "--file", file, "-z", "--get-regexp", r"^submodule\.", cwd=Path("/"), ok=(0, 1)
+        )
+        return dict(entry.partition("\n")[::2] for entry in found.split("\0") if entry)
+
+    owners = submodules(shared)
+    for key, value in submodules(own).items():
+        if key not in owners:
+            dispatch.git("config", "--file", shared, Written(key), Written(value), cwd=Path("/"))
     if not repo.setup:
         return
     try:
@@ -565,17 +598,31 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     bound to its coordinator terminal (`orca.fresh_run`), never the one the old machine coordinated; kept by a
     run again while that terminal is still bound to it. The old run, the previous holder's at its epoch, is
     recorded ended (`run.ended`), unless a `run.ended` of it is in the log: its own handoff's, or a resume's
-    of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one starts."""
+    of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one starts. A
+    run event whose data holds a key of a type steward never writes there (`SHAPES`), which the synced logs
+    may hold, is no run event, named in a warning, so nothing of it reaches what resume writes."""
     here, epoch = events.host_id(root, environ, create=True), events.latest(root)[1]
     connection = cache.refresh(root)
     try:
         rows = connection.execute(
-            f"SELECT host, epoch, kind, data FROM events WHERE kind IN ('run.started', 'run.ended') AND NOT "
-            f"({cache.FENCED}) ORDER BY hlc, host, id"
+            f"SELECT id, host, epoch, kind, data FROM events WHERE kind IN ('run.started', 'run.ended') AND "
+            f"NOT ({cache.FENCED}) ORDER BY hlc, host, id"
         ).fetchall()
     finally:
         connection.close()
-    runs = [(row["host"], row["epoch"], row["kind"], lanes.event_data(row)) for row in rows]
+    runs = []
+    for row in rows:
+        data = lanes.event_data(row)
+        if wrong := next(
+            (key for key, kinds in SHAPES.items() if key in data and type(data[key]) not in kinds), None
+        ):
+            log_of = events.log_dir(root) / row["host"]
+            _say(
+                f"WARN: run: the {row['kind']} event {row['id']} in {log_of} holds a {wrong} that is a "
+                f"{type(data[wrong]).__name__}, which steward never writes, so it counts as no run event"
+            )
+            continue
+        runs.append((row["host"], row["epoch"], row["kind"], data))
 
     def ends(event: tuple, of: tuple) -> bool:  # a `run.ended` of the run at `of`, (host, epoch)
         # The run its data names, as a resume's names the one it took over from; else its own host's, as a

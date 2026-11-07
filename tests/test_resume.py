@@ -3,6 +3,7 @@ origins for the project's repo and the tool's, the fake Syncthing REST API on lo
 fake Orca and stand-ins for the secret tools, never GitHub, a real device, the owner's Syncthing, keyring or
 Orca. Every run makes every step, and each refusal names what fails and its remedy, before what follows."""
 
+import errno
 import json
 import os
 import re
@@ -387,6 +388,37 @@ def test_a_resume_takes_the_lease_by_cas_and_steals_it_only_by_the_owners_words(
     assert started["data"] == {"run": None, "backend": "plain"} and started["epoch"] == 3
 
 
+@pytest.mark.parametrize("state", ["read", "logged"])
+def test_a_resume_names_the_lease_in_each_refusal_once_its_take_landed(
+    lab, taker, capsys, monkeypatch, state
+):
+    take, current, once = lease.take, lease.current, lease._once
+    if state == "read":  # the read of the lease after the take fails, as origin stops answering
+        taken = []
+        monkeypatch.setattr(lease, "take", lambda *args, **kwargs: taken.append(1) or take(*args, **kwargs))
+
+        def read(*args, **kwargs):
+            if taken:
+                raise dispatch.Refused("origin does not answer")
+            return current(*args, **kwargs)
+
+        monkeypatch.setattr(lease, "current", read)
+        cause = "origin does not answer"
+    else:  # the write of its event here fails once the push landed
+
+        def unwritten(*args):
+            raise OSError(errno.EIO, "Input/output error")
+
+        monkeypatch.setattr(lease, "_once", unwritten)
+        cause = "[Errno 5] Input/output error"
+    assert resume(capsys, code=1).err == f"steward resume: {cause}{HELD}{AGAIN}\n"
+    assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
+    for name, original in (("take", take), ("current", current), ("_once", once)):
+        monkeypatch.setattr(lease, name, original)
+    resume(capsys)  # here already: its change logged once
+    assert len(logged(taker, "lease.taken")) == 1
+
+
 def test_a_takeover_after_a_takeover_records_the_end_of_the_run_it_took_over_from(
     lab, taker, capsys, monkeypatch
 ):
@@ -421,6 +453,7 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
     made(projects / "odd[1]" / ".git")
     for unscanned in ("group/node_modules/x", "group/src/y"):
         made(projects / unscanned, "")
+    made(projects / ".stversions" / "project", "[[repos]\n")  # Syncthing's old copy of a project.toml
     resume(capsys)
     lines = [line for line in (projects / ".stignore").read_text().splitlines() if not line.startswith("//")]
     assert lines == [
@@ -448,6 +481,33 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
     ]
     found = {projects / name for name in ("group/nested", "project", "steward")}
     assert set(project.registered(os.environ)) == {lab.root, *found}
+
+
+@pytest.mark.parametrize("state", ["sibling", "event"])
+def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, taker, capsys, state):
+    if state == "sibling":  # another project's, whose repo name is a list: refused before anything is written
+        toml_path = lab.projects / "other" / "project.toml"
+        toml_path.parent.mkdir()
+        toml_path.write_text('[[repos]]\nname = ["app"]\nslug = "kulmin/app"\n')
+        assert resume(capsys, code=1).err == (
+            f"steward resume: steward cannot read the repos of {toml_path}: {toml_path}: repos[0].name must "
+            f"be a str, not list{AGAIN}\n"
+        )
+        assert not (lab.projects / ".stignore").exists()
+        return
+    # The last holder's run.started, synced here, whose run is a list: no run event, named, so the run.ended
+    # resume writes of that run holds nothing of it
+    data = {"run": ["x"], "backend": "plain"}
+    started = events.append(lab.root, "run.started", actor="root", data=data, environ=os.environ)
+    sync(lab)
+    log = events.log_dir(taker) / host(lab.root)
+    assert (
+        f"WARN: run: the run.started event {started['id']} in {log} holds a run that is a list, which "
+        "steward never writes, so it counts as no run event\n"
+    ) in resume(capsys).out
+    assert [event["data"] for event in logged(taker, "run.ended")] == [
+        {"run": None, "host": host(lab.root), "epoch": 1}
+    ]
 
 
 def submodule(lab):
@@ -493,7 +553,7 @@ def moved(lab, *names):
     git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
 
 
-@pytest.mark.parametrize("state", ["cloned", "fetched", "moved", "setup", "unlooked", "file"])
+@pytest.mark.parametrize("state", ["cloned", "fetched", "moved", "owners", "setup", "unlooked", "file"])
 def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_runs_its_setup(
     lab, taker, capsys, state
 ):
@@ -508,6 +568,11 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         moved(lab, ("gone", b"gone\n"))
         resume(capsys)
         git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
+    elif state == "owners":  # resumed, then the owner points the submodule at their fork and turns it off
+        resume(capsys)
+        owners = {"submodule.sub.url": "https://github.com/owner/fork.git", "submodule.sub.active": "false"}
+        for key, value in owners.items():
+            git("config", key, value, cwd=app)
     setup = "echo it failed >&2; exit 4" if state == "setup" else 'touch "$PWD/ran"'
     toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
     locked = lab.projects / "locked"
@@ -541,6 +606,9 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
             f"there; make it readable by you{again}\n"
         )
         assert taker not in project.registered(os.environ)
+        return
+    if state == "owners":  # each as the owner set it
+        assert {key: git("config", key, cwd=app) for key in owners} == owners
         return
     main = git("rev-parse", "main", cwd=lab.origin)
     assert git("rev-parse", "refs/remotes/origin/main", cwd=app) == main
@@ -601,7 +669,10 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
     assert not (lab.projects / ".stignore").exists()
 
 
-@pytest.mark.parametrize("state", ["owners", "broken", "twice", "reversed", "included", "below"])
+@pytest.mark.parametrize(
+    "state",
+    ["owners", "broken", "twice", "reversed", "included", "nested", "suffix", "checkout", "spaced", "below"],
+)
 def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
     lab, taker, capsys, state
 ):
@@ -638,6 +709,31 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         assert path.read_bytes() == written and not (taker / "local" / "installed").exists()
         path.write_bytes(pair + b"(?i)!/PROJECT/local\n")  # below it: the block's exclusion comes first
         resume(capsys)
+        return
+    if state in ("nested", "suffix", "checkout"):  # what only a whole-tree line or section 3 excludes
+        (lab.projects / "keep" / "repo" / ".git").mkdir(parents=True)
+        line = {
+            "nested": "!/project/src/legacy/**",
+            "suffix": "!/project/x.db-wal",
+            "checkout": "!/keep/repo/**",
+        }
+        written = line[state].encode() + b"\n" + pair
+        path.write_bytes(written)
+        what = f"{lab.projects}/keep/repo" if state == "checkout" else f"each .git under {lab.projects}"
+        assert resume(capsys, code=1).err == (
+            f"steward resume: {path} line 1, above steward's block, may let {what} back into the sync, as "
+            f"Syncthing's first matching line decides; move that line below the block{AGAIN}. The line: "
+            f"{line[state]}\n"
+        )
+        assert path.read_bytes() == written and not (taker / "local" / "installed").exists()
+        return
+    if state == "spaced":  # a checkout whose name ends in a space, which Syncthing drops from every line
+        (lab.projects / "repo " / ".git").mkdir(parents=True)
+        assert resume(capsys, code=1).err == (
+            f"steward resume: no line of {path} can exclude {lab.projects}/repo , as Syncthing reads each "
+            f"line without the spaces at its ends; rename it so no space ends its name{AGAIN}\n"
+        )
+        assert not path.exists()
         return
     written = {
         "broken": begin + owners,
@@ -780,8 +876,25 @@ def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
     cwd = {"clone": taker / "src", "tool": lab.tool}.get(state, taker / "src" / "app")
     grows = {"clone": taker / "src" / ".app.clone", "tool": lab.tool / ".git"}.get(state, cwd / ".git")
     held = HELD if state in ("fetch", "submodule") else ""
-    assert f" in {cwd} made no progress in 0.5 s: {grows} did not grow{held}{AGAIN}" in said
+    assert f" in {cwd} made no progress in 0.5 s: {grows} did not change{held}{AGAIN}" in said
     assert {"tool": "kulmin/steward", "submodule": "git submodule update"}.get(state, "kulmin/app") in said
+
+
+def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, capsys, monkeypatch, fake_bin):
+    # Scaled to 0.5 s: before git's own fetch, one file of a size that stays is written anew each 0.1 s for
+    # 2.4 s, and 2 MB come at 0.2 s, which the owner's gc deletes at 0.8 s: the directory grows, shrinks,
+    # then only its mtime moves
+    monkeypatch.setattr(dispatch, "GIT_STALL", 0.5)
+    changes = (
+        'o="$PWD/.git/objects"; n=0; while [ $n -lt 24 ]; do '
+        '[ $n = 2 ] && head -c 2000000 /dev/zero > "$o/old"; [ $n = 8 ] && rm "$o/old"; '
+        'head -c 4096 /dev/zero > "$o/same"; sleep 0.1; n=$((n + 1)); done'
+    )
+    on = '*" fetch "*kulmin/app*'
+    write_script(fake_bin / "git", f'case " $* " in {on}) {changes} ;; esac\nexec {shutil.which("git")} "$@"')
+    resume(capsys)
+    main = git("rev-parse", "main", cwd=lab.origin)
+    assert git("rev-parse", "refs/remotes/origin/main", cwd=taker / "src" / "app") == main
 
 
 @pytest.mark.parametrize("state", ["nokey", "unreached", "noagent", "answers", "unanswered"])

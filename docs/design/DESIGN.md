@@ -2695,13 +2695,14 @@ epoch, and that the owner corrects the cause on this machine.
    the bits to restore;
    one there already has its default branch fetched into its remote-tracking ref through steward's own git
    directory; each submodule, and each of its own, is initialised and checked out at the commit it records,
-   but for each the owner keeps as it is, which resume leaves alone and names, with why: one the owner
-   turned off in the repository's own config (`submodule.<name>.active = false`, or a `submodule.active`
+   but for each the owner keeps as it is, which resume leaves alone and names, with why, by the owner's
+   settings as their git reads them (every config file it reads, each include and conditional include
+   too): one the owner turned off (`submodule.<name>.active = false`, or a `submodule.active`
    that does not match it), one whose update they set to anything but checkout (`none`; resume runs no
    rebase, merge or command of theirs), one whose HEAD is on a branch, and one whose HEAD holds a commit
    that neither its recorded commit nor any remote-tracking branch there holds; each submodule is
    registered in the repository's own config too, so the owner's git sees it initialised, by each key the
-   owner has not set there, so their own (a fork's url, `active = false`) stands; and `setup` runs on every
+   owner's git reads no value for, so their own (a fork's url, `active = false`) stands; and `setup` runs on every
    run, as each step does.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the

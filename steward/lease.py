@@ -328,12 +328,31 @@ def _act(
         if not held or lease.host != here:
             raise refusal(lease, zone)
         return release(root, source, url, lease, environ, zone)
+    return take(root, source, url, lease, args.reason, steal=args.steal, environ=environ, zone=zone)
+
+
+def take(
+    root: Path,
+    source: Path,
+    url: str,
+    lease: Lease | None,
+    reason: str,
+    *,
+    steal: bool,
+    environ: dict[str, str],
+    zone: zoneinfo.ZoneInfo,
+) -> str:
+    """Take the lease after `lease`, origin's now (`current`), for this host, by a push that only a
+    fast-forward passes: `lease take` and `resume`. One held here already is kept; one held elsewhere only a
+    `steal` takes, else it refuses with the LEASE line. Returns the line that says what it did."""
+    here = events.host_id(root, environ, create=True)
+    held = lease is not None and not lease.released_at
     if held and lease.host == here:
         return f"{lease.line(zone)}, here already"
-    if held and not args.steal:
+    if held and not steal:
         raise refusal(lease, zone)
     # Each take is a new lease; a steal takes one held elsewhere
-    reason = " ".join(args.reason.split()) or "take"
+    reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
     epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1

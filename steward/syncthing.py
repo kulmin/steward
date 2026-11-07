@@ -56,6 +56,49 @@ def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
     )
 
 
+def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
+    """Whether the next machine needs `path`, relative to a project's root whose `[[repos]]` are named
+    `repos`: what steward's own sync rules leave to Syncthing (`excluded`, at each level of it, as a pattern
+    that matches a directory ignores all below it), but what steward never reads: a name that starts with a
+    dot (a .DS_Store, steward's staging files, Syncthing's own; `init` writes the root's .gitignore anew) and
+    a Syncthing conflict copy (`<name>.sync-conflict-…`, which doctor asks the owner to merge). The one
+    definition of the needed set: handoff needs each such file of the root (§6.6 step 6), and resume each that
+    Syncthing has yet to bring (step 2)."""
+    parts = path.parts
+    return ".sync-conflict-" not in path.name and not any(
+        part[0] == "." or excluded(PurePosixPath(*parts[: at + 1]), repos) for at, part in enumerate(parts)
+    )
+
+
+def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[PurePosixPath]) -> str:
+    """`~/Projects/.stignore` as §6.3 generates it from `excluded`'s rules: the whole-tree exclusions first,
+    every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
+    its repos), its root's `.git`, its listed clones under `src/` and its `local`, then each other checkout
+    under ~/Projects whole (`others`). It has no `!` include, so nothing comes back into what an exclusion
+    drops. Each name is written literally, each character Syncthing reads as a pattern's escaped."""
+    lines = [
+        "// Written by steward from each project.toml under ~/Projects (DESIGN §6.3); `steward resume`",
+        "// writes it again. 1. whole-tree exclusions, all before any `!` line",
+        *(f"(?d)**/{name}" for name in TREE),
+        "**/.git",
+        *(f"**/*{suffix}" for suffix in SUFFIXES),
+        "// 2. each project's block",
+    ]
+    for path, repos in sorted(blocks.items()):
+        top = _literal(path)
+        # A repo's name is config.NAME's, no character of a pattern's among them
+        lines += [f"{top}/.git", *(f"{top}/src/{name}" for name in sorted(repos)), f"{top}/local"]
+    lines += ["// 3. each other git checkout under ~/Projects, whole", *map(_literal, sorted(others))]
+    return "\n".join(lines) + "\n"
+
+
+def _literal(path: PurePosixPath) -> str:
+    """`path` as an anchored `.stignore` pattern that matches it alone: `/` and each of its names, each
+    character Syncthing reads as a pattern's (`WILDCARDS`) escaped by a backslash, as it reads one on every
+    platform but Windows. A name with a line break the caller refuses first (`resume._scan`)."""
+    return "".join(f"\\{char}" if char in WILDCARDS else char for char in f"/{path.as_posix()}")
+
+
 def folded(name: str, fold: bool = False) -> str:
     """`name` as Syncthing's matcher compares a pattern and a path: lowercased for a `(?i)` pattern (`fold`)
     and for every pattern on macOS, where they are always case-insensitive (stignore(5)); else as it is, as on

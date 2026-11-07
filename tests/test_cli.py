@@ -157,6 +157,7 @@ ONE_PER_COMMAND = [
     ["view"],
     ["lease", "show"],
     ["handoff"],
+    ["resume"],
 ]
 
 

@@ -446,6 +446,18 @@ def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> None:
             call(environ, "orchestration", "run-create", "--objective", objective)
 
 
+def fresh_run(environ: Mapping[str, str], root: Path, objective: str, kept: str | None) -> str:
+    """The id of the coordinator's Run on a machine that takes the project over (`steward resume`): `kept`,
+    the one this host started for its lease, while the caller's coordinator terminal is still bound to it;
+    else a new one, which `run-create` makes and binds that terminal to. Never one of another machine's,
+    which `run-create` cannot rebind."""
+    with _alone(root, "it cannot check the coordinator's Run in Orca"):
+        if kept is not None and current_run(environ) == kept:
+            return kept
+        result = call(environ, "orchestration", "run-create", "--objective", objective)
+    return _get(result, "run.id", str, "run-create")
+
+
 # Tasks and workers (the coordinator's side).
 
 

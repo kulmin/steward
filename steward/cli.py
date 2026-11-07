@@ -196,7 +196,7 @@ def global_options() -> argparse.ArgumentParser:
 class Dispatched(argparse.ArgumentParser):
     """A subcommand's parser, which its command loads only once it is dispatched; the parsers of a command's
     actions, made from it, have no command of their own. Each of steward's parsers is one, the root's too, so
-    a usage error, which quotes what it was given, prints as every refusal does (`lanecmd.recordable`): an
+    a usage error, which quotes what it was given, prints as every refusal does (`log.recordable`): an
     argument that holds a secret, as a value given to `secret set` would, is withheld."""
 
     command: Command | None = None
@@ -207,10 +207,8 @@ class Dispatched(argparse.ArgumentParser):
         return super().parse_known_args(args, namespace)
 
     def error(self, message):
-        from steward.lanecmd import recordable  # only to refuse: it imports every backend
-
         self.print_usage(sys.stderr)
-        self.exit(2, log.inert(f"{self.prog}: error: {recordable(Written(message))}") + "\n")
+        self.exit(2, log.inert(f"{self.prog}: error: {log.recordable(Written(message))}") + "\n")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -250,9 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, RuntimeError, ValueError, Refused) as error:
         refusal = parts(error)
     if refusal is not None:  # it may name a lane's own text, as its environment says it
-        from steward.lanecmd import recordable  # only to refuse: it imports every backend
-
-        print(log.inert(f"steward {name}: {recordable(*refusal)}"), file=sys.stderr)
+        print(log.inert(f"steward {name}: {log.recordable(*refusal)}"), file=sys.stderr)
         return 1
     return args.run(args)
 

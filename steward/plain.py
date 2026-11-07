@@ -50,7 +50,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.log import trimmed
+from steward.log import trimmed, withheld
 
 TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
@@ -775,7 +775,7 @@ def _lines(child: subprocess.Popen) -> Iterator[bytes]:
 
 
 def fitted(*parts: str) -> str:
-    """The text `parts` make as an event records it (`lanecmd.recordable`), a `lane.exited`'s error and a
+    """The text `parts` make as an event records it (`log.recordable`), a `lane.exited`'s error and a
     `lane.refused`'s or `lane.stopped`'s reason: only what steward did not write (`Written`) withheld, should
     the whole hold a secret, so the path and the remedy still show (#264). Cut to ERROR_BYTES, so the event
     needs no blob, whose store a lane may have planted (#274), while the command prints it whole: each part
@@ -786,7 +786,6 @@ def fitted(*parts: str) -> str:
     right before it (the scrub's guards read one character), so each text between two CUTs gives up a
     character at its cut ends until the scrub reads none (`log.trimmed`). An unbounded part is cut outside the
     lane lock (`_run`)."""
-    from steward.lanecmd import withheld  # which imports this module
 
     def fit(chars, room: int) -> int:  # how many of `chars`, from the first, fit `room` bytes
         return sum(1 for _ in itertools.takewhile(room.__ge__, itertools.accumulate(map(_size, chars))))
@@ -812,7 +811,7 @@ def fitted(*parts: str) -> str:
 
 
 def _size(text: str) -> int:
-    """The bytes `text` takes in an event line, escaped (`lanecmd.recordable`), as JSON holds it."""
+    """The bytes `text` takes in an event line, escaped (`log.recordable`), as JSON holds it."""
     return len(json.dumps(escaped(text), ensure_ascii=False).encode()) - 2
 
 

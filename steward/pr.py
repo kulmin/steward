@@ -156,15 +156,15 @@ def run(args: argparse.Namespace) -> int:
         repo = lanecmd._repo(config.load(root), args.repo)
         if args.action == "wait":
             outcome, line = _wait(root, repo, args.number, args.head, args.timeout)
-            print(log.inert(lanecmd.recordable(*line)))
+            print(log.inert(log.recordable(*line)))
             return WAITED[outcome]
         lease.hold(root, dict(os.environ))  # the merge check: re-read from origin each time
         lines = ready(root, repo, args.number)
-    except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
-        print(log.inert(f"steward pr {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
+        print(log.inert(f"steward pr {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, lanecmd.UsageError) else 1
     for line in lines:
-        print(log.inert(lanecmd.recordable(*line)))
+        print(log.inert(log.recordable(*line)))
     return 0 if lines[0][0].startswith("READY") else 1
 
 
@@ -209,8 +209,8 @@ def run_gate(args: argparse.Namespace) -> int:
             lines = [_record(root, repo, args)]
         else:
             lines = _show(root, repo, args.number, args.body, zoneinfo.ZoneInfo(project.timezone))
-    except (*lanecmd.ERRORS, ValueError) as error:  # a refusal may quote what gh said
-        print(log.inert(f"steward gate {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh said
+        print(log.inert(f"steward gate {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, lanecmd.UsageError) else 1
     for line in lines:
         print(log.inert(line))
@@ -562,7 +562,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         wait = min(interval * 2 ** (_LIMITED["times"] + 1), BACKOFF)
         _LIMITED.update(times=_LIMITED["times"] + 1, until=time.monotonic() + wait)
         said = f"steward watch github: GitHub limits the rate, so it waits {wait:g} s: "
-        print(log.shown(said + lanecmd.recordable(*parts(error))), file=sys.stderr, flush=True)
+        print(log.shown(said + log.recordable(*parts(error))), file=sys.stderr, flush=True)
         return True
 
     try:
@@ -619,7 +619,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
 def _say(*said: str) -> None:
     """One line on stderr of what a tick skipped, said once in the watcher's life, as the next tick may meet
     the same error."""
-    line = f"steward watch github: {lanecmd.recordable(*said)}"
+    line = f"steward watch github: {log.recordable(*said)}"
     if line not in _SAID:
         _SAID.add(line)
         print(log.shown(line), file=sys.stderr, flush=True)
@@ -798,7 +798,7 @@ def _wait(root: Path, repo: config.Repo, number: int, head: str, timeout: int) -
 def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) -> list[str]:
     """`steward now`'s open PRs of the watched repos, from the cache alone: each one's head, CI on it by `ci`
     at the time of its snapshot and the gate's verdict on it (`_latest`); a snapshot no longer fresh at
-    `moment` (`stale_at`) says so, and how old it is. Its title shows no secret (`lanecmd.recordable`)."""
+    `moment` (`stale_at`) says so, and how old it is. Its title shows no secret (`log.recordable`)."""
     watched = {repo.name: repo for repo in config.load(root).repos if repo.watch}
     lines = []
     for row in connection.execute("SELECT * FROM prs WHERE state = 'OPEN' ORDER BY repo_id, number"):
@@ -813,7 +813,7 @@ def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) 
         age = clock.span(moment.timestamp() - taken)
         old = f"  stale, read {age} ago" if row["stale_at"] <= clock.iso(moment) else ""
         line = f"{repo.name}#{row['number']}  {row['head']}  CI {judged}  gate {gate}{old}  "
-        lines.append(lanecmd.recordable(line, Written(row["title"])))  # as the PR's author wrote it
+        lines.append(log.recordable(line, Written(row["title"])))  # as the PR's author wrote it
     return lines
 
 

@@ -325,8 +325,6 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    from steward import lanecmd, watch  # which import this module
-
     environ = dict(os.environ)
     if args.action == "take" and args.steal and not args.reason.strip():
         print("steward lease take: usage error: --steal needs --reason <why>", file=sys.stderr)
@@ -338,8 +336,8 @@ def run(args: argparse.Namespace) -> int:
         if repo is None:
             raise Refused("the project has no lease: project.toml names no ops or primary repo")
         line = _act(root, repo, args, environ, zoneinfo.ZoneInfo(project.timezone))
-    except watch.ERRORS as error:  # a refusal may quote what git or origin said
-        print(log.inert(f"steward lease {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:  # a refusal may quote what git or origin said
+        print(log.inert(f"steward lease {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     print(log.inert(line))
     return 0

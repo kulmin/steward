@@ -24,7 +24,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanecmd, lanes, log, plain, process, watch
+from steward import cache, clock, config, events, lanes, log, plain, process, watch
 from steward.config import parse_duration
 from steward.dispatch import Refused, Written, parts
 from steward.lanes import as_text
@@ -67,10 +67,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
-    except (*lanecmd.ERRORS, ValueError) as error:
-        print(
-            log.inert(f"steward expect {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr
-        )
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward expect {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
 
 

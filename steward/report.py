@@ -18,7 +18,7 @@ import zoneinfo
 from contextlib import closing
 from pathlib import Path
 
-from steward import blobs, cache, config, environment, events, lanecmd, lanes, log, now, plain
+from steward import blobs, cache, config, environment, events, lanes, log, now, plain
 from steward.dispatch import Refusal, Written, parts
 from steward.project import resolve
 
@@ -72,10 +72,8 @@ def run(args: argparse.Namespace) -> int:
             lines = _list(root, args.lane, args.kind, zoneinfo.ZoneInfo(config.load(root).timezone))
         else:
             lines = _write(root, args)
-    except (*lanecmd.ERRORS, ValueError) as error:  # ValueError: a section that is not UTF-8
-        print(
-            log.inert(f"steward report {args.action}: {lanecmd.recordable(*parts(error))}"), file=sys.stderr
-        )
+    except (*log.ERRORS, ValueError) as error:  # ValueError: a section that is not UTF-8
+        print(log.inert(f"steward report {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     for line in lines:
         print(log.inert(line))

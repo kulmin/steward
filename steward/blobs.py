@@ -249,8 +249,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     from steward.dispatch import parts
-    from steward.lanecmd import recordable  # which imports this module
-    from steward.log import inert
+    from steward.log import inert, recordable
 
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root

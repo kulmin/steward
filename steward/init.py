@@ -16,7 +16,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import config, dispatch, events, lanecmd, log, orca, syncthing, watch
+from steward import config, dispatch, events, log, orca, syncthing, watch
 from steward.config import ConfigError
 from steward.dispatch import Marked, Written
 from steward.project import ProjectError, register, registered, registry_path, utf8
@@ -43,7 +43,7 @@ def run(args: argparse.Namespace) -> int:
         root = utf8(Path(args.project))  # as `cli` resolved it
         return init(root, dict(os.environ))
     except (ConfigError, ProjectError, OSError, events.EventError, dispatch.Refused, orca.OrcaError) as error:
-        print(log.inert(f"steward init: {lanecmd.recordable(*dispatch.parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward init: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 1
 
 
@@ -100,7 +100,7 @@ def _init(root: Path, environ: dict[str, str]) -> int:
             if at is not None:  # the root ORCA_WORKTREE_ID names
                 why = ("this is the Orca terminal of ", Written(str(at)))
             said = Marked((f"not registered in Orca: {root}; run `steward init` in an Orca terminal there",))
-            print(log.inert(lanecmd.recordable(*said.marked("Why", *why))))
+            print(log.inert(log.recordable(*said.marked("Why", *why))))
     elif orca.probe(environ) is not None:
         for path in (root, *clones(project)):
             outcome = orca.ensure_repo(environ, root, path, show=True)

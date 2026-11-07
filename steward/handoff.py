@@ -97,11 +97,11 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         _handoff(root, args.to, args.park, environ)
     except Left as error:
-        print(log.inert(f"steward handoff: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward handoff: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     except watch.ERRORS as error:  # a refusal may quote what git, Orca or Syncthing said
         refusal = Marked(parts(error)).then("; `steward handoff` again is safe")
-        print(log.inert(f"steward handoff: {lanecmd.recordable(*refusal)}"), file=sys.stderr)
+        print(log.inert(f"steward handoff: {log.recordable(*refusal)}"), file=sys.stderr)
         return 1
     return 0
 

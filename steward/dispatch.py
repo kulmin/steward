@@ -136,12 +136,12 @@ STORE_ENTRIES = 100_000
 
 class Refused(Exception):
     """`lane start` (or another lane command) refuses; the message says why, a name in it as its bytes
-    (surrogate escapes), which `lanecmd.recordable` scrubs before it escapes them to print or record."""
+    (surrogate escapes), which `log.recordable` scrubs before it escapes them to print or record."""
 
 
 class Written(str):
     """Text in a refusal that steward did not write: what git, Orca or any other command said, and what was
-    read from a lane's tree or git directory. The one part of a refusal `lanecmd.recordable` withholds."""
+    read from a lane's tree or git directory. The one part of a refusal `log.recordable` withholds."""
 
 
 class Marker(str):

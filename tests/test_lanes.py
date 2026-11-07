@@ -7420,7 +7420,7 @@ def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs
     said = plain.fitted(*parts)
     assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
     assert cause in said and f"/state/blobs{rest}. It leads to: " in said
-    for part in lanecmd.withheld(*parts):
+    for part in log.withheld(*parts):
         if said.startswith(part):
             said = said[len(part) :]
             continue

@@ -687,13 +687,12 @@ def _unstopped(lane: str, error: orca.OrcaError) -> Marked:
 
 
 def _scrubbed(data: dict) -> dict:
-    """A read message's data with each text as `lanecmd.recordable` records it, so a message that holds a
+    """A read message's data with each text as `log.recordable` records it, so a message that holds a
     secret, or text no event can hold, is still logged, and its batch acknowledged, without it."""
-    from steward.lanecmd import recordable  # which imports this module
 
     def shown(value):  # of any type: a payload's value may be anything
         text = "\n".join(events.strings(value))
-        said = recordable(Written(text))
+        said = log.recordable(Written(text))
         return value if said == text else said
 
     clean = {}

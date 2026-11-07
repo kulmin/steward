@@ -13,12 +13,25 @@ import zoneinfo
 from collections.abc import Iterator
 from pathlib import Path
 
-from steward import cache, clock, config, environment, events, lanes, scrub
+from steward import blobs, cache, clock, config, environment, events, lanes, scrub
 from steward.config import ConfigError
-from steward.dispatch import escaped, parts
+from steward.dispatch import Refused, Written, escaped, parts
 from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
+
+# What a command refuses with, each worded by `recordable`: here, which every command loads before its first
+# step, so a refusal loads no lane command to catch it (#425).
+ERRORS = (
+    Refused,
+    ProjectError,
+    ConfigError,
+    EventError,
+    SecretError,
+    blobs.BlobError,
+    OSError,
+    sqlite3.Error,
+)
 
 
 class UsageError(ValueError):
@@ -55,8 +68,6 @@ def run(args: argparse.Namespace) -> int:
             fenced=True,
         )
     except (ProjectError, ConfigError, ValueError, OSError, sqlite3.Error) as error:
-        from steward.lanecmd import recordable  # which imports this module
-
         print(inert(f"steward log: {recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, UsageError) else 1
     for row in rows:
@@ -104,7 +115,7 @@ def unrecordable(text: str) -> str | None:
     byte (Orca's JSON may hold one). The scrub reads the bytes, since an escape's last digit, right before a
     secret, would hide it from the patterns' left guard, and the text as a terminal prints it, since joining
     its lines (`shown`) can complete a key header and a line break's escape (`inert`) the `n` of an npm
-    token. `lanecmd.recordable` withholds by it, and a cut of outside text reads it on the whole first, since
+    token. `recordable` withholds by it, and a cut of outside text reads it on the whole first, since
     a secret the cut splits keeps no prefix the patterns key on (`orca._said`)."""
     try:
         raw = os.fsencode(text)
@@ -113,6 +124,35 @@ def unrecordable(text: str) -> str | None:
     printed = escaped(text)
     name = scrub.found(raw) or scrub.found(shown(printed)) or scrub.found(inert(printed))
     return name and f"a secret-shaped string ({name})"
+
+
+def recordable(*parts: str) -> str:
+    """The reason `parts` make, which may name a lane's paths and what git, Orca or the owner wrote, as the
+    record lands and shows no secret: the one form of every refusal steward prints, and of a lane command's
+    (`lanecmd.run`), which `lane start`, `lane retire` and `lane start --resume` record cut to fit
+    (`plain.fitted`), and of each text of a message read from Orca (`orcabackend._scrubbed`). Here, which
+    every command loads before its first step, so a refusal at the open-file limit loads nothing to word
+    itself (#425). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash escapes. When
+    it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one),
+    which no record can (`unrecordable`), every part steward did not write (`Written`) is withheld, whole:
+    what is left of a text once a secret is cut out can complete another. Steward's own parts stay in place,
+    so the owner still reads the reason and the remedy the caller wrote. Only when those hold one too, a
+    fixed reason that holds nothing of it, and so no caller's remedy."""
+    return escaped("".join(withheld(*parts)))
+
+
+def withheld(*parts: str) -> tuple[str, ...]:
+    """The parts `recordable` shows, before its escape: `parts` as they are, or with each `Written` one
+    withheld, or the fixed reason."""
+    if not (what := unrecordable("".join(parts))):
+        return parts
+    kept = (
+        f"steward withheld what it did not write, which holds {what}: ",
+        *("withheld" if isinstance(part, Written) else part for part in parts),
+    )
+    if not unrecordable("".join(kept)):
+        return kept
+    return (f"steward withheld the reason, which holds {what}",)
 
 
 def trimmed(text: str, start: bool, end: bool) -> str:
@@ -188,8 +228,6 @@ def run_note(args: argparse.Namespace) -> int:
             environ=os.environ,
         )
     except (ProjectError, EventError, SecretError, ValueError, OSError) as error:
-        from steward.lanecmd import recordable  # which imports this module
-
         print(inert(f"steward note: {recordable(*parts(error))}"), file=sys.stderr)
         return 1
     print(event["id"])

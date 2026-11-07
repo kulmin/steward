@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import re
 import resource
 import shutil
 import subprocess
@@ -595,6 +596,39 @@ def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_word
     else:
         assert line.endswith(f"a remote, but it stays local; {remedy(project)}. The remote: {shown}"), line
         assert not {"\x1b", "\u202e"} & set(result.stdout), result.stdout
+
+
+def test_doctor_warns_of_each_retired_lanes_agent_directory_left_outside_the_root(project, tmp_path):
+    # What a retire before #427 left of Claude Code's own directory for a lane's worktree: doctor names each
+    # retired lane's, with the retire that removes it, and never a live lane's, nor a Codex lane's, whose
+    # agent keeps none.
+    top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
+    for lane, agent, retired in (
+        ("lane_01R", "claude", True),
+        ("lane_01L", "claude", False),
+        ("lane_01C", "codex", True),
+    ):
+        tree = tmp_path / "worktrees" / lane
+        record = {
+            "backend": "plain",
+            "kind": "author",
+            "agent": agent,
+            "worktree": str(tree),
+            "retired": retired,
+        }
+        lanes.write_record(project, lane, record)
+        (top / re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tree))).mkdir(parents=True)
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    left = top / re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tmp_path / "worktrees" / "lane_01R"))
+    assert [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lane.tmp"
+    ] == [
+        (
+            "WARN",
+            f"lane_01R is retired, but its agent's own directory {left} is still there, outside the root: "
+            "run `steward lane retire lane_01R`, which removes it",
+        )
+    ]
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

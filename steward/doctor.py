@@ -158,6 +158,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
+        for left in _agent_leftovers(launches, environ):
+            check("lane.tmp", "WARN", left)
     if coordinator and reachable:
         init = f"run `steward init {_quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))
@@ -554,6 +556,17 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and launch.get("launched", True)
         and not launch.get("retired")
         and not Path(launch["worktree"]).exists()
+    ]
+
+
+def _agent_leftovers(launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
+    """Each lane this host retired whose agent's own directory for its worktree, outside the root, is still
+    there (`dispatch.agent_tmp`), as a retire before #427 left it, with the retire that removes it."""
+    return [
+        f"{lane} is retired, but its agent's own directory {tmp} is still there, outside the root: "
+        f"run `steward lane retire {lane}`, which removes it"
+        for lane, launch in launches.items()
+        if launch.get("retired") and (tmp := dispatch.agent_tmp(launch, environ)) and os.path.lexists(tmp)
     ]
 
 

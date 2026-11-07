@@ -39,6 +39,8 @@ def isolated_env(tmp_path, monkeypatch):
             monkeypatch.delenv(name)
     for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)
+    # Claude Code's temp root, whose directory for a lane's worktree a retire deletes, never the host's (#427)
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "agent-tmp"))
     # A private tmux server per test, never the owner's. Its socket lives under a short directory of its own:
     # under tmp_path, a deep TMPDIR or basetemp pushes it past the 108-byte limit of a unix socket path.
     tmux_tmpdir = tempfile.mkdtemp(prefix="steward-test-", dir="/tmp")

@@ -347,6 +347,9 @@ takes descriptors.
   missing (§3), and warns about the old file beside the registry once every registered root has its own that
   reads as a host id, saying the owner may remove it; it names a root it cannot read, which keeps the old
   file.
+- **Agent leftovers** (`lane.tmp`): the coordinator's `doctor` warns about each lane this host retired whose
+  agent's own directory for its worktree, outside the root, is still there (`lane retire`, #427), naming the
+  one-line cleanup: `steward lane retire <lane>` again, which deletes it.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -548,7 +551,23 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
   plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
-  (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead. A
+  (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
+  Once the tree is gone, the same removal deletes the directory the lane's agent keeps for that tree outside
+  the root, and nothing else, as nothing of steward's lives outside the root (#427; 547 retired lanes' held
+  about 610,000 inodes of a shared /tmp): its scratchpad and task output, and whatever the lane put there.
+  Its path is the agent's own rule, which one function gives retire and `doctor` alike
+  (`dispatch.agent_tmp`). Claude Code's, as 2.1.316 reads it: `<root>/claude-<uid>/<slug>/`, its root
+  `CLAUDE_CODE_TMPDIR`, else `os.tmpdir()`'s `TMPDIR`, `TMP`, `TEMP` or `/tmp` (on macOS the per-user
+  `$TMPDIR` under `/var/folders`), each taken from the retire's environment, resolved to its real path;
+  and its slug the agent's cwd at launch, the tree's real path, with each UTF-16 unit but an ASCII letter
+  or digit a `-`, cut past 200 units to its first 200, a `-` and the path's 32-bit Java-style hash in base
+  36. Codex 0.166.0 keeps no such directory: its temporary names are per uid (`codex-daemon-<uid>`,
+  `codex-bwrap-synthetic-mount-targets-<uid>`) or random, so nothing is deleted for a Codex lane. Its
+  deletion is the tree's, never through a link, and gives the owner's bits back on each directory in it
+  first, so a subtree a test left at mode 000 goes too (a link swapped in between the look at one it cannot
+  open and its chmod gets the owner's bits added to what it leads to, never anything deleted). What it
+  cannot delete keeps the lane stopped as above, its refusal naming the cause and the first entry left; a
+  retire of a lane already retired deletes what an older retire left there, as `doctor` says (`lane.tmp`). A
   git directory steward counts as no worktree's is neither detached nor handed to Orca, but left to
   steward's deletion alone. A later retire does not check again what a removal of steward's left once it took
   the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as

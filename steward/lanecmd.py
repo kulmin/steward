@@ -431,7 +431,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
             left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
         else:
-            left = _remove(root, lane, backend, record, record["checked_out"])
+            left = _remove(root, lane, backend, record, record["checked_out"], environ)
         if left:  # not retired: `lane retire` retires it once what is left is gone
             step = (f"; left for `steward lane retire {lane}`: ", *_joined(left))
             return refuse(*_denied(source, error, step), **data)
@@ -1360,6 +1360,9 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
             ):
                 _retired(root, lane, environ)
+            # What a retire before #427 left of its agent's, which `doctor` names (`lane.tmp`)
+            if left := _agent_tmp(launch, environ):
+                raise Refused(f"{lane} is retired, but could not remove {recordable(*left[0])}")
             print(f"{lane} is already retired")
             return 0
         kept = _stop(backend, lane, launch, args.agent_stopped)
@@ -1438,7 +1441,9 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 except Refused as error:
                     reasons.append(dispatch.parts(error))
         if not reasons:
-            reasons = [("could not remove ", *what) for what in _remove(root, lane, backend, launch, head)]
+            reasons = [
+                ("could not remove ", *what) for what in _remove(root, lane, backend, launch, head, environ)
+            ]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = _joined(reasons)
             lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
@@ -1503,9 +1508,15 @@ def _stop(
 
 
 def _remove(
-    root: Path, lane: str, backend: dispatch.DispatchBackend, launch: dict, head: str | None
+    root: Path,
+    lane: str,
+    backend: dispatch.DispatchBackend,
+    launch: dict,
+    head: str | None,
+    environ: Mapping[str, str],
 ) -> list[tuple[str, ...]]:
-    """Remove the lane's worktree, as this host's launch record names it, never its branch. Returns what is
+    """Remove the lane's worktree, as this host's launch record names it, never its branch, and once it is
+    gone, its agent's own directory for it (`_agent_tmp`). Returns what is
     still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
     of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
     and so does one a lane made a link on the way to, which a removal by name would follow (`followed`). The
@@ -1525,7 +1536,28 @@ def _remove(
     left = backend.remove(root / "src" / launch["repo"], launch)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
-    return left
+    return left or _agent_tmp(launch, environ)
+
+
+def _agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
+    """Delete the directory the lane's agent keeps for its worktree outside the root (`dispatch.agent_tmp`),
+    giving the owner's bits back on each directory in it, and nothing else (#427). Returns what is left, by
+    its cause, as `_remove` does: the first entry it could not delete, a name the lane chose, behind its
+    marker."""
+    tmp = dispatch.agent_tmp(launch, environ)
+    if tmp is None or not os.path.lexists(tmp):
+        return []
+    failed = dispatch.delete(tmp, restore=True)
+    if not os.path.lexists(tmp):
+        return []
+    why = f" ({failed[1].strerror or failed[1]})" if failed else ""
+    found = Marked(
+        (
+            f"its agent's own directory {tmp}: steward could not delete all of it{why}; ",
+            "make what is left deletable, then retire the lane",
+        )
+    )
+    return [found.marked("The first entry left", Written(failed[0])) if failed else found]
 
 
 def _shown(names: set[str]) -> Written:

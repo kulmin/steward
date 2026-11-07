@@ -460,12 +460,17 @@ def common_dir(source: Path) -> Path:
 
 def repository(checkout: Path) -> None:
     """Refuses, naming it and the remedy, a checkout with no `.git`: git there reads no repository, or that of
-    a directory above it."""
-    if not os.path.lexists(checkout / ".git"):
+    a directory above it. A `.git` steward cannot look up, as in a checkout it cannot search, may be there,
+    so it refuses with its cause instead."""
+    try:
+        os.lstat(checkout / ".git")
+    except FileNotFoundError:
         raise Refused(
             f"{checkout} has no .git, so it is no checkout of a git repository; replace it with a clone of "
             "its repository"
-        )
+        ) from None
+    except OSError as error:
+        raise Refused(f"{checkout / '.git'} cannot be read as git reads it ({error.strerror})") from None
 
 
 def own_common(source: Path) -> Path:

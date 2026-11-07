@@ -334,14 +334,18 @@ def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, caps
     assert unchanged(lab)
 
 
-@pytest.mark.parametrize("copy", ["tool", "elsewhere", "repo"])
+@pytest.mark.parametrize("copy", ["tool", "elsewhere", "repo", "other repo"])
 def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthing, capsys, monkeypatch, copy):
-    # An archive copy of the tool, at its project's src/ or at none, or a `[[repos]]` checkout without .git,
-    # the arbiter's, whose lease is read first
+    # An archive copy of the tool, at its project's src/ or at none, or a `[[repos]]` checkout without .git:
+    # the arbiter's, whose lease is read first, or another's, with steward's git directory for it made
     if copy == "elsewhere":
         monkeypatch.setattr(dispatch, "CHECKOUT", lab.tmp / "copy")
         dispatch.CHECKOUT.mkdir()
-    checkout = lab.source if copy == "repo" else dispatch.CHECKOUT
+    checkout = {"repo": lab.source, "other repo": lab.root / "src" / "other"}.get(copy, dispatch.CHECKOUT)
+    if copy == "other repo":
+        lab.configure(extra='\n[[repos]]\nname = "other"\nslug = "kulmin/app"\n')
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(checkout), cwd=lab.tmp)
+        dispatch.own_common(checkout)
     if copy != "elsewhere":
         shutil.rmtree(checkout / ".git")
     assert refused(capsys) == (

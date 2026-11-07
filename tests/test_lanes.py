@@ -5035,7 +5035,8 @@ def test_a_registration_git_reads_as_the_repositorys_own_is_never_refused(lab, e
 def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
     # Python 3.11's `Path.exists` and `Path.is_dir` raise on a path they cannot search: the start's own check
     # of src/app, and the one before every git of steward's there, a retire's and a watcher's too
-    # (`followed`), each say why instead, and never raise (#187).
+    # (`followed`), each say why instead, and never raise (#187). A `.git` that may be there is never told
+    # to be replaced by a clone, as one that is absent is (`dispatch.repository`, before every `common_dir`).
     dispatch.own_common(lab.source)
     lab.source.chmod(0o600)
     try:
@@ -5043,10 +5044,9 @@ def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
         cause = dispatch.planted(lab.source)
     finally:
         lab.source.chmod(0o755)
-    assert kept.returncode == 1 and kept.stderr == (
-        f"steward lane start: {lab.source} is not a checkout of kulmin/app\n"
-    ), kept.stderr
-    assert cause == (f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)",)
+    unread = f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)"
+    assert kept.returncode == 1 and kept.stderr == f"steward lane start: {unread}\n", kept.stderr
+    assert cause == (unread,)
 
 
 UNREAD = "{dot} cannot be read as git reads it "

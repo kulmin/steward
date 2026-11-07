@@ -324,9 +324,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if reason := _uncarried("the project root", str(project.root)):
         raise Refused(reason)
     source = root / "src" / repo.name
-    # Not `Path.exists`, which raises on Python 3.11 on a path it cannot search
-    if not os.path.exists(source / ".git"):
-        raise Refused(f"{source} is not a checkout of {repo.slug}")
+    dispatch.repository(source)
     # A resume's gits, this one first, read the shared store, where a lane may take bits off what git reads:
     # refused before them with the owner's bits back, which keep the lane, once no link is there (#104); and
     # again once the lane is stopped (`_hand_over`), as its agent may take them off as it stops.

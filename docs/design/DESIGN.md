@@ -2429,7 +2429,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    checkout with no git repository (no `.git`, as an archive copy has), the tool's in or out of that layout
    or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone, so git never reads the
    repository of a directory above it; the ops or primary repo's checkout the lease check, which reads it
-   first, refuses so.
+   first, refuses so. A `.git` steward cannot look up, as in a checkout it cannot search, may be there, so
+   it refuses with that cause instead, as every read of a checkout's git directory does.
 3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
    (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.
 4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's

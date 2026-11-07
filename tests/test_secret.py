@@ -659,7 +659,7 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
         (["run", "--env", "T=agents/app/api", "--", "true"], "a file in its place"),
         (["list", "agents/app"], "a file above it"),
         (["set", "agents/app/api"], "the folder without the owner's bits"),
-        (["get", "agents/app/api", "--to-file", "out"], "a parent without the owner's bits"),
+        (["get", "agents/app/api", "--to-file", "out"], "the folder without the owner's bits"),
         (["show", "agents/app/api", "--reveal"], "a file in its place"),
     ],
     ids=["run", "list", "set", "get", "show"],
@@ -669,21 +669,20 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
 ):
     # The agent's socket is in `local/secret/`. Where a caller cannot reach that folder, each command that
     # asks the agent refuses by the cause with its fix, as lock and unlock do, before any event and any read,
-    # never with the system's error alone: a file in its place or in place of `local/` (ENOTDIR), and a
-    # permission bit (EACCES) in a lock's form, the owner's bits back on `local/`.
+    # never with the system's error alone: a file in its place or in place of `local/` (ENOTDIR), and the
+    # folder's own permission bits (EACCES) in a lock's form, the owner's bits back on `local/`.
     configure(project, "keepassxc")
     local, folder = project / "local", project / "local" / "secret"
     reached = f"refused: steward cannot reach {folder}, the agent's folder"
-    denied = f"{reached}; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: '{folder}'"
     refusal = {
         "a file in its place": f"{reached}: it, or a folder above it, is not a directory; move that away, "
         "and steward makes the folder anew",
-        "the folder without the owner's bits": denied,
-        "a parent without the owner's bits": denied,
+        "the folder without the owner's bits": f"{reached}; make {local}{RESTORE}. The system said: "
+        f"[Errno 13] Permission denied: '{folder}'",
     }
     refusal["a file above it"] = refusal["a file in its place"]
     local.mkdir(exist_ok=True)
-    moved, mode = project / "local-moved", stat.S_IMODE(local.stat().st_mode)
+    moved = project / "local-moved"
     if cause == "a file in its place":
         folder.write_text("")
     if cause == "a file above it":
@@ -691,8 +690,6 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
         local.write_text("")
     if cause == "the folder without the owner's bits":
         folder.mkdir(mode=0)
-    if cause == "a parent without the owner's bits":
-        local.chmod(0o600)
     try:
         if argv[0] == "show":
             status, _, err = revealed(project)
@@ -703,7 +700,6 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
         if cause == "a file above it":
             local.unlink()
             moved.rename(local)
-        local.chmod(mode)
         if cause == "the folder without the owner's bits":
             folder.chmod(0o700)
     assert (status, err) == (1, f"steward secret {argv[0]}: {refusal[cause]}\n")

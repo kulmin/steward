@@ -70,15 +70,7 @@ VALUE = 1 << 16  # bytes at most of a value `set` writes: its request, however J
 FILES = 64
 SOCKET = "agent.sock"  # in <root>/local/secret/
 LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
-# What `lstat` may find at the socket's name, which unlock names before its prompt (#423)
-KINDS = {
-    stat.S_IFDIR: "a directory",
-    stat.S_IFREG: "a file",
-    stat.S_IFLNK: "a link",
-    stat.S_IFIFO: "a FIFO",
-    stat.S_IFCHR: "a character device",
-    stat.S_IFBLK: "a block device",
-}
+KDBX = bytes.fromhex("03d9a29a67fb4bb5")  # every KDBX file's first bytes, a public signature
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
 COLUMNS = ("Group", "Title", "Last Modified")  # what `secret list` reads of an export
 # The idle clock, which counts suspended time: macOS's monotonic clocks stop in sleep, so the wall clock there
@@ -769,12 +761,14 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     session, whose end would end the agent at once; a backend other than keepassxc; no keepassxc-cli where
     the caller has no say; the folder; an agent or another unlock holding the lock; the working directory and
     the chdir into the folder, each as its step (`_within`); anything but a socket at the socket's name, by
-    `lstat` alone, so a `lock` during the prompt still finds no socket or a killed agent's; the vault and its
-    key file (`_readable`). After it come only the password's check, then the socket's and the agent's
-    making, which refuse there only for what no look before can foresee: a name planted at the socket's
-    during the prompt, or a system's limit met. The agent then holds `KeePassXC`, made here: so the prefix,
-    the tool and the vault it uses are those of now, whatever project.toml says later; and the lock, as the
-    child never leaves the block it was forked in."""
+    `lstat` alone (`events.planted`), so a `lock` during the prompt still finds no socket or a killed agent's;
+    the vault and its key file (`_readable`), a vault without KDBX's signature and an empty key file. After
+    it come only the password's check, which refuses too for a vault damaged past its signature or a key
+    file that does not load, as neither is read further here; then the socket's and the agent's making,
+    which refuse there only for what no look before can foresee: a name planted at the socket's during the
+    prompt, or a system's limit met. The agent then holds `KeePassXC`, made here: so the prefix, the tool and
+    the vault it uses are those of now, whatever project.toml says later; and the lock, as the child never
+    leaves the block it was forked in."""
     owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
     _unmarked(environ, owners)
     if not os.isatty(0):
@@ -805,15 +799,16 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
         _hardened()
         with _within(folder):  # its steps before the prompt (#423)
             with contextlib.suppress(FileNotFoundError):  # a killed agent's socket goes at the bind
-                found = stat.S_IFMT(os.lstat(SOCKET).st_mode)
-                if found != stat.S_IFSOCK:
-                    kind = KINDS.get(found, "no socket")
-                    raise Refusal(
-                        f"refused: {folder / SOCKET} is {kind}, which steward did not make, where the "
-                        f"agent's socket goes; move it out of {folder}, and steward makes the socket there"
-                    )
-            _readable(vault.vault, "vault", "put the vault there")
-            _readable(vault.key_file, "key file", "copy this machine's key file there, mode 600")
+                if not stat.S_ISSOCK(os.lstat(SOCKET).st_mode):
+                    raise events.planted(folder / SOCKET)
+            fix = "put the vault there"
+            with _readable(vault.vault, "vault", fix) as kdbx:
+                if kdbx.read(len(KDBX)) != KDBX:  # those bytes alone, never more of the vault
+                    raise Refusal(f"refused: the vault at {vault.vault} is not a KeePass database; {fix}")
+            fix = "copy this machine's key file there, mode 600"
+            with _readable(vault.key_file, "key file", fix) as key:
+                if not os.fstat(key.fileno()).st_size:  # never a read: the key file is a secret
+                    raise Refusal(f"refused: the key file at {vault.key_file} is empty; {fix}")
             vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
             vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong one refuses
             with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
@@ -847,22 +842,18 @@ def _folder(root: Path) -> Path:
     return folder
 
 
-def _readable(path: Path, what: str, fix: str) -> None:
-    """Refused where `path`, the vault or its key file, is no file steward can open, by its cause: else only
-    keepassxc-cli's exit 1 after the prompt would show it, as for a wrong password (#423). Opened without
-    blocking, as a FIFO there would block."""
+def _readable(path: Path, what: str, fix: str) -> io.FileIO:
+    """The vault or its key file at `path`, open unbuffered, so a read takes no more than it asks; else
+    refused by its cause where only keepassxc-cli's exit 1 after the prompt would show it, as for a wrong
+    password (#423): absent, or no regular file steward can open (`events.regular`), with the system's
+    words."""
     try:
-        found = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        return os.fdopen(events.regular(path, os.O_RDONLY), "rb", buffering=0)
     except FileNotFoundError:
         raise Refusal(f"refused: there is no {what} at {path}; {fix}, then unlock again") from None
     except OSError as error:
         refused = Marked((f"refused: steward cannot open the {what} at {path}",))
         raise Refusal(*refused.marked("The system said", Written(str(error)))) from None
-    try:
-        if not stat.S_ISREG(os.fstat(found).st_mode):
-            raise Refusal(f"refused: the {what} at {path} is not a file; move it away, and {fix}")
-    finally:
-        os.close(found)
 
 
 def _hardened() -> None:

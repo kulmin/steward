@@ -74,9 +74,9 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; impostors of both first on PATH,
     which keep what they are given in `impostor` and must never run;
-    and a password prompt that fails the row if steward asks in-process; the vault and its key file, empty,
-    where unlock looks for them. A session bus is set, which says nothing of the backend. No agent outlives
-    the row."""
+    and a password prompt that fails the row if steward asks in-process; a vault with KDBX's signature and a
+    key file, neither a real one, where unlock looks for them. A session bus is set, which says nothing of
+    the backend. No agent outlives the row."""
     configure(project, "secret-service")
     trusted, argv, value, written = (
         tmp_path / "trusted",
@@ -95,9 +95,12 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"lookup Path /app/db/main") printf %s {OTHER};; *) exit 1;; esac',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
-    for path in (project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"):
+    for path, data in (
+        (project / "vault" / "agents.kdbx", secret.KDBX * 2),
+        (project / "local" / "keys" / "agents.keyx", b"key"),
+    ):
         path.parent.mkdir(exist_ok=True)
-        path.touch(mode=0o600)
+        path.write_bytes(data)
     write_script(
         trusted / "keepassxc-cli",
         f'echo "keepassxc-cli $*" >> "{argv}"; env > "{tmp_path / "keepassxc-env"}"; IFS= read -r typed\n'
@@ -1104,11 +1107,13 @@ def test_unlock_that_leads_its_own_session_refuses_before_the_prompt(vault, proj
         "cwd: unreadable",
         "chdir: EPERM",
         "socket: a directory",
-        "socket: a file",
+        "socket: a link",
         "vault: absent",
-        "vault: a directory",
+        "vault: a FIFO",
+        "vault: not a KeePass database",
         "key file: absent",
         "key file: unreadable",
+        "key file: empty",
     ],
 )
 def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, project, tmp_path, check):
@@ -1116,17 +1121,17 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
     # it for a refusal: after its markers, terminal and session (the rows above), its folder
     # (`test_each_step_..._shows[unlock-...]`) and its lock (`test_one_agent_holds_...`), the working
     # directory it opens to come back to and the chdir into the folder, each refusing as its step of DESIGN
-    # §6.5's table; then anything but a socket at the socket's name, and the vault and its key file, each by
-    # its cause, where only keepassxc-cli's exit 1 after the prompt showed them. No prompt shows (OWNER's
-    # raises) and no keepassxc-cli runs. A chdir a sandbox's rule refuses is faked (EPERM); the rest is real.
+    # §6.5's table; then anything but a socket at the socket's name, a link by `lstat` and never through it;
+    # and the vault and its key file, each by its cause, where only keepassxc-cli's exit 1 after the prompt
+    # showed them, whatever the password: absent, unopenable or no regular file (a FIFO, opened without
+    # blocking), a vault without KDBX's signature (an empty one) and an empty key file. No prompt shows
+    # (OWNER's raises) and no keepassxc-cli runs. A chdir a sandbox's rule refuses is faked (EPERM); the rest
+    # is real.
     configure(project, "keepassxc")
     folder, cwd = project / "local" / "secret", project / "dark"
     kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
     sock = folder / secret.SOCKET
-    unmade = (
-        f", which steward did not make, where the agent's socket goes; move it out of {folder}, and steward "
-        "makes the socket there"
-    )
+    keys = "copy this machine's key file there, mode 600"
     refusals = {
         "cwd: unreadable": "refused: steward cannot open the directory it runs in, to come back to it from "
         "the agent's folder; run this from a directory it can read and search. The system said: [Errno 13] "
@@ -1135,33 +1140,39 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
         "permit it (EPERM), which no permission bit or flag gives here, as a sandbox such as a Codex lane's "
         "refuses it; run this outside one, as at the owner's own terminal. The system said: [Errno 1] "
         f"Operation not permitted: '{folder}'",
-        "socket: a directory": f"refused: {sock} is a directory{unmade}",
-        "socket: a file": f"refused: {sock} is a file{unmade}",
+        "socket: a directory": f"{sock} is a link, a FIFO or another file steward did not make: remove it, "
+        "and steward makes it anew",
+        "socket: a link": f"{sock} is a link, so steward does not use it: {events.REMEDY}. It leads to: "
+        "elsewhere",
         "vault: absent": f"refused: there is no vault at {kdbx}; put the vault there, then unlock again",
-        "vault: a directory": f"refused: the vault at {kdbx} is not a file; move it away, and put the vault "
-        "there",
-        "key file: absent": f"refused: there is no key file at {key}; copy this machine's key file there, "
-        "mode 600, then unlock again",
+        "vault: a FIFO": f"refused: steward cannot open the vault at {kdbx}. The system said: [Errno 22] not "
+        f"a regular file: '{kdbx}'",
+        "vault: not a KeePass database": f"refused: the vault at {kdbx} is not a KeePass database; put the "
+        "vault there",
+        "key file: absent": f"refused: there is no key file at {key}; {keys}, then unlock again",
         "key file: unreadable": f"refused: steward cannot open the key file at {key}. The system said: "
         f"[Errno 13] Permission denied: '{key}'",
+        "key file: empty": f"refused: the key file at {key} is empty; {keys}",
     }
     settings = {"unreached": str(folder)} if check == "chdir: EPERM" else {}
     if check == "cwd: unreadable":
         cwd.mkdir(mode=0o300)
         settings = {"cwd": str(cwd)}
-    elif check.startswith("socket"):  # a file, which unlock once removed unasked
+    elif check == "socket: a directory":
         folder.mkdir()
-        if check.endswith("directory"):
-            sock.mkdir()
-        else:
-            sock.touch()
-    elif check.endswith(("absent", "a directory")):
-        path = kdbx if check.startswith("vault") else key
-        path.unlink()
-        if check.endswith("a directory"):
-            path.mkdir()
+        sock.mkdir()
+    elif check == "socket: a link":  # dangling, which a stat through it takes for no socket at all
+        folder.mkdir()
+        sock.symlink_to("elsewhere")
+    elif check.endswith("absent"):
+        (kdbx if check.startswith("vault") else key).unlink()
+    elif check == "vault: a FIFO":
+        kdbx.unlink()
+        os.mkfifo(kdbx)
     elif check == "key file: unreadable":
         key.chmod(0)
+    else:  # empty
+        (kdbx if check.startswith("vault") else key).write_bytes(b"")
     try:
         with terminal(project, tmp_path, "secret", "unlock", prompt=False, **settings) as session:
             assert session.done() == (1, "", f"steward secret unlock: {refusals[check]}\n")

@@ -559,20 +559,30 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`tmp`), and nothing else, as nothing of steward's lives outside the root (#427; 547 retired lanes' held
   about 610,000 inodes of a shared /tmp). A plain lane's agent, Claude or Codex, gets its own at start, made
   anew, `<root>/local/t/<the lane id's last 8 characters>/`, as `CLAUDE_CODE_TMPDIR` and `TMPDIR`, where that
-  path is at most 68 bytes (`plain.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
-  a `TMPDIR` fits macOS's 104-byte AF_UNIX path with its NUL (Linux's is 108), Claude Code 2.1.316's sandbox
-  binding `claude-socks-<16 hex>.sock` there, 35 bytes past it, and Python's multiprocessing 32. Where it is
-  longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment the start
-  gives it, which the record names (for Claude, its own directory for the tree, below; for Codex, none) and
-  `doctor` warns of (`lane.tmp`). Orca's `worker-start` (1.4.245) passes no environment, and Claude Code
-  2.1.316 ignores both names in a project's settings, so an Orca lane's start records Claude Code's own
-  directory for the tree, outside the root, under each temp root the Orca app's environment, which its agent
-  has, may give; so does a retire or `doctor`, as legacy, for a record from before #427 that names none
-  (`dispatch.agent_tmp`): `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR` where the start's
-  environment has it, else on macOS the per-user directory launchd gives every app as `TMPDIR`, by
-  `confstr(_CS_DARWIN_USER_TEMP_DIR)`, under `/var/folders`, which no `TMPDIR` changes, and on Linux
-  `os.tmpdir()`'s `TMPDIR`, `TMP`, `TEMP` or `/tmp` from the start's environment, but under Claude Code's
-  sandbox (`SANDBOX_RUNTIME`), whose `TMPDIR` for every command is its own (`/tmp/claude`) and the app's
+  path is at most 58 bytes (`plain.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
+  a `TMPDIR` fits macOS's 104-byte AF_UNIX path with its NUL (Linux's is 108). Each socket maker found, with
+  the bytes it binds past the directory: Chromium's ProcessSingleton,
+  `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
+  Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63 aborts); Claude
+  Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
+  `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`TMUX_TMPDIR`, `~/.ssh/agent/`).
+  Where it is longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment
+  its first spawn gives it, Claude's own directory for the tree (below), Codex's none, which `doctor` warns of
+  (`lane.tmp`). Either way, a plain lane's first spawn records what its agent's temporary roots are
+  (`tmp_env`): `CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own directory or the
+  spawning environment gives them, and the record's `tmp` from them; every run of the agent, the start's and
+  each relaunch's (`lane send` or `reply`, `watch lanes`, the supervisor's own resume), gets exactly those,
+  whatever the relauncher's environment, so the record says what the agent got. A relaunch of a record from
+  before #427, which has none, records them as its first spawn. Orca's `worker-start` (1.4.245) passes no
+  environment, and Claude Code 2.1.316 ignores both names in a project's settings, so an Orca lane's start
+  records Claude Code's own directory for the tree, outside the root, under each temp root the Orca app's
+  environment, which its agent has, may give; a retire or `doctor` derives a record's that names none, from
+  before #427, by its backend's rule, a plain lane's from its own environment (`dispatch.agent_tmp`):
+  `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR` where the environment has it, else for an Orca
+  lane on macOS the per-user directory launchd gives every app as `TMPDIR`, by
+  `confstr(_CS_DARWIN_USER_TEMP_DIR)`, under `/var/folders`, which no `TMPDIR` changes, and otherwise
+  `os.tmpdir()`'s `TMPDIR`, `TMP`, `TEMP` or `/tmp` from the environment, but for an Orca lane under Claude
+  Code's sandbox (`SANDBOX_RUNTIME`), whose `TMPDIR` for every command is its own (`/tmp/claude`) and the app's
   cannot be known, each of `TMP`, `TEMP` and `/tmp`, under each of which a retire deletes that slug alone;
   each resolved; its slug the tree's real path, the agent's cwd, with each UTF-16 unit but an ASCII letter or
   digit a `-`, cut past 200 units to its first 200, a `-` and the path's 32-bit Java-style hash in base 36.

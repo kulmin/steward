@@ -66,13 +66,20 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made):
     yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
+# A root's bytes, so its plain lane's own temporary directory, `<root>/local/t/<8 characters>`, is 47, 58 (the
+# bound, `plain.TMP_MOST`) or 59 bytes
+BOUNDS = {"owner": 30, "at the bound": 41, "past the bound": 42}
+TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")  # what an agent's temporary roots come from
+
+
 @pytest.fixture
 def rooted_lab(request, project, tmp_path, fake_bin, monkeypatch, made):
-    """The plain lab at a root as deep as the test names (`indirect`): `owner`, 30 bytes, as the owner's is,
-    in the test's own short directory; `deep`, too deep for a plain lane's agent to get its own temporary
-    directory inside it (`plain.TMP_MOST`)."""
-    base = os.path.realpath(os.environ["TMUX_TMPDIR"] if request.param == "owner" else tmp_path / ("d" * 60))
-    root = Path(base, "p" * max(1, 29 - len(base)))
+    """The plain lab at a root as deep as the test names (`indirect`), in the test's own short directory:
+    `owner`, 30 bytes, as the owner's is; `at the bound`, where a plain lane's agent's own temporary directory
+    inside it is as long as `plain.TMP_MOST` lets it be; `past the bound`, a byte longer."""
+    base, length = os.path.realpath(os.environ["TMUX_TMPDIR"]), BOUNDS[request.param]
+    root = Path(base, "p" * (length - 1 - len(base)))
+    assert len(os.fsencode(root)) == length
     shutil.copytree(project, root, symlinks=True)
     register(root, os.environ)
     yield from plain_lab(root, tmp_path, fake_bin, monkeypatch, made)
@@ -3209,7 +3216,7 @@ def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_it
     assert not os.path.lexists(tmp[live])
 
 
-@pytest.mark.parametrize("rooted_lab", ["deep"], indirect=True)
+@pytest.mark.parametrize("rooted_lab", ["past the bound"], indirect=True)
 def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_which_doctor_names(rooted_lab):
     # Never a refused start: where the root is too deep for a temporary directory a socket's path under it
     # fits (`plain.TMP_MOST`), the agent keeps the one it takes from the environment it gets, Claude Code's
@@ -3227,11 +3234,63 @@ def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_wh
     report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
     assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
         f"{lane}'s agent has no temporary directory inside the root, as {own} would be "
-        f"{len(os.fsencode(own))} bytes, past the 68 that leave a socket's path under it room: it uses its "
+        f"{len(os.fsencode(own))} bytes, past the 58 that leave a socket's path under it room: it uses its "
         f"default, {tmp}, which its retire deletes"
     ]
     (tmp / "session").mkdir(parents=True)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.lexists(tmp)
+
+
+@pytest.mark.parametrize("path", ["lane send", "watch lanes", "its supervisor"])
+@pytest.mark.parametrize("rooted_lab", ["at the bound", "past the bound"], indirect=True)
+def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_names(
+    rooted_lab, monkeypatch, path
+):
+    # The record says what the agent got (#427): its start and each relaunch, by `lane send`, `watch lanes` or
+    # its supervisor's own, give the agent exactly the temporary roots its first spawn recorded, each set or
+    # unset, whatever the relauncher's environment, so its retire deletes what the agent used. At the bound
+    # (`plain.TMP_MOST`) the agent's own directory leaves the longest socket found under one, Chromium's
+    # ProcessSingleton's, room in macOS's 104 bytes; a byte past it, the agent keeps its default.
+    lab = rooted_lab
+    for name in ("start", "start-tmp", "elsewhere"):
+        (lab.tmp / name).mkdir()
+    monkeypatch.setenv("TMPDIR", str(lab.tmp / "start"))
+    monkeypatch.setenv("TMP", str(lab.tmp / "start-tmp"))
+    monkeypatch.delenv("TEMP", raising=False)
+    started = {name: os.environ.get(name) for name in TMP_NAMES}
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    record, own = lanes.owned(lab.root, lane), os.path.realpath(plain.own_tmp(lab.root, lane))
+    if len(os.fsencode(own)) == 58:
+        given, tmp = {**started, "CLAUDE_CODE_TMPDIR": own, "TMPDIR": own}, [own]
+        chromium = Path(own, "org.chromium.Chromium.XXXXXX", "SingletonSocket")
+        chromium.parent.mkdir()
+        with socket.socket(socket.AF_UNIX) as bound:
+            bound.bind(str(chromium))
+        assert len(os.fsencode(chromium)) == 103
+    else:
+        assert len(os.fsencode(own)) == 59 and not os.path.lexists(own)
+        slug = re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(record["worktree"]))
+        given = started
+        tmp = [os.path.join(os.path.realpath(started["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}", slug)]
+    assert record["tmp"] == tmp
+    monkeypatch.delenv("CLAUDE_CODE_TMPDIR")
+    monkeypatch.delenv("TMP")
+    monkeypatch.setenv("TMPDIR", str(lab.tmp / "elsewhere"))
+    monkeypatch.setenv("TEMP", str(lab.tmp / "elsewhere"))
+    if path == "lane send":
+        sent = steward("lane", "send", lane, "--body", "go on", cwd=lab.root)
+        assert sent.returncode == 0, sent.stderr
+    else:
+        lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    if path == "watch lanes":
+        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    elif path == "its supervisor":
+        supervised = steward("lane", "supervise", lane, "--relaunch", env=lab.lane_env(lane))
+        assert supervised.returncode == 0, supervised.stderr
+    lab.wait_unlocked(lane, "lane.exited", 2)
+    agents = [{name: lab.call(number)["env"].get(name) for name in TMP_NAMES} for number in (1, 2)]
+    assert agents == [given, given] and lanes.owned(lab.root, lane)["tmp"] == tmp
 
 
 @pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
@@ -3269,11 +3328,12 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     # cannot say what the app's was, each root it may be, under each of which a retire deletes the tree's
     # directory alone; on macOS, the per-user one launchd gives every app as TMPDIR, by confstr, ending in a
     # `/`, which /var's link leads to under /private/var. Claude Code resolves its root there, and steward,
-    # without O_PATH, deletes by that path. A plain lane's agent has the environment its start gives it.
+    # without O_PATH, deletes by that path. A plain lane's agent has the environment its spawn gives it: its
+    # record from before #427, which names none, is derived by its own environment's root, on both systems.
     scratch = Path(os.path.realpath(tmp_path))
 
     def named(tree, environ, **given):
-        return dispatch.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree}, environ, **given)
+        return dispatch.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree, **given}, environ)
 
     top, long = scratch / f"claude-{os.getuid()}", "/home/a/" + "x" * 250
     assert named("/home/\U0001f600/proj", {"CLAUDE_CODE_TMPDIR": str(scratch)}) == [top / "-home----proj"]
@@ -3283,7 +3343,8 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     sandboxed = {"SANDBOX_RUNTIME": "1", "TMPDIR": "/tmp/claude"}
     default = Path(os.path.realpath("/tmp"), top.name, "-w")
     assert named("/w", {**sandboxed, "TMP": str(scratch)}) == [top / "-w", default]
-    assert named("/w", sandboxed, own=True) == [Path(os.path.realpath("/tmp/claude"), top.name, "-w")]
+    plain_own = [Path(os.path.realpath("/tmp/claude"), top.name, "-w")]
+    assert named("/w", sandboxed, backend="plain") == plain_own
     held = [scratch / "a" / top.name / "-w", scratch / "b" / top.name / "-w"]
     for each in (*held, held[0].with_name("-w-2")):
         (each / "session").mkdir(parents=True)
@@ -3315,6 +3376,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     os.chmod(mine / "session", 0)
     try:
         assert dispatch.agent_tmp(launch, sandboxed) == [mine]
+        assert named("/w", sandboxed, backend="plain") == plain_own
         assert lanecmd._agent_tmp(launch, sandboxed) == []
     finally:
         with contextlib.suppress(OSError):

@@ -42,6 +42,9 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # goes last in GIT_CONFIG_PARAMETERS, which outranks every config file, GIT_CONFIG_COUNT and an earlier
 # entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
+# The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
+# (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
+TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
 # githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).
 HOOKS = (
     "applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg "
@@ -1547,20 +1550,21 @@ def resolved(launch: dict) -> list[Path]:
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 
-def agent_tmp(launch: Mapping, environ: Mapping[str, str], *, own: bool = False) -> list[Path]:
+def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
     """The lane's agent's temporary directories, which a retire deletes: those its launch record names
     (`tmp`); else Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to
-    the tree, under each temp root its environment may name, none for Codex, which keeps none. `own`:
-    `environ` is the agent's, as a plain lane's start gives it, so its root is the one Claude Code takes.
-    Else it is an Orca lane's, whose `worker-start` passes none, or a record's from before #427: its agent
-    has the Orca app's, which `environ` holds but for what Claude Code's sandbox changed (`SANDBOX_RUNTIME`):
-    on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`, which no `TMPDIR`
-    changes; on Linux, under the sandbox, whose `TMPDIR` is its own, each root the agent's may be."""
-    if "tmp" in launch:
+    the tree, under each temp root its environment may name, none for Codex, which keeps none, each by its
+    backend's rule. A plain lane's agent has the environment its spawn gives it (`plain.spawn`), as
+    `environ` holds it, so its root is the one Claude Code takes. An Orca lane's has the Orca app's, as
+    `worker-start` passes none, which `environ` holds but for what Claude Code's sandbox changed
+    (`SANDBOX_RUNTIME`): on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`,
+    which no `TMPDIR` changes; on Linux, under the sandbox, whose `TMPDIR` is its own, each root the agent's
+    may be."""
+    if launch.get("tmp") is not None:
         return [Path(tmp) for tmp in launch["tmp"]]
     if launch.get("agent") != "claude" or not launch.get("worktree"):
         return []
-    names = [environ.get(name) for name in ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")]
+    names, own = [environ.get(name) for name in TMP_NAMES], launch.get("backend") == "plain"
     if not (names[0] or own) and sys.platform == "darwin":
         roots = [os.confstr(65537)]  # _CS_DARWIN_USER_TEMP_DIR, <unistd.h>
     elif not (names[0] or own) and environ.get("SANDBOX_RUNTIME"):

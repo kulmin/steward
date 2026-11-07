@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from steward import cache, clock, events
-from steward.dispatch import Refusal, Refused, Written, parts
+from steward.dispatch import TMP_NAMES, Refusal, Refused, Written, parts
 
 TERMINAL = ("done", "failed", "stopped", "retired")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -367,6 +367,8 @@ RECORD = {
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     "tmp": [Path],
+    # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
+    "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     **dict.fromkeys(("launched", "retired", "exited"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch

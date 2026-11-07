@@ -459,10 +459,13 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             )
             # The agent's temporary directories, which a retire deletes (DESIGN §2): a plain lane's own, in
             # the root, made anew, where it is short enough (`plain.TMP_MOST`), else, never refused, what its
-            # agent takes from the environment it gets, which `doctor` names (`lane.tmp`); an Orca lane's, as
-            # `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
+            # agent takes from the environment its spawn gives it, which the spawn records (`plain.spawn`) and
+            # `doctor` names (`lane.tmp`); an Orca lane's, as `worker-start` passes no environment, Claude
+            # Code's own (`agent_tmp`).
             tmp, mine = None, plain.own_tmp(root, lane)
-            if chosen == "plain" and len(os.fsencode(os.path.realpath(mine))) <= plain.TMP_MOST:
+            if chosen != "plain":
+                tmp = list(map(str, dispatch.agent_tmp(lanes.owned(root, lane), environ)))
+            elif len(os.fsencode(os.path.realpath(mine))) <= plain.TMP_MOST:
                 with contextlib.suppress(OSError):
                     descriptor = events.beneath(events.local_dir(root), mine.parent, make=True)
                     try:
@@ -470,9 +473,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                         tmp = [os.path.realpath(mine)]
                     finally:
                         os.close(descriptor)
-            if tmp is None:
-                env = plain.agent_env(root, lane, environ) if chosen == "plain" else environ
-                tmp = list(map(str, dispatch.agent_tmp(lanes.owned(root, lane), env, own=chosen == "plain")))
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp)
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)

@@ -3183,8 +3183,8 @@ def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_it
 ):
     # Nothing of steward's lives outside the root (#427): a plain lane's agent is given a temporary directory
     # in the root, which its retire deletes, a subtree a test left at mode 000 or 500 too, and never a live
-    # lane's, and `doctor` names neither. At a root as deep as the owner's, the longest socket path found under
-    # one, Claude Code's sandbox's, binds there, and fits macOS's 104 bytes too.
+    # lane's, and `doctor` names neither. At a root as deep as the owner's, the longest socket path found
+    # under one, Claude Code's sandbox's, binds there, and fits macOS's 104 bytes too.
     lab = rooted_lab
     lab.set_behaviour(
         'mkdir -p "$TMPDIR/sealed/deeper" "$TMPDIR/read-only" && echo x > "$TMPDIR/sealed/deeper/file" && '

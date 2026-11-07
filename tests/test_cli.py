@@ -205,11 +205,11 @@ def test_every_command_and_action_declares_who_runs_it():
         (
             "return",
             "steward.cli._refusal",
-            ["pin", "x"],
+            ["lease", "show"],  # whose module, as log's, loads no lane command
             {"STEWARD_LANE": "lane_1"},
             1,
-            "steward pin: refused: this command writes to {project}, so only its coordinator runs it, at or "
-            "below its root but outside its local/, and the role here is lane (STEWARD_LANE=lane_1). "
+            "steward lease show: refused: this command writes to {project}, so only its coordinator runs it, "
+            "at or below its root but outside its local/, and the role here is lane (STEWARD_LANE=lane_1). "
             + cli.SCRATCH,
         ),
         (

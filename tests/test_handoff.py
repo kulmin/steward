@@ -1126,8 +1126,8 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
         elif state == "reappeared":
             tree = lab.root / "local" / "worktrees" / "lane_2"
             tree.mkdir(parents=True)
-            record = {"backend": "plain", "retired": True, "parked": "ab" * 20, "worktree": str(tree)}
-            lanes.write_record(lab.root, "lane_2", record)
+            record = {"backend": "plain", "retired": True, "parking": True, "parked": "ab" * 20}
+            lanes.write_record(lab.root, "lane_2", {**record, "worktree": str(tree)})
         said = refused(capsys, "--park", *(["--to", "no-such-device"] if state == "device" else []))
         if len(told) == 2:  # named, with its remedy
             assert said.startswith(f"steward handoff: lane {told[1]}{BEFORE[state].format(lane=told[1])}")

@@ -329,6 +329,10 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "take" and args.steal and not args.reason.strip():
         print("steward lease take: usage error: --steal needs --reason <why>", file=sys.stderr)
         return 2
+    # The vouch lock's module (`vouching`), loaded before a step that can run out of descriptors (#425)
+    if args.action == "take":
+        from steward import watch  # noqa: F401 - which imports this module
+
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         project = config.load(root)

@@ -2348,7 +2348,8 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     and the system's words, with no guessed cause or fix. Each fix is safe in every state that reaches it.
     A refusal imports no module and opens no file to word itself: all it needs is loaded with `secret`,
     before the first step, so one at the open-file limit still names its own step
-    (`test_at_the_open_file_limit_the_socket_and_the_working_directory_…`). Both tables are `secret.STEPS` and `secret.CAUSES`, which every refusal on the way reads
+    (`test_at_the_open_file_limit_each_step_to_the_agent_and_back_refuses_as_its_own`). Both tables are
+    `secret.STEPS` and `secret.CAUSES`, which every refusal on the way reads
     (`secret._refusal`): `test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads` fails
     on a cell of the first three columns that differs, and
     `test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows` has a case per line, named here
@@ -2380,7 +2381,7 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     | connect | `ECONNREFUSED` or `EAGAIN`, and the vault's lock is free | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | A killed agent's socket: the agent holds the lock for its life. | `test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault[killed]` |
     | connect | `ECONNREFUSED` or `EAGAIN`, and the vault's lock is held once 60 seconds of tries have passed | ``refused: the agent took no connection in 60 seconds, as other callers' requests fill its queue or an unlock is still at its prompt; try again once those are done, with fewer callers at once`` | A live agent, or an unlock at its prompt, holds the lock: until then the connect is tried again every 50 ms (below). | `test_a_caller_the_agent_s_full_queue_…`, `test_a_caller_refused_while_the_vault_s_lock_is_held_…` |
     | send; receive | `ECONNRESET` or `EPIPE` | ``refused: the agent gave no answer`` | The peer closed without reading, as for another uid. | `test_the_caller_refuses_by_its_cause_an_answer_…[closed unread]` |
-    | every step | any other errno | the system's words | Not checked. | prepare: another errno; chdir: another errno; connect: another errno; come back: another errno; send: another errno; receive: another errno; `test_at_the_open_file_limit_…` (socket, cwd) |
+    | every step | any other errno | the system's words | Not checked. | prepare: another errno; chdir: another errno; connect: another errno; come back: another errno; send: another errno; receive: another errno; `test_at_the_open_file_limit_each_step_…` (socket, cwd) |
 
     Three refusals on the way are not an errno's, and the table leaves them out. A send or a receive
     past the caller's 60 seconds, as for a stopped agent, refuses as ``refused: the agent gave no whole

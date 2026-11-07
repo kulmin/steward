@@ -74,8 +74,9 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; impostors of both first on PATH,
     which keep what they are given in `impostor` and must never run;
-    and a password prompt that fails the row if steward asks in-process. A session bus is set, which says
-    nothing of the backend. No agent outlives the row."""
+    and a password prompt that fails the row if steward asks in-process; a vault with KDBX's signature and a
+    key file, neither a real one, where unlock looks for them. A session bus is set, which says nothing of
+    the backend. No agent outlives the row."""
     configure(project, "secret-service")
     trusted, argv, value, written = (
         tmp_path / "trusted",
@@ -94,6 +95,12 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"lookup Path /app/db/main") printf %s {OTHER};; *) exit 1;; esac',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
+    for path, data in (
+        (project / "vault" / "agents.kdbx", bytes.fromhex("03d9a29a67fb4bb5 01000400")),  # KDBX 4.1's header
+        (project / "local" / "keys" / "agents.keyx", b"key"),
+    ):
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
     write_script(
         trusted / "keepassxc-cli",
         f'echo "keepassxc-cli $*" >> "{argv}"; env > "{tmp_path / "keepassxc-env"}"; IFS= read -r typed\n'
@@ -228,8 +235,9 @@ signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
 # the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
-# closed descriptors, or a send of descriptors that the system refuses with the errno given. Its argv holds
-# the row's tmp_path, by which the vault fixture finds an agent.
+# closed descriptors, a working directory of the row's, a send of descriptors that the system refuses with
+# the errno given, or a chdir into the path given that a sandbox's rule refuses (EPERM). Its argv holds the
+# row's tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -253,6 +261,15 @@ if "unsent" in settings:
     def unsent(*args):
         raise OSError(settings["unsent"], os.strerror(settings["unsent"]))
     socket.send_fds = unsent
+if "cwd" in settings:
+    os.chdir(settings["cwd"])
+if "unreached" in settings:
+    chdir = os.chdir
+    def unreached(path):
+        if str(path) == settings["unreached"]:
+            raise PermissionError(1, os.strerror(1), str(path))
+        chdir(path)
+    os.chdir = unreached
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -1082,6 +1099,100 @@ def test_unlock_that_leads_its_own_session_refuses_before_the_prompt(vault, proj
     with terminal(project, tmp_path, "secret", "unlock", prompt=False, lead=True) as session:
         assert session.done() == (1, "", f"steward secret unlock: {leads}\n")
     assert not vault.exists() and not (project / "local" / "secret").exists()
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "cwd: unreadable",
+        "chdir: EPERM",
+        "socket: a directory",
+        "socket: a link",
+        "vault: absent",
+        "vault: a FIFO",
+        "vault: empty",
+        "vault: KeePass 1",
+        "vault: the signature's first 4 bytes alone",
+        "key file: absent",
+        "key file: unreadable",
+        "key file: empty",
+    ],
+)
+def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, project, tmp_path, check):
+    # Every check of unlock's that needs no password comes before its prompt (#423), so the owner never types
+    # it for a refusal: after its markers, terminal and session (the rows above), its folder
+    # (`test_each_step_..._shows[unlock-...]`) and its lock (`test_one_agent_holds_...`), the working
+    # directory it opens to come back to and the chdir into the folder, each refusing as its step of DESIGN
+    # §6.5's table; then anything but a socket at the socket's name, a link by `lstat` and never through it;
+    # and the vault and its key file, each by its cause, where only keepassxc-cli's exit 1 after the prompt
+    # showed them, whatever the password: absent, unopenable or no regular file (a FIFO, opened without
+    # blocking), a vault without KDBX's 8-byte signature (an empty one, a KeePass 1 database's, which differs
+    # in its fifth byte, and a file of the first 4 alone) and an empty key file. No prompt shows
+    # (OWNER's raises) and no keepassxc-cli runs. A chdir a sandbox's rule refuses is faked (EPERM); the rest
+    # is real.
+    configure(project, "keepassxc")
+    folder, cwd = project / "local" / "secret", project / "dark"
+    kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
+    sock = folder / secret.SOCKET
+    keys = "copy this machine's key file there, mode 600"
+    headers = {
+        "vault: empty": b"",
+        "vault: KeePass 1": bytes.fromhex("03d9a29a65fb4bb5"),
+        "vault: the signature's first 4 bytes alone": bytes.fromhex("03d9a29a"),
+    }
+    refusals = {
+        "cwd: unreadable": "refused: steward cannot open the directory it runs in, to come back to it from "
+        "the agent's folder; run this from a directory it can read and search. The system said: [Errno 13] "
+        "Permission denied: '.'",
+        "chdir: EPERM": f"refused: steward cannot reach {folder}, the agent's folder: the system does not "
+        "permit it (EPERM), which no permission bit or flag gives here, as a sandbox such as a Codex lane's "
+        "refuses it; run this outside one, as at the owner's own terminal. The system said: [Errno 1] "
+        f"Operation not permitted: '{folder}'",
+        "socket: a directory": f"{sock} is a link, a FIFO or another file steward did not make: remove it, "
+        "and steward makes it anew",
+        "socket: a link": f"{sock} is a link, so steward does not use it: {events.REMEDY}. It leads to: "
+        "elsewhere",
+        "vault: absent": f"refused: there is no vault at {kdbx}; put the vault there, then unlock again",
+        "vault: a FIFO": f"refused: steward cannot open the vault at {kdbx}. The system said: [Errno 22] not "
+        f"a regular file: '{kdbx}'",
+        **dict.fromkeys(
+            headers, f"refused: the vault at {kdbx} is not a KeePass database; put the vault there"
+        ),
+        "key file: absent": f"refused: there is no key file at {key}; {keys}, then unlock again",
+        "key file: unreadable": f"refused: steward cannot open the key file at {key}. The system said: "
+        f"[Errno 13] Permission denied: '{key}'",
+        "key file: empty": f"refused: the key file at {key} is empty; {keys}",
+    }
+    settings = {"unreached": str(folder)} if check == "chdir: EPERM" else {}
+    if check == "cwd: unreadable":
+        cwd.mkdir(mode=0o300)
+        settings = {"cwd": str(cwd)}
+    elif check == "socket: a directory":
+        folder.mkdir()
+        sock.mkdir()
+    elif check == "socket: a link":  # dangling, which a stat through it takes for no socket at all
+        folder.mkdir()
+        sock.symlink_to("elsewhere")
+    elif check.endswith("absent"):
+        (kdbx if check.startswith("vault") else key).unlink()
+    elif check == "vault: a FIFO":
+        kdbx.unlink()
+        os.mkfifo(kdbx)
+    elif check == "key file: unreadable":
+        key.chmod(0)
+    elif check in headers:
+        kdbx.write_bytes(headers[check])
+    else:  # an empty key file
+        key.write_bytes(b"")
+    try:
+        with terminal(project, tmp_path, "secret", "unlock", prompt=False, **settings) as session:
+            assert session.done() == (1, "", f"steward secret unlock: {refusals[check]}\n")
+    finally:
+        if cwd.exists():
+            cwd.chmod(0o700)
+        if check == "key file: unreadable":
+            key.chmod(0o600)
+    assert not vault.exists()
 
 
 def test_secret_list_prints_names_and_times_only(vault, project, tmp_path):

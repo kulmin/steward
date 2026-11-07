@@ -55,7 +55,7 @@ from steward import (
     watch,
 )
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
-from steward.project import ProjectError, register, remote_slug
+from steward.project import ProjectError, register, registry_path, remote_slug
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
@@ -6534,23 +6534,96 @@ def test_stewards_git_sees_a_lanes_tree_as_the_lanes_own_git_does(lab, key, valu
 @pytest.mark.parametrize("level", ["--global", "--local"])
 def test_stewards_reads_take_the_owners_settings_from_a_file_their_config_includes(tmp_path, level):
     # The owner keeps origin's URL and core.filemode in a file their global config, or the repository's,
-    # includes: steward asks origin by that URL's transport, and its git sees the tree as theirs does, as git
-    # reads their config (#429).
+    # includes, the repository's one in its git directory, by a path relative to it: steward asks origin by
+    # that URL's transport, and its git compares the tree as theirs does, as git reads their config (#429).
     source = tmp_path / "src" / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
     (source / "README").write_text("app\n")
     git("add", "README", cwd=source)
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "app", cwd=source)
-    included = tmp_path / "owner.inc"
+    included = source / ".git" / "owner.inc" if level == "--local" else tmp_path / "owner.inc"
     included.write_text(
         '[remote "origin"]\n\turl = git@github.com:kulmin/app.git\n[core]\n\tfilemode = false\n'
     )
-    git("config", level, "include.path", str(included), cwd=source)
+    git("config", level, "include.path", "owner.inc" if level == "--local" else str(included), cwd=source)
     os.chmod(source / "README", 0o755)
     assert dispatch.origin_url(source, "kulmin/app") == "git@github.com:kulmin/app.git"
-    assert dispatch.source_git(source, "status", "--porcelain").strip() == git(
+    compared = dispatch.compared(source, source)
+    assert dispatch.source_git(source, "status", "--porcelain", config=compared).strip() == git(
         "status", "--porcelain", cwd=source
     )
+
+
+@pytest.mark.parametrize("branch", ["main", "feature"], ids=["the source's branch", "the lane's branch"])
+def test_stewards_git_writes_and_compares_a_lanes_tree_as_the_lanes_own_git_does_on_its_branch(
+    tmp_path, monkeypatch, branch
+):
+    # The repository's config sets how a tree's files are written and compared, and the owner's global
+    # config their excludes file, for one branch alone (`includeIf "onbranch:"`), the repository's the
+    # opposite directly: steward's checkout of a lane's tree on `feature`, and its count of the lane's work
+    # there, go by what the lane's own git reads on that branch, never by what src/app's reads on `main`
+    # (#429). A mode the lane changed is work; a file the owner's excludes file ignores is none.
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    source = tmp_path / "src" / "app"
+    git("init", "--quiet", "--initial-branch=main", str(source), cwd=tmp_path)
+    (source / "README").write_text("app\n")
+    git("add", "README", cwd=source)
+    git("commit", "--quiet", "-m", "app", cwd=source)
+    lanes_own = {"filemode": "true", "autocrlf": "false"}  # what the lane's git reads on `feature`
+    other = {"filemode": "false", "autocrlf": "true"}
+    direct, included = (lanes_own, other) if branch == "main" else (other, lanes_own)
+    (tmp_path / "branch.inc").write_text("[core]\n" + "".join(f"\t{k} = {v}\n" for k, v in included.items()))
+    for key, value in direct.items():
+        git("config", f"core.{key}", value, cwd=source)
+    git("config", f"includeIf.onbranch:{branch}.path", str(tmp_path / "branch.inc"), cwd=source)
+    (tmp_path / "ignore").write_text("*.log\n")
+    (tmp_path / "excludes.inc").write_text(f"[core]\n\texcludesFile = {tmp_path / 'ignore'}\n")
+    git("config", "--global", "includeIf.onbranch:feature.path", str(tmp_path / "excludes.inc"), cwd=source)
+    tree = dispatch.worktrees_dir(tmp_path) / "lane_a"
+    head = git("rev-parse", "HEAD", cwd=source)
+    dispatch.add_worktree(source, tree, dispatch.Target(head, "feature", "main", "new-branch", APP))
+    assert (tree / "README").read_bytes() == b"app\n"
+    os.chmod(tree / "README", 0o755)
+    (tree / "x.log").write_text("built\n")
+    assert git("status", "--porcelain", cwd=tree) == "M README"  # as the lane's own git counts it
+    launch = {"worktree": str(tree), "gitdir": git("rev-parse", "--absolute-git-dir", cwd=tree)}
+    assert lanecmd._changed(source, launch, None) == [("uncommitted changes",)]
+
+
+@pytest.mark.folding
+@pytest.mark.parametrize(
+    "named", ["STATE/owner.inc", "STATE/D/owner.inc"], ids=["a file", "a link on its way"]
+)
+def test_an_include_named_in_another_case_where_a_lane_writes_refuses_by_name(tmp_path, folding, named):
+    # Where names fold, as on macOS's APFS, git opens an include of `STATE/…` in the lane-written `state/`:
+    # the file there, and one past a link a lane may have swapped in on the way, refuse as in their own case,
+    # each directory judged by its identity, never its text (#429).
+    source = tmp_path / "src" / "app"
+    git("init", "--quiet", str(source), cwd=tmp_path)
+    url = '[remote "origin"]\n\turl = https://github.com/kulmin/app.git\n'
+    for at in (tmp_path / "state", tmp_path / "owners"):
+        at.mkdir()
+        (at / "owner.inc").write_text(url)
+    (tmp_path / "state" / "d").symlink_to(tmp_path / "owners")
+    git("config", "--global", "include.path", str(tmp_path / named), cwd=source)
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch.origin_url(source, "kulmin/app")
+    assert str(refused.value).endswith(f". The file: {tmp_path / named}. The setting: remote.origin.url")
+
+
+def test_a_start_whose_owners_config_follows_an_include_refuses_while_the_registry_cannot_be_read(lab):
+    # A file an include of the owner's names is judged against the roots of every project registered here
+    # (#429): while steward cannot read the registry, a start that reads such a config refuses, naming it,
+    # never taking it for one that lists no other project. One with no include never reads it
+    # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`).
+    registry = registry_path(os.environ)
+    registry.write_text("[[projects]\n")
+    (lab.tmp / "owner.inc").write_text("[user]\n\tname = Owner\n")
+    git("config", "--global", "include.path", str(lab.tmp / "owner.inc"), cwd=lab.tmp)
+    result = lab.start("--kind", "author")
+    assert result.returncode == 1 and "cannot read the registry; correct it" in result.stderr, result.stderr
+    assert f". The error: {registry}: " in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -6563,12 +6636,17 @@ def test_stewards_reads_take_the_owners_settings_from_a_file_their_config_includ
         ("the repository's refs", "--local"),
         ("a link into state", "--global"),
         ("an include of its own", "--local"),
+        ("another project's state", "--global"),
+        ("a link in state", "--global"),
+        ("a link to a directory in state", "--global"),
     ],
 )
 def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, planted, level):
-    # The owner's config includes a file where a Codex lane writes, though it cannot write that config: the
-    # include would set what the lane could not as a key. Steward follows none, by the file's real path, nor
-    # one such a file includes, and refuses, naming the file and the setting (#429).
+    # The owner's config includes a file where a Codex lane writes, of this project or another registered on
+    # the host, though it cannot write that config: the include would set what the lane could not as a key.
+    # Steward follows none, by the file's real path, nor one such a file includes, nor one whose path as git
+    # names it passes a directory a lane writes, where the lane may swap the file, or a directory on its way,
+    # for a link to one of the owner's once git read it; and refuses, naming the file and the setting (#429).
     source = tmp_path / "src" / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
     url = '[remote "origin"]\n\turl = https://github.com/kulmin/app.git\n'
@@ -6577,13 +6655,24 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
         "the cache": tmp_path / "local" / "cache" / "owner.inc",
         "a plain lane's temporary directory": tmp_path / "local" / "t" / "1qea359" / "owner.inc",
         "the repository's refs": source / ".git" / "refs" / "owner.inc",
+        "another project's state": tmp_path / "other" / "state" / "owner.inc",
     }.get(planted, tmp_path / "state" / "owner.inc")
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(url)
     included, key = file, "remote.origin.url"
+    register(tmp_path / "other", os.environ)
     if planted == "a link into state":
         included = tmp_path / "owner.inc"
         included.symlink_to(file)
+    elif planted == "a link in state":  # as the lane left it once git read its own file there
+        (tmp_path / "owner.inc").write_text(url)
+        file.unlink()
+        file.symlink_to(tmp_path / "owner.inc")
+    elif planted == "a link to a directory in state":
+        (tmp_path / "owners").mkdir()
+        (tmp_path / "owners" / "owner.inc").write_text(url)
+        (tmp_path / "state" / "d").symlink_to(tmp_path / "owners")
+        included = tmp_path / "state" / "d" / "owner.inc"
     elif planted == "an include of its own":  # the owner's file, which the lane's names
         (tmp_path / "owner.inc").write_text(url)
         file.write_text(f"[include]\n\tpath = {tmp_path / 'owner.inc'}\n")

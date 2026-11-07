@@ -157,8 +157,9 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
         raise Refusal(*unknown.marked("Its branch", Written(branch)))
     git(*dispatch.FETCH, url, tip, remote=url, grows=common)
     started = git("rev-parse", "HEAD")
+    tree = dispatch.compared(tool, tool)  # writing its files as the owner's git there does
     try:
-        git("merge", "--ff-only", "--quiet", tip, writes=[ref])
+        git("merge", "--ff-only", "--quiet", tip, writes=[ref], config=tree)
     except dispatch.Failed as failed:
         stuck = (
             f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: they have "
@@ -575,7 +576,7 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
     git = functools.partial(dispatch.git, cwd=checkout)
     gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
     found = dispatch.settings(root, Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules)
-    declared = {key: (value or "", where) for key, value, where, _ in found}
+    declared = {key: (value or "", where) for key, value, where in found}
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
         for key, (path, _) in declared.items()
@@ -592,7 +593,7 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
     bools = dispatch.settings(root, checkout, r"^submodule\..+\.active$", "--type=bool-or-str")
     active = {key: value for key, value, *_ in bools}
     updates = dispatch.settings(root, checkout, r"^submodule\..+\.update$")
-    modes = {key: (value or "", where) for key, value, where, _ in updates}
+    modes = {key: (value or "", where) for key, value, where in updates}
     specs = [
         Written(spec) for _, spec, *_ in dispatch.settings(root, checkout, r"^submodule\.active$") if spec
     ]

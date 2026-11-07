@@ -932,16 +932,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (#335): a forged tip shows no more than the lane's own checkout of that commit would, the shared refs it
   adds to a retire's count only count more, a retire's removal refuses a `commondir` leading elsewhere, and
   its count a ref planted in the git directory. The config in steward's own common directory is steward's
-  (the repo's format and extensions, from its config file alone, and the settings that change only how a
-  tree's files compare with its index, as `core.filemode`, from that file and each it includes, copied by
-  value as git reads them, so it sees a lane's tree as the lane's git does) and the rest of
-  that directory links to the repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no
-  other repo config, `config.worktree`, included file or `info/attributes` a lane may write, only the owner's
-  global and system config (#132), so a query of origin goes where the owner's git sends it. The owner's
+  (the repo's format and extensions, and the settings that change only how a tree's files compare with its
+  index, as `core.filemode`, copied by value from its config file alone) and the rest of that directory
+  links to the repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no other repo
+  config, `config.worktree`, included file or `info/attributes` a lane may write, only the owner's global and
+  system config (#132), so a query of origin goes where the owner's git sends it. The owner's
   global and system config applies, each `includeIf` of theirs matching as in the repository, save
   `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches on the
   remote URLs that config sets and, on a call that may reach origin, the URL steward asks origin by
-  (`origin_url`), never one the repository's config sets. Its
+  (`origin_url`), never one the repository's config sets. Each of its gits that compares or writes a tree (a
+  retire's and resume's count of a lane's work, the start's checkout, handoff's `status`, resume's
+  fast-forward of the tool) takes those compare settings as that tree's own git resolves them, on its
+  branch, by its git directory, each include and conditional include followed (`dispatch.compared`, #429),
+  so it sees a lane's tree as the lane's git does, whatever branch `src/<repo>` is on; from the repository's
+  config as it was when steward made its directory, before any lane ran, whose lines that set them and whose
+  include lines steward keeps there, in their order, so a setting a lane wrote since never hides its work
+  (#121). Its
   checkout leaves each LFS file as its pointer, so git-lfs asks no host, whatever a committed `.lfsconfig`
   names: a lane that needs the content fetches it itself, with the lane's own git (`git lfs pull` in the
   repo's `setup`). It never checks a submodule's content, whose git
@@ -1255,10 +1261,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     its refusal says.
   - Steward reads the owner's git config as git does, each include followed, but refuses, by name, a setting
     or include line git reads from a file a Codex lane writes though it cannot write that config: below
-    `state/`, `local/cache`, `local/t` or a lane's tree, or in a git directory's store, reflogs, LFS objects
-    or worktrees (`dispatch.settings`, #429). It follows an include into a temporary directory every process
-    may write, `/tmp` or macOS's per-user `TMPDIR`, which a Codex lane's sandbox writes too: the owner should
-    keep no included git config there. For it to matter, the owner's own config must point an include there.
+    `state/`, `local/cache`, `local/t` or a lane's tree of any project registered on the host, or in a git
+    directory's store, reflogs, LFS objects or worktrees, judged by each directory of the path git names as
+    well as the file (`dispatch.settings`, #429). It reads the registry for that only where git followed an
+    include, and then refuses while it cannot read it. It follows an include into a temporary directory every
+    process may write, `/tmp` or macOS's per-user `TMPDIR`, which a Codex lane's sandbox writes too: the owner
+    should keep no included git config there. For it to matter, the owner's own config must point an include
+    there.
   - A link check and the git it guards are two steps (#269). The start's gits in `src/<repo>` run while other
     lanes of the repo are live, whose sandbox writes the shared `objects`, `refs`, `logs` and `reftable`, and
     the watcher's `git log` runs while its lane is live: a link swapped in below them after the check leads
@@ -1267,6 +1276,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     that ignores SIGHUP, a `nohup` child of an Orca terminal) may still swap one before those gits or Orca's
     `worktree rm`, which deletes by name. Only steward's own removal is closed: it deletes the tree and its git
     directory itself, never through a link (#214).
+  - The check of a file an owner's include names comes after git read it (#429): a lane may swap that file,
+    or a directory on its path, for a link once git read it, which is closed where that path passes a
+    directory a lane writes (`dispatch.lane_written` judges each), but not for a link of the owner's that
+    leads into one: a lane may swap the file it leads to, or a directory on the way there, for a link to
+    one of the owner's once git read the lane's, and the check then finds only the owner's.
   - On a host that refuses git's heap bound (macOS), nothing bounds the memory of steward's gits (#229): a
     file a lane wrote that git reads whole, such as a sparse loose ref or tree's HEAD, or a commit-graph or
     multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,

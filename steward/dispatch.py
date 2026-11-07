@@ -28,7 +28,7 @@ from typing import Literal
 
 from steward import events, process
 from steward.config import Config, Repo
-from steward.project import GITHUB_REMOTE
+from steward.project import GITHUB_REMOTE, ProjectError, registered
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # A fetch that writes no ref but those its refspecs name: no tag, no FETCH_HEAD, no submodule's
@@ -73,14 +73,17 @@ OFF = (
 # lane's git does; a lane can write it, so a retire counts what only it ignores as work (`lanecmd._changed`).
 # Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
-# What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
-# format and extensions, which say how to read its objects and refs, which git reads from that one file alone,
-# no include followed, and the settings that change only how a tree's files compare with its index, which git
-# writes at clone for the filesystem or the owner sets, in that file or one it includes, so steward's git sees
-# a lane's tree as the lane's own git does. None names a program, a path, a URL or a file to include. As
-# `git config --get-regexp` matches them: lowercase.
-FORMAT = r"^(core\.repositoryformatversion|extensions\..+)$"
+# The settings that change only how a tree's files compare with its index, and how a checkout writes them,
+# which git writes at clone for the filesystem or the owner sets, in the repository's config or one of theirs,
+# or a file one includes, for every tree or only for some, by its branch or git directory (`includeIf`). Each
+# git of steward's that compares or writes a tree takes them as that tree's own git reads them (`compared`).
+# None names a program, a path, a URL or a file to include. As `git config --get-regexp` matches them:
+# lowercase.
 COMPARED = r"^core\.(filemode|symlinks|ignorecase|precomposeunicode|autocrlf|eol|checkstat|trustctime)$"
+# What of the shared repository's config steward's own common directory (`own_common`) copies, by value, from
+# that file alone: its format and extensions, which say how to read its objects and refs, and those of the
+# settings above it sets itself.
+COPIED = rf"^(core\.repositoryformatversion|extensions\..+)$|{COMPARED}"
 # The keys git follows an include by, which every read of the owner's settings (`settings`) lists too, so a
 # file git followed shows where it sets only another include.
 INCLUDES = r"^include\.path$|^includeif\..+\.path$"
@@ -342,12 +345,18 @@ def git(
     wait: int | None = None,
     quiet: bool = False,
     grows: Path | None = None,
+    config: tuple[str, ...] = (),
 ) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory that
     is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the project
-    root's repository or any other around it. On a lane's repository it runs only against steward's own git
-    common directory (`source_git`, `lane_git`), so it reads no config a lane may write. It runs no hook nor
-    anything else `OFF` names, and no transport at all (`GIT_ALLOW_PROTOCOL`, which outranks every
+    root's repository or any other around it. On a lane's repository it runs against steward's own git
+    common directory (`source_git`, `lane_git`), which holds no config a lane may write, save where it reads
+    the repository's config itself: to find that directory (`common_dir`), to read the owner's settings as
+    git resolves them, each file that config includes too (`settings`), following an include only where it
+    gives no power beyond a direct key and refusing one into a file a lane writes though it cannot write
+    that config, and as the owner's own git in their checkout (a `True` remote, below). `config` holds
+    settings of the caller's (`compared`), which outrank every file's. It runs no hook nor anything else
+    `OFF` names, and no transport at all (`GIT_ALLOW_PROTOCOL`, which outranks every
     `protocol.*.allow`), so neither a promisor's lazy fetch nor a submodule's. Nor does any `GIT_*` variable
     of the environment steward runs in, which a lane's may set (a `GIT_DIR`, a `GIT_CONFIG_*`), reach it: only
     `env`, steward's own for the call. No replace ref, which any lane may write in the shared repository,
@@ -415,7 +424,7 @@ def git(
     else:
         whole = ("fetch.unpackLimit=1",)
     asked = (f"remote.origin.url={remote}",) if isinstance(remote, str) else ()
-    settings = (*OFF, *asked, *whole, "pack.threads=3") if remote else OFF
+    settings = (*config, *OFF, *asked, *whole, "pack.threads=3") if remote else (*config, *OFF)
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
@@ -530,9 +539,9 @@ def heap() -> tuple[int, int]:
 
 def common_dir(source: Path) -> Path:
     """The git common directory of the checkout `source`: its `.git`, or the directory a `.git` file names
-    (`--separate-git-dir`). Read by a git that runs nothing (`git`) and reads the repository's config, as no
-    other git of steward's on a lane's repository does (`own_common`), and never through a link a lane made
-    (`planted`). A checkout with no repository refuses, named (`repository`)."""
+    (`--separate-git-dir`). Read by a git that runs nothing (`git`) and reads the repository's config and
+    each file it includes, as only the reads of the owner's settings do besides (`settings`), and never
+    through a link a lane made (`planted`). A checkout with no repository refuses, named (`repository`)."""
     repository(source)
     if cause := planted(source):
         raise Refusal(*cause)
@@ -559,24 +568,33 @@ def repository(checkout: Path) -> None:
 def own_common(source: Path) -> Path:
     """Steward's own git common directory for the repository of the checkout `source` (`<root>/src/<name>`):
     `<root>/local/git/<name>`, outside every lane's sandbox, made once. Its config is steward's, what the
-    repository's says of how to read it copied by value, as git reads it (`settings`): its format from that
-    file alone (`FORMAT`, not `worktreeConfig`, which reads a `config.worktree` a lane may write), and how a
-    tree's files compare from it and each file it includes (`COMPARED`, the owner's global and system config
-    applying anyway), a key set without a value as true; all else git reads there links to the shared one
-    (`LINKED`). So a git run against it reads no other config a lane may write, no file such config includes
-    (`includeIf` too) and no `info/attributes`, while the owner's LFS filter,
-    credential helper and ssh still apply (#132). The owner's global and system config applies, each
-    `includeIf` of theirs matching as in the repository, save `"hasconfig:remote.*.url:"`, which git before
-    2.36 never matches, and git 2.36 or newer matches on the remote URLs that config sets and, on a call that
-    may reach origin, the URL steward asks origin by (`origin_url`), never one the repository's config
-    sets."""
+    repository's says of how to read it copied by value (`COPIED`, not `worktreeConfig`, which reads a
+    `config.worktree` a lane may write), a key set without a value as true; all else git reads there links
+    to the shared one (`LINKED`). So a git run against it reads no other config a lane may write, no file
+    such config includes (`includeIf` too) and no `info/attributes`, while the owner's LFS filter,
+    credential helper and ssh still apply (#132). Beside it, in `compared`, the file's lines that set how a
+    tree's files compare (`COMPARED`) and its include lines, in its order, each include's path as git
+    resolves it: what a git of steward's that compares or writes a tree takes, as that tree's own git
+    resolves them (`compared`), so it is the repository's config as it was before any lane ran, which a lane
+    may write since (#121). The owner's global and system config applies, each `includeIf` of theirs matching
+    as in the repository, save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git
+    2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the URL
+    steward asks origin by (`origin_url`), never one the repository's config sets."""
     own = source.parent.parent / "local" / "git" / source.name
     if own.is_dir():
         return own
-    common, root = common_dir(source), source.parent.parent
+    common = common_dir(source)
     shared = Written(str(common / "config"))  # read from the `.git`, as `planted` names it
-    found = settings(root, source, FORMAT, "--file", shared)
-    found += [entry for entry in settings(root, source, COMPARED) if entry[3] == "local"]
+    found = git("config", "--file", shared, "-z", "--get-regexp", f"{COPIED}|{INCLUDES}", cwd=Path("/"))
+
+    def quoted(text: str) -> str:  # as git's config reads it between double quotes
+        return (
+            '"'
+            + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+            + '"'
+        )
+
+    lines = []
     partial = None
     try:
         # made with no link on the way (`events.beneath`); what follows goes by path after the walk, steward's
@@ -584,10 +602,20 @@ def own_common(source: Path) -> Path:
         os.close(events.beneath(events.local_dir(source.parent.parent), own.parent, make=True))
         partial = Path(tempfile.mkdtemp(prefix=f".{source.name}.", dir=own.parent))  # whole, or never `own`
         config = str(partial / "config")
-        for key, valued, _, _ in found:
-            if key != "extensions.worktreeconfig":
-                value = "true" if valued is None else Written(valued)
-                git("config", "--file", config, Written(key), value, cwd=Path("/"))
+        for key, valued, value in (entry.partition("\n") for entry in found.split("\0") if entry):
+            if re.fullmatch(COPIED, key) and key != "extensions.worktreeconfig":
+                copied = Written(value) if valued else "true"
+                git("config", "--file", config, Written(key), copied, cwd=Path("/"))
+            if not re.fullmatch(f"{COMPARED}|{INCLUDES}", key):
+                continue
+            # Each in a section of its own, so the file keeps their order, which decides which value git takes
+            section, _, name = key.rpartition(".")
+            if section.startswith("includeif."):
+                section = f"includeIf {quoted(section.removeprefix('includeif.'))}"
+            if section.startswith("include") and value[:1] not in ("/", "~", "%"):  # relative to the config
+                value = os.path.join(common, value)
+            lines.append(f"[{section}]\n\t{name}" + (f" = {quoted(value)}\n" if valued else "\n"))
+        (partial / "compared").write_text("".join(lines), errors="surrogateescape")
         (partial / "info").mkdir()
         (common / "logs").mkdir(exist_ok=True)  # which git makes only once it needs it, never through a link
         for name in LINKED.split():
@@ -784,10 +812,12 @@ def source_git(
     stdin: str = "",
     quiet: bool = False,
     grows: Path | None = None,
+    config: tuple[str, ...] = (),
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
     never through a link a lane made there, nor on the way to a ref of `writes` or its reflog, nor, for a git
-    that reads every tree's registration, in one (`planted`); bounded by the growth of `grows` (`git`)."""
+    that reads every tree's registration, in one (`planted`); bounded by the growth of `grows`, with the
+    settings `config` (`git`)."""
     own = {"GIT_COMMON_DIR": str(own_common(source))}
     if cause := planted(source, *writes, registrations=registrations):
         raise Refusal(*cause)
@@ -801,6 +831,7 @@ def source_git(
         stdin=stdin,
         quiet=quiet,
         grows=grows,
+        config=config,
     )
 
 
@@ -816,27 +847,48 @@ class Target:
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
 
-def settings(root: Path, at: Path, pattern: str, *how: str) -> list[tuple[str, str | None, Path, str]]:
-    """Each key `pattern` matches, its value (None for a key set without one), the file git reads it from and
-    its scope (`--show-scope`: system, global, local, worktree), in git's order, as git in `at`, a checkout
-    of the project `root` or a submodule of one, reads them `how` (`--type=bool-or-str`, or `--file <f>`, one
-    file alone, whose includes git never follows): the owner's settings by git's own resolution, each
-    include and conditional include followed as git follows it, so the last value is the one git takes. The
-    one way steward reads config as the owner (#429). Following an include gives no power beyond a direct
-    key: a lane that can write a config could set each key there itself. A lane that cannot, as a Codex lane
-    cannot write the repository's config nor the owner's own, still writes files where it works
-    (`lane_written`), and an include that leads there would set what it could not: so a key, or an include
-    line, git reads from such a file refuses, naming the file and the key, never followed. Read by a git that
-    runs nothing, bounded (`git`); a key on its command line, as steward's own `-c` (`OFF`), none matches."""
-    shown = ("config", "-z", "--show-scope", "--show-origin", *how, "--get-regexp", f"{pattern}|{INCLUDES}")
-    found = git(*shown, cwd=at, ok=(0, 1), errors="surrogateescape").split("\0")[:-1]
+def settings(
+    root: Path, at: Path, pattern: str, *how: str, run: Callable[..., str] | None = None
+) -> list[tuple[str, str | None, Path]]:
+    """Each key `pattern` matches, its value (None for a key set without one) and the file git reads it from,
+    in git's order, as git in `at`, a checkout of the project `root` or a submodule of one, reads them `how`
+    (`--type=bool-or-str`, or `--file <f>`, one file alone, whose includes git never follows), or as `run`
+    does, a git in a lane's tree with that tree's own context (`compared`): the owner's settings by git's own
+    resolution, each include and conditional include followed as git follows it there, so the last value is
+    the one git takes. The one way steward reads config as the owner (#429). Following an include gives no
+    power beyond a direct key: a lane that can write a config could set each key there itself. A lane that
+    cannot, as a Codex lane cannot write the repository's config nor the owner's own, still writes files
+    where it works (`lane_written`), and an include that leads there would set what it could not: so a key,
+    or an include line, git reads from such a file refuses, naming the file and the key, never followed.
+    Read by a git that runs nothing, bounded (`git`); a key on its command line, as steward's own `-c`
+    (`OFF`), none matches."""
+    shown = ("config", "-z", "--show-origin", *how, "--get-regexp", f"{pattern}|{INCLUDES}")
+    asked = {"ok": (0, 1), "errors": "surrogateescape"}
+    found = (run(*shown, **asked) if run else git(*shown, cwd=at, **asked)).split("\0")[:-1]
+    # Each entry is its origin (`file:<path>`, relative to `at` for the repository's own config), then the
+    # key and, after a newline, its value
+    entries = [
+        (origin, *entry.partition("\n")) for origin, entry in zip(found[::2], found[1::2], strict=True)
+    ]
+    # A file an include names may be any project's: the registry is read for that alone, so one steward
+    # cannot read refuses a read that follows an include, never one that follows none
+    roots = [root]
+    if any(re.fullmatch(INCLUDES, key) for _, key, _, _ in entries):
+        try:
+            roots += registered(os.environ)
+        except ProjectError as error:
+            unread = Marked(
+                (
+                    f"git in {at} follows an include, which steward judges against the root of every "
+                    "project registered on this host, and it cannot read the registry; correct it, so it "
+                    "lists each project's root as `steward init` writes it",
+                )
+            )
+            raise Refusal(*unread.marked("The error", Written(str(error)))) from None
     read = []
-    # Each entry is its scope, its origin (`file:<path>`, relative to `at` for the repository's own config),
-    # then the key and, after a newline, its value
-    for scope, origin, entry in zip(found[::3], found[1::3], found[2::3], strict=True):
-        key, valued, value = entry.partition("\n")
+    for origin, key, valued, value in entries:
         file = at / origin.removeprefix("file:")
-        if origin.startswith("file:") and lane_written(root, file):
+        if origin.startswith("file:") and lane_written(roots, file):
             planted = Marked(
                 (
                     f"git in {at} reads a setting steward uses from a file a lane may write, so steward "
@@ -846,29 +898,52 @@ def settings(root: Path, at: Path, pattern: str, *how: str) -> list[tuple[str, s
             )
             raise Refusal(*planted.marked("The file", Written(str(file))).marked("The setting", Written(key)))
         if not re.fullmatch(INCLUDES, key):
-            read.append((key, value if valued else None, file, scope))
+            read.append((key, value if valued else None, file))
     return read
 
 
-def lane_written(root: Path, path: Path) -> bool:
-    """Whether a lane that cannot write a git config may write the file `path`, by its real path and its
-    identity (`events.within`), so no link, nor a name in another case or form that a filesystem folds,
-    leads past it: what a Codex lane's sandbox grants (`plain.launch_args`) below the project `root`,
-    `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory (`local/t`), and, of
-    any git directory, all `git_dirs` grants there (`GIT_WRITTEN`). Not /tmp nor the TMPDIR it writes too,
-    which every process of the host may write (DESIGN, known limits)."""
-    local = events.local_dir(root)
-    if any(
-        events.within(path, top)
-        for top in (root / "state", local / "cache", local / "t", worktrees_dir(root))
-    ):
-        return True
-    real = Path(events.real(path))
-    return any(
-        os.path.isdir(up / "objects") and os.path.lexists(up / "HEAD") and events.same(below, up / name)
-        for below, up in zip((real, *real.parents), real.parents, strict=False)
-        for name in GIT_WRITTEN
-    )
+def lane_written(roots: Iterable[Path], path: Path) -> bool:
+    """Whether a lane that cannot write a git config may write the file `path`, as git names it, or swap it,
+    or a directory on its way, for a link once git read it: whether `path` or any directory it names is,
+    by its real path and its identity (`events.within`), so no link, nor a name in another case or form that
+    a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes (`plain.launch_args`)
+    below each project root of `roots`, those steward runs lanes of on this host (`project.registered`):
+    `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory (`local/t`); or, of any
+    git directory, all `git_dirs` grants there (`GIT_WRITTEN`). Not /tmp nor the TMPDIR it writes too, which
+    every process of the host may write, nor a link of the owner's whose target a lane swaps once git read
+    it (DESIGN, known limits)."""
+    tops = [
+        top
+        for project in roots
+        for local in (events.local_dir(project),)
+        for top in (project / "state", local / "cache", local / "t", worktrees_dir(project))
+    ]
+    for named in (path, *path.parents):
+        real = Path(events.real(named))
+        if any(events.within(real, top) for top in tops) or any(
+            os.path.isdir(up / "objects") and os.path.lexists(up / "HEAD") and events.same(below, up / name)
+            for below, up in zip((real, *real.parents), real.parents, strict=False)
+            for name in GIT_WRITTEN
+        ):
+            return True
+    return False
+
+
+def compared(source: Path, at: Path, run: Callable[..., str] | None = None) -> tuple[str, ...]:
+    """How a git of steward's against its own common directory for the checkout `source` (`own_common`)
+    compares, or checks out, the tree at `at`, `source` itself or a lane's tree of its repository: each
+    setting of `COMPARED` the repository's config sets, as it was when steward made that directory, before
+    any lane ran (#121), in its order and with each file it includes (`settings`), as that tree's own git
+    resolves it, by git in `at`, or by `run`, a git with the lane's own git directory (`lane_git`), so by the
+    tree's branch and git directory, each conditional include matching as it does there; as `-c` settings
+    (`git`'s `config`), which outrank steward's copy, a key set without a value as true. The owner's global
+    and system config, which those gits read, resolves there too. Each site that compares or writes a tree
+    passes them. A directory an older steward made holds only its copy, which serves for this."""
+    own = own_common(source)
+    lines = own / "compared" if (own / "compared").exists() else own / "config"
+    how = ("--includes", "--file", str(lines))
+    found = {key: value for key, value, _ in settings(source.parent.parent, at, COMPARED, *how, run=run)}
+    return tuple(key if value is None else f"{key}={value}" for key, value in found.items())
 
 
 def origin_url(source: Path, slug: str) -> str:
@@ -877,7 +952,9 @@ def origin_url(source: Path, slug: str) -> str:
     which a lane may write (#122, #128), that picks what steward asks. Nothing else of it reaches git or a
     refusal. Of several URLs, the first, which git fetches from; none refuses, naming the command that sets
     one. A checkout with no repository, or a link a lane made in its git, refuses first (`common_dir`), as
-    git there would read another repository's config, or the owner's global config alone."""
+    git there would read another repository's config, or the owner's global config alone. Read in `source`
+    alone, never in a lane's tree: it is the repository's one origin, which each fetch of steward's for it
+    asks, a lane tree's lazy one too (`lane_git`), whatever URL that tree's own git would take."""
     common_dir(source)
     urls = settings(source.parent.parent, source, r"^remote\.origin\.url$")
     if not urls:
@@ -1152,9 +1229,12 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
         add = ("worktree", "add", "--quiet", "--no-checkout", *options, str(path), start)
         source_git(source, *add, writes=writes, registrations=True)
         # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote, fetching from origin
-        # what a partial clone lacks (#144).
+        # what a partial clone lacks (#144), and writing its files as the tree's own git does, on its branch
+        # (`compared`, by git in the tree: no agent ran there yet).
         checkout = ("reset", "--hard", "--no-recurse-submodules", "--quiet")
-        git(*checkout, cwd=path, env={"GIT_COMMON_DIR": str(own)}, wait=CHECKOUT_WAIT, remote=target.url)
+        written = compared(source, path)
+        own_env = {"GIT_COMMON_DIR": str(own)}
+        git(*checkout, cwd=path, env=own_env, wait=CHECKOUT_WAIT, remote=target.url, config=written)
     except Refused:
         if made:
             delete(registration)
@@ -1328,6 +1408,7 @@ def lane_git(
     stdin: str = "",
     quiet: bool = False,
     remote: str | None = None,
+    config: tuple[str, ...] = (),
 ) -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
@@ -1351,7 +1432,8 @@ def lane_git(
     directory is gone, git runs in the git directory as its work tree too, for what needs none (`update-ref`
     on its HEAD), whatever is left of the worktree's path. An `index` file steward made stands in for the
     lane's own index, whole in that file: no split index, whose shared part git writes into, and reads from,
-    the lane's git directory. A `common` directory steward made, linked to its own, stands in for that one."""
+    the lane's git directory. A `common` directory steward made, linked to its own, stands in for that one.
+    The settings `config` outrank every file's (`git`)."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
@@ -1362,13 +1444,18 @@ def lane_git(
         "GIT_WORK_TREE": str(tree),
     }
     if index:
-        pinned |= {
-            "GIT_INDEX_FILE": index,
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "core.splitIndex",
-            "GIT_CONFIG_VALUE_0": "false",
-        }
-    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet, remote=remote)
+        pinned["GIT_INDEX_FILE"], config = index, (*config, "core.splitIndex=false")
+    return git(
+        *args,
+        cwd=tree,
+        env=pinned,
+        errors=errors,
+        stdin=stdin,
+        ok=ok,
+        quiet=quiet,
+        remote=remote,
+        config=config,
+    )
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

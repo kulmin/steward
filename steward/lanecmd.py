@@ -712,8 +712,12 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         for name in ("config", *dispatch.LINKED.split()):
             (common / name).symlink_to(own / name)
         (common / "info" / "attributes").write_text("* -ident\n")
-        # Each git with its paths read as the names they are.
-        lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
+        # Each git with its paths read as the names they are, and comparing the tree as the tree's own git
+        # does, on its branch, by its git directory (`compared`).
+        tree = dispatch.compared(source, Path(worktree), functools.partial(dispatch.lane_git, source, launch))
+        lane = functools.partial(
+            dispatch.lane_git, source, launch, errors="surrogateescape", common=common, config=tree
+        )
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
@@ -782,12 +786,12 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
             and match[2] not in changed
         }
         hashed = lane("hash-object", "--no-filters", "--", *rules).split() if rules else []
-        # Of the owner's global or system config, as git reads it (`dispatch.settings`), never the
-        # repository's config, which a lane may write
-        owners = dispatch.settings(source.parent.parent, source, r"^core\.excludesfile$", "--path")
-        configured = next(
-            (value for _, value, _, scope in reversed(owners) if scope in ("global", "system")), ""
+        # Of the owner's global or system config, as the tree's git reads it (`dispatch.settings`), never
+        # the repository's config, which a lane may write
+        owners = dispatch.settings(
+            source.parent.parent, Path(worktree), r"^core\.excludesfile$", "--path", run=lane
         )
+        configured = (owners[-1][1] or "") if owners else ""
         xdg, home = os.environ.get("XDG_CONFIG_HOME"), os.environ.get("HOME")
         if configured:
             excludes = configured

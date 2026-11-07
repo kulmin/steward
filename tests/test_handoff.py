@@ -302,6 +302,26 @@ def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does
     assert unchanged(lab)
 
 
+@pytest.mark.parametrize("trusted", [False, True], ids=["git on its branch trusts no mode", "only it does"])
+def test_a_handoff_counts_a_mode_changed_in_a_checkout_as_its_own_git_does_on_its_branch(
+    lab, syncthing, capsys, trusted
+):
+    # The tool's checkout is on main, whose repository's config sets core.filemode for main alone
+    # (`includeIf "onbranch:main"`) and the opposite directly: a mode changed there is a change only where the
+    # owner's own git on that branch counts one, so a handoff passes or refuses as their `git status` says
+    # (#429)
+    (lab.tmp / "main.inc").write_text(f"[core]\n\tfilemode = {str(trusted).lower()}\n")
+    git("config", "core.filemode", str(not trusted).lower(), cwd=lab.tool)
+    git("config", "includeIf.onbranch:main.path", str(lab.tmp / "main.inc"), cwd=lab.tool)
+    os.chmod(lab.tool / "README", 0o755)
+    if trusted:
+        assert git("status", "--porcelain", cwd=lab.tool) == "M README"
+        assert f"{lab.tool} has changes git has not committed" in refused(capsys, "--to", "peer")
+    else:
+        assert git("status", "--porcelain", cwd=lab.tool) == ""
+        assert cli.main(["handoff", "--to", "peer"]) == 0
+
+
 def test_a_handoff_passes_a_checkout_only_behind_origin(lab, syncthing):
     # Its branch merged on origin into a main this checkout has not fetched, and deleted there: origin's main
     # holds the head, at a tip this checkout lacks

@@ -147,7 +147,7 @@ def _repository(root: Path) -> None:
     code for a hook to check and a hook that refuses would leave the root without its repository."""
     if (root / ".git").exists():  # init accepted it, so it is one steward made
         return
-    partial = root / ".git.partial"
+    partial = root / syncthing.ROOT_STAGING
     if partial.is_dir() and not partial.is_symlink():  # left by an init that stopped part way
         shutil.rmtree(partial)
     try:  # so a link or FIFO a lane planted at its name refuses the init, never leads git (#208)

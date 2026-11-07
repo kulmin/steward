@@ -59,10 +59,10 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
 
 
 def sync(lab):
-    """What Syncthing brings of the lab's root to the taker's, `src/app` (a clone) and `local/` excepted."""
-    shutil.copytree(
-        lab.root, lab.taker, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns("local", "app")
-    )
+    """What Syncthing brings of the lab's root to the taker's: all but the root's `.git`, `src/app` (a clone)
+    and `local/`, which steward's block excludes."""
+    left = shutil.ignore_patterns("local", "app", ".git")
+    shutil.copytree(lab.root, lab.taker, symlinks=True, dirs_exist_ok=True, ignore=left)
     (lab.taker / "local").mkdir(exist_ok=True)
     (lab.taker / "local" / "host-id").write_text(f"{TAKER}\n")
 
@@ -159,10 +159,12 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     assert git("rev-parse", "HEAD", cwd=app) == git("rev-parse", "main", cwd=lab.origin)
     ignores = (lab.projects / ".stignore").read_text()
     assert (
-        "/project/.git\n/project/src/app\n/project/src/.app.clone\n/project/local\n/steward/.git\n"
-        "/steward/src/steward\n/steward/src/.steward.clone\n/steward/local\n"
+        "/project/.git\n/project/.git.partial\n/project/src/app\n/project/src/.app.clone\n/project/local\n"
+        "/steward/.git\n/steward/.git.partial\n/steward/src/steward\n/steward/src/.steward.clone\n"
+        "/steward/local\n"
     ) in ignores
     assert {lab.taker, lab.projects / "steward"} <= set(project.registered(os.environ))
+    assert git("ls-files", cwd=lab.taker) == ".gitignore\nproject.toml\nrules/touch-it-move-it.md"  # its own
     link = init.claude_memory(lab.taker, os.environ)  # 5
     assert link.is_symlink() and link.resolve() == (lab.taker / "memory").resolve()
     # 7: a run of its own, in a new Orca Run, above every clock it got whatever its own says; the old run's
@@ -375,6 +377,20 @@ def test_a_resume_takes_the_lease_by_cas_and_steals_it_only_by_the_owners_words(
     assert started["data"] == {"run": None, "backend": "plain"} and started["epoch"] == 3
 
 
+def test_a_takeover_after_a_takeover_records_the_end_of_the_run_it_took_over_from(
+    lab, syncthing, taker, capsys, monkeypatch
+):
+    # The taker resumes after the lab's machine, ending its run; then the lab's machine takes the lease back
+    # by the owner's steal, with the taker's log synced to it: the taker's run is ended, as no event ends it
+    resume(capsys)
+    shutil.copytree(taker / "state" / "log", lab.root / "state" / "log", dirs_exist_ok=True)
+    syncthing.folders[0]["path"], syncthing.top = str(lab.tmp), lab.tmp
+    monkeypatch.chdir(lab.root)
+    resume(capsys, "--steal", "--reason", "the owner: the taker died")
+    ended = [event["data"] for event in logged(lab.root, "run.ended")]
+    assert ended[-1] == {"run": None, "host": TAKER, "epoch": 2} and ended[0]["host"] == host(lab.root)
+
+
 def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_writes_its_stignore(
     lab, taker, capsys
 ):
@@ -399,14 +415,17 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
         "**/*.db-wal",
         "**/*.db-shm",
         "/group/nested/.git",
+        "/group/nested/.git.partial",
         "/group/nested/src/web",
         "/group/nested/src/.web.clone",
         "/group/nested/local",
         "/project/.git",
+        "/project/.git.partial",
         "/project/src/app",
         "/project/src/.app.clone",
         "/project/local",
         "/steward/.git",
+        "/steward/.git.partial",
         "/steward/src/steward",
         "/steward/src/.steward.clone",
         "/steward/local",
@@ -539,7 +558,7 @@ def test_a_projects_block_at_the_top_of_projects_is_anchored_there():
     # A project.toml in ~/Projects itself, which the scan takes as a project: its lines name `/local`, as
     # Syncthing matches no `/./local`
     block = ignores({PurePosixPath(): {"app"}}, [])
-    assert "\n/.git\n/src/app\n/src/.app.clone\n/local\n" in block and "/./" not in block
+    assert "\n/.git\n/.git.partial\n/src/app\n/src/.app.clone\n/local\n" in block and "/./" not in block
 
 
 def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker, capsys):

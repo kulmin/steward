@@ -103,6 +103,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     _synced(root, project, args.steal, environ)
     taken, previous = _lease(root, project, args, environ, zone)
     try:
+        init._repository(root)  # this machine's own, which Syncthing never carries: Orca hosts the root in it
         for repo in project.repos:
             _repo(root, repo)
         _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
@@ -553,8 +554,11 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     runs = [(row["host"], row["epoch"], row["kind"], lanes.event_data(row)) for row in rows]
 
     def ends(event: tuple, of: tuple) -> bool:  # a `run.ended` of the run at `of`, (host, epoch)
+        # The run its data names, as a resume's names the one it took over from; else its own host's, as a
+        # handoff's ends the run of the host that writes it
         host, at, kind, data = event
-        return kind == "run.ended" and of in ((host, at), (data.get("host"), data.get("epoch")))
+        named = (data["host"], data.get("epoch")) if "host" in data else (host, at)
+        return kind == "run.ended" and named == of
 
     if previous is not None:
         of = (previous.host, previous.epoch)

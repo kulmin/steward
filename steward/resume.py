@@ -487,9 +487,10 @@ def _secrets(root: Path, project: config.Config) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
     `secrets.agent_prefix` is empty (doctor's rule). For keepassxc the key file must be here, as it never
     syncs, and the agent the owner unlocks (#373) answer for the prefix, else a warning names `steward secret
-    unlock`, and an agent steward cannot ask, its socket's directory unreachable, refuses (`_system`); for
-    secret-service, a lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it,
-    answer, else a warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
+    unlock`, or, for an agent steward cannot ask, as its folder cannot be reached, the cause and fix
+    `secret.CAUSES` names for that step's errno; for secret-service, a lookup through the owner's desktop
+    keyring, by `secret-tool` where doctor finds it, answer, else a warning. The lookup matches no entry and
+    its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
     if not prefix:
         _say("secrets: none used, as secrets.agent_prefix is empty")
@@ -501,11 +502,8 @@ def _secrets(root: Path, project: config.Config) -> None:
                 f"the vault's key file {key} is not here, as it never syncs; copy it from a machine that has "
                 "it, out of band, mode 600"
             )
-        sockets = root / "local" / "secret"
-        try:
+        try:  # each step that reaches the agent refuses by its errno, its cause and fix (`secret.CAUSES`)
             secret._asked(root, {"list": prefix.rstrip("/"), "lane": None})
-        except OSError as error:  # its directory, or its socket, cannot be reached: never read as no agent
-            raise _system(f"steward cannot ask the vault's agent through {sockets}", sockets, error) from None
         except Refusal as error:
             unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
             if isinstance(error, secret.NoAgent):
@@ -639,14 +637,7 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
             raise
         if (other := _other(path, kind)) is not None:
             raise other from None
-        raise _system(f"steward could not write {path}", path.parent, error) from None
-
-
-def _system(cause: str, top: Path, error: OSError) -> Refusal:
-    """The refusal of steward's `cause`, which the system's `error` below `top` gave, by its errno (B10's
-    rule): a permission bit's with the owner's bits back on `top` as the step (`watch.refused`), any other's
-    with the step to correct what the system says, its words behind their marker."""
-    refusal = Marked(watch.refused(cause, top, error))
-    if not isinstance(error, PermissionError):
-        refusal = refusal.then("; correct what the system says")
-    return Refusal(*refusal)
+        refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
+        if not isinstance(error, PermissionError):
+            refusal = refusal.then("; correct what the system says")
+        raise Refusal(*refusal) from None

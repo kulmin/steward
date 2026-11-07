@@ -2662,8 +2662,8 @@ machine.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
    owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a
-   broker steward cannot ask, as its socket's directory cannot be reached, refuses with that cause and the
-   step its errno names, never read as no broker. For
+   broker steward cannot ask, as its folder cannot be reached, is warned of with the cause and fix §6.5's
+   table names for that step's errno, never read as no broker. For
    `secret-service`, check that a lookup through the owner's desktop keyring answers, with `secret-tool`
    found where the `secret` line of `doctor` finds it, or warn; that backend uses no key file and no broker.
    With `secrets.agent_prefix` empty no lane reads a secret, so there is nothing to check (doctor's rule).

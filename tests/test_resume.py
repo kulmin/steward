@@ -731,7 +731,7 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         tool = write_script(lab.tmp / "secret-tool", f'{said}echo "$@" >> "{lab.tmp}/looked"; exit 1')
         toml(lab, 'backend = "keepassxc"', f'backend = "secret-service"\nsecret_tool = "{tool}"')
     try:
-        said = resume(capsys, code=1 if state in ("nokey", "unreached") else 0)
+        said = resume(capsys, code=1 if state == "nokey" else 0)
     finally:
         if state == "unreached":
             sockets.chmod(0o700)
@@ -741,11 +741,13 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
             f"machine that has it, out of band, mode 600{HELD}{AGAIN}\n"
         )
         return
-    if state == "unreached":
-        assert said.err == (
-            f"steward resume: steward cannot ask the vault's agent through {sockets}; make {sockets}"
-            f"{dispatch.RESTORE}{HELD}{AGAIN}. The system said: [Errno 13] Permission denied: '{sockets}'\n"
-        )
+    if state == "unreached":  # by its cause and fix, never read as no agent
+        assert (
+            f"WARN: secrets: the agent does not answer for agents/project/: refused: steward cannot reach "
+            f"{sockets}, the agent's folder; make {sockets.parent}{dispatch.RESTORE}; the owner unlocks the "
+            f"vault with `steward secret unlock` at their own terminal. The system said: [Errno 13] "
+            f"Permission denied: '{sockets}'\n"
+        ) in said.out
         return
     assert {
         "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret; the owner "

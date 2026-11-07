@@ -22,8 +22,8 @@ import pytest
 from helpers import CHECKOUT, TIMEOUT, old_host_id, steward, write_script
 from lanefixtures import build
 
-from steward import cli, config, doctor, events, lanes, process, scrub, secret
-from steward.dispatch import Refusal
+from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
+from steward.dispatch import RESTORE, Refusal
 from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
@@ -567,15 +567,22 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
 
 
-def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault, project, capfd):
+@pytest.mark.parametrize("folder", ["writable", "read-only"])
+def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(
+    vault, project, monkeypatch, capfd, folder
+):
     # An agent keeps running the code it was unlocked with when steward's checkout is updated: one from
     # before #410, whose parser this stands in for, ends only on a request that is exactly {"lock": true}
-    # and answers any other as a read, refused for want of a lane. So `lock` sends exactly that.
+    # and answers any other as a read, refused for want of a lane. So `lock` sends exactly that, first: a
+    # folder it then cannot make mode 700 to wait for the agent's end, as on a read-only file system, still
+    # lets the agent end, and lock refuses by that cause.
     with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
         with secret._within(secret._folder(project)):
             listener.bind(secret.SOCKET)
         listener.listen()
         listener.settimeout(TIMEOUT)
+        if folder == "read-only":
+            refused_on(monkeypatch, "chmod", project / "local" / "secret", errno.EROFS)
 
         def old_agent():
             with listener.accept()[0] as connection:
@@ -584,9 +591,388 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault,
                 connection.sendall(json.dumps(answer).encode())
 
         served = pool.submit(old_agent)
-        assert cli.main(["secret", "lock"]) == 0
+        status = cli.main(["secret", "lock"])
         served.result()
-    assert capfd.readouterr() == ("", "")
+    if folder == "writable":
+        assert (status, capfd.readouterr()) == (0, ("", ""))
+    else:
+        refused = f"refused: steward cannot make {project / 'local' / 'secret'} a folder of mode 700"
+        assert (status, capfd.readouterr()) == (1, ("", f"steward secret lock: {refused}{READ_ONLY}\n"))
+
+
+def refused_on(monkeypatch, call, path, code):
+    """os.`call` refused with `code` for `path`, or for any argument where `path` is None, as no row makes a
+    read-only file system, another user's folder, a sandbox's rule or an I/O error without root; every other
+    call as it is."""
+    real = getattr(os, call)
+
+    def refused(target, *args, **flags):
+        if path is None or str(target) == str(path):
+            raise OSError(code, os.strerror(code), *(() if path is None else (str(target),)))
+        return real(target, *args, **flags)
+
+    monkeypatch.setattr(os, call, refused)
+
+
+READ_ONLY = (
+    ": its file system is read-only here, as a Codex lane's sandbox makes it; run this where it can be "
+    "written, as at the owner's own terminal"
+)
+STEPS = [
+    ("run", "prepare: a link"),
+    ("run", "prepare: a link, as Python 3.11 reads it"),
+    ("lock", "prepare: read-only"),
+    ("unlock", "prepare: a file in its place"),
+    ("unlock", "prepare: a file above it"),
+    ("lock", "prepare: another user's"),
+    ("lock", "prepare: EPERM on the owner's own"),
+    ("lock", "prepare: a parent without the owner's bits"),
+    ("lock", "prepare: another errno"),
+    ("lock", "cwd: unreadable"),
+    ("lock", "chdir: absent"),
+    ("lock", "chdir: a file in its place"),
+    ("lock", "chdir: EPERM"),
+    ("lock", "chdir: another user's"),
+    ("lock", "chdir: a link"),
+    ("lock", "chdir: the folder without the owner's bits"),
+    ("lock", "chdir: another errno"),
+    ("lock", "connect: absent"),
+    ("lock", "connect: EPERM"),
+    ("lock", "connect: another errno"),
+    ("lock", "come back: unsearchable"),
+    ("lock", "come back: another errno"),
+    ("lock", "send: another errno"),
+    ("lock", "receive: another errno"),
+]
+
+
+def is_dir_311(path):
+    """Python 3.11's `Path.is_dir`: an OSError but ENOENT, ENOTDIR, EBADF and ELOOP raises, where 3.14's
+    returns False, so a mkdir with `exist_ok` over a link into a folder it cannot search raises EACCES."""
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            raise
+        return False
+
+
+@pytest.mark.parametrize(("command", "case"), STEPS, ids=[case for _, case in STEPS])
+def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
+    vault, project, tmp_path, monkeypatch, capfd, command, case
+):
+    # DESIGN §6.5's table, a case per line: each step on the way to the agent (preparing `local/secret/`,
+    # opening the working directory to come back to, the chdir into the folder, the connect, coming back,
+    # the send and the receive) refuses by the step and only the cause the code checks, an errno, a link or
+    # an owner's uid, with a fix that is safe wherever it is given, never with the system's error alone. An
+    # errno the code does not tell apart gives the step and the system's words, no cause and no fix; making
+    # the socket and opening the working directory meet one at a real open-file limit
+    # (`test_at_the_open_file_limit_...`). Lock meets every step but preparing first, through its ask;
+    # unlock prepares before any connect, so it shows the file causes of preparing, and an owner-side
+    # `run --file` on Secret Service, in-process, the link's, on this Python and as 3.11's `Path.is_dir`
+    # reads it (an EACCES raised where 3.14's gives False). What needs root or a sandbox, or a fault, is
+    # faked: an errno (`refused_on`, a socket class), and another user's uid as steward's own; the rest are
+    # real.
+    configure(project, "secret-service" if command == "run" else "keepassxc")
+    local, folder, cwd = project / "local", project / "local" / "secret", project / "dark"
+    sock, moved, elsewhere = folder / secret.SOCKET, project / "local-moved", project / "elsewhere"
+    chmod = os.chmod  # the row's own, as it may fake the system's
+    made = f"refused: steward cannot make {folder} a folder of mode 700"
+    reach = f"refused: steward cannot reach {folder}, the agent's folder"
+    connect = f"refused: steward cannot connect to {sock}, the agent's socket"
+    opened = (
+        "refused: steward cannot open the directory it runs in, to come back to it from the agent's folder"
+    )
+    back = "refused: steward cannot come back from the agent's folder to the directory it runs in"
+    searched = "; run this from a directory it can read and search"
+    other = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
+    file = ": it, or a folder above it, is not a directory; move that away, and steward makes the folder anew"
+    denied = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: '{folder}'"
+    linked = f": it is a link, so steward does not use it: {events.REMEDY}. It leads to: "
+    inner = elsewhere / "inner"
+    ruled = (
+        ": the system does not permit it (EPERM), which no permission bit or flag gives here, as a sandbox "
+        "such as a Codex lane's refuses it; run this outside one, as at the owner's own terminal. The system "
+        "said: [Errno 1] Operation not permitted"
+    )
+    refusals = {
+        "prepare: a link": f"{made}{linked}{inner}",
+        "prepare: a link, as Python 3.11 reads it": f"{made}{linked}{inner}",
+        "prepare: read-only": f"{made}{READ_ONLY}",
+        "prepare: a file in its place": f"{made}{file}",
+        "prepare: a file above it": f"{made}{file}",
+        "prepare: another user's": f"{made}{other}",
+        "prepare: EPERM on the owner's own": f"{made}: the system does not permit it (EPERM). The system "
+        f"said: [Errno 1] Operation not permitted: '{folder}'",
+        "prepare: a parent without the owner's bits": f"{made}{denied}",
+        "prepare: another errno": f"{made}. The system said: [Errno 5] Input/output error: '{folder}'",
+        "cwd: unreadable": f"{opened}{searched}. The system said: [Errno 13] Permission denied: '.'",
+        "chdir: a file in its place": f"{reach}{file}",
+        "chdir: EPERM": f"{reach}{ruled}: '{folder}'",
+        "chdir: another user's": f"{reach}{other}",
+        "chdir: a link": f"{reach}{linked}{elsewhere}",
+        "chdir: the folder without the owner's bits": f"{reach}{denied}",
+        "chdir: another errno": f"{reach}. The system said: [Errno 5] Input/output error: '{folder}'",
+        "connect: EPERM": f"{connect}{ruled}",
+        "connect: another errno": f"{connect}. The system said: [Errno 13] Permission denied",
+        "come back: unsearchable": f"{back}{searched}. The system said: [Errno 13] Permission denied",
+        "come back: another errno": f"{back}. The system said: [Errno 5] Input/output error",
+        "send: another errno": "refused: steward cannot send its request to the agent. The system said: "
+        "[Errno 105] No buffer space available",
+        "receive: another errno": "refused: steward cannot receive the agent's answer. The system said: "
+        "[Errno 5] Input/output error",
+    }
+    local.mkdir(exist_ok=True)
+    mode = stat.S_IMODE(local.stat().st_mode)
+    step, _, cause = case.partition(": ")
+    if step in ("connect", "come back", "send", "receive"):
+        folder.mkdir(mode=0o700)
+    listener = socket.socket(socket.AF_UNIX)
+    if step in ("send", "receive"):  # one that queues the connect, never accepts it
+        with secret._within(folder):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+
+    class Faulty(socket.socket):
+        def connect(self, address):
+            if case == "connect: EPERM":
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+            super().connect(address)
+
+        def sendall(self, data, *flags):
+            if step == "send":
+                raise OSError(errno.ENOBUFS, os.strerror(errno.ENOBUFS))
+            super().sendall(data, *flags)
+
+        def recv(self, size, *flags):
+            if step == "receive":
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return super().recv(size, *flags)
+
+    chmods = {
+        "prepare: read-only": errno.EROFS,
+        "prepare: another user's": errno.EPERM,
+        "prepare: EPERM on the owner's own": errno.EPERM,
+        "prepare: another errno": errno.EIO,
+    }
+    if case in chmods:
+        refused_on(monkeypatch, "chmod", folder, chmods[case])
+    if case == "prepare: another user's":
+        uid = os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: uid)
+    if case == "chdir: another user's":  # its owner, as root made it
+        lstat = os.lstat
+
+        def foreign(path, *args, **flags):
+            found = lstat(path, *args, **flags)
+            if str(path) != str(folder):
+                return found
+            return os.stat_result((*found[:4], found.st_uid + 1, *found[5:10]))
+
+        monkeypatch.setattr(os, "lstat", foreign)
+    if cause == "a file in its place":
+        folder.write_text("")
+    if cause == "a file above it":
+        local.rename(moved)
+        local.write_text("")
+    if cause == "a parent without the owner's bits":
+        local.chmod(0o500)
+    if case == "cwd: unreadable":
+        monkeypatch.setenv("STEWARD_PROJECT", str(project))
+        cwd.mkdir(mode=0o300)
+        monkeypatch.chdir(cwd)
+    if step == "come back":  # its bits taken after the open, which needs them too, or a fault
+        refused_on(monkeypatch, "fchdir", None, errno.EACCES if cause == "unsearchable" else errno.EIO)
+    if case == "chdir: EPERM":
+        refused_on(monkeypatch, "chdir", folder, errno.EPERM)
+    if case in ("chdir: another user's", "chdir: the folder without the owner's bits"):
+        folder.mkdir(mode=0)
+    if case == "chdir: a link":  # to a folder of the owner's that steward cannot search
+        elsewhere.mkdir(mode=0)
+        folder.symlink_to(elsewhere)
+    if step == "prepare" and cause.startswith("a link"):  # into one, which 3.14's `is_dir` reads as none
+        inner.mkdir(parents=True)
+        elsewhere.chmod(0)
+        folder.symlink_to(inner)
+    if cause == "a link, as Python 3.11 reads it":
+        monkeypatch.setattr(Path, "is_dir", is_dir_311)
+    if case == "chdir: another errno":
+        refused_on(monkeypatch, "chdir", folder, errno.EIO)
+    if case == "connect: another errno":
+        with secret._within(folder), socket.socket(socket.AF_UNIX) as killed:
+            killed.bind(secret.SOCKET)
+        sock.chmod(0)
+    monkeypatch.setattr(socket, "socket", Faulty)
+    try:
+        if command == "unlock":
+            with terminal(project, tmp_path, "secret", "unlock", prompt=False) as session:
+                assert session.done() == (1, "", f"steward secret unlock: {refusals[case]}\n")
+        elif command == "run":
+            assert (
+                cli.main(["secret", "run", "--file", "K=agents/app/api", "--", "true"]),
+                capfd.readouterr(),
+            ) == (
+                1,
+                ("", f"steward secret run: {refusals[case]}\n"),
+            )
+        elif case in refusals:
+            assert (cli.main(["secret", "lock"]), capfd.readouterr()) == (
+                1,
+                ("", f"steward secret lock: {refusals[case]}\n"),
+            )
+        else:  # an absent folder or socket holds no agent: none to end
+            assert (cli.main(["secret", "lock"]), capfd.readouterr()) == (0, ("", ""))
+    finally:  # what the row changed, back
+        listener.close()
+        if cause == "a file above it":
+            local.unlink()
+            moved.rename(local)
+        chmod(local, mode)
+        for each in (elsewhere, folder, cwd):  # what a link leads into first; never through `is_dir`, faked
+            if os.path.isdir(each) and not each.is_symlink():
+                chmod(each, 0o700)
+
+
+# `steward` (argv[2]) with its open-file limit lowered to the descriptors open at its step's own call
+# (argv[1]): the making of its first unix socket, or the open of "." after it. The system then refuses that
+# call with EMFILE, and every one after it until a descriptor is closed, as at a real limit.
+LIMITED = """
+import os, resource, runpy, socket, sys
+
+step, sys.argv, unix, lowered = sys.argv[1], sys.argv[2:], [], []
+
+def limited(event, args):
+    if event == "socket.__new__" and args[1] == socket.AF_UNIX:
+        unix.append(event)
+    at = event == "socket.__new__" if step == "socket" else event == "open" and args[0] == "."
+    if unix and at and not lowered:
+        lowered.append(event)
+        free = os.dup(2)  # the lowest free descriptor, the one the call would take
+        os.close(free)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (free, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+
+sys.addaudithook(limited)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("step", ["socket", "cwd"])
+def test_at_the_open_file_limit_the_socket_and_the_working_directory_each_refuse_as_their_own_step(
+    vault, project, step
+):
+    # At the open-file limit, making the socket and opening the working directory to come back to each
+    # refuse as their own step, with the system's words (DESIGN §6.5): a refusal imports no module and opens
+    # no file to word itself, which the limit would refuse too, since all it needs is loaded before the first
+    # step (#417). A fresh `steward`, whose refusals have loaded nothing yet, meets the limit at the step.
+    configure(project, "keepassxc")
+    refusals = {
+        "socket": "refused: steward cannot make a socket to reach the agent. The system said: [Errno 24] Too "
+        "many open files",
+        "cwd": "refused: steward cannot open the directory it runs in, to come back to it from the agent's "
+        "folder. The system said: [Errno 24] Too many open files: '.'",
+    }
+    run = ["secret", "run", "--env", "T=agents/app/api", "--", "true"]
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", LIMITED, step, str(CHECKOUT / "bin" / "steward"), *run],
+        capture_output=True,
+        text=True,
+        cwd=project,
+        timeout=TIMEOUT,
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret run: {refusals[step]}\n")
+
+
+def test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads():
+    # DESIGN §6.5's two tables, of the steps on the way to the agent and of the causes each refuses by, are
+    # secret.STEPS and secret.CAUSES, which every refusal on the way reads (`secret._refusal`), so the two
+    # cannot drift: a cell of their first columns that differs, or a line more on either side, fails here.
+    def rows(header):
+        lines = [line.strip() for line in design]
+        at = lines.index(header) + 2  # past the header and its rule
+        found = []
+        while lines[at].startswith("| "):
+            found.append(lines[at].removeprefix("| ").removesuffix(" |").split(" | "))
+            at += 1
+        return found
+
+    def checked(errnos, check):
+        named = " or ".join(f"`{each}`" for each in errnos or ()) or "any other errno"
+        return check if errnos is None else f"{named}, and {check}" if check else named
+
+    def fixed(fix, said):
+        shown = fix if fix == secret.BITS else f"``{fix.format(wait=secret.WAIT)}``" if fix else ""
+        return ", then ".join(part for part in (shown, "the system's words" if said else "") if part)
+
+    design = (CHECKOUT / "docs" / "design" / "DESIGN.md").read_text().splitlines()
+    words = [
+        [name, f"``{said.format(folder='<folder>', socket='<socket>')}``"]
+        for name, said in secret.STEPS.items()
+    ]
+    causes = [
+        [
+            "every step" if steps == tuple(secret.STEPS) else "; ".join(steps),
+            checked(errnos, check),
+            fixed(fix, said),
+        ]
+        for steps, errnos, check, fix, said in secret.CAUSES
+    ]
+    assert [row[:2] for row in rows("| Step | Its words | What it does |")] == words
+    assert [row[:3] for row in rows("| Steps | Checked | Cause and fix | Why they hold | Case |")] == causes
+
+
+@pytest.mark.parametrize(
+    ("argv", "cause"),
+    [
+        (["run", "--env", "T=agents/app/api", "--", "true"], "a file in its place"),
+        (["list", "agents/app"], "a file above it"),
+        (["set", "agents/app/api"], "the folder without the owner's bits"),
+        (["get", "agents/app/api", "--to-file", "out"], "the folder without the owner's bits"),
+        (["show", "agents/app/api", "--reveal"], "a file in its place"),
+    ],
+    ids=["run", "list", "set", "get", "show"],
+)
+def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_its_cause(
+    vault, project, argv, cause
+):
+    # The agent's socket is in `local/secret/`. Where a caller cannot reach that folder, each command that
+    # asks the agent refuses by the cause with its fix, as lock and unlock do, before any event and any read,
+    # never with the system's error alone: a file in its place or in place of `local/` (ENOTDIR), and the
+    # folder's own permission bits (EACCES) in a lock's form, the owner's bits back on `local/`. Each step's
+    # every cause is a case of the table row (`test_each_step_to_the_agent_refuses_by_only_the_cause_...`).
+    configure(project, "keepassxc")
+    local, folder = project / "local", project / "local" / "secret"
+    reached = f"refused: steward cannot reach {folder}, the agent's folder"
+    refusal = {
+        "a file in its place": f"{reached}: it, or a folder above it, is not a directory; move that away, "
+        "and steward makes the folder anew",
+        "the folder without the owner's bits": f"{reached}; make {local}{RESTORE}. The system said: "
+        f"[Errno 13] Permission denied: '{folder}'",
+    }
+    refusal["a file above it"] = refusal["a file in its place"]
+    local.mkdir(exist_ok=True)
+    moved = project / "local-moved"
+    if cause == "a file in its place":
+        folder.write_text("")
+    if cause == "a file above it":
+        local.rename(moved)
+        local.write_text("")
+    if cause == "the folder without the owner's bits":
+        folder.mkdir(mode=0)
+    try:
+        if argv[0] == "show":
+            status, _, err = revealed(project)
+        else:
+            done = steward("secret", *argv, cwd=project, stdin=SHAPED)
+            status, err = done.returncode, done.stderr
+    finally:  # what the row changed, back
+        if cause == "a file above it":
+            local.unlink()
+            moved.rename(local)
+        if cause == "the folder without the owner's bits":
+            folder.chmod(0o700)
+    assert (status, err) == (1, f"steward secret {argv[0]}: {refusal[cause]}\n")
+    assert not vault.exists() and not (project / "out").exists()
+    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
 
 
 def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, project, tmp_path):
@@ -1000,33 +1386,39 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
     assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
 
 
-@pytest.mark.parametrize("macos", [False, True], ids=["Linux", "macOS, faked"])
-def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
-    vault, project, tmp_path, monkeypatch, capfd, macos
+@pytest.mark.parametrize("cut", ["Linux", "macOS, faked", "room, faked"])
+def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
+    vault, project, tmp_path, monkeypatch, capfd, cut
 ):
     # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
     # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
     # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS (XNU's
     # unp_externalize) closes them all and fails the receive with EMSGSIZE, which is faked here. Every
     # descriptor below `top` is taken, and the limit leaves room above it for the socket and one file of the
-    # two. The exec is never reached, so it runs in-process.
+    # two. The limit is named only when steward then meets it: descriptors cut short with room for them all,
+    # as a security module that refuses them gives (MSG_CTRUNC faked, the limit left as it is), are refused
+    # as the receive and its flag, with no cause and no fix. The exec is never reached, so it runs in-process.
     configure(project, "keepassxc")
-    if macos:
-        received = socket.recv_fds
+    received = socket.recv_fds
 
-        def refused(*args):
-            for fd in received(*args)[1]:
-                os.close(fd)
+    def refused(*args):
+        chunk, given, flags, address = received(*args)
+        for fd in given:
+            os.close(fd)
+        if cut == "macOS, faked":
             raise OSError(errno.EMSGSIZE, os.strerror(errno.EMSGSIZE))
+        return chunk, [], flags | socket.MSG_CTRUNC, address
 
+    if cut != "Linux":
         monkeypatch.setattr(socket, "recv_fds", refused)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     with unlocked(project, tmp_path):
         top, held = max(map(int, os.listdir("/dev/fd"))) + 1, []
-        while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
-            held.append(fd)
-        os.close(fd)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
+        if cut != "room, faked":
+            while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
+                held.append(fd)
+            os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
         try:
             ran = cli.main(
                 ["secret", "run", "--file", "K=agents/app/api", "--file", "J=agents/app/api", "--", "x"]
@@ -1040,12 +1432,15 @@ def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
             for fd in held:
                 os.close(fd)
-    assert (ran, still) == (1, [])
-    assert capfd.readouterr() == (
-        "",
-        "steward secret run: refused: not every --file's descriptor reached steward, as at its open-file "
-        "limit (`ulimit -n`); raise that limit or run with fewer descriptors open\n",
+    refusal = (
+        "not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though its "
+        "open-file limit leaves room for them"
+        if cut == "room, faked"
+        else "not every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no "
+        "room for them; raise that limit or run with fewer descriptors open"
     )
+    assert (ran, still) == (1, [])
+    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
 
 
 UNHELD = (
@@ -1397,6 +1792,77 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
     }
     assert vault.read_text().count(shown) == 2
     assert [event["kind"] for event in kinds(project)].count("secret.read") == 2
+
+
+@contextlib.contextmanager
+def held_vault(project):
+    """The vault's lock held, as a live agent or an unlock at its prompt holds it, and its folder."""
+    folder = secret._folder(project)
+    with watch.locked(folder / secret.LOCK, top=events.local_dir(project), cause="", timeout=0) as held:
+        assert held
+        yield folder
+
+
+def test_a_caller_the_agent_s_full_queue_turns_away_tries_again_for_wait_seconds_then_is_refused(
+    vault, project, monkeypatch
+):
+    # The agent takes one connection at a time. Once its listen queue is full, the system refuses the next
+    # connect, Linux with EAGAIN: the caller tries again until WAIT seconds have passed, then is refused by
+    # that cause with its fix, never the system's error.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(secret, "WAIT", 2)
+    with (
+        held_vault(project) as folder,
+        socket.socket(socket.AF_UNIX) as agent,
+        socket.socket(socket.AF_UNIX) as queued,
+    ):
+        with secret._within(folder):
+            agent.bind(secret.SOCKET)
+            agent.listen(0)  # which the one connection never accepted fills
+            queued.connect(secret.SOCKET)
+        started = time.monotonic()
+        with pytest.raises(Refusal) as refused:
+            secret._asked(project, READ)
+        waited = time.monotonic() - started
+    assert str(refused.value) == (
+        "refused: the agent took no connection in 2 seconds, as other callers' requests fill its queue or an "
+        "unlock is still at its prompt; try again once those are done, with fewer callers at once"
+    )
+    assert 2 <= waited < 2 + 5
+
+
+def test_a_caller_refused_while_the_vault_s_lock_is_held_connects_once_the_agent_listens(
+    vault, project, monkeypatch
+):
+    # A socket nothing listens on refuses a connect (ECONNREFUSED), as a killed agent leaves one behind; so
+    # does a full queue on macOS (XNU's `unp_connect`). Only the vault's lock tells them apart: while it is
+    # held, by an agent or by an unlock at its prompt yet to replace that socket, the caller tries again, and
+    # is answered once the agent listens at the socket's name.
+    configure(project, "keepassxc")
+    looked, held = threading.Event(), watch.held
+
+    def looking(*args, **kwargs):
+        looked.set()
+        return held(*args, **kwargs)
+
+    monkeypatch.setattr(watch, "held", looking)
+    with held_vault(project) as folder, socket.socket(socket.AF_UNIX) as agent, ThreadPoolExecutor() as pool:
+        with secret._within(folder), socket.socket(socket.AF_UNIX) as killed:
+            killed.bind(secret.SOCKET)  # closed without a listen, as a killed agent's is
+            agent.bind("next.sock")
+        agent.listen()
+        agent.settimeout(TIMEOUT)
+
+        def started():
+            assert looked.wait(TIMEOUT), "the caller never found the lock held"
+            os.rename(folder / "next.sock", folder / secret.SOCKET)
+            with agent.accept()[0] as connection:
+                secret._received(connection, time.monotonic() + TIMEOUT)
+                connection.sendall(json.dumps({"values": [VALUE]}).encode())
+
+        served = pool.submit(started)
+        assert secret._asked(project, READ) == {"values": [VALUE], "files": []}
+        served.result()
 
 
 def test_a_request_s_reads_share_its_deadline(vault, project, tmp_path):

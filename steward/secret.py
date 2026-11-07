@@ -562,11 +562,9 @@ def _connected(root: Path) -> socket.socket:
         except OSError as error:
             raise _refusal(folder, "socket", error) from None
         client.settimeout(WAIT)
-        step = "chdir"
         try:
-            _unlinked(folder, step)
+            _unlinked(folder, "chdir")
             with _within(folder):
-                step = "connect"
                 client.connect(SOCKET)
             return client
         except OSError as error:
@@ -575,9 +573,9 @@ def _connected(root: Path) -> socket.socket:
             client.close()
             raise
         client.close()
-        line = _cause(folder, step, refused)  # one look at the lock per try, which its refusal then names
+        line = _cause(folder, "connect", refused)  # one look at the lock per try, which its refusal names
         if line[2] != HELD or time.monotonic() >= by:
-            raise _refusal(folder, step, refused, line=line)
+            raise _refusal(folder, "connect", refused, line=line)
         time.sleep(0.05)
 
 
@@ -734,14 +732,17 @@ def _received(connection: socket.socket, deadline: float, files: int = 0) -> tup
 @contextlib.contextmanager
 def _within(folder: Path):
     """In `folder` for the block, then back: a unix socket's path holds about 100 bytes at most, which a root
-    may pass, so the socket is named relative to its folder. The working directory, opened to come back to,
-    refuses at either step as that step (`_refusal`), never as the folder's cause."""
+    may pass, so the socket is named relative to its folder. Opening the working directory to come back to,
+    the chdir and coming back each refuse as their step (`_refusal`)."""
     try:
         back = os.open(".", os.O_RDONLY)
     except OSError as error:
         raise _refusal(folder, "cwd", error) from None
     try:
-        os.chdir(folder)
+        try:
+            os.chdir(folder)
+        except OSError as error:
+            raise _refusal(folder, "chdir", error) from None
         yield
     finally:
         try:
@@ -754,12 +755,13 @@ def _within(folder: Path):
 
 def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Ask once for the vault's password, at the owner's own terminal, and fork the agent that holds it. Every
-    refusal comes before the prompt: an agent's environment (its markers) or no terminal on stdin, since a
-    lane can start this too and show its prompt; an unlock that leads its own session, whose end would end
-    the agent at once; a backend other than keepassxc; no keepassxc-cli where the caller has no say; an agent
-    or another unlock holding the lock. The agent then holds `KeePassXC`, made here: so the prefix, the tool
-    and the vault it uses are those of now, whatever project.toml says later; and the lock, as the child
-    never leaves the block it was forked in."""
+    refusal but the password's own comes before the prompt (#423): an agent's environment (its markers) or no
+    terminal on stdin, since a lane can start this too and show its prompt; an unlock that leads its own
+    session, whose end would end the agent at once; a backend other than keepassxc; no keepassxc-cli where
+    the caller has no say; the folder; an agent or another unlock holding the lock; the working directory and
+    the chdir into the folder, each as its step (`_within`). The agent then holds `KeePassXC`, made here: so
+    the prefix, the tool and the vault it uses are those of now, whatever project.toml says later; and the
+    lock, as the child never leaves the block it was forked in."""
     owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
     _unmarked(environ, owners)
     if not os.isatty(0):
@@ -788,9 +790,9 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
                 "`steward secret lock` ends the agent"
             )
         _hardened()
-        vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
-        vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong password refuses
-        with _within(folder):
+        with _within(folder):  # its steps before the prompt (#423)
+            vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
+            vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong one refuses
             with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
                 os.unlink(SOCKET)
             mask = os.umask(0o177)  # so the socket is mode 600 from the start

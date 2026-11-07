@@ -1997,6 +1997,7 @@ already learned on this host: Syncthing stops skipping ignored directories once 
 include, so **every whole-tree exclusion comes first and the nested `!` includes come last**.
 
 ```
+// steward: its block begins; steward writes it anew from each project.toml under ~/Projects
 // 1. whole-tree exclusions (all before any "!" line)
 (?d)**/node_modules
 (?d)**/dist
@@ -2023,8 +2024,17 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 /CargoClaimSolutions/freightclaims/local
 // every other git checkout under ~/Projects that is no project, whole
 /<other checkout>
-// 2. nested includes LAST (none)
+// steward: its block ends; every line outside the block is the owner's, kept as it is
+// 2. nested includes LAST: the owner's own lines, if any
 ```
+
+Steward owns only its block, between its two marker lines, and writes it anew on every run; every other line
+of the file is the owner's, and stays byte for byte as it is. A file without the markers keeps all it holds,
+after the block steward adds first, so the block's whole-tree exclusions come before any `!` line of the
+owner's. Marker lines out of their one pair (a begin without its end, an end before its begin, two of either)
+refuse, naming the fix: remove the stray marker lines, or the block whole with its markers, and steward
+writes it anew. Anything there but a file (a directory, a link) refuses with its kind, as steward writes
+nothing over it.
 
 The repos `project.toml` lists under `src/` (the tool's own checkout and the ops repo included) are not
 synced, because code moves by git; syncing a live `.git` directory risks a torn index. The rest of `src/`,
@@ -2040,7 +2050,9 @@ regenerate the blocks before anything is cloned (`resume` from B11, the other tw
 phase 4b); steward's own block is always written, even before its project exists. The scan that finds them
 is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git`, a
 `node_modules` or a `src/` anywhere, so a `project.toml` inside a project, a checkout or a `src/` is not
-another project, and a directory it cannot list refuses, never read as empty. On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before
+another project, and a directory it cannot list refuses, never read as empty. A project or a checkout with a
+line break in any name of its path under `~/Projects`, an ancestor's too, refuses, as no `.stignore` line can
+hold it. On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before
 `install`, so `/steward/src/steward` is added to `.stignore` by hand (or the folder is paused) before that
 one clone. A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
@@ -2533,8 +2545,14 @@ Syncthing refuses, never hangs.
 order, each against the state at that moment and safe to make again, so a run again after any refusal checks
 the state as it is then; there is no shortcut, as for handoff. A step refuses at the first fact it checked
 that fails, naming it and a remedy safe in every state that reaches it, and what steward cannot look at is
-never absent, by handoff's own probes. Each module the run uses is loaded before step 1 pulls the tool, so
-it runs on the tool as it started, whole; the next run uses the new one.
+never absent, by handoff's own probes. A write that fails names its step, never the system's words alone:
+what is there instead when a look shows it (a link, a directory), which steward writes nothing over and
+deletes nothing through, else the system's words with a step to correct them. No run mixes the tool's old
+code and its new: when step 1 changes the tool's commit, resume runs again from the start with the same
+arguments, in a fresh process on the new code, as every step is safe to make again. Each git that moves a
+whole repository (a clone, a fetch, a submodule update) is bounded by its progress, never by a total: one
+that writes no progress for 120 s refuses, naming the step and the repo, and a slow one that progresses runs
+to its end.
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed. The tool's checkout, where
    handoff's step 2 requires it, is fast-forwarded to its branch on origin, read through steward's own git
    directory and asked of GitHub at its slug; `install` runs when its commit is not the one this host last
@@ -2548,14 +2566,19 @@ it runs on the tool as it started, whole; the next run uses the new one.
    handoff checks, names; and when origin's lease is another host's release that steward pushed (its commit
    records a clock), that host's `lease.released` event is in the log here, the last it wrote before its
    handoff waited for the sync: else wait, or, if that host is gone for good, `--steal` with the owner's OK.
-   Each device that shares the folder and is offline, the previous holder among them, is a warning.
+   Each device that shares the folder and is offline, the previous holder among them, is a warning. With
+   `--steal` (the owner said the old machine is gone), a file the need list still holds is a warning too,
+   naming each one Syncthing did not carry, and resume goes on; without it, the first refuses, naming both
+   remedies.
 3. **Lease.** Take it by CAS. A held lease refuses unless `--steal` is used with the owner's OK. It is taken
    by `lease take`'s own path (`lease.take`), through the arbiter's checkout, cloned first where it is not
    here, and kept when this host holds it already. A held lease refuses with its holder and epoch, naming
    `steward handoff` there and `--steal --reason "<the owner's words>"`.
-4. **Code.** Register every project found under `~/Projects` and regenerate `.stignore` (§6.3) first, then
+4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
+   (§6.3) first, then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. A
-   clone goes into a dot-name beside `src/<name>` and becomes it whole, so one cut off leaves no checkout;
+   clone goes into a dot-name beside `src/<name>` and becomes it whole, so one cut off leaves no checkout,
+   which the next run deletes; a link at that name, which steward never makes, refuses instead;
    one there already has its default branch fetched into its remote-tracking ref through steward's own git
    directory; each submodule is registered in the repository's own config too, so the owner's git sees it
    initialised; and `setup` runs on every run, as each step does.
@@ -2573,7 +2596,8 @@ it runs on the tool as it started, whole; the next run uses the new one.
 7. **Run.** Start a new coordinator run (under Orca, create and bind a new Orca run). The old run lived on the
    other machine; it is recorded as ended, never rebound. The run is this host's at the epoch it holds
    (`run.started`), under Orca only in the root's coordinator terminal, and kept by a run again while that
-   terminal is still bound to it. The old run is the previous holder's at its epoch, the lease change this
+   terminal is still bound to it, unless a `run.ended` of it follows its start (its handoff's, whose release
+   failed), when a new one starts. The old run is the previous holder's at its epoch, the lease change this
    host's take follows; it is recorded ended (`run.ended`) unless the log holds a `run.ended` of it already,
    its own handoff's or a resume's.
 8. **Report.** Print `steward now` and the re-dispatch list. Root then runs

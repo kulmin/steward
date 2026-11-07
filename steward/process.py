@@ -289,6 +289,11 @@ class Leader(subprocess.Popen):
         self._unfinished = False
         return said.get(self.stdout), said.get(self.stderr)
 
+    def received(self) -> int:
+        """The bytes `communicate` has read of the output so far, across its retries: a call bounded by its
+        progress (`dispatch.git`'s `stall`) retries while this grows."""
+        return sum(len(read) for reads in (self._said or {}).values() for read in reads)
+
 
 def held(fd: int) -> bytes:
     """What the pipe `fd` holds now, all of it and no more: once its writer has exited, every byte that

@@ -71,14 +71,14 @@ def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
 
 
 def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[PurePosixPath]) -> str:
-    """`~/Projects/.stignore` as §6.3 generates it from `excluded`'s rules: the whole-tree exclusions first,
+    """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `excluded`'s rules, which resume
+    writes between its marker lines (`resume._ignored`): the whole-tree exclusions first,
     every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
     its repos), its root's `.git`, its listed clones under `src/` and its `local`, then each other checkout
     under ~/Projects whole (`others`). It has no `!` include, so nothing comes back into what an exclusion
     drops. Each name is written literally, each character Syncthing reads as a pattern's escaped."""
     lines = [
-        "// Written by steward from each project.toml under ~/Projects (DESIGN §6.3); `steward resume`",
-        "// writes it again. 1. whole-tree exclusions, all before any `!` line",
+        "// 1. whole-tree exclusions, all before any `!` line",
         *(f"(?d)**/{name}" for name in TREE),
         "**/.git",
         *(f"**/*{suffix}" for suffix in SUFFIXES),

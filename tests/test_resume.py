@@ -17,11 +17,12 @@ from lanefixtures import COORDINATOR, build, git
 from test_handoff import FakeSyncthing
 from test_lease import OTHER, SINCE, commit, host
 
-from steward import cache, cli, dispatch, handoff, init, lease, project
+from steward import cache, cli, dispatch, events, handoff, init, lease, project
 from steward import resume as resume_module
 from steward.syncthing import TREE
 
 TAKER = "taker"  # the second machine's host id
+AGAIN = "; `steward resume` again is safe"
 
 
 @pytest.fixture
@@ -188,8 +189,14 @@ def toml(lab, old, new):
     path.write_text(path.read_text().replace(old, new))
 
 
+class Execed(Exception):
+    """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
+
+
 @pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled"])
-def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(lab, taker, capsys, state):
+def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
+    lab, taker, capsys, monkeypatch, state
+):
     def pushed(script):
         write_script(lab.tool_seed / "install", script)
         git("commit", "--quiet", "-am", "tool", cwd=lab.tool_seed)
@@ -210,9 +217,21 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(lab,
     if state == "pulled":
         resume(capsys)
         head = pushed(f'# a change\ngit rev-parse HEAD >> "{lab.installs}"')
-        resume(capsys)
+
+        def execv(path, argv):
+            raise Execed(path, argv)
+
+        # Changed: installed, then run again from the start on the new code, before any other step
+        monkeypatch.setattr(os, "execv", execv)
+        with pytest.raises(Execed) as execed:
+            cli.main(["resume"])
+        assert execed.value.args == (
+            sys.executable,
+            [sys.executable, str(lab.tool / "bin" / "steward"), "resume", "--project", str(taker)],
+        )
         assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab)[1:] == [head]
-        resume(capsys)  # unchanged: no install
+        assert capsys.readouterr().out.endswith("tool: changed, so resume runs again on the new code\n")
+        resume(capsys)  # the run on the new code: unchanged, no install and no run again
         assert len(installs(lab)) == 2
         return
     said = resume(capsys, code=1).err
@@ -236,7 +255,8 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(lab,
 
 
 @pytest.mark.parametrize(
-    "state", ["vault", "copy", "needed", "unneeded", "release", "steal", "offline", "unlooked", "paused"]
+    "state",
+    ["vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked", "paused"],
 )
 def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     lab, syncthing, taker, capsys, monkeypatch, state
@@ -247,9 +267,12 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         (taker / "vault" / f"agents.{copy}.kdbx").write_bytes(b"kdbx")
     elif state == "copy":
         (taker / "memory" / f"notes.{copy}.md").write_text("theirs\n")
-    elif state == "needed":  # by pages: the one this machine needs is on the second
+    elif state in ("needed", "stolen"):  # by pages: what this machine needs is on the second
         monkeypatch.setattr(resume_module, "PAGE", 2)
-        syncthing.need = ["project/local/x", "project/src/app/y", "project/rules/new.md"]
+        syncthing.need = ["project/local/x", "project/src/app/y", "project/rules/new.md", "project/m.md"]
+        if state == "stolen":  # held by a machine gone for good, whose files never came
+            change(lab, OTHER, 2)
+            syncthing.connected = False
     elif state == "unneeded":  # what this machine never needs of the root, and another project's
         syncthing.need = ["project/src/app/x", "project/local/y", "project/.DS_Store", "other/rules/z"]
         syncthing.need += [f"project/memory/n.{copy}.md", "project/node_modules/m", "project/state/a.db-wal"]
@@ -265,16 +288,19 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     try:
         said = resume(
             capsys,
-            *(["--steal", "--reason", "the owner: it died"] if state == "steal" else []),
-            code=0 if state in ("unneeded", "steal", "offline") else 1,
+            *(["--steal", "--reason", "the owner: it died"] if state in ("steal", "stolen") else []),
+            code=0 if state in ("unneeded", "steal", "stolen", "offline") else 1,
         )
     finally:
         if state == "unlooked":
             (taker / "memory" / "deep").chmod(0o755)
     holder, again = host(lab.root), "; `steward resume` again is safe"
     unbrought = f"Syncthing has not brought {holder}'s release of the lease (epoch 1) here yet, so what it"
-    if state in ("unneeded", "steal", "offline"):
+    if state in ("unneeded", "steal", "stolen", "offline"):
+        lost = "here, which this machine needs; taken over without it, by --steal\n"
         warned = {
+            "stolen": f"WARN: sync: Syncthing has not brought {taker}/rules/new.md {lost}WARN: sync: "
+            f"Syncthing has not brought {taker}/m.md {lost}",
             "unneeded": None,
             "steal": f"WARN: sync: {unbrought} wrote last may be missing; taken over without it, by "
             "--steal\n",
@@ -291,7 +317,8 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         "copy": "steward resume: a Syncthing conflict copy is there, as two machines wrote one file; merge "
         f"it into that file, then remove the copy{again}. The copy: {taker}/memory/notes.{copy}.md\n",
         "needed": f"steward resume: Syncthing has not brought {taker}/rules/new.md here yet, which this "
-        f"machine needs; wait until Syncthing has synced the folder{again}\n",
+        "machine needs; wait until Syncthing has synced the folder, or, if the machine that holds it is gone "
+        f"for good, {steal}{again}\n",
         "release": f"steward resume: {unbrought} wrote last may be missing; wait until it has synced, or, if "
         f"{holder} is gone for good, {steal}{again}\n",
         "unlooked": f"steward resume: steward cannot look at {taker}/memory/deep (Permission denied), so it "
@@ -435,8 +462,8 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         return
     if state == "file":
         assert said.err == (
-            f"steward resume: {app} is there and is no directory (Not a directory), so steward clones "
-            f"nothing over it; move it away{again}\n"
+            f"steward resume: {app} is a link, not a directory, so steward writes nothing over it; move it "
+            f"away{again}\n"
         )
         assert app.is_symlink() and not (lab.tmp / "nowhere").exists()
         return
@@ -452,6 +479,131 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     assert (app / "sub" / "inside").read_text() == "sub\n" and (app / "ran").exists()
     assert not git("submodule", "status", cwd=app).startswith("-")  # initialised, as the owner's git sees it
     assert not (app.parent / ".app.clone").exists()
+
+
+def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker, capsys):
+    group = lab.projects / "group\nbreak"  # in an ancestor of the project: its every line would split
+    (group / "app").mkdir(parents=True)
+    (group / "app" / "project.toml").write_text("")
+    said = resume(capsys, code=1).err
+    assert said == (
+        f"steward resume: {lab.projects}/group\\nbreak holds a line break in its name, which no .stignore "
+        f"line can hold; rename it{AGAIN}\n"
+    )
+    assert not (lab.projects / ".stignore").exists()
+
+
+@pytest.mark.parametrize("state", ["owners", "broken", "twice"])
+def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
+    lab, taker, capsys, state
+):
+    path = lab.projects / ".stignore"
+    owners = b"// the owner's\r\n#include more.stignore\n!/project/keep\n\xff/odd"  # no line break at its end
+    begin, end = (marker + b"\n" for marker in (resume_module.BEGIN, resume_module.END))
+    if state == "owners":  # no markers: the block comes first, before any `!` line of the owner's
+        path.write_bytes(owners)
+        resume(capsys)
+        first = path.read_bytes()
+        assert first.startswith(begin) and first.endswith(end + owners) and b"\n/project/local\n" in first
+        # A run again writes the block anew where it is, and the owner's lines around it as they are
+        path.write_bytes(b"/mine\n" + first.replace(b"/project/local\n", b"") + b"\n/last\n")
+        resume(capsys)
+        assert path.read_bytes() == b"/mine\n" + first + b"\n/last\n"
+        return
+    pair = begin + b"/old\n" + end
+    written = {"broken": begin + owners, "twice": pair + owners + b"\n" + pair}[state]
+    path.write_bytes(written)
+    said = resume(capsys, code=1).err
+    counts = {"broken": "1 begin and 0 end", "twice": "2 begin and 2 end"}[state]
+    assert said == (
+        f"steward resume: {path} holds {counts} lines of steward's block, where it keeps one of each, in "
+        "that order; remove the stray marker lines, or the block whole with its markers, and steward writes "
+        f"it anew{AGAIN}\n"
+    )
+    assert path.read_bytes() == written
+
+
+@pytest.mark.parametrize("state", ["staging", "src", "stignore"])
+def test_a_resume_writes_nothing_over_or_through_what_it_did_not_make_and_names_the_fix(
+    lab, taker, capsys, state
+):
+    src, kept = taker / "src", lab.tmp / "kept"
+    kept.mkdir()
+    (kept / "x").write_text("x\n")
+    at = {"staging": src / ".app.clone", "src": src, "stignore": lab.projects / ".stignore"}[state]
+    if state == "staging":  # where a clone cut off leaves its dot-name, a link, as Syncthing may carry one
+        at.symlink_to(kept)
+    elif state == "src":
+        src.rmdir()
+        at.symlink_to(lab.tmp / "nowhere")
+    else:
+        at.mkdir()
+    said = resume(capsys, code=1).err
+    over = "so steward writes nothing over it; move it away"
+    assert (
+        said
+        == f"steward resume: {at} "
+        + {
+            "staging": "is a link, which steward never makes there, so it neither deletes it nor clones "
+            "there; move it away",
+            "src": f"is a link, not a directory, {over}",
+            "stignore": f"is a directory, not a file, {over}",
+        }[state]
+        + f"{AGAIN}\n"
+    )
+    assert (kept / "x").read_text() == "x\n"
+    (at.rmdir if state == "stignore" else at.unlink)()  # moved away: a run again goes on
+    resume(capsys)
+    assert (kept / "x").read_text() == "x\n" and (src / "app" / ".git").is_dir()
+
+
+@pytest.mark.parametrize("state", ["checkout", "project"])
+def test_a_resume_refuses_a_checkout_or_a_project_it_cannot_look_at(lab, taker, capsys, state):
+    unsearched = taker / "src" if state == "checkout" else lab.projects / "other"
+    unsearched.mkdir(exist_ok=True)
+    looked = unsearched / ("app" if state == "checkout" else "project.toml")
+    if state == "project":
+        looked.write_text("")
+    unsearched.chmod(0o600)  # listed, never searched: what is in it cannot be looked at
+    try:
+        said = resume(capsys, code=1).err
+    finally:
+        unsearched.chmod(0o755)
+    assert said == (
+        f"steward resume: steward cannot look at {looked} (Permission denied), so it cannot tell what is "
+        f"there; make it readable by you{AGAIN}\n"
+    )
+    # Before the clone, or before .stignore is written
+    assert not (taker / "src" / "app" if state == "checkout" else lab.projects / ".stignore").exists()
+
+
+@pytest.mark.parametrize("state", ["slow", "clone", "fetch", "tool", "submodule"])
+def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
+    lab, taker, capsys, monkeypatch, fake_bin, state
+):
+    # Scaled: a git that writes nothing for 0.5 s stalls, and the slow one runs past every other git's bound
+    monkeypatch.setattr(dispatch, "GIT_STALL", 0.5)
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 3)
+    on = {
+        "slow": '*" clone "*kulmin/app*',
+        "clone": '*" clone "*kulmin/app*',
+        "fetch": '*" fetch "*kulmin/app*',
+        "tool": '*" fetch "*kulmin/steward*',
+        "submodule": '*" submodule update "*',
+    }[state]
+    slow = (
+        'i=0; while [ $i -lt 35 ]; do echo "Receiving objects: $i% ($i/35)" >&2; sleep 0.1; i=$((i+1)); done'
+    )
+    act = slow if state == "slow" else "exec sleep 600"
+    write_script(fake_bin / "git", f'case " $* " in {on}) {act} ;; esac\nexec {shutil.which("git")} "$@"')
+    if state == "slow":
+        resume(capsys)
+        assert (taker / "src" / "app" / ".git").is_dir()
+        return
+    said = resume(capsys, code=1).err
+    cwd = {"clone": taker / "src", "tool": lab.tool}.get(state, taker / "src" / "app")
+    assert f" in {cwd} made no progress in 0.5 s{AGAIN}" in said
+    assert {"tool": "kulmin/steward", "submodule": "git submodule update"}.get(state, "kulmin/app") in said
 
 
 @pytest.mark.parametrize("state", ["nokey", "noagent", "answers", "unanswered"])
@@ -494,6 +646,21 @@ def test_a_resume_starts_a_run_under_orca_only_in_the_coordinators_terminal(lab,
         f"is safe\n"
     )
     assert not logged(taker, "run.started")
+
+
+def test_a_resume_starts_a_run_anew_once_its_own_has_ended(lab, taker, capsys):
+    toml(lab, 'setup = ""', 'setup = ""\nrole = "reference"')  # no lease: the run is this host's at epoch 1
+    resume(capsys)
+    events.append(
+        taker, "run.ended", actor="root", data={"run": None}, environ=dict(os.environ)
+    )  # its handoff
+    assert "run: started a coordinator run here (plain)\n" in resume(capsys).out
+    assert [event["kind"] for event in logged(taker) if event["kind"].startswith("run.")][-3:] == [
+        "run.started",
+        "run.ended",
+        "run.started",
+    ]
+    assert "coordinator run goes on" in resume(capsys).out
 
 
 def test_a_resume_on_macos_asks_syncthing_where_it_keeps_its_config_there_and_folds_names(

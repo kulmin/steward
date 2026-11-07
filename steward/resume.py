@@ -7,8 +7,9 @@ sync, the lease, the code, memory and secrets, the cache, the run and the report
 fact it checked that fails, naming it and a remedy that is safe in every state that reaches it, and what
 steward cannot look at is never read as absent: every probe is handoff's (`handoff._is`, `_listed` and
 `_unlooked`), and so is the sync check's code, its one lookup of the Syncthing folder (`handoff._folder`) and
-of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set (`needed`) and matcher. Each
-module resume runs is imported before step 1 pulls the tool, so the run is the tool as it started, whole.
+of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set (`needed`) and matcher. No
+run mixes the tool's old code and its new: when step 1 changes the tool, resume runs again from the start, in
+a fresh process on the new code (`_again`), as every step is safe to make again.
 """
 
 from __future__ import annotations
@@ -20,7 +21,9 @@ import stat
 import subprocess
 import sys
 import zoneinfo
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from typing import NoReturn, TypeVar
 
 from steward import (
     cache,
@@ -44,7 +47,7 @@ from steward import (
 )
 from steward.config import ConfigError
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
-from steward.project import register, resolve
+from steward.project import register, registry_path, resolve
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
@@ -53,7 +56,13 @@ PAGE = 1000  # files of Syncthing's need list in one answer
 STOPS = frozenset({".git", "node_modules", "src"})  # what the scan of ~/Projects never enters
 AGAIN = "; `steward resume` again is safe"
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
+WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
+# The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
+BEGIN = b"// steward: its block begins; steward writes it anew from each project.toml under ~/Projects"
+END = b"// steward: its block ends; every line outside the block is the owner's, kept as it is"
+KINDS = {stat.S_IFDIR: "a directory", stat.S_IFREG: "a file", stat.S_IFLNK: "a link"}
 _say = handoff._say
+T = TypeVar("T")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -85,11 +94,12 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     project = config.load(root)
     handoff._readable(root)  # first, as the cache, the lanes and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
-    _tool(root, environ)
+    if _tool(root, environ):
+        _again(args)
     _synced(root, project, args.steal, environ)
     previous = _lease(root, project, args, environ, zone)
     _code(root, project, environ)
-    init.link_memory(root, environ)
+    _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
     for warning in init.memory_overrides(root, environ):
         _say(f"WARN: {warning}")
     _secrets(root, project)
@@ -99,11 +109,12 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     _report(root, zone, environ)
 
 
-def _tool(root: Path, environ: dict[str, str]) -> None:
+def _tool(root: Path, environ: dict[str, str]) -> bool:
     """Step 1: the tool's checkout, at its project's `src/<name>` (`handoff._tool`), fast-forwarded to its
     branch on origin, through steward's own git directory for it and asked of GitHub at its slug, never by
     what its own config names; then its `install` runs when the commit it is at is not the one this host last
-    installed for the project (`INSTALLED`), so a run again after an install that failed installs again."""
+    installed for the project (`INSTALLED`), so a run again after an install that failed installs again.
+    Whether the fast-forward changed the tool's commit, so this run's code is the old one."""
     dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
     git = functools.partial(dispatch.source_git, tool)
@@ -121,7 +132,8 @@ def _tool(root: Path, environ: dict[str, str]) -> None:
             (f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; push it",)
         )
         raise Refusal(*unknown.marked("Its branch", Written(branch)))
-    git(*dispatch.FETCH, url, tip, remote=url)
+    git(*dispatch.FETCH, "--progress", url, tip, remote=url, stall=dispatch.GIT_STALL)
+    started = git("rev-parse", "HEAD")
     try:
         git("merge", "--ff-only", "--quiet", tip, writes=[ref])
     except dispatch.Failed as failed:
@@ -145,7 +157,7 @@ def _tool(root: Path, environ: dict[str, str]) -> None:
         raise
     if installed == f"{head}\n":
         _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, installed")
-        return
+        return head != started
     try:
         with process.group([str(tool / "install")], cwd=tool, stdin=subprocess.DEVNULL) as child:
             code = child.wait(timeout=INSTALL_WAIT)
@@ -155,8 +167,21 @@ def _tool(root: Path, environ: dict[str, str]) -> None:
         raise Refused(f"the tool's `install` gave no answer in {INSTALL_WAIT} s; run it yourself") from None
     if code:
         raise Refused(f"the tool's `install` exited {code}; correct what it said above")
-    events.replace(record, f"{head}\n", top=events.local_dir(root))
+    _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=events.local_dir(root)))
     _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, and installed again")
+    return head != started
+
+
+def _again(args: argparse.Namespace) -> NoReturn:
+    """Resume again from the start, with the same arguments, in a fresh process on the tool's new code (its
+    launcher, `bin/steward`, under this interpreter), once step 1 has changed the tool: so no module of the
+    old code runs beside one of the new, which this process would import later. Every step is safe to make
+    again, and step 1 then finds the tool at origin's commit, installed, and goes on."""
+    argv = ["resume", "--project", args.project, *(["--steal"] if args.steal else [])]
+    argv += ["--reason", args.reason] if args.reason else []
+    _say("tool: changed, so resume runs again on the new code")
+    launcher = str(dispatch.CHECKOUT / "bin" / "steward")
+    os.execv(sys.executable, [sys.executable, launcher, *argv])
 
 
 def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> None:
@@ -180,6 +205,7 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
         raise Refusal(*Marked((f"{two}, then remove the copy",)).marked("The copy", Written(str(copies[0]))))
     scan, folder = handoff._folder(root, environ)
     prefix = f"{scan['sub']}/" if "sub" in scan else ""
+    missing = []  # what the owner's `steal` takes over without
     try:
         for page in range(1, sys.maxsize):
             said = syncthing.rest(
@@ -188,10 +214,13 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
             names = [str(entry["name"]) for key in ("progress", "queued", "rest") for entry in said[key]]
             for name in names:
                 if name.startswith(prefix) and syncthing.needed(PurePosixPath(name[len(prefix) :]), repos):
-                    raise Refused(
-                        f"Syncthing has not brought {root / name[len(prefix) :]} here yet, which this "
-                        "machine needs; wait until Syncthing has synced the folder"
-                    )
+                    missing.append(root / name[len(prefix) :])
+                    if not steal:
+                        raise Refused(
+                            f"Syncthing has not brought {missing[0]} here yet, which this machine needs; "
+                            "wait until Syncthing has synced the folder, or, if the machine that holds it is "
+                            f"gone for good, {STEAL}"
+                        )
             if len(names) < PAGE:
                 break
         offline = sorted(
@@ -201,8 +230,11 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
         raise syncthing.Unreachable(handoff.UNREAD) from None
     for name in offline:
         _say(f"WARN: sync: {name} shares the folder and is offline, so what it wrote since may not be here")
+    for path in missing:
+        _say(f"WARN: sync: Syncthing has not brought {path} here, which this machine needs; {WITHOUT}")
     _released(root, project, steal, environ)
-    _say("sync: no conflict copy, and Syncthing has brought each file this machine needs")
+    brought = "each file this machine needs" if not missing else "each other file this machine needs"
+    _say(f"sync: no conflict copy, and Syncthing has brought {brought}")
 
 
 def _released(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> None:
@@ -233,7 +265,7 @@ def _released(root: Path, project: config.Config, steal: bool, environ: dict[str
     )
     if not steal:
         raise Refused(late)
-    _say(f"WARN: sync: {late.partition('; ')[0]}; taken over without it, by --steal")
+    _say(f"WARN: sync: {late.partition('; ')[0]}; {WITHOUT}")
 
 
 def _lease(
@@ -268,14 +300,14 @@ def _lease(
 
 
 def _code(root: Path, project: config.Config, environ: dict[str, str]) -> None:
-    """Step 4: every project under ~/Projects registered and `~/Projects/.stignore` written anew from them
-    (`_scan`, `syncthing.ignores`), then each `[[repos]]` checkout cloned when it is not here, else its
+    """Step 4: every project under ~/Projects registered and steward's block of `~/Projects/.stignore` written
+    anew from them (`_scan`, `_ignored`), then each `[[repos]]` checkout cloned when it is not here, else its
     default branch fetched, its submodules initialised and its `setup` run."""
     projects = Path(environ.get("HOME") or Path.home()) / "Projects"
     roots, others = _scan(projects)
     blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}  # steward's always
     for found in [*roots, root]:
-        if register(found, environ):
+        if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
     for found in roots:
         try:
@@ -293,10 +325,10 @@ def _code(root: Path, project: config.Config, environ: dict[str, str]) -> None:
         blocks.setdefault(relative, set()).update(
             n for n in names if isinstance(n, str) and config.NAME.fullmatch(n)
         )
-    if handoff._is(stat.S_ISDIR, projects):  # written anew whole, by a rename, never through a link there
+    if handoff._is(stat.S_ISDIR, projects):
         others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
-        events.replace(projects / ".stignore", syncthing.ignores(blocks, others), top=projects)
-        _say(f"projects: {len(roots)} under {projects} registered, and {projects / '.stignore'} written")
+        _ignored(projects / ".stignore", syncthing.ignores(blocks, others))
+        _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
     else:
         _say(f"projects: {projects} is not here, so no project is registered from it, nor .stignore written")
     for repo in project.repos:
@@ -309,7 +341,8 @@ def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
     checkouts there (each that holds a `.git` and no project.toml), by one walk, bounded: it enters neither,
     since a project's root holds its own (§5) and a checkout is excluded whole, nor a `.git`, a `node_modules`
     or a `src/` anywhere (`STOPS`). A directory steward cannot list refuses (`handoff._unlooked`), and so does
-    a project or a checkout whose name holds a line break, which no `.stignore` line can hold."""
+    a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
+    no `.stignore` line can hold one."""
     roots, others = [], []
     for top, directories, files in os.walk(projects, onerror=handoff._unlooked):
         at = Path(top)
@@ -321,9 +354,45 @@ def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
             directories[:] = sorted(name for name in directories if name not in STOPS)
             continue
         directories[:] = []
-        if any(char in at.name for char in "\r\n"):
-            raise Refused(f"{at} holds a line break in its name, which no .stignore line can hold; rename it")
+        # Each name of its path under ~/Projects is in its .stignore line, an ancestor's too
+        names = at.relative_to(projects).parts
+        if broken := next((n for n, name in enumerate(names, 1) if any(c in name for c in "\r\n")), None):
+            named = projects.joinpath(*names[:broken])
+            raise Refused(
+                f"{named} holds a line break in its name, which no .stignore line can hold; rename it"
+            )
     return roots, others
+
+
+def _ignored(path: Path, block: str) -> None:
+    """`~/Projects/.stignore` with steward's `block` (`syncthing.ignores`) between its marker lines (`BEGIN`,
+    `END`) written anew, by a rename, never through a link, and every other line the owner's, kept byte for
+    byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block, so the block's
+    exclusions come before any `!` line of the owner's. Markers out of their one pair refuse, naming the fix;
+    so does anything there but a file."""
+    if (other := _other(path, stat.S_IFREG)) is not None:
+        raise other
+    try:
+        kept = events.contents(path)
+    except OSError as error:  # none there holds no line; any other look that fails refuses
+        handoff._unlooked(error)
+        kept = b""
+    lines = kept.splitlines(keepends=True)
+    begins, ends = (
+        [n for n, line in enumerate(lines) if line.rstrip(b"\r\n") == marker] for marker in (BEGIN, END)
+    )
+    ours = b"".join((BEGIN, b"\n", block.encode(errors="surrogateescape"), END, b"\n"))
+    if not begins and not ends:
+        text = ours + kept
+    elif len(begins) == len(ends) == 1 and begins[0] < ends[0]:
+        text = b"".join(lines[: begins[0]]) + ours + b"".join(lines[ends[0] + 1 :])
+    else:
+        raise Refused(
+            f"{path} holds {len(begins)} begin and {len(ends)} end lines of steward's block, where it keeps "
+            "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
+            "and steward writes it anew"
+        )
+    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=path.parent))
 
 
 def _arbiter(root: Path, project: config.Config) -> tuple[Path, str] | None:
@@ -340,25 +409,24 @@ def _arbiter(root: Path, project: config.Config) -> tuple[Path, str] | None:
 def _cloned(root: Path, repo: config.Repo) -> Path:
     """The `[[repos]]` checkout `src/<name>`, cloned from GitHub at its slug when nothing is there, by a clone
     into a dot-name beside it that becomes it whole, so a clone cut off leaves nothing a run again reads as
-    the checkout."""
+    the checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there,
+    which steward never makes, refuses. The clone is bounded by its progress (`dispatch.GIT_STALL`)."""
     checkout = root / "src" / repo.name
     # Handoff's probe of whether a checkout is cloned here, past its link; a rename onto anything else that is
     # there (a file, a link to nothing) fails, so it is never replaced
     if not handoff._is(stat.S_ISDIR, checkout):
         url = f"https://github.com/{repo.slug}.git"
         staging = checkout.with_name(f".{repo.name}.clone")
-        checkout.parent.mkdir(exist_ok=True)
-        dispatch.delete(Path(events.real(staging)))  # what a clone cut off left, never through a link
-        clone = ("clone", "--quiet", "--no-recurse-submodules", url, str(staging))
-        dispatch.git(*clone, cwd=checkout.parent, remote=url)
-        # Onto a file, or a link that leads nowhere, which the stat past it found no directory: refused
-        try:
-            os.rename(staging, checkout)
-        except OSError as error:
+        _written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
+        if handoff._is(stat.S_ISLNK, staging, follow=False):
             raise Refused(
-                f"{checkout} is there and is no directory ({error.strerror}), so steward clones nothing over "
-                "it; move it away"
-            ) from None
+                f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
+                "there; move it away"
+            )
+        dispatch.delete(Path(events.real(staging.parent)) / staging.name)
+        clone = ("clone", "--progress", "--no-recurse-submodules", url, str(staging))
+        dispatch.git(*clone, cwd=checkout.parent, remote=url, stall=dispatch.GIT_STALL)
+        _written(checkout, stat.S_IFDIR, lambda: os.rename(staging, checkout))
         _say(f"cloned: {checkout}")
     return checkout
 
@@ -370,8 +438,10 @@ def _repo(root: Path, repo: config.Repo) -> None:
     checkout = _cloned(root, repo)
     url = dispatch.origin_url(dispatch.common_dir(checkout), repo.slug)  # a checkout with no .git refuses
     branch = Written(repo.default_branch)
-    dispatch._fetch(checkout, url, ("refs/heads/", branch), ("refs/remotes/origin/", branch))
-    dispatch.source_git(checkout, "submodule", "update", "--init", "--recursive", remote=url)
+    refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
+    dispatch._fetch(checkout, url, *refs, stall=dispatch.GIT_STALL)
+    update = ("submodule", "update", "--init", "--recursive", "--progress")
+    dispatch.source_git(checkout, *update, remote=url, stall=dispatch.GIT_STALL)
     # Its init registers each submodule in steward's own config, which no git of the owner's reads: the same,
     # by value, in the repository's, so theirs sees each as initialised too, as it is
     own, shared = (
@@ -452,7 +522,7 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     bound to its coordinator terminal (`orca.fresh_run`), never the one the old machine coordinated; kept by a
     run again while that terminal is still bound to it. The old run, the previous holder's at its epoch, is
     recorded ended (`run.ended`), unless a `run.ended` of it is in the log: its own handoff's, or a resume's
-    of it."""
+    of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one starts."""
     here, epoch = events.host_id(root, environ, create=True), events.latest(root)[1]
     connection = cache.refresh(root)
     try:
@@ -463,21 +533,26 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     finally:
         connection.close()
     runs = [(row["host"], row["epoch"], row["kind"], lanes.event_data(row)) for row in rows]
+
+    def ends(event: tuple, of: tuple) -> bool:  # a `run.ended` of the run at `of`, (host, epoch)
+        host, at, kind, data = event
+        return kind == "run.ended" and of in ((host, at), (data.get("host"), data.get("epoch")))
+
     if previous is not None:
         of = (previous.host, previous.epoch)
-        ended = any(
-            kind == "run.ended" and of in ((host, at), (data.get("host"), data.get("epoch")))
-            for host, at, kind, data in runs
-        )
-        if not ended:
+        if not any(ends(event, of) for event in runs):
             old = [
                 data.get("run") for host, at, kind, data in runs if kind == "run.started" and (host, at) == of
             ]
             data = {"run": old[-1] if old else None, "host": previous.host, "epoch": previous.epoch}
             events.append(root, "run.ended", actor="root", data=data, environ=environ)
         _say(f"run: {previous.host}'s run at epoch {previous.epoch} is recorded as ended")
-    started = [data for host, at, kind, data in runs if kind == "run.started" and (host, at) == (here, epoch)]
-    kept = started[-1] if started else None
+    kept = None  # this host's last start at its epoch, while no `run.ended` of that run follows it
+    for event in runs:
+        if event[2] == "run.started" and event[:2] == (here, epoch):
+            kept = event[3]
+        elif ends(event, (here, epoch)):
+            kept = None
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":  # only with the evidence that this is the root's coordinator terminal (#124)
         at, why = orca.coordinator(environ)
@@ -514,3 +589,37 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
     found["Re-dispatch"] = [f"{row['id']} on {row['branch'] or '-'}" for row in parked]
     now.show(found)
     _say("resumed: this machine coordinates the project now")
+
+
+def _other(path: Path, kind: int) -> Refused | None:
+    """The refusal of what is at `path` where steward writes a `kind` (`KINDS`) and a look (lstat) shows
+    something else, which steward writes nothing over: moving it away loses nothing. None when the look shows
+    nothing there or that kind; one steward cannot make refuses (`handoff._unlooked`)."""
+    try:
+        found = stat.S_IFMT(os.lstat(path).st_mode)
+    except OSError as error:
+        handoff._unlooked(error)
+        return None
+    if found == kind:
+        return None
+    there = KINDS.get(found, "a FIFO, a socket or a device")
+    return Refused(f"{path} is {there}, not {KINDS[kind]}, so steward writes nothing over it; move it away")
+
+
+def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
+    """`write`, a step of resume's that makes `path` a `kind` or writes it anew, and its result; refused on an
+    OSError, never with the system's words alone (B10's rule, a cause only where a check shows it): something
+    else there as a look shows it (`_other`), else the system's words behind steward's cause, a permission
+    bit's with the owner's bits back as the step (`watch.refused`), any other's with the step to correct it.
+    One of steward's own lines (`events.planted`'s) passes as it is."""
+    try:
+        return write()
+    except OSError as error:
+        if error.errno is None:
+            raise
+        if (other := _other(path, kind)) is not None:
+            raise other from None
+        refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
+        if not isinstance(error, PermissionError):
+            refusal = refusal.then("; correct what the system says")
+        raise Refusal(*refusal) from None

@@ -10,7 +10,6 @@ import json
 import os
 import platform
 import re
-import resource
 import shlex
 import shutil
 import subprocess
@@ -608,21 +607,19 @@ def _git(version: str | None) -> tuple[str, ...]:
 def _heap() -> tuple[str, ...]:
     """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.bounded`
     sets it, or, where the host refuses it, none (#216, #229)."""
-    limit, hard = dispatch.heap()
     try:
-        subprocess.run(
-            ["git", "--version"],
-            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_DATA, (limit, hard)),
-            capture_output=True,
-        )
-    except subprocess.SubprocessError:  # as XNU refuses it
+        with dispatch.bounded() as held:
+            pass
+    except subprocess.SubprocessError:
+        held = False
+    if not held:  # as XNU refuses it
         return (
             "WARN",
             "this host refuses steward's gits a heap bound, so they run without one: a file of a lane's that "
             "git reads whole, a sparse ref or a commit-graph chain, or an object a lane wrote that inflates "
             "can take all of its memory (#229)",
         )
-    return "OK", f"at most {limit >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
+    return "OK", f"at most {dispatch.heap()[0] >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
 
 
 def _quoted(root: Path) -> str:
@@ -652,13 +649,14 @@ def _git_version() -> str | None:
     if not shutil.which("git"):
         return None
     try:
-        result = subprocess.run(
-            ["git", "--version"],
-            preexec_fn=dispatch.bounded,
-            capture_output=True,
-            text=True,
-            errors="replace",
-        )
-    except subprocess.SubprocessError as error:  # its setup in the child failed
+        with dispatch.bounded():
+            child = subprocess.Popen(
+                ["git", "--version"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+            )
+    except subprocess.SubprocessError as error:  # its start failed (`dispatch.bounded`)
         return f"git could not be set up: {error}"
-    return result.stdout.strip() or None
+    return child.communicate()[0].strip() or None

@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from helpers import fed_after, steward
+from helpers import bounded_call, fed_after, steward
 
 from steward import dispatch
 from steward.project import ProjectError, Resolution, registered, registry_path, resolve, stored
@@ -171,7 +171,7 @@ def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path
     assert time.monotonic() - began < 10
 
 
-def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_path, monkeypatch):
+def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_path):
     # A lane-written `include.path` may name a FIFO that feeds one value without end: the git that reads the
     # origin remote takes at most the heap bound of every git of steward's, past which it fails (#216), so the
     # project resolves by no remote, in one line, rather than that git taking the host's memory.
@@ -180,7 +180,6 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
     fifo = tmp_path / "fifo"
     subprocess.run(["git", "-C", str(worktree), "config", "include.path", str(fifo)], check=True)
     os.mkfifo(fifo)
-    monkeypatch.setattr(dispatch, "GIT_MEMORY", 64 << 20)
 
     def feed():  # twice the bound, yet an end, so a git without the bound reads it whole and resolves
         with contextlib.suppress(BrokenPipeError), open(fifo, "wb", buffering=0) as file:
@@ -191,9 +190,9 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
 
     feeder = threading.Thread(target=feed, daemon=True)
     feeder.start()
-    with pytest.raises(ProjectError, match="no GitHub origin remote here") as refused:
-        resolve(None, os.environ, worktree)
-    assert "\n" not in str(refused.value)
+    refused = bounded_call("project.resolve(None, os.environ, Path(sys.argv[1]))", worktree)
+    assert refused.startswith("ProjectError: ") and "no GitHub origin remote here" in refused, refused
+    assert "\n" not in refused
     feeder.join(10)
     if hung := feeder.is_alive():  # still in its open, as git never read the config: a reader frees it
         os.close(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK))
@@ -202,8 +201,9 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
 
 
 def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatch):
-    # Whatever fails in the child before git runs, as the setting of its heap bound may past what a host
-    # refuses (a MemoryError there), refuses in one line, never a traceback (#216).
+    # Steward sets each git's heap bound on itself just before the git starts (`dispatch.bounded`): a failure
+    # there other than a host's refusal, as a MemoryError, refuses the resolution's git in one line, never a
+    # traceback, and the git never starts (#216).
     def failing(which, limits):
         raise MemoryError
 
@@ -213,7 +213,7 @@ def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatc
         resolve(None, os.environ, worktree)
     assert str(refused.value) == (
         f"git config --get remote.origin.url could not be set up in {worktree}: "
-        "Exception occurred in preexec_fn."
+        "its heap bound could not be set (MemoryError)"
     )
 
 

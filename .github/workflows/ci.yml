@@ -16,10 +16,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    # The suite is CPU-bound work, not waiting, and the runner's 2 CPUs are the two threads of one core: 3 or 4
-    # workers are at most 7% faster than 2, as the same rows take more CPU time with them (#312, #347). Runners
-    # vary about 1.7x in speed, so the job takes from about 6 to 9.5 minutes on the same suite; 15 leaves a slow
-    # runner room, and a hung row still fails by name within it (TIMEOUT).
+    # The suite is CPU-bound work, and the runner's 2 CPUs are the two threads of one core. Runner models differ
+    # about 2x in speed on the same suite: at 3 workers an AMD EPYC 9V45 ran it in 6.5 minutes, an EPYC 7763 in
+    # 11 to 11.5 (#416). 15 leaves a slow runner room, and a hung row still fails by name within it (TIMEOUT).
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -49,7 +48,11 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      - run: pytest --durations=40
+      # A third worker fills the time 2 leave idle while rows wait on their children: on one EPYC 7763 the suite
+      # took 663 and 685 s at 3 workers against 724 and 723 s at 2 (#416). The CPU model says which runner ran.
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo
+          pytest -n 3 --durations=40
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

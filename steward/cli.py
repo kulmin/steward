@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib
 import os
 import signal
@@ -167,10 +168,12 @@ def add_global_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--project", metavar="<dir>", help="the project root to act on")
 
 
+@functools.cache
 def global_options() -> argparse.ArgumentParser:
     """A parent parser that lets the global options follow a subcommand (or an action of one) too.
 
-    The last one given wins; SUPPRESS stops an absent one clobbering an earlier one.
+    The last one given wins; SUPPRESS stops an absent one clobbering an earlier one. One serves every parser,
+    as argparse copies a parent's options into each it is given to: made once, not once per parser (#416).
     """
     parser = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     add_global_options(parser)

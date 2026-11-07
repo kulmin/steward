@@ -1207,3 +1207,20 @@ def test_every_field_an_accepted_event_moves_reads_back_from_its_blob(project):
     assert {key: blobs.get(project, ref).decode() for key, ref in refs.items()} == {
         key: data[key] for key in refs
     }
+
+
+def test_a_paths_identity_follows_a_link_swapped_on_its_way_since_the_last_look(tmp_path):
+    """`same` and `within` judge a path by the file its links lead to at each call, never by what they led to
+    before: a lane swaps the link it planted on the way between two of steward's checks (#416)."""
+    for name in ("a", "b"):
+        (tmp_path / name / "x").mkdir(parents=True)
+    via = tmp_path / "via"
+    via.symlink_to(tmp_path / "a")
+    assert events.same(via / "x", tmp_path / "a" / "x") and events.within(via / "x", tmp_path / "a")
+    swapped = tmp_path / "swapped"
+    swapped.symlink_to(tmp_path / "b")
+    swapped.replace(via)
+    assert events.same(via, tmp_path / "b") and events.same(via / "x", tmp_path / "b" / "x")
+    assert not events.same(via / "x", tmp_path / "a" / "x") and not events.within(via / "x", tmp_path / "a")
+    assert events.same(via / "new", tmp_path / "b" / "new")  # a name not made yet, below the file it leads to
+    assert not events.same(via / "new", tmp_path / "a" / "new")

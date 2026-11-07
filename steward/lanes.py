@@ -369,7 +369,8 @@ RECORD = {
     "tmp": [Path],
     # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
-    **dict.fromkeys(("launched", "retired", "exited"), bool),
+    # Whether the start made the agent its own temporary directory (`lanecmd.start`), unrecorded before #427
+    **dict.fromkeys(("launched", "retired", "exited", "tmp_own"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch
     # second before a new-session was sent, whether it relaunched, and the id of the lane's last event then

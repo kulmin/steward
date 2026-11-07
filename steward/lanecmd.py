@@ -460,8 +460,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             # The agent's temporary directories, which a retire deletes (DESIGN §2): a plain lane's own, in
             # the root, made anew, where it is short enough (`plain.TMP_MOST`), else, never refused, what its
             # agent takes from the environment its spawn gives it, which the spawn records (`plain.spawn`) and
-            # `doctor` names (`lane.tmp`); an Orca lane's, as `worker-start` passes no environment, Claude
-            # Code's own (`agent_tmp`).
+            # `doctor` names (`lane.tmp`) by whether the start made its own (`tmp_own`); an Orca lane's, as
+            # `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
             tmp, mine = None, plain.own_tmp(root, lane)
             if chosen != "plain":
                 tmp = list(map(str, dispatch.agent_tmp(lanes.owned(root, lane), environ)))
@@ -473,7 +473,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                         tmp = [os.path.realpath(mine)]
                     finally:
                         os.close(descriptor)
-            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp)
+            made = chosen == "plain" and tmp is not None
+            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made)
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 session = str(uuid.uuid4()) if agent == "claude" else None

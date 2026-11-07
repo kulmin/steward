@@ -351,8 +351,9 @@ takes descriptors.
   stopped once a removal of steward's took its tree (`removing`), whose agent's temporary directory is still
   there (`lane retire`, #427), naming the one-line cleanup: `steward lane retire <lane>` again, which deletes
   it. Such a stopped lane's missing tree is no `lane.worktree` failure: steward removed it, so no work is lost.
-  It also warns about each live plain lane whose agent has no temporary directory inside the root, as its
-  start found the root too deep for one or could not make it, naming why and what the agent uses instead.
+  It also warns about each live plain lane whose agent has no temporary directory inside the root, naming
+  why by what its start recorded (`tmp_own`): the root too deep for one, a directory it could not make, or a
+  start before #427, which tried none; and what the agent uses instead, once a spawn recorded it.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

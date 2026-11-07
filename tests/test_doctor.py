@@ -601,8 +601,8 @@ def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_word
 def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_lost_work(project, tmp_path):
     # Doctor names, with the retire that removes it, the agent's temporary directory a retire left: Claude
     # Code's own for a lane retired before #427, whose record names none, and that of a lane stopped once a
-    # retire removed its worktree (`removing`), where no work was lost (#427). Never a live lane's, nor a
-    # Codex lane's, whose agent keeps none.
+    # retire removed its worktree (`removing`), where no work was lost (#427). Never a live lane's, which a
+    # steward before #427 started, so it has none of its own in the root, nor a Codex lane's: it keeps none.
     top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
     tmp = project / "local" / "lanes" / "lane_01S.tmp"
     for lane, agent, more in (
@@ -621,6 +621,8 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     warned = [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"]
     then = "is still there: make it deletable, then run `steward lane retire {}`, which removes it"
     assert warned == [
+        "lane_01L's agent has no temporary directory inside the root, as a steward before #427 started it: "
+        "it uses its default",
         f"lane_01R is retired, but its agent's temporary directory {left} {then.format('lane_01R')}",
         f"lane_01S is stopped, its worktree removed, but its agent's temporary directory {tmp} "
         + then.format("lane_01S"),

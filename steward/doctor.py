@@ -562,22 +562,30 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
 
 
 def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
-    """Each live plain lane whose agent has no temporary directory of its own inside the root, as its start
-    found the root too deep for one (`plain.TMP_MOST`) or could not make it, with what it uses instead; and
+    """Each live plain lane whose start launched its agent (`launched`) with no temporary directory of its own
+    inside the root, by what its record shows (`tmp_own`): its start found the root too deep for one
+    (`plain.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
+    once a spawn recorded that; and
     each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
     agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one that
     could not delete all of it left it, with the retire that removes it."""
     found = []
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
-        own = os.path.realpath(plain.own_tmp(root, lane))
-        if not gone and launch.get("backend") == "plain" and launch.get("tmp") not in (None, [own]):
+        live = not gone and launch.get("launched", True) and launch.get("backend") == "plain"
+        if live and not launch.get("tmp_own"):
+            own = os.path.realpath(plain.own_tmp(root, lane))
             size = len(os.fsencode(own))
-            why = f"would be {size} bytes, past the {plain.TMP_MOST} that leave a socket's path under it room"
-            uses = f", {', '.join(launch['tmp'])}, which its retire deletes" if launch["tmp"] else ""
+            past = (
+                f"would be {size} bytes, past the {plain.TMP_MOST} that leave a socket's path under it room"
+            )
+            why = f"{own} {past if size > plain.TMP_MOST else 'could not be made'}"
+            if launch.get("tmp_own") is None:  # its start tried none
+                why = "a steward before #427 started it"
+            uses = f", {', '.join(launch['tmp'])}, which its retire deletes" if launch.get("tmp") else ""
             found.append(
-                f"{lane}'s agent has no temporary directory inside the root, as {own} "
-                f"{why if size > plain.TMP_MOST else 'could not be made'}: it uses its default{uses}"
+                f"{lane}'s agent has no temporary directory inside the root, as {why}: "
+                f"it uses its default{uses}"
             )
         for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
             if os.path.lexists(tmp):

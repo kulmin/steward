@@ -3294,6 +3294,32 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
 
 
 @pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
+def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_records_its_default(
+    rooted_lab,
+):
+    # A plain lane a steward before #427 started has no own temporary directory, as no start tried to make
+    # one: its first relaunch since records what its agent uses, which `doctor` names with that cause, never
+    # as one that could not be made (#427).
+    lab = rooted_lab
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    os.rmdir(plain.own_tmp(lab.root, lane))  # as a start before #427 wrote, at the owner's root
+    lanes.update_record(lab.root, lane, tmp=None, tmp_env=None, tmp_own=None)
+    tree = os.path.realpath(lanes.owned(lab.root, lane)["worktree"])
+    top = Path(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
+    tmp = top / re.sub("[^a-zA-Z0-9]", "-", tree)
+    sent = steward("lane", "send", lane, "--body", "go on", cwd=lab.root)
+    assert sent.returncode == 0, sent.stderr
+    lab.wait_unlocked(lane, "lane.exited", 2)
+    assert lanes.owned(lab.root, lane)["tmp"] == [str(tmp)]
+    report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
+    assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
+        f"{lane}'s agent has no temporary directory inside the root, as a steward before #427 started it: it "
+        f"uses its default, {tmp}, which its retire deletes"
+    ]
+
+
+@pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
 def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_the_lane_stopped(rooted_lab):
     # As for a dirty worktree, the lane stays stopped, its refusal naming the link, through which nothing is
     # deleted, and the next retire, once that is cleared, retires it (#427). What is there after, as a retire

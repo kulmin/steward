@@ -558,13 +558,16 @@ def _submodules(checkout: Path, common: Path) -> None:
     `submodule.active` set and not matching it), and one whose update mode, as git's update takes it (their
     `submodule.<name>.update`, else the `.gitmodules` one), is anything but checkout, but for merge or rebase
     on one not yet checked out, which git checks out (`none` keeps it; resume runs no rebase, merge or command
-    of theirs). By its state (`_kept`): one whose HEAD is on a branch, or holds the owner's work."""
+    of theirs), named by the key, its value and the file git reads it from, with no word of who wrote it,
+    which git does not record. By its state (`_kept`): one whose HEAD is on a branch, or holds the owner's
+    work."""
     git = functools.partial(dispatch.git, cwd=checkout)
     gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
-    declared = dict(_config(Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules))
+    found = _config(Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules)
+    declared = {key: (value, where) for key, value, where in found}
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
-        for key, path in declared.items()
+        for key, (path, _) in declared.items()
         if key.endswith(".path")
     }
     literal = [(":(literal)", Written(path)) for path in names]
@@ -575,9 +578,9 @@ def _submodules(checkout: Path, common: Path) -> None:
         mode, sha, _ = meta.split(" ")
         if mode == "160000":  # a gitlink, which git checks out
             recorded[path] = sha
-    active = dict(_config(checkout, r"^submodule\..+\.active$", "--type=bool"))
-    modes = dict(_config(checkout, r"^submodule\..+\.update$"))
-    specs = [Written(spec) for _, spec in _config(checkout, r"^submodule\.active$") if spec]
+    active = {key: value for key, value, _ in _config(checkout, r"^submodule\..+\.active$", "--type=bool")}
+    modes = {key: (value, where) for key, value, where in _config(checkout, r"^submodule\..+\.update$")}
+    specs = [Written(spec) for _, spec, _ in _config(checkout, r"^submodule\.active$") if spec]
     matched = git("ls-files", "-z", "--", *specs, errors="surrogateescape").split("\0") if specs else []
     updated = []
     for path, name in sorted(names.items()):
@@ -586,19 +589,13 @@ def _submodules(checkout: Path, common: Path) -> None:
         sub = checkout / path
         fresh = not os.path.lexists(sub / ".git")  # as git's update tells one it clones
         update = f"submodule.{name}.update"  # git's mode: the owner's key, else the .gitmodules one
-        mode = modes.get(update, declared.get(update, "checkout"))
+        mode, where = modes.get(update) or declared.get(update) or ("checkout", None)
         if active.get(key := f"submodule.{name}.active") == "false":
             why = f"the owner turned it off ({key} is false)"
         elif key not in active and specs and path not in matched:
             why = "the owner's submodule.active does not match it"
         elif mode != "checkout" and not (fresh and mode in ("merge", "rebase")):  # git checks those out
-            named = "a command" if mode.startswith("!") else mode
-            if update not in modes:
-                why = f"{gitmodules} sets its update to {named}"
-            elif mode == declared.get(update):  # the value git's --init copies, as a first resume runs it
-                why = f"git's --init copied its update, {named}, from {gitmodules} into the owner's config"
-            else:
-                why = f"the owner's config sets its update to {named}"
+            why = f"{update} is {mode} in {where}"  # what git shows, never a guess at who wrote it
         elif fresh or not (why := _kept(sub, sha)):
             updated.append(path)
             continue
@@ -628,18 +625,23 @@ def _kept(sub: Path, sha: str) -> str | None:
     return None
 
 
-def _config(at: Path, pattern: str, *how: str) -> list[tuple[str, str]]:
-    """Each key that `pattern` matches and its value, in git's order, as git in `at` reads it `how`
-    (`--type=bool`): the owner's settings by git's own resolution, of every file their git there reads, the
-    repository's config and each file an include or a conditional include of theirs names too, so its last
-    value is the one git takes; or of one file alone (`--file <f>`), steward's own config or a
+def _config(at: Path, pattern: str, *how: str) -> list[tuple[str, str, Path]]:
+    """Each key that `pattern` matches, its value and the file git reads it from (`--show-origin`'s, which
+    names the repository's own config relative to `at`, its top level), in git's order, as git in `at` reads
+    it `how` (`--type=bool`): the owner's settings by git's own resolution, of every file their git there
+    reads, the repository's config and each file an include or a conditional include of theirs names too, so
+    its last value is the one git takes; or of one file alone (`--file <f>`), steward's own config or a
     `.gitmodules`, none for a file that is not there. A lane may write the repository's config, so an
     include of a lane's, but it can set each key there itself: what its includes add is what a lane's line
     there could say, read by a git that runs nothing, bounded (`dispatch.git`)."""
-    found = dispatch.git(
-        "config", "-z", *how, "--get-regexp", pattern, cwd=at, ok=(0, 1), errors="surrogateescape"
-    )
-    return [tuple(entry.partition("\n")[::2]) for entry in found.split("\0") if entry]
+    shown = ("config", "-z", "--show-origin", *how, "--get-regexp", pattern)
+    found = dispatch.git(*shown, cwd=at, ok=(0, 1), errors="surrogateescape").split("\0")[:-1]
+    # Each entry is its origin, `file:<path>` (steward's git takes no `-c` or GIT_CONFIG_* of anyone's), then
+    # the key and value
+    return [
+        (*entry.partition("\n")[::2], at / origin.removeprefix("file:"))
+        for origin, entry in zip(found[::2], found[1::2], strict=True)
+    ]
 
 
 def _secrets(root: Path, project: config.Config) -> None:

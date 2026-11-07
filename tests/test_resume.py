@@ -743,12 +743,14 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
     resume(capsys)  # checked out at the commit the app records
     if state == "nested":  # the owner's setting in the submodule's own config, for its own submodule
         git("config", "submodule.inner.update", "none", cwd=sub)
-        why = "the owner's config sets its update to none"
+        own = git("rev-parse", "--path-format=absolute", "--git-path", "config", cwd=sub)
+        why = f"submodule.inner.update is none in {own}"
         assert f"submodules: {sub / 'inner'} is left as it is: {why}\n" in resume(capsys).out
         return
-    if state == "none":  # by an include of theirs
+    if state == "none":  # by an include of theirs, the value the .gitmodules one is too
         included.write_text('[submodule "sub"]\n\tupdate = none\n')
         git("config", "include.path", str(included), cwd=app)
+        git("config", "--file", ".gitmodules", "submodule.sub.update", "none", cwd=app)
     elif state == "branch":  # with a tag of its name: the branch is `mine`, never `heads/mine`
         git("switch", "--quiet", "--create", "mine", cwd=sub)
         git("tag", "mine", cwd=sub)
@@ -761,7 +763,7 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
     git("fetch", "--quiet", "--no-recurse-submodules", "origin", cwd=app)
     git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
     why = {
-        "none": "the owner's config sets its update to none",
+        "none": f"submodule.sub.update is none in {included}",
         "branch": "its HEAD is on the owner's branch mine",
         "local": f"its HEAD, {held[:12]}, holds commits no remote-tracking branch there has",
     }[state]
@@ -771,31 +773,48 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
 
 
 @pytest.mark.parametrize(
-    "state", ["merge", "rebase", "overridden", "nested", "fresh merge", "fresh rebase", "fresh none"]
+    "state",
+    [
+        "merge",
+        "rebase",
+        "overridden",
+        "command",
+        "nested",
+        "fresh merge",
+        "fresh rebase",
+        "fresh owned rebase",
+        "fresh none",
+    ],
 )
 def test_a_resume_moves_a_submodule_only_by_the_update_mode_git_takes(lab, taker, capsys, state):
     # Git's update takes the owner's submodule.<name>.update, else the .gitmodules one, and checks out one it
-    # clones for merge or rebase, never for none: resume runs no merge or rebase of theirs in one that is
-    # checked out, and names where the mode it keeps came from
+    # clones for merge or rebase, never for none: resume runs no merge, rebase or command of theirs in one
+    # that is checked out, and names the key, its value and the file git reads it from, never who wrote it
     app = taker / "src" / "app"
     level, name = (app / "sub", "inner") if state == "nested" else (app, "sub")
-    mode = next((each for each in ("rebase", "none") if state.endswith(each)), "merge")
+    mode = {"command": "!false", "fresh none": "none"}.get(state, "rebase" if "rebase" in state else "merge")
     gitmodules, sub = level / ".gitmodules", level / name  # the .gitmodules of the checkout that holds it
     submodule(lab)
     if state.startswith("fresh"):  # here already, its submodule not yet checked out
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
         git("config", "--file", ".gitmodules", "submodule.sub.update", mode, cwd=app)
+        if state == "fresh owned rebase":  # the owner's own key, which git's --init leaves as it is
+            git("config", "submodule.sub.update", mode, cwd=app)
         said = resume(capsys).out
         if mode == "none":
-            assert f"submodules: {sub} is left as it is: {gitmodules} sets its update to none\n" in said
+            assert (
+                f"submodules: {sub} is left as it is: submodule.sub.update is none in {gitmodules}\n" in said
+            )
             assert not (sub / "inside").exists()
             return
-        assert (sub / "inside").read_text() == "sub\n"  # and git's --init copied the mode into their config
+        assert (sub / "inside").read_text() == "sub\n"  # git's --init copied the mode, unless one was there
+        if state == "fresh merge":  # which stays there as upstream's .gitmodules moves on
+            git("config", "--file", ".gitmodules", "submodule.sub.update", "rebase", cwd=app)
     else:
         resume(capsys)
         git("config", "--file", ".gitmodules", f"submodule.{name}.update", mode, cwd=level)
-    if state == "overridden":  # by the owner's key, which git takes before the .gitmodules one
-        git("config", f"submodule.{name}.update", "checkout", cwd=level)
+    if state in ("overridden", "command"):  # by the owner's key, which git takes before the .gitmodules one
+        git("config", f"submodule.{name}.update", "checkout" if state == "overridden" else mode, cwd=level)
     # The level records a commit the submodule's HEAD has diverged from, which a remote-tracking branch holds
     base, made = git("rev-parse", "HEAD", cwd=sub), {}
     for each in ("recorded", "held"):
@@ -810,11 +829,8 @@ def test_a_resume_moves_a_submodule_only_by_the_update_mode_git_takes(lab, taker
     if state == "overridden":
         assert git("rev-parse", "HEAD", cwd=sub) == made["recorded"]
         return
-    if state.startswith("fresh"):
-        why = f"git's --init copied its update, {mode}, from {gitmodules} into the owner's config"
-    else:
-        why = f"{gitmodules} sets its update to {mode}"
-    assert f"submodules: {sub} is left as it is: {why}\n" in said
+    where = app / ".git" / "config" if state == "command" or state.startswith("fresh") else gitmodules
+    assert f"submodules: {sub} is left as it is: submodule.{name}.update is {mode} in {where}\n" in said
     assert git("rev-parse", "HEAD", cwd=sub) == made["held"]  # no merge or rebased commit, none begun
 
 

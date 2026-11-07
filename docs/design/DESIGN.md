@@ -2764,7 +2764,10 @@ epoch, and that the owner corrects the cause on this machine.
    else the `.gitmodules` one), is anything but checkout, but for merge or rebase on one not yet checked out,
    which git checks out (`none`; resume runs no rebase, merge or command of theirs), one whose HEAD is on a branch, and one whose HEAD holds a commit
    that neither its recorded commit nor any remote-tracking branch there holds; and `setup` runs on every
-   run, as each step does.
+   run, as each step does. An update mode it leaves is named by what git shows alone: the key, its value
+   and the file git reads it from, `git config --show-origin`'s (the repository's config, an include's, the
+   owner's global one), else the holding checkout's `.gitmodules` by its path; never who wrote it, the owner
+   or git's `--init` copy, which git does not record.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
    owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a

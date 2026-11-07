@@ -481,7 +481,8 @@ def _connected(root: Path) -> socket.socket:
     while the vault's lock is held finds an agent busy, or an unlock at its prompt over a killed agent's
     socket: a full queue of callers refuses with EAGAIN on Linux and, on macOS (XNU's `unp_connect`), with
     ECONNREFUSED, as a socket nothing listens on does, so only the lock tells the two apart. That connection
-    is tried again until WAIT seconds have passed, then refused by its cause (#419)."""
+    is tried again until WAIT seconds have passed, then refused by its cause (#419). A folder that is absent
+    holds no agent; one it cannot reach refuses by its cause, as one `_folder` cannot prepare (`_unfit`)."""
     from steward import watch  # which imports every backend
 
     folder, by = root / "local" / "secret", time.monotonic() + WAIT
@@ -500,6 +501,9 @@ def _connected(root: Path) -> socket.socket:
             client.close()
             if not watch.held(folder / LOCK, top=events.local_dir(root), cause=cause):  # a killed agent's
                 raise NoAgent(LOCKED) from None
+        except OSError as error:  # a file in the folder's place, or a permission bit, refuses by its cause
+            client.close()
+            raise _unfit(root, f"refused: steward cannot reach {folder}, the agent's folder", error) from None
         except BaseException:
             client.close()
             raise
@@ -657,34 +661,40 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
 
 def _folder(root: Path) -> Path:
     """`<root>/local/secret/`, mode 700, one made before by anyone of the owner's uid as well; else refused by
-    its cause, on Linux and macOS alike: a read-only file system (EROFS), a file in its place or in a
-    folder's above it (EEXIST, ENOTDIR), another user's folder (EPERM: only a folder's owner may chmod it),
-    and any other cause, a permission bit's above all, in `watch.refused`'s form (#417)."""
-    from steward import watch  # which imports every backend
-
+    its cause (`_unfit`)."""
     folder = root / "local" / "secret"
     try:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(folder, 0o700)
     except OSError as error:
-        cause = f"refused: steward cannot make {folder} a folder of mode 700"
-        if error.errno == errno.EROFS:
-            raise Refusal(
-                f"{cause}: its file system is read-only here, as a Codex lane's sandbox makes it; run this "
-                "where it can be written, as at the owner's own terminal"
-            ) from None
-        if error.errno in (errno.EEXIST, errno.ENOTDIR):
-            raise Refusal(
-                f"{cause}: it, or a folder above it, is not a directory; move that away, and steward makes "
-                "the folder anew"
-            ) from None
-        if error.errno == errno.EPERM:
-            raise Refusal(
-                f"{cause}: another user owns it; give it back to yours (`chown`), or remove it, and steward "
-                "makes it anew"
-            ) from None
-        raise Refusal(*watch.refused(cause, events.local_dir(root), error)) from None
+        raise _unfit(root, f"refused: steward cannot make {folder} a folder of mode 700", error) from None
     return folder
+
+
+def _unfit(root: Path, cause: str, error: OSError) -> Refusal:
+    """Why `<root>/local/secret/` cannot be prepared (`_folder`) or reached (`_connected`) for `error`, by its
+    cause with its fix after steward's `cause`, on Linux and macOS alike, never the system's error alone
+    (#417): a read-only file system (EROFS), a file in its place or in a folder's above it (EEXIST, ENOTDIR),
+    another user's folder (EPERM: only a folder's owner may chmod it), and any other cause, a permission
+    bit's above all, in `watch.refused`'s form."""
+    from steward import watch  # which imports every backend
+
+    if error.errno == errno.EROFS:
+        return Refusal(
+            f"{cause}: its file system is read-only here, as a Codex lane's sandbox makes it; run this where "
+            "it can be written, as at the owner's own terminal"
+        )
+    if error.errno in (errno.EEXIST, errno.ENOTDIR):
+        return Refusal(
+            f"{cause}: it, or a folder above it, is not a directory; move that away, and steward makes the "
+            "folder anew"
+        )
+    if error.errno == errno.EPERM:
+        return Refusal(
+            f"{cause}: another user owns it; give it back to yours (`chown`), or remove it, and steward "
+            "makes it anew"
+        )
+    return Refusal(*watch.refused(cause, events.local_dir(root), error))
 
 
 def _hardened() -> None:

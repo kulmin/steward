@@ -283,9 +283,12 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     return excluded
 
 
-def decides(lines: list[str], parts: tuple[str, ...], anywhere: bool = False) -> tuple[int, bool] | None:
+def decides(
+    lines: list[str], parts: tuple[str, ...], anywhere: bool = False, suffix: bool = False
+) -> tuple[int, bool] | None:
     """The line of `lines`, a `.stignore`'s, that decides `parts`, a path relative to its folder, and all
-    below it (with `anywhere`, each path that holds `parts` at any depth), by its index, as Syncthing's first
+    below it (with `anywhere`, each path that holds `parts` at any depth; with `suffix` too, each that holds
+    a name ending in its one name, a class no one name of it stands for), by its index, as Syncthing's first
     matching pattern decides a path, and whether it provably ignores it: an exclusion that matches it or an
     ancestor whatever the path (`_excludes`) does; an include that could reach it, or an `#include`, which
     this reader does not follow, makes it unprovable, so it counts as synced. None where no line decides it:
@@ -301,7 +304,7 @@ def decides(lines: list[str], parts: tuple[str, ...], anywhere: bool = False) ->
         if include:
             if anywhere or _may_reach(pattern, parts, fold):
                 return at, False
-        elif _excludes(pattern, parts, fold, anywhere):
+        elif _excludes(pattern, parts, fold, anywhere, suffix):
             return at, True
     return None
 
@@ -315,12 +318,14 @@ def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
     return pattern, "!" in seen, "(?i)" in seen
 
 
-def _excludes(pattern: str, parts: tuple[str, ...], fold: bool, anywhere: bool = False) -> bool:
+def _excludes(
+    pattern: str, parts: tuple[str, ...], fold: bool, anywhere: bool = False, suffix: bool = False
+) -> bool:
     """Whether the exclusion `pattern` matches `parts` or an ancestor of it (with `anywhere`, wherever
     `parts` are): as a literal anchored by `/` (never `anywhere`), else, as Syncthing matches an unanchored
-    pattern at every depth, with or without its `**/`, as one literal name among them, or `*` and a literal
-    suffix of one, as steward's whole-tree lines are. A literal's escaped characters are themselves
-    (`_unescaped`); any other wildcard is never proven."""
+    pattern at every depth, with or without its `**/`, as one literal name among them (never for a `suffix`
+    class, of which it names one member), or `*` and a literal suffix of one, as steward's whole-tree lines
+    are. A literal's escaped characters are themselves (`_unescaped`); any other wildcard is never proven."""
     names = tuple(folded(part, fold) for part in parts)
     pattern = folded(pattern, fold)
     if pattern.startswith("/"):
@@ -328,9 +333,9 @@ def _excludes(pattern: str, parts: tuple[str, ...], fold: bool, anywhere: bool =
         return not anywhere and None not in literal and names[: len(literal)] == literal
     name = pattern.removeprefix("**/")
     if (whole := _unescaped(name)) is not None:
-        return whole in names
-    suffix = _unescaped(name.removeprefix("*")) if name.startswith("*") else None
-    return suffix is not None and any(part.endswith(suffix) for part in names)
+        return not suffix and whole in names
+    tail = _unescaped(name.removeprefix("*")) if name.startswith("*") else None
+    return tail is not None and any(part.endswith(tail) for part in names)
 
 
 def _unescaped(name: str) -> str | None:

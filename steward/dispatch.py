@@ -861,14 +861,26 @@ def resolve_target(
 def _fetch(
     source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...], grows: Path | None = None
 ) -> None:
-    """Origin's ref `remote`, at `url`, as the ref `ref`, each given as its parts, forced: the one ref this
-    writes, never through a link a lane made on its way or its reflog's (`planted`), no tag it would
-    follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and walk
-    (`unfolded`). As every git of steward's in the source, against steward's own common directory
+    """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, each given as its parts,
+    forced, refused when origin has none: fetched by the SHA of its line in `ls-remote`, as a refspec's
+    source is taken by git's rev-parse rules, so where origin lacks `refs/heads/<b>` it takes
+    `refs/tags/refs/heads/<b>`, and ls-remote lists each ref whose tail its pattern matches. The one ref
+    this writes, never through a link a lane made on its way or its reflog's (`planted`), no tag it would
+    follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and
+    walk (`unfolded`). As every git of steward's in the source, against steward's own common directory
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
     gets what its boundary needs. With `grows`, bounded by its growth (`git`), not by `GIT_WAIT`."""
-    refspec = ("+", *remote, ":", *ref)
+    # Lines split on \n alone, which no ref name holds; names keep their bytes, as `pr_branch` reads them
+    listed = source_git(source, "ls-remote", url, remote, errors="surrogateescape", remote=url).split("\n")
+    name = "".join(remote)
+    tip = next((sha for sha, _, each in (line.partition("\t") for line in listed) if each == name), "")
+    if not tip:
+        missing = Marked(
+            ("origin has no ref of the exact name steward fetches; push it, or name one origin has",)
+        )
+        raise Refusal(*missing.marked("The ref", *remote))
+    refspec = ("+", tip, ":", *ref)
     source_git(source, *FETCH, url, refspec, remote=url, writes=[ref], registrations=True, grows=grows)
 
 

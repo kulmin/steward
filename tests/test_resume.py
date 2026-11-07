@@ -570,20 +570,42 @@ def moved(lab, *names):
     git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
 
 
-@pytest.mark.parametrize("state", ["cloned", "fetched", "moved", "owners", "setup", "unlooked", "file"])
+@pytest.mark.parametrize(
+    "state", ["cloned", "fetched", "decoy", "included", "moved", "owners", "setup", "unlooked", "file"]
+)
 def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_runs_its_setup(
     lab, taker, capsys, state
 ):
     app = taker / "src" / "app"
     submodule(lab)
-    fork = "https://github.com/owner/fork.git"
-    if state == "fetched":  # here already, its submodule not initialised, behind origin, which the owner
-        # points at their fork in a file their config includes
+    fork = f"file://{lab.tmp / 'fork.git'}"
+    if state in ("fetched", "decoy"):  # here already, its submodule not initialised, behind origin
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)
+    if state == "fetched":  # which the owner points at their fork in a file their config includes
+        git("clone", "--quiet", "--bare", str(lab.tmp / "sub.git"), str(lab.tmp / "fork.git"), cwd=lab.tmp)
         (lab.tmp / "owner.inc").write_text(f'[submodule "sub"]\n\turl = {fork}\n')
         git("config", "include.path", str(lab.tmp / "owner.inc"), cwd=app)
-        git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    elif state == "decoy":  # origin's branch gone, and a tag whose name ends in the branch's full name
+        before = git("rev-parse", "refs/remotes/origin/main", cwd=app)
+        git("push", "--quiet", "origin", "HEAD:refs/tags/refs/heads/main", cwd=lab.seed)
+        git("update-ref", "-d", "refs/heads/main", cwd=lab.origin)
+        assert resume(capsys, code=1).err == (
+            "steward resume: origin has no ref of the exact name steward fetches; push it, or name one "
+            f"origin has{HELD}{AGAIN}. The ref: refs/heads/main\n"
+        )
+        assert git("rev-parse", "refs/remotes/origin/main", cwd=app) == before
+        return
+    elif state == "included":  # resumed, then the owner's submodule config takes its origin from an include
+        # of theirs, and the submodule's own is gone, as never initialised: its git asks that origin
+        resume(capsys)
+        git("submodule", "deinit", "--quiet", "--force", "inner", cwd=app / "sub")
+        shutil.rmtree(app / ".git" / "modules" / "sub" / "modules" / "inner")
+        url = git("config", "remote.origin.url", cwd=app / "sub")
+        git("config", "--unset", "remote.origin.url", cwd=app / "sub")
+        (lab.tmp / "sub.inc").write_text(f'[remote "origin"]\n\turl = {url}\n')
+        git("config", "include.path", str(lab.tmp / "sub.inc"), cwd=app / "sub")
     elif state == "moved":  # resumed, then the submodule moves on origin, which the owner merges
         resume(capsys)
         moved(lab, ("gone", b"gone\n"))
@@ -591,7 +613,7 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
     elif state == "owners":  # resumed, then the owner points the submodule at their fork and turns it off
         resume(capsys)
-        owners = {"submodule.sub.url": "https://github.com/owner/fork.git", "submodule.sub.active": "false"}
+        owners = {"submodule.sub.url": fork, "submodule.sub.active": "false"}
         for key, value in owners.items():
             git("config", key, value, cwd=app)
     setup = "echo it failed >&2; exit 4" if state == "setup" else 'touch "$PWD/ran"'
@@ -641,7 +663,8 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         git("status", cwd=each)
         git("log", "--patch", "--all", cwd=each)
     assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
-    if state == "fetched":  # the owner's fork as their git reads it, with no key of steward's after it
+    if state == "fetched":  # cloned from the owner's fork, as their git reads it, which stays theirs
+        assert git("config", "remote.origin.url", cwd=app / "sub") == fork
         assert git("config", "submodule.sub.url", cwd=app) == fork
 
 
@@ -672,8 +695,9 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
         assert not (sub / "inside").exists()
         if state == "off":  # and the owner's setting still decides, with no key of steward's after it
             assert git("config", "--type=bool", "submodule.sub.active", cwd=app) == "false"
-        else:
+        else:  # by the owner's pathspec alone: no key of its own outranks it
             assert (app / "two" / "inside").read_text() == "inner\n"
+            assert "submodule.two.active" not in git("config", "--list", cwd=app)
         return
     resume(capsys)  # checked out at the commit the app records
     if state == "nested":  # the owner's setting in the submodule's own config, for its own submodule
@@ -813,18 +837,24 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         return
     if state in ("nested", "suffix", "checkout"):  # what only a whole-tree line or section 3 excludes
         (lab.projects / "keep" / "repo" / ".git").mkdir(parents=True)
-        line = {
-            "nested": "!/project/src/legacy/**",
-            "suffix": "!/project/x.db-wal",
-            "checkout": "!/keep/repo/**",
-        }
-        written = line[state].encode() + b"\n" + pair
+        lines = {
+            "nested": ["!/project/src/legacy/**"],
+            # a name of the class above it, the suffix's own too, proves no class: each other such file is
+            # the `!` line's
+            "suffix": [".git", *TREE, "x.db-wal", ".db-wal", "*.db-shm", "!/project/other.db-wal"],
+            "checkout": ["!/keep/repo/**"],
+        }[state]
+        written = "".join(f"{line}\n" for line in lines).encode() + pair
         path.write_bytes(written)
-        what = f"{lab.projects}/keep/repo" if state == "checkout" else f"each .git under {lab.projects}"
+        what = {
+            "nested": f"each .git under {lab.projects}",
+            "suffix": f"each *.db-wal file under {lab.projects}",
+            "checkout": f"{lab.projects}/keep/repo",
+        }[state]
         assert resume(capsys, code=1).err == (
-            f"steward resume: {path} line 1, above steward's block, may let {what} back into the sync, as "
-            f"Syncthing's first matching line decides; move that line below the block{AGAIN}. The line: "
-            f"{line[state]}\n"
+            f"steward resume: {path} line {len(lines)}, above steward's block, may let {what} back into the "
+            f"sync, as Syncthing's first matching line decides; move that line below the block{AGAIN}. The "
+            f"line: {lines[-1]}\n"
         )
         assert path.read_bytes() == written and not (taker / "local" / "installed").exists()
         return

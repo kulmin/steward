@@ -2657,8 +2657,9 @@ anything is written, resume refuses unless the Syncthing folder that holds the r
 `~/Projects` itself (§6.1), as no other folder reads that `.stignore`, refuses a root its bounded scan does
 not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
 about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
-requires: each whole-tree name and suffix wherever it is, each project's block and each other checkout, each
-with all below it. A probe it does not provably ignore refuses, naming the file, the line that decides it and
+requires: each whole-tree name wherever it is, each suffix's class of names (`*.db-wal`), which only a
+line that excludes every name of it proves, never one that names one of them, each project's block and each
+other checkout, each with all below it. A probe it does not provably ignore refuses, naming the file, the line that decides it and
 the fix: an owner's include above the block, which may reach a nested `.git` wherever it points, or an
 `#include`, which steward does not follow, is moved below the block, where it loses nothing the block does
 not exclude; a checkout whose name ends in a space, which no line can hold as Syncthing trims each, is
@@ -2694,15 +2695,17 @@ epoch, and that the owner corrects the cause on this machine.
    name, which steward never makes, refuses instead, and so does what the delete could not remove, naming
    the bits to restore;
    one there already has its default branch fetched into its remote-tracking ref through steward's own git
-   directory; each submodule, and each of its own, is initialised and checked out at the commit it records,
-   but for each the owner keeps as it is, which resume leaves alone and names, with why, by the owner's
-   settings as their git reads them (every config file it reads, each include and conditional include
+   directory, by the SHA origin lists for exactly `refs/heads/<branch>` (a refspec's source would take a
+   `refs/tags/refs/heads/<branch>` where origin lacks the branch); each submodule, and each of its own, is
+   initialised and checked out at the commit it records by the owner's own `git submodule update --init` in
+   that checkout, so git registers it in their config by their settings and its own rules (their fork's url,
+   their `submodule.active` pathspec, their includes), and steward copies no key, but for each the owner
+   keeps as it is, given to that git by no path, as its init would turn one they turned off on again,
+   which resume leaves alone and names, with why, by the owner's settings as their git reads them (every config file it reads, each include and conditional include
    too): one the owner turned off (`submodule.<name>.active = false`, or a `submodule.active`
    that does not match it), one whose update they set to anything but checkout (`none`; resume runs no
    rebase, merge or command of theirs), one whose HEAD is on a branch, and one whose HEAD holds a commit
-   that neither its recorded commit nor any remote-tracking branch there holds; each submodule is
-   registered in the repository's own config too, so the owner's git sees it initialised, by each key the
-   owner's git reads no value for, so their own (a fork's url, `active = false`) stands; and `setup` runs on every
+   that neither its recorded commit nor any remote-tracking branch there holds; and `setup` runs on every
    run, as each step does.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the

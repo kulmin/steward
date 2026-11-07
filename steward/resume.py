@@ -411,7 +411,8 @@ def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[Pur
     so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair refuse,
     naming the fix; so does anything there but a file. Before it is written, the whole file it will be is
     read as Syncthing's first match reads it (`syncthing.decides`) against one probe of each exclusion §6.3
-    requires: each whole-tree name and suffix wherever it is, each project's block (`blocked`) and each
+    requires: each whole-tree name wherever it is, each name with a whole-tree suffix as a class, which only
+    a line that excludes every such name proves (`suffix`), each project's block (`blocked`) and each
     other checkout, each with all below it. A probe the file does not provably ignore refuses, naming the
     line that decides it, an owner's above the block, as the block ignores each probe; or, where none
     does, the checkout whose name no line can hold, as Syncthing reads each line without the spaces at its
@@ -441,12 +442,15 @@ def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[Pur
         )
     read = [line.decode(errors="surrogateescape") for line in text.split(b"\n")]
     probes = [
-        *((str(path.parent / each), each.parts, False) for each in [*syncthing.blocked(blocks), *others]),
-        *((f"each {name} under {path.parent}", (name,), True) for name in (".git", *syncthing.TREE)),
-        *((f"each *{end} file under {path.parent}", (f"x{end}",), True) for end in syncthing.SUFFIXES),
+        *(
+            (str(path.parent / each), each.parts, False, False)
+            for each in [*syncthing.blocked(blocks), *others]
+        ),
+        *((f"each {name} under {path.parent}", (name,), True, False) for name in (".git", *syncthing.TREE)),
+        *((f"each *{end} file under {path.parent}", (end,), True, True) for end in syncthing.SUFFIXES),
     ]
-    for what, names, anywhere in probes:
-        if (decided := syncthing.decides(read, names, anywhere)) is not None and decided[1]:
+    for what, names, anywhere, suffix in probes:
+        if (decided := syncthing.decides(read, names, anywhere, suffix)) is not None and decided[1]:
             continue
         if decided is None or decided[0] >= (begins[0] if begins else 0):  # the block's own line is no match
             raise Refused(
@@ -515,15 +519,7 @@ def _repo(root: Path, repo: config.Repo) -> None:
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
     dispatch._fetch(checkout, url, *refs, grows=common)
-    _submodules(checkout, functools.partial(dispatch.source_git, checkout), common, url)
-    # Its init registers each submodule in steward's own config, which no git of the owner's reads: the same,
-    # by value, in the repository's, so theirs sees each as initialised too, as it is, but for each key the
-    # owner set anywhere their git reads (their fork's url, `active = false`), which stands as they set it
-    owners = dict(_config(checkout, r"^submodule\."))
-    own, shared = (str(path / "config") for path in (dispatch.own_common(checkout), common))
-    for key, value in _config(Path("/"), r"^submodule\.", "--file", own):
-        if key not in owners:
-            dispatch.git("config", "--file", shared, Written(key), Written(value), cwd=Path("/"))
+    _submodules(checkout, common)
     if not repo.setup:
         return
     try:
@@ -538,16 +534,18 @@ def _repo(root: Path, repo: config.Repo) -> None:
     _say(f"setup: ran repo {repo.name}'s in {checkout}")
 
 
-def _submodules(checkout: Path, git: Callable[..., str], common: Path, url: str | None) -> None:
-    """The submodules of the checkout `checkout`, by `git`, its own, whose git directory is `common` and
-    origin `url`: each initialised and checked out at the commit it records, bounded by the growth of
-    `common`, then each of theirs the same way, by their own git, as git's `--recursive` goes, but for each
-    the owner keeps as it is, which resume leaves alone and names, with why. By the owner's settings, as their
-    git in `checkout` reads them (`_config`), the repository's own config among them, which steward's own git
-    for it reads no other way: one they turned off (`submodule.<name>.active` false, or `submodule.active`
-    set and not matching it), and one whose update they set to anything but checkout (`none` keeps it;
-    resume runs no rebase, merge or command of theirs). By its state (`_kept`): one whose HEAD is on a
-    branch, or holds the owner's work."""
+def _submodules(checkout: Path, common: Path) -> None:
+    """The submodules of the checkout `checkout`, whose git directory is `common`: each initialised and
+    checked out at the commit it records by the owner's own git there, which registers it in their config as
+    their own `git submodule update --init` does, by their settings (a fork's url, a `submodule.active`
+    pathspec, an include), bounded by the growth of `common`; then each of theirs the same way, as git's
+    `--recursive` goes; but for each the owner keeps as it is, which resume leaves alone and names, with why,
+    as git's init would turn one they turned off on again. By the owner's settings, as their git in
+    `checkout` reads them (`_config`): one they turned off (`submodule.<name>.active` false, or
+    `submodule.active` set and not matching it), and one whose update they set to anything but checkout
+    (`none` keeps it; resume runs no rebase, merge or command of theirs). By its state (`_kept`): one whose
+    HEAD is on a branch, or holds the owner's work."""
+    git = functools.partial(dispatch.git, cwd=checkout)
     gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
@@ -584,13 +582,13 @@ def _submodules(checkout: Path, git: Callable[..., str], common: Path, url: str 
     if not updated:
         return
     paths = ((":(literal)", Written(path)) for path in updated)
-    git("submodule", "update", "--init", "--", *paths, remote=url, grows=common)
+    origin = next((url for _, url in _config(checkout, r"^remote\.origin\.url$")), None)  # git's first
+    git("submodule", "update", "--init", "--", *paths, remote=origin, grows=common)
     for path in updated:  # each of theirs, by its own git, which reads its own config, the owner's settings
         sub = checkout / path
         if os.path.lexists(sub / ".gitmodules"):
-            own = Path(dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=sub))
-            origin = next((url for _, url in _config(sub, r"^remote\.origin\.url$")), None)  # git's first
-            _submodules(sub, functools.partial(dispatch.git, cwd=sub), own, origin)
+            own = dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=sub)
+            _submodules(sub, Path(own))
 
 
 def _kept(sub: Path, sha: str) -> str | None:

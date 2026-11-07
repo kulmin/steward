@@ -351,6 +351,8 @@ takes descriptors.
   stopped once a removal of steward's took its tree (`removing`), whose agent's temporary directory is still
   there (`lane retire`, #427), naming the one-line cleanup: `steward lane retire <lane>` again, which deletes
   it. Such a stopped lane's missing tree is no `lane.worktree` failure: steward removed it, so no work is lost.
+  It also warns about each live plain lane whose agent has no temporary directory inside the root, as its
+  start found the root too deep for one or could not make it, naming why and what the agent uses instead.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -555,16 +557,26 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
   Once the tree is gone, the same removal deletes the agent's temporary directory its launch record names
   (`tmp`), and nothing else, as nothing of steward's lives outside the root (#427; 547 retired lanes' held
-  about 610,000 inodes of a shared /tmp). A plain lane's agent, Claude or Codex, gets its own at start,
-  `<root>/local/lanes/<lane>.tmp/`, as `CLAUDE_CODE_TMPDIR` and `TMPDIR`. Orca's `worker-start` (1.4.245)
-  passes no environment, and Claude Code 2.1.316 ignores both names in a project's settings, so an Orca
-  lane's start records Claude Code's own directory for the tree, outside the root, from the environment
-  Orca's terminals share; so does a retire or `doctor`, as legacy, for a record from before #427 that names
-  none (`dispatch.agent_tmp`): `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR`, else
-  `os.tmpdir()`'s `TMPDIR` (not one Claude Code's sandbox set, `SANDBOX_RUNTIME`), `TMP`, `TEMP` or `/tmp`
-  (on macOS the per-user `$TMPDIR` under `/var/folders`), resolved; its slug the tree's real path, the
-  agent's cwd, with each UTF-16 unit but an ASCII letter or digit a `-`, cut past 200 units to its first 200,
-  a `-` and the path's 32-bit Java-style hash in base 36. Codex 0.166.0 keeps none of its own. The deletion
+  about 610,000 inodes of a shared /tmp). A plain lane's agent, Claude or Codex, gets its own at start, made
+  anew, `<root>/local/t/<the lane id's last 8 characters>/`, as `CLAUDE_CODE_TMPDIR` and `TMPDIR`, where that
+  path is at most 68 bytes (`plain.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
+  a `TMPDIR` fits macOS's 104-byte AF_UNIX path with its NUL (Linux's is 108), Claude Code 2.1.316's sandbox
+  binding `claude-socks-<16 hex>.sock` there, 35 bytes past it, and Python's multiprocessing 32. Where it is
+  longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment the start
+  gives it, which the record names (for Claude, its own directory for the tree, below; for Codex, none) and
+  `doctor` warns of (`lane.tmp`). Orca's `worker-start` (1.4.245) passes no environment, and Claude Code
+  2.1.316 ignores both names in a project's settings, so an Orca lane's start records Claude Code's own
+  directory for the tree, outside the root, under each temp root the Orca app's environment, which its agent
+  has, may give; so does a retire or `doctor`, as legacy, for a record from before #427 that names none
+  (`dispatch.agent_tmp`): `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR` where the start's
+  environment has it, else on macOS the per-user directory launchd gives every app as `TMPDIR`, by
+  `confstr(_CS_DARWIN_USER_TEMP_DIR)`, under `/var/folders`, which no `TMPDIR` changes, and on Linux
+  `os.tmpdir()`'s `TMPDIR`, `TMP`, `TEMP` or `/tmp` from the start's environment, but under Claude Code's
+  sandbox (`SANDBOX_RUNTIME`), whose `TMPDIR` for every command is its own (`/tmp/claude`) and the app's
+  cannot be known, each of `TMP`, `TEMP` and `/tmp`, under each of which a retire deletes that slug alone;
+  each resolved; its slug the tree's real path, the agent's cwd, with each UTF-16 unit but an ASCII letter or
+  digit a `-`, cut past 200 units to its first 200, a `-` and the path's 32-bit Java-style hash in base 36.
+  Codex 0.166.0 keeps none of its own. The deletion
   is the tree's, never through a link, and gives the owner's bits back on each directory in it first, so a
   subtree at mode 000 goes too (a link swapped in between the look at one it cannot open and its chmod gets
   the owner's bits added to what it leads to, never anything deleted). What it cannot delete keeps the lane

@@ -2365,7 +2365,7 @@ def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, mon
     lane = lab.started("--kind", "author")
     dispatch_id = data_of(lab, lane, "lane.dispatched")["dispatch"]
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
-    top, tmp = os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), Path(lanes.owned(lab.root, lane)["tmp"])
+    top, tmp = os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), Path(*lanes.owned(lab.root, lane)["tmp"])
     assert tmp == Path(top, f"claude-{os.getuid()}", re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(worktree)))
     (tmp / "scratchpad").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(lab.tmp / "elsewhere"))

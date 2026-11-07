@@ -17,6 +17,7 @@ import resource
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unicodedata
@@ -1546,19 +1547,27 @@ def resolved(launch: dict) -> list[Path]:
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
 
 
-def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> Path | None:
-    """The lane's agent's temporary directory, which a retire deletes: the one its launch record names (`tmp`,
-    None for none); else, for an Orca lane's start, whose `worker-start` passes no environment, and as legacy
-    for a record from before #427, Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane
-    retire`), from the temp root `environ` names, relative to the tree. None for Codex, which keeps none."""
+def agent_tmp(launch: Mapping, environ: Mapping[str, str], *, own: bool = False) -> list[Path]:
+    """The lane's agent's temporary directories, which a retire deletes: those its launch record names
+    (`tmp`); else Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to
+    the tree, under each temp root its environment may name, none for Codex, which keeps none. `own`:
+    `environ` is the agent's, as a plain lane's start gives it, so its root is the one Claude Code takes.
+    Else it is an Orca lane's, whose `worker-start` passes none, or a record's from before #427: its agent
+    has the Orca app's, which `environ` holds but for what Claude Code's sandbox changed (`SANDBOX_RUNTIME`):
+    on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`, which no `TMPDIR`
+    changes; on Linux, under the sandbox, whose `TMPDIR` is its own, each root the agent's may be."""
     if "tmp" in launch:
-        return Path(launch["tmp"]) if launch["tmp"] else None
+        return [Path(tmp) for tmp in launch["tmp"]]
     if launch.get("agent") != "claude" or not launch.get("worktree"):
-        return None
+        return []
+    names = [environ.get(name) for name in ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")]
+    if not (names[0] or own) and sys.platform == "darwin":
+        roots = [os.confstr(65537)]  # _CS_DARWIN_USER_TEMP_DIR, <unistd.h>
+    elif not (names[0] or own) and environ.get("SANDBOX_RUNTIME"):
+        roots = [*filter(None, names[2:]), "/tmp"]
+    else:
+        roots = [next(filter(None, names), "/tmp")]
     tree = str(resolved(launch)[0])
-    names = ("CLAUDE_CODE_TMPDIR", *(() if environ.get("SANDBOX_RUNTIME") else ("TMPDIR",)), "TMP", "TEMP")
-    base = next((environ[name] for name in names if environ.get(name)), "/tmp")
-    top = os.path.realpath(os.path.join(tree, base, f"claude-{os.getuid()}"))
     units = memoryview(os.fsencode(tree).decode("utf-8", "replace").encode("utf-16-le")).cast("H")
     slug = "".join(chr(unit) if chr(unit).isascii() and chr(unit).isalnum() else "-" for unit in units)
     if len(slug) > 200:
@@ -1571,7 +1580,8 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> Path | None:
             code, digit = divmod(code, 36)
             digits = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + digits
         slug = f"{slug[:200]}-{digits}"
-    return Path(top, slug)
+    tops = {os.path.realpath(os.path.join(tree, root, f"claude-{os.getuid()}")): None for root in roots}
+    return [Path(top, slug) for top in tops]
 
 
 def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:

@@ -39,9 +39,23 @@ from helpers import (
 )
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, plain_lab
 
-from steward import blobs, cache, cli, dispatch, lanecmd, lanes, log, orca, plain, process, scrub, watch
+from steward import (
+    blobs,
+    cache,
+    cli,
+    dispatch,
+    doctor,
+    lanecmd,
+    lanes,
+    log,
+    orca,
+    plain,
+    process,
+    scrub,
+    watch,
+)
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
-from steward.project import ProjectError, remote_slug
+from steward.project import ProjectError, register, remote_slug
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
@@ -50,6 +64,18 @@ CODEX = shutil.which("codex")  # the real one, found before the fixtures put the
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch, made):
     yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
+
+
+@pytest.fixture
+def rooted_lab(request, project, tmp_path, fake_bin, monkeypatch, made):
+    """The plain lab at a root as deep as the test names (`indirect`): `owner`, 30 bytes, as the owner's is,
+    in the test's own short directory; `deep`, too deep for a plain lane's agent to get its own temporary
+    directory inside it (`plain.TMP_MOST`)."""
+    base = os.path.realpath(os.environ["TMUX_TMPDIR"] if request.param == "owner" else tmp_path / ("d" * 60))
+    root = Path(base, "p" * max(1, 29 - len(base)))
+    shutil.copytree(project, root, symlinks=True)
+    register(root, os.environ)
+    yield from plain_lab(root, tmp_path, fake_bin, monkeypatch, made)
 
 
 def use_tmux(monkeypatch, lab, server_env=None):
@@ -3144,42 +3170,79 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     assert lab.status(lane) == "retired" and not os.path.exists(worktree)
 
 
-def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_its_retire_deletes_it_all(lab):
+@pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
+def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_its_retire_deletes_it_all(
+    rooted_lab,
+):
     # Nothing of steward's lives outside the root (#427): a plain lane's agent is given a temporary directory
-    # in the lane's machine-local state, which its retire deletes, a subtree a test left at mode 000 or 500
-    # too, and never a live lane's.
+    # in the root, which its retire deletes, a subtree a test left at mode 000 or 500 too, and never a live
+    # lane's. At a root as deep as the owner's, the longest socket path found under one, Claude Code's
+    # sandbox's, binds there, and fits macOS's 104 bytes too.
+    lab = rooted_lab
     lab.set_behaviour(
         'mkdir -p "$TMPDIR/sealed/deeper" "$TMPDIR/read-only" && echo x > "$TMPDIR/sealed/deeper/file" && '
         'echo x > "$TMPDIR/read-only/file" && chmod 500 "$TMPDIR/read-only" && '
         'chmod 0 "$TMPDIR/sealed/deeper" "$TMPDIR/sealed" && touch "$TMPDIR/made"; exec sleep 60'
     )
     live, retiring = lab.started("--kind", "author"), lab.started("--kind", "author")
-    tmp = {lane: Path(lanes.owned(lab.root, lane)["tmp"]) for lane in (live, retiring)}
-    lab.wait(lambda: all((each / "made").exists() for each in tmp.values()), what="the agents' files")
-    assert tmp == {lane: Path(os.path.realpath(lab.root / "local" / "lanes" / f"{lane}.tmp")) for lane in tmp}
-    given = {(call["env"]["CLAUDE_CODE_TMPDIR"], call["env"]["TMPDIR"]) for call in map(lab.call, (1, 2))}
-    assert given == {(str(each), str(each)) for each in tmp.values()}
     try:
+        tmp = {lane: Path(*lanes.owned(lab.root, lane)["tmp"]) for lane in (live, retiring)}
+        lab.wait(lambda: all((each / "made").exists() for each in tmp.values()), what="the agents' files")
+        assert len(set(tmp.values())) == 2 and all(each.is_relative_to(lab.root) for each in tmp.values())
+        given = {(call["env"]["CLAUDE_CODE_TMPDIR"], call["env"]["TMPDIR"]) for call in map(lab.call, (1, 2))}
+        assert given == {(str(each), str(each)) for each in tmp.values()}
+        sandbox = tmp[live] / f"claude-socks-{'f' * 16}.sock"  # the one Claude Code 2.1.316's sandbox binds
+        with socket.socket(socket.AF_UNIX) as bound:
+            bound.bind(str(sandbox))
+        assert len(os.fsencode(sandbox)) < 104 and len(os.fsencode(lab.root)) == 30
+        sandbox.unlink()
         retired = steward("lane", "retire", retiring, cwd=lab.root)
         assert retired.returncode == 0, retired.stderr
         assert not os.path.lexists(tmp[retiring]) and lab.status(retiring) == "retired"
         assert lab.status(live) not in lanes.TERMINAL and (tmp[live] / "made").exists()
-    finally:
-        for each in tmp.values():  # what a failed retire left, deletable again
-            for path in (each / "sealed", each / "sealed" / "deeper", each / "read-only"):
+    finally:  # what the agents made and a failed retire left, deletable again, wherever it is in the root
+        for top in (*lab.root.rglob("sealed"), *lab.root.rglob("read-only")):
+            for path in (top, top / "deeper"):
                 with contextlib.suppress(OSError):
                     os.chmod(path, 0o700)
     assert steward("lane", "retire", live, cwd=lab.root).returncode == 0
     assert not os.path.lexists(tmp[live])
 
 
-def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_the_lane_stopped(lab):
+@pytest.mark.parametrize("rooted_lab", ["deep"], indirect=True)
+def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_which_doctor_names(rooted_lab):
+    # Never a refused start: where the root is too deep for a temporary directory a socket's path under it
+    # fits (`plain.TMP_MOST`), the agent keeps the one it takes from the environment it gets, Claude Code's
+    # own for its tree, which the record names, `doctor` says so, and the retire deletes it (#427).
+    lab = rooted_lab
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    tree = os.path.realpath(lanes.owned(lab.root, lane)["worktree"])
+    top = Path(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
+    tmp = top / re.sub("[^a-zA-Z0-9]", "-", tree)
+    assert lanes.owned(lab.root, lane)["tmp"] == [str(tmp)]
+    assert lab.call(1)["env"]["CLAUDE_CODE_TMPDIR"] == os.environ["CLAUDE_CODE_TMPDIR"]
+    own = os.path.realpath(plain.own_tmp(lab.root, lane))
+    assert not os.path.lexists(own) and len(os.fsencode(own)) > plain.TMP_MOST
+    report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
+    assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
+        f"{lane}'s agent has no temporary directory inside the root, as {own} would be "
+        f"{len(os.fsencode(own))} bytes, past the 68 that leave a socket's path under it room: it uses its "
+        f"default, {tmp}, which its retire deletes"
+    ]
+    (tmp / "session").mkdir(parents=True)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.lexists(tmp)
+
+
+@pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
+def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_the_lane_stopped(rooted_lab):
     # As for a dirty worktree, the lane stays stopped, its refusal naming the link, through which nothing is
     # deleted, and the next retire, once that is cleared, retires it (#427). What is there after, as a retire
     # before #427 left Claude Code's, the lane's retire again deletes, as `doctor` says (`lane.tmp`).
+    lab = rooted_lab
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    tmp, outside = Path(lanes.owned(lab.root, lane)["tmp"]), lab.tmp / "outside"
+    tmp, outside = Path(*lanes.owned(lab.root, lane)["tmp"]), lab.tmp / "outside"
     (outside / "kept").mkdir(parents=True)
     tmp.rmdir()
     tmp.symlink_to(outside)
@@ -3196,32 +3259,46 @@ def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_th
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.lexists(tmp)
 
 
-def test_claude_codes_own_directory_for_a_tree_is_found_by_its_rule_and_removed_on_macos_too(
+def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_removed_on_macos_too(
     tmp_path, monkeypatch
 ):
     # As Claude Code 2.1.316's JS names it (`b0`), for an Orca lane or a record from before #427: an astral
     # character is two UTF-16 units, so two `-`; past 200 units, the first 200, a `-` and the absolute value
-    # of the path's signed 32-bit hash in base 36; a TMPDIR Claude Code's sandbox set is not the agent's.
-    # macOS gives each user a TMPDIR under /var/folders, ending in a `/`, which /var's link leads to under
-    # /private/var; Claude Code resolves its root there, and steward, without O_PATH, deletes by that path.
+    # of the path's signed 32-bit hash in base 36. An Orca lane's agent has the Orca app's environment, never
+    # the TMPDIR Claude Code's sandbox gives the coordinator's commands (`SANDBOX_RUNTIME`): on Linux, which
+    # cannot say what the app's was, each root it may be, under each of which a retire deletes the tree's
+    # directory alone; on macOS, the per-user one launchd gives every app as TMPDIR, by confstr, ending in a
+    # `/`, which /var's link leads to under /private/var. Claude Code resolves its root there, and steward,
+    # without O_PATH, deletes by that path. A plain lane's agent has the environment its start gives it.
     scratch = Path(os.path.realpath(tmp_path))
 
-    def named(tree, environ):
-        return dispatch.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree}, environ)
+    def named(tree, environ, **given):
+        return dispatch.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree}, environ, **given)
 
     top, long = scratch / f"claude-{os.getuid()}", "/home/a/" + "x" * 250
-    assert named("/home/\U0001f600/proj", {"CLAUDE_CODE_TMPDIR": str(scratch)}) == top / "-home----proj"
-    assert named(long, {"TMPDIR": str(scratch)}) == top / f"{re.sub('[^a-zA-Z0-9]', '-', long)[:200]}-u8w88h"
-    assert named("/w", {"SANDBOX_RUNTIME": "1", "TMPDIR": "/tmp/claude", "TMP": str(scratch)}) == top / "-w"
+    assert named("/home/\U0001f600/proj", {"CLAUDE_CODE_TMPDIR": str(scratch)}) == [top / "-home----proj"]
+    assert named(long, {"TMPDIR": str(scratch)}) == [
+        top / f"{re.sub('[^a-zA-Z0-9]', '-', long)[:200]}-u8w88h"
+    ]
+    sandboxed = {"SANDBOX_RUNTIME": "1", "TMPDIR": "/tmp/claude"}
+    default = Path(os.path.realpath("/tmp"), top.name, "-w")
+    assert named("/w", {**sandboxed, "TMP": str(scratch)}) == [top / "-w", default]
+    assert named("/w", sandboxed, own=True) == [Path(os.path.realpath("/tmp/claude"), top.name, "-w")]
+    held = [scratch / "a" / top.name / "-w", scratch / "b" / top.name / "-w"]
+    for each in (*held, held[0].with_name("-w-2")):
+        (each / "session").mkdir(parents=True)
+    assert lanecmd._agent_tmp({"agent": "claude", "tmp": list(map(str, held))}, {}) == []
+    assert not any(map(os.path.lexists, held)) and (held[0].with_name("-w-2") / "session").is_dir()
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delattr(os, "O_PATH", raising=False)
     monkeypatch.setattr(os, "O_NOFOLLOW_ANY", 0, raising=False)  # Linux has none; the path is real
+    folders = f"{scratch}/var/folders/zz/T/"
+    monkeypatch.setattr(os, "confstr", lambda name: folders if name == 65537 else pytest.fail(name))
     (scratch / "private" / "var" / "folders" / "zz" / "T").mkdir(parents=True)
     (scratch / "var").symlink_to(scratch / "private" / "var")
     tree = scratch / "Users" / "owner" / "Projects" / "app" / "local" / "worktrees" / "lane_01MAC"
     tree.mkdir(parents=True)
     launch = {"agent": "claude", "worktree": str(tree), "resolved": str(tree)}
-    environ = {"TMPDIR": f"{scratch}/var/folders/zz/T/"}
     mine = (
         scratch
         / "private"
@@ -3237,8 +3314,8 @@ def test_claude_codes_own_directory_for_a_tree_is_found_by_its_rule_and_removed_
         (each / "session").mkdir(parents=True)
     os.chmod(mine / "session", 0)
     try:
-        assert dispatch.agent_tmp(launch, environ) == mine
-        assert lanecmd._agent_tmp(launch, environ) == []
+        assert dispatch.agent_tmp(launch, sandboxed) == [mine]
+        assert lanecmd._agent_tmp(launch, sandboxed) == []
     finally:
         with contextlib.suppress(OSError):
             os.chmod(mine / "session", 0o700)

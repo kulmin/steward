@@ -25,6 +25,7 @@ from steward import (
     lanes,
     log,
     orca,
+    plain,
     scrub,
     secret,
     syncthing,
@@ -158,7 +159,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
-        for left in _agent_leftovers(launches, environ):
+        for left in _agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", left)
     if coordinator and reachable:
         init = f"run `steward init {_quoted(config.root)}`"
@@ -560,19 +561,32 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     ]
 
 
-def _agent_leftovers(launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
-    """Each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`),
-    whose agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one
-    that could not delete all of it left it, with the retire that removes it."""
-    return [
-        f"{lane} is {'retired' if launch.get('retired') else 'stopped, its worktree removed'}, but its "
-        f"agent's temporary directory {tmp} is still there: make it deletable, then run "
-        f"`steward lane retire {lane}`, which removes it"
-        for lane, launch in launches.items()
-        if (launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"])))
-        and (tmp := dispatch.agent_tmp(launch, environ))
-        and os.path.lexists(tmp)
-    ]
+def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
+    """Each live plain lane whose agent has no temporary directory of its own inside the root, as its start
+    found the root too deep for one (`plain.TMP_MOST`) or could not make it, with what it uses instead; and
+    each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
+    agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one that
+    could not delete all of it left it, with the retire that removes it."""
+    found = []
+    for lane, launch in launches.items():
+        gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
+        own = os.path.realpath(plain.own_tmp(root, lane))
+        if not gone and launch.get("backend") == "plain" and launch.get("tmp") not in (None, [own]):
+            size = len(os.fsencode(own))
+            why = f"would be {size} bytes, past the {plain.TMP_MOST} that leave a socket's path under it room"
+            uses = f", {', '.join(launch['tmp'])}, which its retire deletes" if launch["tmp"] else ""
+            found.append(
+                f"{lane}'s agent has no temporary directory inside the root, as {own} "
+                f"{why if size > plain.TMP_MOST else 'could not be made'}: it uses its default{uses}"
+            )
+        for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
+            if os.path.lexists(tmp):
+                state = "retired" if launch.get("retired") else "stopped, its worktree removed"
+                found.append(
+                    f"{lane} is {state}, but its agent's temporary directory {tmp} is still there: make it "
+                    f"deletable, then run `steward lane retire {lane}`, which removes it"
+                )
+    return found
 
 
 def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, ...]:

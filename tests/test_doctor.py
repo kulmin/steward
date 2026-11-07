@@ -609,7 +609,7 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         ("lane_01R", "claude", {"retired": True}),
         ("lane_01L", "claude", {}),
         ("lane_01C", "codex", {"retired": True}),
-        ("lane_01S", "claude", {"tmp": str(tmp), "removing": "0" * 40}),
+        ("lane_01S", "claude", {"tmp": [str(tmp)], "removing": "0" * 40}),
     ):
         tree = tmp_path / "worktrees" / lane
         record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}

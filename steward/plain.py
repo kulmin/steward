@@ -55,6 +55,10 @@ TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
 SOCKET_NAME = 16  # hex digits of the project root's hash in steward's tmux socket's name (`socket`)
+# The most bytes of a plain lane's agent's own temporary directory (`own_tmp`), so the longest socket path
+# found under one fits macOS's AF_UNIX path, 104 bytes with its NUL (Linux's, 108): Claude Code 2.1.316's
+# sandbox binds `<TMPDIR>/claude-socks-<16 hex>.sock`, 35 bytes past it (Python's multiprocessing, 32).
+TMP_MOST = 104 - 1 - 35
 # And its remedy, in words, which acts only on steward's own server (`socket`): that server may be stopped or
 # busy, or a lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at its path that
 # accepts and never answers, or hold its lock while no socket is there (#231).
@@ -189,6 +193,12 @@ def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, st
     """The agent's environment: `lane_env`, naming its project and lane, with this steward first on PATH."""
     path = os.pathsep.join(filter(None, [str(CHECKOUT / "bin"), environ.get("PATH")]))
     return {**lane_env(environ), "STEWARD_PROJECT": str(root), "STEWARD_LANE": lane, "PATH": path}
+
+
+def own_tmp(root: Path, lane: str) -> Path:
+    """The plain lane's agent's own temporary directory, inside the root, short enough at most roots
+    (`TMP_MOST`): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits."""
+    return events.local_dir(root) / "t" / lane[-8:]
 
 
 def tmux(environ: Mapping[str, str]) -> str | None:
@@ -492,8 +502,8 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     worktree = Path(record["worktree"])
     command = tmux(environ)
     env = agent_env(root, lane, environ)
-    if record.get("tmp"):  # its own temporary directory, inside the root, which a retire deletes (#427)
-        env |= {"CLAUDE_CODE_TMPDIR": record["tmp"], "TMPDIR": record["tmp"]}
+    if record.get("tmp") == [tmp := os.path.realpath(own_tmp(root, lane))]:  # which a retire deletes (#427)
+        env |= {"CLAUDE_CODE_TMPDIR": tmp, "TMPDIR": tmp}
     try:
         # Opened here on both backends, so a log the supervisor could not open is a refusal while nothing
         # started (#234): a supervisor in tmux opens it again itself, where its failure would record nothing.

@@ -457,14 +457,23 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     "rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape"
                 )
             )
-            # The agent's temporary directory, which a retire deletes (DESIGN §2): a plain lane's, inside the
-            # root; an Orca lane's, as `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
-            if chosen == "plain":
-                tmp = lanes.state_dir(root) / f"{lane}.tmp"
-                os.close(events.beneath(events.local_dir(root), tmp, make=True))
-            else:
-                tmp = dispatch.agent_tmp(lanes.owned(root, lane), environ)
-            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp and os.path.realpath(tmp))
+            # The agent's temporary directories, which a retire deletes (DESIGN §2): a plain lane's own, in
+            # the root, made anew, where it is short enough (`plain.TMP_MOST`), else, never refused, what its
+            # agent takes from the environment it gets, which `doctor` names (`lane.tmp`); an Orca lane's, as
+            # `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
+            tmp, mine = None, plain.own_tmp(root, lane)
+            if chosen == "plain" and len(os.fsencode(os.path.realpath(mine))) <= plain.TMP_MOST:
+                with contextlib.suppress(OSError):
+                    descriptor = events.beneath(events.local_dir(root), mine.parent, make=True)
+                    try:
+                        os.mkdir(mine.name, 0o700, dir_fd=descriptor)
+                        tmp = [os.path.realpath(mine)]
+                    finally:
+                        os.close(descriptor)
+            if tmp is None:
+                env = plain.agent_env(root, lane, environ) if chosen == "plain" else environ
+                tmp = list(map(str, dispatch.agent_tmp(lanes.owned(root, lane), env, own=chosen == "plain")))
+            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp)
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 session = str(uuid.uuid4()) if agent == "claude" else None
@@ -1540,23 +1549,26 @@ def _remove(
 
 
 def _agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
-    """Delete the lane's agent's temporary directory (`dispatch.agent_tmp`), giving the owner's bits back on
-    each directory in it, and nothing else (#427). Returns what is left, by its cause, as `_remove` does: a
-    link there or above it, or the first entry it could not delete, a name the lane chose, behind its
-    marker."""
-    tmp = dispatch.agent_tmp(launch, environ)
-    if tmp is None or not os.path.lexists(tmp):
-        return []
-    if at := dispatch.linked([tmp]):
-        link = f"{at} is a link{dispatch.FOUND}"
-        return [(f"its agent's temporary directory {tmp}: ", link, "; clear that, then retire the lane")]
-    failed = dispatch.delete(tmp, restore=True)
-    if not os.path.lexists(tmp):
-        return []
-    why = f" ({failed[1].strerror or failed[1]})" if failed else ""
-    said = f"its agent's temporary directory {tmp}: steward could not delete all of it{why}; "
-    found = Marked((said, "make what is left deletable, then retire the lane"))
-    return [found.marked("The first entry left", Written(failed[0])) if failed else found]
+    """Delete each of the lane's agent's temporary directories (`dispatch.agent_tmp`), giving the owner's bits
+    back on each directory in it, and nothing else (#427). Returns what is left, by its cause, as `_remove`
+    does: a link there or above it, or the first entry it could not delete, a name the lane chose, behind
+    its marker."""
+    left: list[tuple[str, ...]] = []
+    for tmp in dispatch.agent_tmp(launch, environ):
+        if not os.path.lexists(tmp):
+            continue
+        if at := dispatch.linked([tmp]):
+            link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
+            left.append((f"its agent's temporary directory {tmp}: ", link))
+            continue
+        failed = dispatch.delete(tmp, restore=True)
+        if not os.path.lexists(tmp):
+            continue
+        why = f" ({failed[1].strerror or failed[1]})" if failed else ""
+        said = f"its agent's temporary directory {tmp}: steward could not delete all of it{why}; "
+        found = Marked((said, "make what is left deletable, then retire the lane"))
+        left.append(found.marked("The first entry left", Written(failed[0])) if failed else found)
+    return left
 
 
 def _shown(names: set[str]) -> Written:

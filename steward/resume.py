@@ -319,7 +319,8 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     `_ignored`), so what resume makes after it, `local/` and each clone, its staging name too, is excluded
     from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on Linux
     and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
-    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`. Each `[[repos]]` checkout is
+    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and unless the scan reaches
+    the root, as no block would exclude what resume makes in a root it does not. Each `[[repos]]` checkout is
     then cloned or fetched in step 4 (`_repo`)."""
     projects = Path(environ.get("HOME") or Path.home()) / "Projects"
     shared = Path(handoff._folder(root, environ)[1]["path"]).expanduser()
@@ -330,6 +331,12 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
         )
         raise Refusal(*Marked((elsewhere,)).marked("The folder", Written(str(shared))))
     roots, others = _scan(projects)
+    if not any(events.same(found, root) for found in roots):  # so no block would exclude what resume makes
+        raise Refused(
+            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git, "
+            "node_modules or src/ on its way, so no block of .stignore would exclude what resume makes "
+            "there; move the project where the scan reaches it"
+        )
     blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}  # steward's always
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
@@ -414,14 +421,14 @@ def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[Pur
             "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
             "and steward writes it anew"
         )
-    read = text.decode(errors="surrogateescape").splitlines()
-    for excluded in syncthing.blocked(blocks):
-        if (decided := syncthing.decides(read, excluded.parts)) is not None and not decided[1]:
+    above = [line.decode(errors="surrogateescape") for line in lines[: begins[0]]] if begins else []
+    for excluded in syncthing.blocked(blocks):  # by the owner's lines above the block alone, each as it is
+        if (decided := syncthing.decides(above, excluded.parts)) is not None and not decided[1]:
             before = (
                 f"{path} line {decided[0] + 1}, above steward's block, may let {path.parent / excluded} back "
                 "into the sync, as Syncthing's first matching line decides; move that line below the block"
             )
-            raise Refusal(*Marked((before,)).marked("The line", Written(read[decided[0]].strip())))
+            raise Refusal(*Marked((before,)).marked("The line", Written(above[decided[0]].strip())))
     _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=path.parent))
 
 

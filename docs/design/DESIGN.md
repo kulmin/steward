@@ -2627,7 +2627,8 @@ repository and submodule it makes is whole, with no filter, so the owner's git w
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
 anything is written, resume refuses unless the Syncthing folder that holds the root (handoff's lookup) is
-`~/Projects` itself (§6.1), as no other folder reads that `.stignore`, and refuses an owner's line above
+`~/Projects` itself (§6.1), as no other folder reads that `.stignore`, refuses a root its bounded scan does
+not reach (one under a `src/`, say), which no block would exclude, and refuses an owner's line above
 steward's block that, by Syncthing's first matching line, decides a path the block excludes other than as
 ignored (an include that could reach it, or an `#include`), naming the file, the line and the fix. A
 refusal once this host holds the lease says so, with its epoch, and that the owner corrects the cause on this

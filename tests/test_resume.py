@@ -575,6 +575,20 @@ def test_a_projects_block_at_the_top_of_projects_is_anchored_there():
     assert "\n/.git\n/.git.partial\n/src/app\n/src/.app.clone\n/local\n" in block and "/./" not in block
 
 
+def test_a_resume_refuses_a_root_its_scan_of_projects_does_not_reach(lab, taker, capsys, monkeypatch):
+    # Under a `src/`, which the bounded scan never enters: no block would exclude what resume makes there
+    hidden = lab.projects / "src" / "project"
+    shutil.copytree(taker, hidden, symlinks=True)
+    monkeypatch.chdir(hidden)
+    said = resume(capsys, code=1).err
+    assert said == (
+        f"steward resume: steward's scan of {lab.projects} does not reach {hidden}, as it enters no project, "
+        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what resume "
+        f"makes there; move the project where the scan reaches it{AGAIN}\n"
+    )
+    assert not (lab.projects / ".stignore").exists() and not (hidden / "local" / "installed").exists()
+
+
 def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker, capsys):
     group = lab.projects / "group\nbreak"  # in an ancestor of the project: its every line would split
     (group / "app").mkdir(parents=True)
@@ -587,7 +601,7 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
     assert not (lab.projects / ".stignore").exists()
 
 
-@pytest.mark.parametrize("state", ["owners", "broken", "twice", "reversed", "included"])
+@pytest.mark.parametrize("state", ["owners", "broken", "twice", "reversed", "included", "below"])
 def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
     lab, taker, capsys, state
 ):
@@ -605,6 +619,13 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         assert path.read_bytes() == b"/mine\n" + first + b"\n/last\n"
         return
     pair = begin + b"/old\n" + end
+    if state == "below":  # the owner's lines below the block are Syncthing's after it: none is checked
+        (lab.projects / "odd[1]").mkdir()
+        (lab.projects / "odd[1]" / "project.toml").write_text("")
+        path.write_bytes(pair + b"#include more.stignore\n!/project/**\n")
+        resume(capsys)
+        assert b"\n/odd\\[1\\]/local\n" in path.read_bytes()
+        return
     if state == "included":  # an owner's include above the block, which Syncthing's first match lets decide
         written = b"// mine\n(?i)!/PROJECT/local\n" + pair
         path.write_bytes(written)

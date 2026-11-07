@@ -23,7 +23,7 @@ from lanefixtures import COORDINATOR, build, git
 from test_lease import OTHER, commit, host
 
 from steward import blobs, cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
-from steward.syncthing import excluded, rest, synced
+from steward.syncthing import Unreachable, excluded, rest, synced
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
 KEY = "test-api-key"
@@ -711,23 +711,48 @@ def test_a_handoff_finds_the_folder_that_syncthing_names_in_another_case(lab, fo
     assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 3
 
 
-@pytest.mark.parametrize("where", ["darwin", "state", "unspecified"])
+@pytest.mark.parametrize(
+    "where", ["darwin", "dangling", "config", "legacy", "relative", "state", "unspecified"]
+)
 def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_address(
     lab, syncthing, isolated_env, monkeypatch, where
 ):
-    config = isolated_env / ".config" / "syncthing" / "config.xml"
+    # The config.xml Syncthing reads (lib/locations at v2.1.7), and an older one it does not, of another API
+    # key, which the fake refuses. A link to nothing is the one Syncthing reads, so steward cannot read it.
+    home = isolated_env
     if where == "unspecified":  # a GUI on every address, as on a headless host, is asked at 127.0.0.1
-        syncthing.configure(isolated_env, f"0.0.0.0:{syncthing.server.server_address[1]}")
+        syncthing.configure(home, f"0.0.0.0:{syncthing.server.server_address[1]}")
+    reads, older = {
+        "darwin": ("Library/Application Support/Syncthing", ".config/syncthing"),
+        "dangling": (".config/syncthing", ".local/state/syncthing"),
+        "config": ("config/syncthing", ".config/syncthing"),  # $XDG_CONFIG_HOME's first, wherever it is
+        "legacy": (".config/syncthing", ".local/state/syncthing"),  # then ~/.config's, of before 1.27
+        "relative": (".local/state/syncthing", "state/syncthing"),  # a relative $XDG_STATE_HOME is not used
+        "state": ("state/syncthing", ".local/state/syncthing"),
+        "unspecified": (".config/syncthing", ".local/state/syncthing"),
+    }[where]
+    monkeypatch.setattr(sys, "platform", "darwin" if where == "darwin" else "linux")
+    monkeypatch.setenv(
+        "XDG_CONFIG_HOME", str(home / ("config" if where in ("config", "legacy") else ".config"))
+    )
+    monkeypatch.setenv("XDG_STATE_HOME", {"relative": "state", "state": str(home / "state")}.get(where, ""))
+    monkeypatch.chdir(home)
+    config = home / ".config" / "syncthing" / "config.xml"
+    text = config.read_text()
+    config.unlink()
+    for folder in (older, reads):
+        (home / folder).mkdir(parents=True, exist_ok=True)
+    (home / older / "config.xml").write_text(text.replace(KEY, "older-key"))
+    found = home / reads / "config.xml"
+    if where in ("darwin", "dangling"):
+        found.symlink_to(home / "gone.xml")
+        with pytest.raises(Unreachable) as raised:
+            rest(dict(os.environ), "/rest/system/status")
+        assert str(raised.value).startswith(f"steward cannot read Syncthing's {found}. The system said: ")
+        assert not syncthing.requests
     else:
-        if where == "darwin":
-            monkeypatch.setattr(sys, "platform", "darwin")
-            moved = isolated_env / "Library" / "Application Support" / "Syncthing"
-        else:  # where Syncthing 1.27 and later keeps it on Linux
-            monkeypatch.setenv("XDG_STATE_HOME", str(isolated_env / "state"))
-            moved = isolated_env / "state" / "syncthing"
-        moved.mkdir(parents=True)
-        config.rename(moved / "config.xml")
-    assert rest(dict(os.environ), "/rest/system/status") == {"myID": ME}
+        found.write_text(text)
+        assert rest(dict(os.environ), "/rest/system/status") == {"myID": ME}
 
 
 def test_syncthing_is_sent_its_api_key_only_on_a_loopback_address(lab, syncthing, isolated_env, capsys):

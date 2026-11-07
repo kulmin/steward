@@ -73,21 +73,25 @@ class Unreachable(Refusal):
 
 
 def _config_file(environ: Mapping[str, str]) -> Path | None:
-    """Syncthing's own config.xml, where Syncthing keeps it by default: on macOS in Application Support, on
-    Linux in `$XDG_CONFIG_HOME/syncthing` (where an install before 1.27 keeps it), else in
-    `$XDG_STATE_HOME`'s. Only one not there is passed by: one steward cannot look at refuses, naming its path
-    and cause, so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
+    """Syncthing's own config.xml, found as Syncthing finds it by default (lib/locations,
+    `darwinConfigDataDir` and `unixConfigDir`, at v2.1.7, d6d0181, as at v1.27.0 and main): on macOS in
+    `~/Library/Application Support/Syncthing`; on Linux in `$XDG_CONFIG_HOME/syncthing` when that is set, then
+    `~/.config/syncthing` (where an install before 1.27 keeps it), each only when it holds one, else in
+    `$XDG_STATE_HOME/syncthing` when that is an absolute path, else in `~/.local/state/syncthing`. Each is
+    looked at by lstat, as Syncthing does, so a link to nothing is the one found, and reading it refuses. Only
+    one not there is passed by: one steward cannot look at refuses, naming its path and cause, so an older
+    config.xml beyond it is never asked in its place (DESIGN §6.6)."""
     home = Path(environ.get("HOME") or Path.home())
     if sys.platform == "darwin":
         found = [home / "Library" / "Application Support" / "Syncthing"]
     else:
-        found = [
-            Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "syncthing",
-            Path(environ.get("XDG_STATE_HOME") or home / ".local" / "state") / "syncthing",
-        ]
+        config, state = environ.get("XDG_CONFIG_HOME"), Path(environ.get("XDG_STATE_HOME", ""))
+        found = [Path(config, "syncthing")] if config else []
+        state = state if state.is_absolute() else home / ".local" / "state"
+        found += [home / ".config" / "syncthing", state / "syncthing"]
     for file in (folder / "config.xml" for folder in found):
         try:
-            file.stat()
+            file.lstat()
         except FileNotFoundError:
             continue
         except OSError as error:

@@ -242,8 +242,8 @@ def test_every_command_and_action_declares_who_runs_it():
 )
 def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, where, argv, env, code, said):
     # A refusal imports no module and opens no file to word itself, which the open-file limit would refuse
-    # too: what it needs is loaded before the command's first step (#425). A fresh `steward` meets the limit
-    # at the call that refuses, or the one whose refusal it then words: a write's, a usage error's, `log`'s
-    # and `note`'s, whose step the limit refuses itself.
+    # too: what it needs is loaded before the command's first step (#425). A fresh `steward` of a command
+    # whose module loads no lane command meets the limit once a write is refused, at a usage error, at the
+    # step `log` refuses, and at the event `note` writes, which the limit itself refuses.
     done = limited(event, where, *argv, cwd=project, env=env)
     assert (done.returncode, done.stdout, done.stderr) == (code, "", said.format(project=project) + "\n")

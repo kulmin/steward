@@ -1546,14 +1546,13 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
             for fd in held:
                 os.close(fd)
     refusal = (
-        "not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though its "
-        "open-file limit leaves room for them"
+        "refused: not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though "
+        "its open-file limit leaves room for them"
         if cut == "room, faked"
-        else "not every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no "
-        "room for them; raise that limit or run with fewer descriptors open"
+        else RECEIVED
     )
     assert (ran, still) == (1, [])
-    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
+    assert capfd.readouterr() == ("", f"steward secret run: {refusal}\n")
 
 
 UNHELD = (

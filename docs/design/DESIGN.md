@@ -1293,7 +1293,7 @@ scripts move to the project skill and plugins.
 | Today | Becomes |
 | --- | --- |
 | worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
-| re-dispatching after a reboot or move | `steward lane redispatch <old lane>`: the stored brief + resume preamble, on the lane's pushed branch |
+| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>]`: the stored brief + resume preamble, on the lane's pushed branch at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; it refuses a lane that is not parked, a branch whose head moved, and a lane redispatched already (`lane.redispatched` on it, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
 | `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
@@ -2572,10 +2572,19 @@ refusal or failure too, runs every check first, in this order, each against the 
 from before), and refuses at the first that fails, naming what fails and the remedy, before it changes
 anything. A check that cannot reach its truth refuses too, with a remedy:
 1. **Lanes.** Every lane must be finished: worker_done processed and retired, in the log and on this host's
-   launch records. A live, stopped or unretired lane refuses, named with its status. Alternatively, with
-   `--park` (B12; until then `--park` refuses by name), live lanes are told (`steward lane send`) to push
-   their WIP to their branch, write their report and finish. They are then recorded `parked`, with branch,
-   head, brief and report, for re-dispatch.
+   launch records. A live, stopped or unretired lane refuses, named with its status; a parked one passes.
+   Alternatively, with `--park`, step 1 first parks each live lane of this host's, the one step before the
+   checks that changes anything, safe to make again: each is told once (`steward lane send`, recorded on its
+   launch record) to push its WIP to its branch, write its report and finish; handoff waits, at most 600 s,
+   until each lane told has settled, then parks each as `lane retire` retires it: its agent stopped, its tree
+   clean and pushed, and its HEAD held by origin's branch, read then by its exact ref, it is recorded `parked`
+   (`lane.parked`), with its branch, that branch's tip, its brief and its report, for `steward lane
+   redispatch` on the next machine, and its tree is removed. A lane whose launch record holds no brief (an
+   older steward's), one that cannot be told, one that has not settled in time and one whose park keeps its
+   tree (its HEAD not on its branch, or work a retire keeps) refuse, named, and no step after this one
+   runs; a run again tells only the lanes not told yet and parks each settled one, one cut off between its
+   retire and its `lane.parked` too. The lanes' done reports are the inbox's then, which step 3 refuses
+   until they are drained.
 2. **Code.** Every checkout listed in `project.toml` that is cloned here, plus the tool repo, is clean (no
    change git has not committed, untracked files too) and origin holds its HEAD, a branch's or a detached
    one: HEAD is in the history of a branch that `git ls-remote` reads on origin then, never of a
@@ -2601,9 +2610,10 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's
    supervisor (`plain.running`), an Orca lane's terminal, which one `terminal list` call shows, however many
    lanes are on record; an Orca that does not answer refuses. `lane retire` stops both, so this check finds
-   what a retire with `--agent-stopped` left. B12 adds a parked lane's state, and `heavy` its slots and
-   locks with the dev stacks, containers and browser pages it starts (the cleanup rules), each then stopped
-   or refused here the same way.
+   what a retire with `--agent-stopped` left. A parked lane's supervisor or terminal is checked as every
+   lane's, and its worktree, which its park removed once it was clean and pushed, refuses, named, while it
+   is there again. `heavy` adds its slots and locks with the dev stacks, containers and browser pages it
+   starts (the cleanup rules), each then stopped or refused here the same way.
 5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
    writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
@@ -2793,9 +2803,10 @@ epoch, and that the owner corrects the cause on this machine.
    took over from, else the run of the host that writes it, as a handoff's. A run event of the synced logs
    whose data holds a key of a type steward never writes there counts as no run event, named in a warning
    (its host's log, its id and the key), so nothing of it reaches what resume writes.
-8. **Report.** Print `steward now` and the re-dispatch list. Root then runs
-   `steward lane redispatch <old lane>` for each parked lane (the stored brief, the resume preamble and the
-   pushed branch, in a fresh worktree) and arms the monitors as the `steward-coordinator` skill says.
+8. **Report.** Print `steward now`, whose re-dispatch list (`Parked, to re-dispatch`) names each parked
+   lane with its `steward lane redispatch` command. Root then runs `steward lane redispatch <old lane>` for
+   each parked lane (the stored brief, the resume preamble and the pushed branch, in a fresh worktree) and
+   arms the monitors as the `steward-coordinator` skill says.
 
 ## 7. MCP servers: per project, per role, generated per launch
 

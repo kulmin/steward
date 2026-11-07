@@ -83,7 +83,7 @@ COMMANDS: list[Command] = [
         "start, steer and retire lanes, or report from inside one",
         "lanecmd",
         {
-            **dict.fromkeys(("start", "send", "reply", "retire"), WRITE),
+            **dict.fromkeys(("start", "send", "reply", "retire", "redispatch"), WRITE),
             **dict.fromkeys(("list", "show"), READ),
             **dict.fromkeys(("done", "ask", "heartbeat", "escalate", "check", "supervise"), LANE),
         },

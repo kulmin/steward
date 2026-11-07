@@ -25,7 +25,7 @@ from pathlib import Path
 from steward import cache, clock, events
 from steward.dispatch import TMP_NAMES, Refusal, Refused, Written, parts
 
-TERMINAL = ("done", "failed", "stopped", "retired")
+TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
 AGENT_KINDS = ("lane.heartbeat", "lane.ask", "lane.read", "lane.done", "lane.escalation")
 MESSAGE_KINDS = ("lane.reply", "lane.message")
@@ -82,6 +82,8 @@ class Lane:
     # `lane.exited` yet: one that ended so counts as one whose agent could not start (`watch._relaunch`).
     relaunching: bool = False
     phase: str | None = None  # the last heartbeat's
+    parked: dict | None = None  # its `lane.parked` data: what `steward lane redispatch` starts again
+    redispatched_as: str | None = None  # the lane `steward lane redispatch` started in its place
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
     messages: dict[str, dict] = field(default_factory=dict)  # lane.reply / lane.message id → event
@@ -112,9 +114,11 @@ class Lane:
 
 def next_status(status: str, kind: str, data: Mapping, asking: bool = False) -> str:
     """The status after one event, `asking` when the lane has an open ask. Settled states only move on to
-    `stopped` or `retired`."""
-    if kind == "lane.retired":
+    `stopped` or `retired`; a lane `handoff --park` retired is `parked` until a redispatch starts it again."""
+    if kind in ("lane.retired", "lane.redispatched"):
         return "retired"
+    if kind == "lane.parked":
+        return "parked"
     if kind == "lane.stopped":
         return "retired" if status == "retired" else "stopped"
     if status in TERMINAL:
@@ -165,6 +169,10 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.session = data.get("session")
         elif kind == "lane.heartbeat":
             lane.phase = as_text(data.get("phase"))
+        elif kind == "lane.parked":
+            lane.parked = data
+        elif kind == "lane.redispatched":
+            lane.redispatched_as = as_text(data.get("as"))
         elif kind == "lane.dispatched":
             lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
             lane.run, lane.terminal = data.get("run"), data.get("terminal")
@@ -362,15 +370,19 @@ LEGACY = (
 RECORD = {
     **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
+    "issue": int,
     "worktree": {str, Path},
-    **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
+    # `spec`: the brief's blob, which a park records for a redispatch; `parked`: origin's tip of the lane's
+    # branch, which its park checked holds its HEAD (`lanecmd._retire`)
+    **dict.fromkeys(("session", "brief", "spec", "resumed_by", "removing", "parked"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     "tmp": [Path],
     # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanecmd.start`), unrecorded before #427
-    **dict.fromkeys(("launched", "retired", "exited", "tmp_own"), bool),
+    # `parking`: whether `handoff --park` told the lane to park (`handoff._park`)
+    **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch
     # second before a new-session was sent, whether it relaunched, and the id of the lane's last event then
@@ -526,6 +538,12 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         )
     elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
         connection.execute("UPDATE lanes SET dispatch_id = ? WHERE id = ?", (data["dispatch"], lane))
+    elif kind == "lane.parked":
+        connection.execute("UPDATE lanes SET report_id = ? WHERE id = ?", (as_text(data.get("report")), lane))
+    elif kind == "lane.redispatched":
+        connection.execute(
+            "UPDATE lanes SET redispatched_as = ? WHERE id = ?", (as_text(data.get("as")), lane)
+        )
     elif kind == "lane.done":
         connection.execute(
             "UPDATE lanes SET outcome = ?, summary = ?, done_at = ? WHERE id = ?",
@@ -564,5 +582,7 @@ for _kind in (
     "lane.stopped",
     "lane.retired",
     "lane.refused",
+    "lane.parked",
+    "lane.redispatched",
 ):
     cache.PROJECTIONS[_kind] = _project

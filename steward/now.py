@@ -2,7 +2,8 @@
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
 kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
-retired; stopped lanes with the reason their worktree was kept; starts this host left unfinished before
+retired; stopped lanes with the reason their worktree was kept; lanes `handoff --park` parked, each with the
+command that starts it again; starts this host left unfinished before
 `lane.started`, with their worktree; the open PRs `steward watch github` mirrors, with their head, CI and
 gate verdict; open lane questions, marking the lanes that wait for them; overdue
 expectations; the watchers, whether each runs, with their last beat; and root's pins.
@@ -71,7 +72,7 @@ def sections(
     ).fetchall()
     monitors = {row["name"]: row for row in connection.execute("SELECT * FROM monitors")}
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
-    live, exited, settled, stopped, questions = [], [], [], [], []
+    live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
     for row in rows:
         state = states[row["id"]]
         if row["status"] in LIVE:
@@ -83,6 +84,12 @@ def sections(
         elif row["status"] == "stopped":
             reason = (events.parsed(row["retire_receipt"]) or {}).get("reason")  # a lane.stopped's data
             stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
+        elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
+            head = (state.parked or {}).get("head") if state else None
+            at = f" at {head[:12]}" if isinstance(head, str) else ""
+            parked.append(
+                f"{row['id']}  {row['kind']}  {where(row)}{at}: steward lane redispatch {row['id']}"
+            )
         else:
             settled.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}")
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
@@ -112,6 +119,7 @@ def sections(
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
+        "Parked, to re-dispatch": parked,
         "Unfinished starts": unfinished,
         "Open PRs": pr.view(root, connection, now),
         "Failing checks": checks.view(root, connection, zone),

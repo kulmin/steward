@@ -717,6 +717,12 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
     report(project, "lane_done", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    # A lane `handoff --park` parked, with the command that starts it again, and one started again already
+    for lane in ("lane_parked", "lane_redone"):
+        report(project, lane, "lane.started", {"lane": lane, **started})
+        report(project, lane, "lane.retired", {})
+        report(project, lane, "lane.parked", {"branch": "steward/x", "head": "ab" * 20})
+    report(project, "lane_redone", "lane.redispatched", {"as": "lane_live"})
     # A start refused before its lane.started, which retired itself, is no unfinished start (#47 F11, M19).
     lanes.write_record(project, "lane_gone", {"backend": "plain", "kind": "author", "retired": True})
     # A synced line's time is foreign input: a naive one shows no age rather than ending `now`.
@@ -752,6 +758,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_done  author  done  steward/x\n"
         "Stopped, worktree kept\n"
         "  lane_kept  author  steward/x: 2 commits are not pushed\n"
+        "Parked, to re-dispatch\n"
+        "  lane_parked  author  steward/x at abababababab: steward lane redispatch lane_parked\n"
         "Unfinished starts\n"
         "  none\n"
         "Open PRs\n"

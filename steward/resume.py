@@ -784,17 +784,13 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
 
 
 def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> None:
-    """Step 8: `steward now`, then the lanes parked for re-dispatch, each with its branch (B12 parks them and
-    `steward lane redispatch` starts them again, #396)."""
+    """Step 8: `steward now`, whose re-dispatch list names each lane `handoff --park` parked, with its
+    `steward lane redispatch` command."""
     connection = cache.refresh(root)
     try:
         found = now.sections(root, connection, zone, environ)
-        parked = connection.execute(
-            "SELECT id, branch FROM lanes WHERE status = 'parked' ORDER BY started_at, id"
-        ).fetchall()
     finally:
         connection.close()
-    found["Re-dispatch"] = [f"{row['id']} on {row['branch'] or '-'}" for row in parked]
     now.show(found)
     _say("resumed: this machine coordinates the project now")
 

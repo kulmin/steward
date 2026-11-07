@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from helpers import ORCA_FAKES, write_script
-from lanefixtures import COORDINATOR, build, git
+from lanefixtures import COORDINATOR, WAIT, build, git, stop
 from test_lease import OTHER, commit, host
 
 from steward import blobs, cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
@@ -958,6 +958,91 @@ def test_a_handoff_refuses_on_a_host_that_does_not_hold_the_lease(lab, syncthing
     assert not syncthing.requests
 
 
-def test_a_handoff_refuses_park_by_name(lab, capsys):
-    assert "--park is B12's and not built yet" in refused(capsys, "--park")
+# What the fake agent of a lane `handoff --park` tells does once it reads the message, by the state a row puts
+# it in, then it reports done: it pushes its work to its branch (`late`, once the row lets it go), pushes it
+# only to another branch (`absent`), or pushes its branch and then a commit only to another branch (`behind`)
+TOLD = {
+    "late": "while [ ! -e {go} ]; do sleep 0.05; done; git push --quiet origin HEAD",
+    "absent": "git push --quiet origin HEAD:refs/heads/elsewhere",
+    "behind": "git push --quiet origin HEAD && git commit --quiet --allow-empty -m more && "
+    "git push --quiet origin HEAD:refs/heads/elsewhere",
+}
+
+
+@pytest.mark.parametrize("state", ["unbriefed", *TOLD])
+def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
+    lab, syncthing, monkeypatch, capsys, state
+):
+    go = lab.tmp / "go"
+    lab.set_behaviour(
+        "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
+        "git commit --quiet --allow-empty -m wip\n"
+        f"{TOLD.get(state, 'exit 0').format(go=go)}\n"
+        "steward lane done --outcome succeeded --body parked\n"
+    )
+    lane = lab.started("--kind", "author")
+    branch = f"steward/{lane.lower()}"
+    worktree = Path(lanes.record(lab.root, lane)["worktree"])
+    monkeypatch.setattr(handoff, "PARK_WAIT", 1 if state == "late" else WAIT)
+    try:
+        if state == "unbriefed":  # started by a steward that kept no brief on its launch record
+            record = lanes.record_path(lab.root, lane)
+            record.write_text(
+                json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "spec"})
+            )
+        said = refused(capsys, "--park")
+        assert unchanged(lab) and not syncthing.requests
+        assert "parked" not in lab.kinds(lane) and worktree.is_dir()
+        if state == "unbriefed":
+            assert said.startswith(
+                f"steward handoff: lane {lane}'s launch record holds no brief, which steward keeps there "
+                "since B12, so no redispatch could start it again; let it finish and retire it, then hand off"
+            )
+            assert "lane.message" not in lab.kinds(lane)
+            return
+        if state != "late":  # stopped, its tree kept, as its HEAD is not on its branch
+            must = f"lane {lane} is stopped, not parked: origin's branch of lane {lane} must hold its HEAD"
+            must = f"steward handoff: {must} for a park: "
+            assert said.startswith(must)
+            assert lab.kinds(lane)[-1] == "lane.stopped"
+            if state == "absent":
+                assert "origin has no ref of the exact name steward fetches; push it" in said
+            else:
+                head = git("rev-parse", "HEAD", cwd=worktree)
+                assert (
+                    f"it does not; push its HEAD there from its worktree {worktree}, then park it again"
+                    in said
+                )
+                assert said.endswith(f". The branch: {branch}. Its HEAD: {head}\n")
+            return
+        assert said.startswith(
+            "steward handoff: lanes told to park have not reported done in 1 s; let each finish (`steward "
+            "lane show <lane>`), or retire one that cannot (`steward lane retire <lane>`), then `steward "
+            "handoff --park` again, which waits for them again; `steward handoff` again is safe. The lanes: "
+            f"{lane} ("
+        )
+        # A run again waits for it again, told once, then parks it, at its branch's tip on origin
+        go.touch()
+        monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+        said = refused(capsys, "--park")
+        assert "the inbox: 1 entries are not delivered yet" in said  # its done report, for the coordinator
+        assert lab.kinds(lane).count("lane.message") == 1
+        assert lab.kinds(lane)[-2:] == ["lane.retired", "lane.parked"] and not worktree.exists()
+        (parked,) = logged(lab, "lane.parked")
+        assert parked["data"]["head"] == git("rev-parse", branch, cwd=lab.origin)
+    finally:
+        stop(lab)
+
+
+def test_a_handoff_refuses_a_parked_lanes_worktree_that_is_there_again(lab, syncthing, capsys):
+    tree = lab.root / "local" / "worktrees" / "lane_1"
+    tree.mkdir(parents=True)
+    record = {"backend": "plain", "retired": True, "parked": "ab" * 20, "worktree": str(tree)}
+    lanes.write_record(lab.root, "lane_1", record)
+    assert refused(capsys).startswith(
+        f"steward handoff: lane lane_1 is parked, but its worktree {tree} is there again, which steward does "
+        "not check; push what it holds to the lane's branch, then remove it and hand off"
+    )
     assert unchanged(lab)
+    tree.rmdir()
+    assert cli.main(["handoff"]) == 0

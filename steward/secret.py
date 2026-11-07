@@ -44,13 +44,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
-# `watch` and `lanecmd`, which import every backend, load here, before any step: a refusal at the open-file
-# limit can load no module to word itself (#417)
+# `watch`, which imports every backend, loads here, before any step: a lock's refusal at the open-file limit
+# (`watch.refused`) can load no module to word itself (#417)
 from steward import config, environment, events, lanes, lease, log, process, watch
 from steward.config import Config, ConfigError
 from steward.dispatch import SCRUBBED_NAMES, SCRUBBED_PREFIXES, Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
-from steward.lanecmd import recordable
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
 
@@ -254,7 +253,7 @@ def run(args: argparse.Namespace) -> int:
         actions = {"set": _set, "get": _get, "show": _show, "list": _list, "unlock": _unlock, "lock": _lock}
         return actions[args.action](root, args, environ)
     except (Refused, ProjectError, ConfigError, EventError, SecretError, OSError, ValueError) as error:
-        print(log.inert(f"steward secret {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward secret {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
 
 
@@ -454,7 +453,7 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             "refused: `steward secret list` reads through keepassxc-cli; Secret Service has no list"
         )
     for modified, name in _asked(root, {"list": group, "lane": _lane(root, environ)})["names"]:
-        print(log.shown(recordable(Written(modified), "  ", Written(name))))
+        print(log.shown(log.recordable(Written(modified), "  ", Written(name))))
     return 0
 
 

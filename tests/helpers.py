@@ -29,7 +29,7 @@ ORCA_FAKES = {
     "stateful": f'exec "{sys.executable}" -X utf8 -I -S -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
     f'import fakeorca" "{CHECKOUT / "tests"}" "$@"',
 }
-# A secret-shaped string, and how `lanecmd.recordable` opens a reason it withholds from what it did not write.
+# A secret-shaped string, and how `log.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9
 WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
 # Words of Orca's, git's or the system's shaped as a step of steward's, U+00A0 for their spaces (#322, #356)

@@ -13,12 +13,25 @@ import zoneinfo
 from collections.abc import Iterator
 from pathlib import Path
 
-from steward import cache, clock, config, environment, events, lanes, scrub
+from steward import blobs, cache, clock, config, environment, events, lanes, scrub
 from steward.config import ConfigError
-from steward.dispatch import Written, escaped, parts
+from steward.dispatch import Refused, Written, escaped, parts
 from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
+
+# What a command refuses with, each worded by `recordable`: here, which every command loads before its first
+# step, so a refusal loads no lane command to catch it (#425).
+ERRORS = (
+    Refused,
+    ProjectError,
+    ConfigError,
+    EventError,
+    SecretError,
+    blobs.BlobError,
+    OSError,
+    sqlite3.Error,
+)
 
 
 class UsageError(ValueError):

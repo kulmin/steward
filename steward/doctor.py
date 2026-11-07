@@ -78,9 +78,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     checks = []
 
     def check(name: str, status: str, *detail: str) -> None:
-        """A check whose detail is its parts as `lanecmd.recordable` shows them: what git, Orca, a lane's
+        """A check whose detail is its parts as `log.recordable` shows them: what git, Orca, a lane's
         environment or project.toml said is `Written`, withheld when it holds a secret, and escaped."""
-        checks.append({"name": name, "status": status, "detail": lanecmd.recordable(*detail)})
+        checks.append({"name": name, "status": status, "detail": log.recordable(*detail)})
 
     check("python", "OK", platform.python_version())
     git = _git_version()
@@ -202,16 +202,16 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "ok": all(check["status"] != "FAIL" for check in checks),
         "checks": checks,
         "python": platform.python_version(),
-        "git": git and lanecmd.recordable(Written(git)),  # as the checks show what others said
+        "git": git and log.recordable(Written(git)),  # as the checks show what others said
         "project": project,
         "orca": {
-            "cli": cli and lanecmd.recordable(Written(cli)),
+            "cli": cli and log.recordable(Written(cli)),
             "reachable": reachable,
             "in_terminal": in_terminal,
         },
         "agent": agent,
         "role": role,
-        "backend": {"chosen": chosen, "reason": lanecmd.recordable(*reason)},  # as the check shows it
+        "backend": {"chosen": chosen, "reason": log.recordable(*reason)},  # as the check shows it
         "inbox": inbox,
     }
 
@@ -668,7 +668,7 @@ def _quoted(root: Path) -> str:
     print as themselves (a tab, a control or zero-width character, a byte that is not UTF-8) written by
     printf in octal. A command substitution drops the newlines that end it, so the character after a newline
     joins its run, and a root that ends in one gets a slash, which names the same directory. A root whose
-    own text holds a secret stays as it is, so `lanecmd.recordable` withholds the line, as it does the
+    own text holds a secret stays as it is, so `log.recordable` withholds the line, as it does the
     `project` line: an octal run could split the secret out of the scrub's sight."""
     if log.unrecordable(str(root)):
         return str(root)

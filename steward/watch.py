@@ -29,7 +29,7 @@ from steward.dispatch import Denied, Marked, Refusal, Refused, Written
 from steward.lanes import Lane
 from steward.project import resolve
 
-ERRORS = (*lanecmd.ERRORS, ValueError)
+ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
@@ -124,7 +124,7 @@ def run(args: argparse.Namespace) -> int:
         return _watch(root, args.watcher, args.group, args.interval or watcher.interval, environ)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
-            log.inert(f"steward watch {args.watcher}: {lanecmd.recordable(*dispatch.parts(error))}"),
+            log.inert(f"steward watch {args.watcher}: {log.recordable(*dispatch.parts(error))}"),
             file=sys.stderr,
         )
         return 1
@@ -309,7 +309,7 @@ def _holds(root: Path, name: str, environ: dict[str, str]) -> bool:
     except process.Cancelled:  # the watcher stops
         return False
     except ERRORS as error:
-        failure = lanecmd.recordable(*dispatch.parts(error))
+        failure = log.recordable(*dispatch.parts(error))
         print(log.shown(f"steward watch {name}: skipped a tick: {failure}"), file=sys.stderr, flush=True)
         return False
     return True
@@ -339,7 +339,7 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
         except process.Cancelled:  # the watcher stops
             break
         except ERRORS as error:
-            failures[lanecmd.recordable(*dispatch.parts(error))] = None
+            failures[log.recordable(*dispatch.parts(error))] = None
     for failure in failures:
         print(log.shown(f"steward watch {name}: {failure}"), file=sys.stderr, flush=True)
 
@@ -415,7 +415,7 @@ def say(subject: str, error: Exception, watcher: str = "lanes") -> None:
         said = dispatch.parts(error)
     else:  # its type is steward's to name; only its arguments are what the error said
         said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
-    text = f"steward watch {watcher}: {subject}: {lanecmd.recordable(*said)}"
+    text = f"steward watch {watcher}: {subject}: {log.recordable(*said)}"
     print(log.shown(text), file=sys.stderr, flush=True)
 
 

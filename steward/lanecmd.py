@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import stat
 import sys
 import tempfile
@@ -38,21 +37,9 @@ from steward import (
 )
 from steward.config import ConfigError, parse_duration
 from steward.dispatch import Marked, Refusal, Refused, Written
-from steward.events import EventError
-from steward.log import recordable
-from steward.project import ProjectError, resolve
-from steward.scrub import SecretError
+from steward.log import ERRORS, recordable
+from steward.project import resolve
 
-ERRORS = (
-    Refused,
-    ProjectError,
-    ConfigError,
-    EventError,
-    SecretError,
-    blobs.BlobError,
-    OSError,
-    sqlite3.Error,
-)
 # Fields of lane.started that readers use as they are, so they never move to a blob.
 STARTED_INLINE = (
     "lane",

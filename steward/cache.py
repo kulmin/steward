@@ -109,7 +109,7 @@ class Unusable(Parted, OSError):
     """The refusal of a cache steward cannot use (#253), with the one remedy, which only the owner can take:
     removing the database and the three files beside it is not atomic, and only the owner can make sure that
     no steward process or lane opens the cache while they go. What SQLite or CPython `said` of it is
-    `Written`, so a secret-shaped text in it withholds that alone (`lanecmd.recordable`), never the path or
+    `Written`, so a secret-shaped text in it withholds that alone (`log.recordable`), never the path or
     the remedy."""
 
     def __init__(self, root: Path, problem: str, said: str):
@@ -238,8 +238,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
     from steward import expect, lanes, lease, now, pr, report  # noqa: F401
-    from steward.lanecmd import recordable
-    from steward.log import shown  # which imports this module
+    from steward.log import recordable, shown  # which imports this module
 
     connection, warnings, started = connect(root), [], time.monotonic()
     try:
@@ -513,8 +512,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     from steward.dispatch import parts
-    from steward.lanecmd import recordable  # which imports this module
-    from steward.log import inert
+    from steward.log import inert, recordable
 
     started = time.perf_counter()
     try:

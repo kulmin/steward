@@ -36,7 +36,6 @@ from steward import (
     events,
     handoff,
     init,
-    lanecmd,
     lanes,
     lease,
     log,
@@ -90,7 +89,7 @@ def run(args: argparse.Namespace) -> int:
         _resume(root, args, environ)
     except watch.ERRORS as error:  # a refusal may quote what git, Orca or Syncthing said
         refusal = Marked(parts(error)).then(AGAIN)
-        print(log.inert(f"steward resume: {lanecmd.recordable(*refusal)}"), file=sys.stderr)
+        print(log.inert(f"steward resume: {log.recordable(*refusal)}"), file=sys.stderr)
         return 1
     return 0
 
@@ -683,7 +682,7 @@ def _secrets(root: Path, project: config.Config) -> None:
                 _say(f"WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret; {unlock}")
             else:
                 said = Marked((f"WARN: secrets: the agent does not answer for {prefix}: ", *parts(error)))
-                _say(lanecmd.recordable(*said.then(f"; {unlock}")))
+                _say(log.recordable(*said.then(f"; {unlock}")))
             return
         _say(f"secrets: keepassxc: the key file is here and the agent answers for {prefix}")
         return
@@ -703,7 +702,7 @@ def _secrets(root: Path, project: config.Config) -> None:
         said = error.strerror or str(error)
     if said is not None:
         unanswered = Marked(("WARN: secrets: the desktop keyring gave secret-tool no answer",))
-        _say(lanecmd.recordable(*unanswered.marked("It said", Written(said))))
+        _say(log.recordable(*unanswered.marked("It said", Written(said))))
         return
     _say(f"secrets: secret-service: the desktop keyring answers, through {tool}")
 

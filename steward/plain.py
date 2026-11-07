@@ -772,7 +772,7 @@ def _lines(child: subprocess.Popen) -> Iterator[bytes]:
 
 
 def fitted(*parts: str) -> str:
-    """The text `parts` make as an event records it (`lanecmd.recordable`), a `lane.exited`'s error and a
+    """The text `parts` make as an event records it (`log.recordable`), a `lane.exited`'s error and a
     `lane.refused`'s or `lane.stopped`'s reason: only what steward did not write (`Written`) withheld, should
     the whole hold a secret, so the path and the remedy still show (#264). Cut to ERROR_BYTES, so the event
     needs no blob, whose store a lane may have planted (#274), while the command prints it whole: each part
@@ -808,7 +808,7 @@ def fitted(*parts: str) -> str:
 
 
 def _size(text: str) -> int:
-    """The bytes `text` takes in an event line, escaped (`lanecmd.recordable`), as JSON holds it."""
+    """The bytes `text` takes in an event line, escaped (`log.recordable`), as JSON holds it."""
     return len(json.dumps(escaped(text), ensure_ascii=False).encode()) - 2
 
 

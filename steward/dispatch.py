@@ -403,12 +403,12 @@ def git(
     # repository (`grows`), which asks origin for all it needs and whose settings reach each git it runs, a
     # submodule's fetch too, which would then take the filter: what it makes is whole, as the owner's git
     # needs it. Each pack it gets stays a pack, which index-pack writes as it comes, where unpack-objects
-    # writes an object only once the whole of it is here (`_changed`). A fetch takes `fetch.unpackLimit`
-    # before `transfer.unpackLimit`, each from any config the owner has, which the command line outranks.
+    # writes an object only once the whole of it is here (`_changed`). A fetch reads `fetch.unpackLimit`,
+    # which the command line sets over any config the owner has, and `transfer.unpackLimit` only without it.
     if grows is None:
         whole = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
     else:
-        whole = ("fetch.unpackLimit=1", "transfer.unpackLimit=1")
+        whole = ("fetch.unpackLimit=1",)
     asked = (f"remote.origin.url={remote}",) if isinstance(remote, str) else ()
     settings = (*OFF, *asked, *whole, "pack.threads=3") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}

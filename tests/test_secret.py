@@ -582,7 +582,7 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(
         listener.listen()
         listener.settimeout(TIMEOUT)
         if folder == "read-only":
-            chmod_refused(monkeypatch, project / "local" / "secret", errno.EROFS)
+            refused_on(monkeypatch, "chmod", project / "local" / "secret", errno.EROFS)
 
         def old_agent():
             with listener.accept()[0] as connection:
@@ -600,76 +600,158 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(
         assert (status, capfd.readouterr()) == (1, ("", f"steward secret lock: {refused}{READ_ONLY}\n"))
 
 
-def chmod_refused(monkeypatch, folder, code):
-    """chmod of `folder` refused with `code`, as no row makes a read-only file system, another user's folder
-    or a sandbox's rule without root; every other chmod as it is."""
-    chmod = os.chmod
+def refused_on(monkeypatch, call, path, code):
+    """os.`call` refused with `code` for `path`, or for any argument where `path` is None, as no row makes a
+    read-only file system, another user's folder, a sandbox's rule or an I/O error without root; every other
+    call as it is."""
+    real = getattr(os, call)
 
-    def refused(path, mode, **flags):
-        if Path(path) == folder:
-            raise OSError(code, os.strerror(code), str(path))
-        chmod(path, mode, **flags)
+    def refused(target, *args, **flags):
+        if path is None or str(target) == str(path):
+            raise OSError(code, os.strerror(code), *(() if path is None else (str(target),)))
+        return real(target, *args, **flags)
 
-    monkeypatch.setattr(os, "chmod", refused)
+    monkeypatch.setattr(os, call, refused)
 
 
 READ_ONLY = (
     ": its file system is read-only here, as a Codex lane's sandbox makes it; run this where it can be "
     "written, as at the owner's own terminal"
 )
+STEPS = [
+    ("lock", "prepare: read-only"),
+    ("unlock", "prepare: a file in its place"),
+    ("unlock", "prepare: a file above it"),
+    ("lock", "prepare: another user's"),
+    ("lock", "prepare: EPERM on the owner's own"),
+    ("lock", "prepare: a parent without the owner's bits"),
+    ("lock", "prepare: another errno"),
+    ("lock", "cwd: unreadable"),
+    ("lock", "cwd: another errno"),
+    ("lock", "chdir: absent"),
+    ("lock", "chdir: a file in its place"),
+    ("lock", "chdir: EPERM"),
+    ("lock", "chdir: another user's"),
+    ("lock", "chdir: a link another user made"),
+    ("lock", "chdir: the folder without the owner's bits"),
+    ("lock", "chdir: another errno"),
+    ("lock", "connect: absent"),
+    ("lock", "connect: EPERM"),
+    ("lock", "connect: another errno"),
+    ("lock", "come back: unsearchable"),
+    ("lock", "come back: another errno"),
+    ("lock", "send: another errno"),
+    ("lock", "receive: another errno"),
+]
 
 
-@pytest.mark.parametrize(
-    ("command", "cause"),
-    [
-        ("lock", "read-only"),
-        ("lock", "another user's"),
-        ("lock", "the owner's, which a sandbox's rule refuses"),
-        ("unlock", "a file in its place"),
-        ("unlock", "a file above it"),
-        ("lock", "a parent without the owner's bits"),
-        ("lock", "a connect a sandbox's rule refuses"),
-    ],
-)
-def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
-    vault, project, tmp_path, monkeypatch, capfd, command, cause
+@pytest.mark.parametrize(("command", "case"), STEPS, ids=[case for _, case in STEPS])
+def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
+    vault, project, tmp_path, monkeypatch, capfd, command, case
 ):
-    # `local/secret/` holds the agent's lock and socket, mode 700: where steward cannot make it so, unlock
-    # refuses by the cause with its fix, before any socket and any prompt, and lock once it has asked any
-    # agent to end, never with the system's error alone. A read-only file system refuses chmod with EROFS,
-    # and EPERM comes from another user's folder, which only its owner shows, or from a sandbox's rule or an
-    # immutable flag on one's own, on Linux and macOS alike: those are faked (`chmod_refused`, and another
-    # user's uid as steward's own), as no row makes them without root; the rest are real. Lock's connect to
-    # the agent is a step of its own, and one a sandbox's rule refuses (EPERM, as a Codex lane's gives it,
-    # faked too) refuses as that step, never as the folder's cause.
+    # DESIGN §6.5's table, a case per line: each step on the way to the agent (preparing `local/secret/`,
+    # opening the working directory to come back to, the chdir into the folder, the connect, coming back,
+    # the send and the receive) refuses by the step and only the cause the code checks, an errno or an
+    # owner's uid, with a fix that is safe wherever it is given, never with the system's error alone. An
+    # errno the code does not tell apart gives the step and the system's words, no cause and no fix. Lock
+    # meets every step but preparing first, through its ask, and unlock prepares before any connect, so
+    # unlock shows the file causes of preparing. What needs root or a sandbox, or a fault, is faked: an
+    # errno (`refused_on`, a socket class), and another user's uid as steward's own; the rest are real.
     configure(project, "keepassxc")
-    local, folder = project / "local", project / "local" / "secret"
+    local, folder, cwd = project / "local", project / "local" / "secret", project / "dark"
+    sock, moved, elsewhere = folder / secret.SOCKET, project / "local-moved", project / "elsewhere"
+    chmod = os.chmod  # the row's own, as it may fake the system's
     made = f"refused: steward cannot make {folder} a folder of mode 700"
+    reach = f"refused: steward cannot reach {folder}, the agent's folder"
+    connect = f"refused: steward cannot connect to {sock}, the agent's socket"
+    opened = (
+        "refused: steward cannot open the directory it runs in, to come back to it from the agent's folder"
+    )
+    back = "refused: steward cannot come back from the agent's folder to the directory it runs in"
+    searched = "; run this from a directory it can read and search"
+    other = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
+    file = ": it, or a folder above it, is not a directory; move that away, and steward makes the folder anew"
+    denied = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: '{folder}'"
+    ruled = (
+        ": the system does not permit it (EPERM), which no permission bit or flag gives here, as a sandbox "
+        "such as a Codex lane's refuses it; run this outside one, as at the owner's own terminal. The system "
+        "said: [Errno 1] Operation not permitted"
+    )
     refusals = {
-        "read-only": f"{made}{READ_ONLY}",
-        "another user's": f"{made}: another user owns it; give it back to yours (`chown`), or remove it, and "
-        "steward makes it anew",
-        "the owner's, which a sandbox's rule refuses": f"{made}: the system does not permit it (EPERM), "
-        "though no other user is seen to own it, as a sandbox such as a Codex lane's, or an immutable flag "
-        "on it or a folder above it, refuses it; run this where neither holds, as at the owner's own "
-        f"terminal. The system said: [Errno 1] Operation not permitted: '{folder}'",
-        "a file in its place": f"{made}: it, or a folder above it, is not a directory; move that away, and "
-        "steward makes the folder anew",
-        "a parent without the owner's bits": f"{made}; make {local}{RESTORE}. The system said: [Errno 13] "
-        f"Permission denied: '{folder}'",
-        "a connect a sandbox's rule refuses": f"refused: steward cannot connect to {folder / secret.SOCKET}, "
-        "the agent's socket: the system does not permit it (EPERM), as a sandbox such as a Codex lane's "
-        "refuses it; run this outside one, as at the owner's own terminal. The system said: [Errno 1] "
-        "Operation not permitted",
+        "prepare: read-only": f"{made}{READ_ONLY}",
+        "prepare: a file in its place": f"{made}{file}",
+        "prepare: a file above it": f"{made}{file}",
+        "prepare: another user's": f"{made}{other}",
+        "prepare: EPERM on the owner's own": f"{made}: the system does not permit it (EPERM). The system "
+        f"said: [Errno 1] Operation not permitted: '{folder}'",
+        "prepare: a parent without the owner's bits": f"{made}{denied}",
+        "prepare: another errno": f"{made}. The system said: [Errno 5] Input/output error: '{folder}'",
+        "cwd: unreadable": f"{opened}{searched}. The system said: [Errno 13] Permission denied: '.'",
+        "cwd: another errno": f"{opened}. The system said: [Errno 24] Too many open files: '.'",
+        "chdir: a file in its place": f"{reach}{file}",
+        "chdir: EPERM": f"{reach}{ruled}: '{folder}'",
+        "chdir: another user's": f"{reach}{other}",
+        "chdir: a link another user made": f"{reach}{denied}",
+        "chdir: the folder without the owner's bits": f"{reach}{denied}",
+        "chdir: another errno": f"{reach}. The system said: [Errno 40] Too many levels of symbolic links: "
+        f"'{folder}'",
+        "connect: EPERM": f"{connect}{ruled}",
+        "connect: another errno": f"{connect}. The system said: [Errno 13] Permission denied",
+        "come back: unsearchable": f"{back}{searched}. The system said: [Errno 13] Permission denied",
+        "come back: another errno": f"{back}. The system said: [Errno 5] Input/output error",
+        "send: another errno": "refused: steward cannot send its request to the agent. The system said: "
+        "[Errno 105] No buffer space available",
+        "receive: another errno": "refused: steward cannot receive the agent's answer. The system said: "
+        "[Errno 5] Input/output error",
     }
-    refusals["a file above it"] = refusals["a file in its place"]
-    if cause in ("read-only", "another user's", "the owner's, which a sandbox's rule refuses"):
-        chmod_refused(monkeypatch, folder, errno.EROFS if cause == "read-only" else errno.EPERM)
-    if cause == "another user's":
-        other = os.geteuid() + 1
-        monkeypatch.setattr(os, "geteuid", lambda: other)
     local.mkdir(exist_ok=True)
-    moved, mode = project / "local-moved", stat.S_IMODE(local.stat().st_mode)
+    mode = stat.S_IMODE(local.stat().st_mode)
+    step, _, cause = case.partition(": ")
+    if step in ("connect", "come back", "send", "receive"):
+        folder.mkdir(mode=0o700)
+    listener = socket.socket(socket.AF_UNIX)
+    if step in ("send", "receive"):  # one that queues the connect, never accepts it
+        with secret._within(folder):
+            listener.bind(secret.SOCKET)
+        listener.listen()
+
+    class Faulty(socket.socket):
+        def connect(self, address):
+            if case == "connect: EPERM":
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+            super().connect(address)
+
+        def sendall(self, data, *flags):
+            if step == "send":
+                raise OSError(errno.ENOBUFS, os.strerror(errno.ENOBUFS))
+            super().sendall(data, *flags)
+
+        def recv(self, size, *flags):
+            if step == "receive":
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return super().recv(size, *flags)
+
+    chmods = {
+        "prepare: read-only": errno.EROFS,
+        "prepare: another user's": errno.EPERM,
+        "prepare: EPERM on the owner's own": errno.EPERM,
+        "prepare: another errno": errno.EIO,
+    }
+    if case in chmods:
+        refused_on(monkeypatch, "chmod", folder, chmods[case])
+    if case == "prepare: another user's":
+        uid = os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: uid)
+    if case in ("chdir: another user's", "chdir: a link another user made"):  # its owner, as root made it
+        lstat = os.lstat
+
+        def foreign(path, *args, **flags):
+            found = lstat(path, *args, **flags)
+            if str(path) != str(folder):
+                return found
+            return os.stat_result((*found[:4], found.st_uid + 1, *found[5:10]))
+
+        monkeypatch.setattr(os, "lstat", foreign)
     if cause == "a file in its place":
         folder.write_text("")
     if cause == "a file above it":
@@ -677,26 +759,48 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
         local.write_text("")
     if cause == "a parent without the owner's bits":
         local.chmod(0o500)
-    if cause == "a connect a sandbox's rule refuses":
-
-        class Sandboxed(socket.socket):
-            def connect(self, address):
-                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
-
-        folder.mkdir()
-        monkeypatch.setattr(socket, "socket", Sandboxed)
+    if case == "cwd: unreadable":
+        monkeypatch.setenv("STEWARD_PROJECT", str(project))
+        cwd.mkdir(mode=0o300)
+        monkeypatch.chdir(cwd)
+    if case == "cwd: another errno":
+        refused_on(monkeypatch, "open", ".", errno.EMFILE)
+    if step == "come back":  # its bits taken after the open, which needs them too, or a fault
+        refused_on(monkeypatch, "fchdir", None, errno.EACCES if cause == "unsearchable" else errno.EIO)
+    if case == "chdir: EPERM":
+        refused_on(monkeypatch, "chdir", folder, errno.EPERM)
+    if case in ("chdir: another user's", "chdir: the folder without the owner's bits"):
+        folder.mkdir(mode=0)
+    if cause == "a link another user made":  # which chown would follow
+        elsewhere.mkdir(mode=0)
+        folder.symlink_to(elsewhere)
+    if case == "chdir: another errno":
+        folder.symlink_to(folder)
+    if case == "connect: another errno":
+        with secret._within(folder), socket.socket(socket.AF_UNIX) as killed:
+            killed.bind(secret.SOCKET)
+        sock.chmod(0)
+    monkeypatch.setattr(socket, "socket", Faulty)
     try:
         if command == "unlock":
             with terminal(project, tmp_path, "secret", "unlock", prompt=False) as session:
-                assert session.done() == (1, "", f"steward secret unlock: {refusals[cause]}\n")
-        else:
-            assert cli.main(["secret", "lock"]) == 1
-            assert capfd.readouterr() == ("", f"steward secret lock: {refusals[cause]}\n")
+                assert session.done() == (1, "", f"steward secret unlock: {refusals[case]}\n")
+        elif case in refusals:
+            assert (cli.main(["secret", "lock"]), capfd.readouterr()) == (
+                1,
+                ("", f"steward secret lock: {refusals[case]}\n"),
+            )
+        else:  # an absent folder or socket holds no agent: none to end
+            assert (cli.main(["secret", "lock"]), capfd.readouterr()) == (0, ("", ""))
     finally:  # what the row changed, back
+        listener.close()
         if cause == "a file above it":
             local.unlink()
             moved.rename(local)
-        local.chmod(mode)
+        chmod(local, mode)
+        for each in (folder, cwd, elsewhere):
+            if each.is_dir() and not each.is_symlink():
+                chmod(each, 0o700)
 
 
 @pytest.mark.parametrize(
@@ -707,10 +811,8 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
         (["set", "agents/app/api"], "the folder without the owner's bits"),
         (["get", "agents/app/api", "--to-file", "out"], "the folder without the owner's bits"),
         (["show", "agents/app/api", "--reveal"], "a file in its place"),
-        (["list", "agents/app"], "a working directory it cannot read"),
-        (["run", "--env", "T=agents/app/api", "--", "true"], "a socket without the owner's bits"),
     ],
-    ids=["run", "list", "set", "get", "show", "list-cwd", "run-socket"],
+    ids=["run", "list", "set", "get", "show"],
 )
 def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_its_cause(
     vault, project, argv, cause
@@ -718,9 +820,8 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
     # The agent's socket is in `local/secret/`. Where a caller cannot reach that folder, each command that
     # asks the agent refuses by the cause with its fix, as lock and unlock do, before any event and any read,
     # never with the system's error alone: a file in its place or in place of `local/` (ENOTDIR), and the
-    # folder's own permission bits (EACCES) in a lock's form, the owner's bits back on `local/`. A step that
-    # does not touch the folder refuses as itself, never by the folder's cause: the open of the working
-    # directory, which it comes back to, and the connect to the socket.
+    # folder's own permission bits (EACCES) in a lock's form, the owner's bits back on `local/`. Each step's
+    # every cause is a case of the table row (`test_each_step_to_the_agent_refuses_by_only_the_cause_...`).
     configure(project, "keepassxc")
     local, folder = project / "local", project / "local" / "secret"
     reached = f"refused: steward cannot reach {folder}, the agent's folder"
@@ -729,15 +830,10 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
         "and steward makes the folder anew",
         "the folder without the owner's bits": f"{reached}; make {local}{RESTORE}. The system said: "
         f"[Errno 13] Permission denied: '{folder}'",
-        "a working directory it cannot read": "refused: steward cannot open the directory it runs in, to "
-        "come back to it from the agent's folder; run this from one it can read. The system said: [Errno 13] "
-        "Permission denied: '.'",
-        "a socket without the owner's bits": f"refused: steward cannot connect to {folder / secret.SOCKET}, "
-        "the agent's socket. The system said: [Errno 13] Permission denied",
     }
     refusal["a file above it"] = refusal["a file in its place"]
     local.mkdir(exist_ok=True)
-    moved, cwd = project / "local-moved", project / "dark"
+    moved = project / "local-moved"
     if cause == "a file in its place":
         folder.write_text("")
     if cause == "a file above it":
@@ -745,17 +841,11 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
         local.write_text("")
     if cause == "the folder without the owner's bits":
         folder.mkdir(mode=0)
-    if cause == "a working directory it cannot read":
-        cwd.mkdir(mode=0o300)
-    if cause == "a socket without the owner's bits":
-        with secret._within(secret._folder(project)), socket.socket(socket.AF_UNIX) as killed:
-            killed.bind(secret.SOCKET)
-        (folder / secret.SOCKET).chmod(0)
     try:
         if argv[0] == "show":
             status, _, err = revealed(project)
         else:
-            done = steward("secret", *argv, cwd=cwd if cwd.exists() else project, stdin=SHAPED)
+            done = steward("secret", *argv, cwd=project, stdin=SHAPED)
             status, err = done.returncode, done.stderr
     finally:  # what the row changed, back
         if cause == "a file above it":
@@ -763,8 +853,6 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
             moved.rename(local)
         if cause == "the folder without the owner's bits":
             folder.chmod(0o700)
-        if cause == "a working directory it cannot read":
-            cwd.chmod(0o700)
     assert (status, err) == (1, f"steward secret {argv[0]}: {refusal[cause]}\n")
     assert not vault.exists() and not (project / "out").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))
@@ -1181,33 +1269,39 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
     assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
 
 
-@pytest.mark.parametrize("macos", [False, True], ids=["Linux", "macOS, faked"])
-def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
-    vault, project, tmp_path, monkeypatch, capfd, macos
+@pytest.mark.parametrize("cut", ["Linux", "macOS, faked", "room, faked"])
+def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
+    vault, project, tmp_path, monkeypatch, capfd, cut
 ):
     # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
     # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
     # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS (XNU's
     # unp_externalize) closes them all and fails the receive with EMSGSIZE, which is faked here. Every
     # descriptor below `top` is taken, and the limit leaves room above it for the socket and one file of the
-    # two. The exec is never reached, so it runs in-process.
+    # two. The limit is named only when steward then meets it: descriptors cut short with room for them all,
+    # as a security module that refuses them gives (MSG_CTRUNC faked, the limit left as it is), are refused
+    # as the receive and its flag, with no cause and no fix. The exec is never reached, so it runs in-process.
     configure(project, "keepassxc")
-    if macos:
-        received = socket.recv_fds
+    received = socket.recv_fds
 
-        def refused(*args):
-            for fd in received(*args)[1]:
-                os.close(fd)
+    def refused(*args):
+        chunk, given, flags, address = received(*args)
+        for fd in given:
+            os.close(fd)
+        if cut == "macOS, faked":
             raise OSError(errno.EMSGSIZE, os.strerror(errno.EMSGSIZE))
+        return chunk, [], flags | socket.MSG_CTRUNC, address
 
+    if cut != "Linux":
         monkeypatch.setattr(socket, "recv_fds", refused)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     with unlocked(project, tmp_path):
         top, held = max(map(int, os.listdir("/dev/fd"))) + 1, []
-        while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
-            held.append(fd)
-        os.close(fd)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
+        if cut != "room, faked":
+            while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
+                held.append(fd)
+            os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
         try:
             ran = cli.main(
                 ["secret", "run", "--file", "K=agents/app/api", "--file", "J=agents/app/api", "--", "x"]
@@ -1221,12 +1315,15 @@ def test_a_caller_at_its_open_file_limit_is_refused_by_that_reason(
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
             for fd in held:
                 os.close(fd)
-    assert (ran, still) == (1, [])
-    assert capfd.readouterr() == (
-        "",
-        "steward secret run: refused: not every --file's descriptor reached steward, as at its open-file "
-        "limit (`ulimit -n`); raise that limit or run with fewer descriptors open\n",
+    refusal = (
+        "not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though its "
+        "open-file limit leaves room for them"
+        if cut == "room, faked"
+        else "not every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no "
+        "room for them; raise that limit or run with fewer descriptors open"
     )
+    assert (ran, still) == (1, [])
+    assert capfd.readouterr() == ("", f"steward secret run: refused: {refusal}\n")
 
 
 UNHELD = (

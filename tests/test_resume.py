@@ -523,10 +523,13 @@ def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, t
 
 
 def submodule(lab):
-    """A submodule `sub` on origin's main, from a bare repo of its own by a file:// URL, which holds one of
-    its own, `inner`, the same way."""
+    """A submodule `sub` on origin's main, from a bare repo of its own by a relative URL, which holds one of
+    its own, `inner`, the same way: each resolves against the remote of the checkout that holds it, GitHub's,
+    which the test HOME's git config sends to the bare repo."""
     for name in ("inner", "sub"):
         bare, seed = lab.tmp / f"{name}.git", lab.tmp / f"{name}-seed"
+        rewrite = f"url.{bare.with_suffix('')}.insteadOf"
+        git("config", "--global", rewrite, f"https://github.com/kulmin/{name}", cwd=lab.tmp)
         git("init", "--quiet", "--bare", "--initial-branch=main", str(bare), cwd=lab.tmp)
         git("config", "uploadpack.allowFilter", "true", cwd=bare)  # as GitHub's origin does
         git("clone", "--quiet", str(bare), str(seed), cwd=lab.tmp)
@@ -534,7 +537,7 @@ def submodule(lab):
         git("add", "inside", cwd=seed)
         if name == "sub":
             add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
-            git(*add, f"file://{lab.tmp / 'inner.git'}", "inner", cwd=seed)
+            git(*add, "../inner.git", "inner", cwd=seed)
         git("commit", "--quiet", "-m", name, cwd=seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
     git("fetch", "--quiet", "origin", "main", cwd=lab.seed)
@@ -545,7 +548,7 @@ def submodule(lab):
         "submodule",
         "add",
         "--quiet",
-        f"file://{bare}",
+        "../sub.git",
         "sub",
         cwd=lab.seed,
     )
@@ -701,6 +704,9 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     if state == "fetched":  # cloned from the owner's fork, as their git reads it, which stays theirs
         assert git("config", "remote.origin.url", cwd=app / "sub") == fork
         assert git("config", "submodule.sub.url", cwd=app) == fork
+    else:  # each relative URL resolved against the remote of the checkout that holds it, by the owner's git
+        assert git("config", "submodule.sub.url", cwd=app) == "https://github.com/kulmin/sub.git"
+        assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
 
 
 @pytest.mark.parametrize("state", ["off", "unmatched", "none", "branch", "local", "nested"])
@@ -763,6 +769,43 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
     assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
     head = (git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "--symbolic-full-name", "HEAD", cwd=sub))
     assert head == (held, "refs/heads/mine" if state == "branch" else "HEAD")
+
+
+@pytest.mark.parametrize("state", ["merge", "rebase", "overridden", "nested", "fresh"])
+def test_a_resume_moves_a_submodule_only_by_the_update_mode_git_takes(lab, taker, capsys, state):
+    # Git's update takes the owner's submodule.<name>.update, else the .gitmodules one, and checks out one it
+    # clones for merge or rebase: resume runs no merge or rebase of theirs in one that is checked out
+    app = taker / "src" / "app"
+    level, name = (app / "sub", "inner") if state == "nested" else (app, "sub")
+    mode = "rebase" if state == "rebase" else "merge"
+    submodule(lab)
+    if state == "fresh":  # here already, its submodule not yet checked out
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        git("config", "--file", ".gitmodules", "submodule.sub.update", mode, cwd=app)
+        resume(capsys)
+        assert (app / "sub" / "inside").read_text() == "sub\n"
+        return
+    resume(capsys)
+    git("config", "--file", ".gitmodules", f"submodule.{name}.update", mode, cwd=level)
+    if state == "overridden":  # by the owner's key, which git takes before the .gitmodules one
+        git("config", f"submodule.{name}.update", "checkout", cwd=level)
+    # The level records a commit the submodule's HEAD has diverged from, which a remote-tracking branch holds
+    sub = level / name
+    base, made = git("rev-parse", "HEAD", cwd=sub), {}
+    for each in ("recorded", "held"):
+        git("checkout", "--quiet", "--detach", base, cwd=sub)
+        (sub / each).write_text(f"{each}\n")
+        git("add", each, cwd=sub)
+        git("commit", "--quiet", "-m", each, cwd=sub)
+        made[each] = git("rev-parse", "HEAD", cwd=sub)
+    git("update-ref", "refs/remotes/origin/held", made["held"], cwd=sub)
+    git("update-index", "--cacheinfo", f"160000,{made['recorded']},{name}", cwd=level)
+    said = resume(capsys).out
+    if state == "overridden":
+        assert git("rev-parse", "HEAD", cwd=sub) == made["recorded"]
+        return
+    assert f"submodules: {sub} is left as it is: its .gitmodules sets its update to {mode}\n" in said
+    assert git("rev-parse", "HEAD", cwd=sub) == made["held"]  # no merge or rebased commit, none begun
 
 
 def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_limit(lab, taker, capsys):

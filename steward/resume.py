@@ -555,14 +555,17 @@ def _submodules(checkout: Path, common: Path) -> None:
     `--recursive` goes; but for each the owner keeps as it is, which resume leaves alone and names, with why,
     as git's init would turn one they turned off on again. By the owner's settings, as their git in
     `checkout` reads them (`_config`): one they turned off (`submodule.<name>.active` false, or
-    `submodule.active` set and not matching it), and one whose update they set to anything but checkout
-    (`none` keeps it; resume runs no rebase, merge or command of theirs). By its state (`_kept`): one whose
-    HEAD is on a branch, or holds the owner's work."""
+    `submodule.active` set and not matching it), and one whose update mode, as git's update takes it (their
+    `submodule.<name>.update`, else the `.gitmodules` one), is anything but checkout, but for merge or rebase
+    on one not yet checked out, which git checks out (`none` keeps it; resume runs no rebase, merge or command
+    of theirs). By its state (`_kept`): one whose HEAD is on a branch, or holds the owner's work."""
     git = functools.partial(dispatch.git, cwd=checkout)
     gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
+    declared = dict(_config(Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules))
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
-        for key, path in _config(Path("/"), r"^submodule\..+\.path$", "--file", gitmodules)
+        for key, path in declared.items()
+        if key.endswith(".path")
     }
     literal = [(":(literal)", Written(path)) for path in names]
     staged = git("ls-files", "--stage", "-z", "--", *literal, errors="surrogateescape") if literal else ""
@@ -581,14 +584,18 @@ def _submodules(checkout: Path, common: Path) -> None:
         if (sha := recorded.get(path)) is None:  # no gitlink there: git checks nothing out
             continue
         sub = checkout / path
-        mode = modes.get(f"submodule.{name}.update", "checkout")
+        fresh = not os.path.lexists(sub / ".git")  # as git's update tells one it clones
+        update = f"submodule.{name}.update"  # git's mode: the owner's key, else the .gitmodules one
+        mode = modes.get(update, declared.get(update, "checkout"))
         if active.get(key := f"submodule.{name}.active") == "false":
             why = f"the owner turned it off ({key} is false)"
         elif key not in active and specs and path not in matched:
             why = "the owner's submodule.active does not match it"
-        elif mode != "checkout":
-            why = f"the owner set its update to {'a command' if mode.startswith('!') else mode}"
-        elif not os.path.lexists(sub / ".git") or not (why := _kept(sub, sha)):
+        elif mode != "checkout" and not (fresh and mode in ("merge", "rebase")):  # git checks those out
+            named = "a command" if mode.startswith("!") else mode
+            setter = "the owner set" if update in modes else "its .gitmodules sets"
+            why = f"{setter} its update to {named}"
+        elif fresh or not (why := _kept(sub, sha)):
             updated.append(path)
             continue
         _say(f"submodules: {sub} is left as it is: {why}")

@@ -2716,8 +2716,9 @@ epoch, and that the owner corrects the cause on this machine.
    keeps as it is, given to that git by no path, as its init would turn one they turned off on again,
    which resume leaves alone and names, with why, by the owner's settings as their git reads them (every config file it reads, each include and conditional include
    too): one the owner turned off (`submodule.<name>.active = false`, or a `submodule.active`
-   that does not match it), one whose update they set to anything but checkout (`none`; resume runs no
-   rebase, merge or command of theirs), one whose HEAD is on a branch, and one whose HEAD holds a commit
+   that does not match it), one whose update mode, as git's update takes it (their `submodule.<name>.update`,
+   else the `.gitmodules` one), is anything but checkout, but for merge or rebase on one not yet checked out,
+   which git checks out (`none`; resume runs no rebase, merge or command of theirs), one whose HEAD is on a branch, and one whose HEAD holds a commit
    that neither its recorded commit nor any remote-tracking branch there holds; and `setup` runs on every
    run, as each step does.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names

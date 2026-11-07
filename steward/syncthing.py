@@ -102,10 +102,13 @@ def _clones(repos: Collection[str]) -> list[str]:
 
 
 def _literal(path: PurePosixPath) -> str:
-    """`path` as an anchored `.stignore` pattern that matches it alone: `/` and each of its names, each
+    """`path` as an anchored `.stignore` pattern that matches it alone: `/` before each of its names, each
     character Syncthing reads as a pattern's (`WILDCARDS`) escaped by a backslash, as it reads one on every
-    platform but Windows. A name with a line break the caller refuses first (`resume._scan`)."""
-    return "".join(f"\\{char}" if char in WILDCARDS else char for char in f"/{path.as_posix()}")
+    platform but Windows; the folder's own top, with no name, as nothing, so a project there has `/local`,
+    never `/./local`, which matches nothing. A name with a line break the caller refuses first
+    (`resume._scan`)."""
+    anchored = "".join(f"/{name}" for name in path.parts)
+    return "".join(f"\\{char}" if char in WILDCARDS else char for char in anchored)
 
 
 def folded(name: str, fold: bool = False) -> str:

@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from pathlib import PurePosixPath
 
 import pytest
 from helpers import ORCA_FAKES, write_script
@@ -19,7 +20,7 @@ from test_lease import OTHER, SINCE, commit, host
 
 from steward import cache, cli, dispatch, events, handoff, init, lease, project
 from steward import resume as resume_module
-from steward.syncthing import TREE
+from steward.syncthing import TREE, ignores
 
 TAKER = "taker"  # the second machine's host id
 AGAIN = "; `steward resume` again is safe"
@@ -532,6 +533,13 @@ def test_a_resume_excludes_from_the_sync_what_it_makes_before_it_makes_it(lab, t
     )
     resume(capsys)
     assert seen.read_text().split() == ["4", "4"] and (taker / "src" / "app" / ".git").is_dir()
+
+
+def test_a_projects_block_at_the_top_of_projects_is_anchored_there():
+    # A project.toml in ~/Projects itself, which the scan takes as a project: its lines name `/local`, as
+    # Syncthing matches no `/./local`
+    block = ignores({PurePosixPath(): {"app"}}, [])
+    assert "\n/.git\n/src/app\n/src/.app.clone\n/local\n" in block and "/./" not in block
 
 
 def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker, capsys):

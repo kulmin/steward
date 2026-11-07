@@ -237,8 +237,8 @@ signal.pause()
 # the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
 # closed descriptors, a working directory of the row's, a send of descriptors that the system refuses with
 # the errno given or that meets the open-file limit, lowered at its call to the descriptors open then, or a
-# chdir into the path given that a sandbox's rule refuses (EPERM). Its argv holds the
-# row's tmp_path, by which the vault fixture finds an agent.
+# chdir into the path given that a sandbox's rule refuses (EPERM). Its argv holds the row's tmp_path, by which
+# the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))

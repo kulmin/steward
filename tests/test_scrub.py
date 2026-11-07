@@ -193,14 +193,13 @@ def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(s
 
     part, data = shape(1).encode(), shape(32).encode()
     assert len(data) > 2**19
-    # 32 times the text takes some 32 times the time when the scan is linear, and more when each match
-    # copies the text built so far. Measured on an i7-11800H under load from other processes (#420): a
-    # linear first pair up to 47.6 and a deciding ratio up to 42.2, one copy on doubled ESC deciding at 118
-    # to 177 (1.4 to 2.1 times the bound), two copies at 206 to 236. A ratio of the scan's own times, not
-    # a number of seconds. Contention, a slower clock, or a cache that other processes share only lengthen
-    # a scan, so each time is the least of up to 3 pairs, passing at the first under the bound. A first
-    # scan warms up, so a first call's cost lowers no ratio. Untraced, as the tracing's own cost for each
-    # allocation would hide some of that growth
+    # 32 times the text takes some 32 times the time when the scan is linear and some 1024 times when it
+    # is quadratic, and a scan that copies the text built so far at each match lies between. The bound of
+    # 85 is chosen to sit between the two, with room on each side on the host where it was measured
+    # (#420). A ratio of the scan's own times, not a number of seconds. Contention, a slower clock, or a
+    # cache that other processes share only lengthen a scan, so each time is the least of up to 3 pairs,
+    # passing at the first under the bound. A first scan warms up, so a first call's cost lowers no ratio.
+    # Untraced, as the tracing's own cost for each allocation would hide some of that growth
     took(part)
     parts, fulls = [], []
     for _ in range(3):

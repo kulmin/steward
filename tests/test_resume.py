@@ -1092,13 +1092,17 @@ def test_a_resume_refuses_a_checkout_or_a_project_it_cannot_look_at(lab, taker, 
     assert not (taker / "src" / "app" if state == "checkout" else lab.projects / ".stignore").exists()
 
 
+@pytest.mark.parametrize("limit", [None, "1000"])
 def test_a_resume_runs_each_git_that_progresses_to_its_end_however_little_git_says(
-    lab, taker, capsys, monkeypatch
+    lab, taker, capsys, monkeypatch, limit
 ):
     # Every pack origin sends comes at about 600 KB/s (`uploadpack.packObjectsHook`), which upload-pack passes
     # on in bursts of about 45 KB, one each 0.075 s, so each transfer below takes about 6 s, three bounds,
-    # with git silent through the fetches but for the remote's first lines (`STALL`)
+    # with git silent through the fetches but for the remote's first lines (`STALL`); and with the owner's
+    # `fetch.unpackLimit` past each pack's count, which would send it to unpack-objects
     submodule(lab)
+    if limit:
+        git("config", "--global", "fetch.unpackLimit", limit, cwd=lab.tmp)
     big = [(f"big{n}", os.urandom(3_600_000)) for n in range(2)]
     (lab.seed / "big").write_bytes(big[0][1])
     git("add", "big", cwd=lab.seed)
